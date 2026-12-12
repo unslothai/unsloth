@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Studio's real GGUF launch planner over a hardware matrix (CUDA / ROCm on Linux and Windows,
-# Vulkan, CPU; 6-32 GB VRAM; PCIe 3 / 4; 16-64 GB hosts) with header-only GGUF fixtures and
-# fake GPU tools. No GPU, no network, no secrets. Fails on a launch invariant that cost decode
-# speed before (default MoE CPU share, deep spilled MTP, rollback micro-batch, ROCm expert copy)
-# and on any change to the golden launch table, with a diff of the hardware cells that moved.
-# Backend CI collects the same test file; this run reports it as its own check.
+# The test itself needs no GPU, network or secrets; Backend CI collects the same test file.
 
 name: Studio launch plan guard
 
@@ -61,7 +56,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r studio/backend/requirements/studio.txt
           python -m pip install psutil pyyaml jinja2 requests 'numpy<3' 'pytest<9.2' pytest-timeout
-          # Same CPU torch range as Backend CI: the planner reads torch.cuda, which the harness fakes.
+          # Same CPU torch range as Backend CI.
           python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11'
 

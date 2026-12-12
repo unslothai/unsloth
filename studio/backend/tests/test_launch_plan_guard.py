@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Launch-plan guard: Studio's real GGUF planner over a hardware matrix, no GPU, no network.
-
-The matrix (``_launch_plan_harness.cells``) covers CUDA / ROCm on Linux and Windows, Vulkan and CPU, 6 to
-32 GB of VRAM, PCIe 3 and 4 links on CUDA, 16 / 32 / 64 GB hosts, and six popular GGUFs as header-only
-fixtures. Every cell runs ``_resolve_gguf_load_intent`` and ``LlamaCppBackend.load_model`` and stops at
-``Popen``.
-
-Two kinds of checks:
-
-* Invariants, each one a regression that shipped and cost decode speed on real hardware. They are
-  computed from the argv and the fixture, never from Studio's own helpers, so a planner bug cannot
-  hide itself.
-* A golden table (``fixtures/launch_plan/golden.txt``), one line per cell with the flags that decide speed.
-  Any change to any cell fails with a diff, so a PR that changes a launch shows which hardware it moves.
-  Regenerate with ``python studio/backend/tests/_launch_plan_harness.py --regen`` and commit the diff.
-"""
+"""Invariant checks use argv and fixture facts, never Studio's helpers, so a planner bug cannot hide itself."""
 
 from __future__ import annotations
 
@@ -88,7 +73,6 @@ def _int(v, default = None):
 
 
 def _spec_types(argv):
-    """The drafters ``--spec-type`` names; llama.cpp takes a comma list (e.g. ``ngram-mod,draft-mtp``)."""
     st = _flag(argv, "--spec-type")
     return set(str(st).split(",")) - {"none"} if isinstance(st, str) else set()
 
@@ -162,11 +146,7 @@ def _planner_has(symbol):
 
 
 def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
-    """A rollback drafter on a recurrent target needs n_ubatch > n_max + 1 (llama-batch.cpp GGML_ASSERT).
-
-    #22344 cut spilled MoEs to 2 slots, so a batch size of 1 became -b 2 with no -ub; every MTP depth then
-    aborted at warm-up and the retry ladder fell back to FA off, no expert cache and no MTP (#22854).
-    """
+    """Rollback drafters on recurrent targets need min(-b, -ub) > n_max + 1 (llama-batch.cpp GGML_ASSERT; #22344 broke it)."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         st = ",".join(sorted(_spec_types(argv) & ROLLBACK_SPEC))
@@ -176,19 +156,13 @@ def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
         ub = _micro_batch(argv, env)
         if not ub > n_max + 1:
             bad.append(f"{cid}: micro-batch {ub} with {st} n_max {n_max} (needs > {n_max + 1})")
-    # Until #22984 merges main emits the crashing micro-batch; its launch floor flips this to a hard fail.
     if bad and not _planner_has("_rs_keep_tail_batch_floor"):
         pytest.xfail("needs the micro-batch floor from #22984: " + bad[0])
     _report(bad, "launch a recurrent rollback drafter with a micro-batch llama.cpp aborts on")
 
 
 def test_rocm_expert_copy_kept_when_it_fits(plan):
-    """#22718 set LLAMA_MOE_CACHE_MATERIALIZE=0 on ROCm whenever copy + full --cache-ram + checkpoints
-    exceeded RAM, so every 32 GB host looked up experts on the host. Shrinking the prompt cache makes room
-    (#22966); the copy may only be skipped when the experts cannot fit next to the rest of the launch.
-
-    Windows only: HIP on Linux registers the read-only mapping, llama.cpp makes no copy there, and
-    MATERIALIZE=0 is a no-op."""
+    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit. Windows only: Linux HIP never copies."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if cell["group"] != "rocm-win" or env.get("LLAMA_MOE_CACHE_MATERIALIZE") != "0":
@@ -199,7 +173,6 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"
             )
-    # Until #22966 merges main skips the copy; its prompt-cache cap flips this to a hard fail.
     if bad and not _planner_has("_rocm_copy_cache_cap"):
         pytest.xfail("needs the prompt-cache trim from #22966: " + bad[0])
     _report(bad, "skip the ROCm expert copy although trimming the prompt cache makes room")

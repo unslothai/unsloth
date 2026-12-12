@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plan-only Studio GGUF launches over a hardware matrix, with no GPU and no network.
-
-Each cell loads a header-only GGUF fixture through the real route (``_resolve_gguf_load_intent``) and
-``LlamaCppBackend.load_model``. Only the edges are faked: the llama-server binary (a script that prints the
-pinned build's ``--help`` and ``--list-devices``), nvidia-smi, torch.cuda, the Vulkan probe, host RAM,
-CPU counts and cgroup budgets. The argv and environment are caught at ``subprocess.Popen``, nothing runs.
-
-One process per platform group imports Studio once (Windows groups patch ``sys.platform`` first), then
-forks a child per cell, so every cell starts from the same clean module state.
-
-    python studio/backend/tests/_launch_plan_harness.py --out plan.json [-j N] [--only SUBSTR]
-    python studio/backend/tests/_launch_plan_harness.py --regen      # rewrite the golden table
-"""
+"""Plan-only Studio GGUF launches over a hardware matrix; cells fork from a per-group process so patches stay isolated."""
 
 from __future__ import annotations
 
@@ -37,9 +25,6 @@ GOLDEN = os.path.join(FIXTURES, "golden.txt")
 MIB = 1 << 20
 GIB = 1 << 30
 
-# ---------------------------------------------------------------------------------------------------
-# Matrix
-# ---------------------------------------------------------------------------------------------------
 
 MODELS = (
     "qwen4_35b_a3b_iq3xxs",
@@ -52,7 +37,6 @@ MODELS = (
 VRAM_GB = (6, 8, 10, 12, 16, 24, 32)
 RAM_GB = (16, 32, 64)
 
-# name, CUDA capability
 CUDA_CARDS = {
     6: ("NVIDIA GeForce RTX 2060", "7.5"),
     8: ("NVIDIA GeForce RTX 3070", "8.6"),
@@ -72,11 +56,9 @@ AMD_CARDS = {
     32: "AMD Radeon AI PRO R9700",
 }
 
-# Platform groups: (vendor, os). Metal is not covered yet (needs a Darwin platform fake).
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
 
-# User-settings profiles. "auto" is a fresh Studio load; "i22854" is the #22854 reporter's Model
-# settings (131968 context, q4_0 KV, batch size 1), which is what exposed the MTP rollback assert.
+# "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
@@ -89,9 +71,7 @@ def _ram_avail_gb(ram_gb):
 
 
 def cells(full = None):
-    """The CI matrix: every VRAM size on every GPU group, PCIe 3 and 4 on CUDA, 16 / 32 / 64 GB hosts on
-    the sizes where host RAM decides the plan (12-24 GB). ``full`` (or LAUNCH_PLAN_FULL=1) is the whole
-    cross product, for a local sweep; the golden table covers the CI matrix only."""
+    """CI matrix: host RAM varies only on the sizes where it decides the plan. ``full`` gives the whole cross product."""
     if full is None:
         full = os.environ.get("LAUNCH_PLAN_FULL") == "1"
     out = []
@@ -135,7 +115,6 @@ def cells(full = None):
                             ):
                                 continue
                         add(group, model, vram, gen, ram)
-    # The #22854 reporter's settings on the model it was reported on, on every GPU group.
     for group in GROUPS:
         if group == "cpu-linux":
             continue
@@ -143,17 +122,11 @@ def cells(full = None):
             add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 32, "i22854")
         if group.startswith("cuda"):
             add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
-    # LAUNCH_PLAN_FILTER=<regex> runs a slice (bisecting, local checks); the golden test then skips.
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
         out = [c for c in out if re.search(pat, c["id"])]
     return out
-
-
-# ---------------------------------------------------------------------------------------------------
-# Fixtures and fake tools
-# ---------------------------------------------------------------------------------------------------
 
 
 def load_manifest():
@@ -162,7 +135,6 @@ def load_manifest():
 
 
 def materialize(dest):
-    """Unpack the header-only fixtures as sparse files of their true size; returns the manifest."""
     manifest = load_manifest()
     sys.path.insert(0, TESTS)
     from _sparse_file import extend_sparse  # noqa: E402
@@ -194,7 +166,6 @@ def _parse_header(path):
 
 
 def model_facts(models_dir, key):
-    """What the invariants need from a fixture: weight bytes, routed-expert bytes, recurrent target."""
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
     manifest = load_manifest()
@@ -282,8 +253,7 @@ else:
 
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
 
-# Library contents the planner reads as build features: the pinned prebuilt's markers (expert-cache prompt
-# reuse, DFlash2 tap fix, borrowed-draft fit, CUDA toolkit stamp). Plain stubs for the rest.
+# Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
 _LLAMA_LIB = b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0"
 _COMMON_LIB = b"x\0common_fit_draft_target\0"
 _LIBS = {
@@ -307,7 +277,6 @@ _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
 def make_tools(dest, vendor):
-    """bin/ (fake llama-server + marker libs) and smi/ (fake or missing vendor tools)."""
     bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
     os.makedirs(bindir, exist_ok = True)
     os.makedirs(smidir, exist_ok = True)
@@ -346,7 +315,7 @@ def fake_gpu(cell):
     if vendor == "cpu" or not S:
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
-    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.7 GB
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|16" % (name, total, free, cc, cell["gen"])
@@ -354,11 +323,6 @@ def fake_gpu(cell):
         name = AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
     return vendor, spec, total, free
-
-
-# ---------------------------------------------------------------------------------------------------
-# One platform group: import Studio once, fork per cell
-# ---------------------------------------------------------------------------------------------------
 
 
 def _scrub_env():
@@ -436,8 +400,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     except Exception:  # noqa: BLE001
         pass
     B = L.LlamaCppBackend
-    # The audio.cpp header probe parses each fixture's whole vocabulary in Python; it is memoised on
-    # path, size and mtime, so parse once here and let every forked cell inherit the memo.
+    # Parse each fixture header once here: the audio.cpp probe memoises per file, and forked cells inherit it.
     from core.inference import audio_cpp_models
 
     from utils.models import gguf_metadata
@@ -448,8 +411,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     if osname == "win":
         sys.platform = "win32"
 
-    # Modules the load path imports lazily: learn them from one throwaway forked cell and import them
-    # here, so each cell does not pay for the imports again. Import only, no state is carried over.
+    # Pre-import lazily loaded modules, learned from a throwaway forked cell (no state carried over).
     if group_cells and os.environ.get("LAUNCH_PLAN_NO_WARM") != "1":
         names_file = os.path.join(workdir, "lazy_modules.json")
         before = set(sys.modules)
@@ -714,7 +676,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     npar = RI._resolve_parallel_slots(request, None)
     if request.n_parallel is None:
-        npar = 4  # run.py _PARALLEL_DEFAULT_PLAIN -> app.state.llama_parallel_slots
+        npar = 4  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
     sig = inspect.signature(RI._resolve_gguf_load_intent).parameters
     kw = dict(
         native_grant_backed = False,
@@ -745,16 +707,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     )
 
 
-# ---------------------------------------------------------------------------------------------------
-# Normalising and summarising a launch
-# ---------------------------------------------------------------------------------------------------
-
 _DROP = {"--alias", "--api-key-file", "--slot-save-path", "--port", "--video-ffmpeg-dir", "--host"}
 _ENV_KEEP_PREFIX = ("LLAMA_", "GGML_", "UNSLOTH_LLAMA", "CUDA_", "HIP_", "ROCR_", "HSA_")
 
 
 def normalize(argv, models_dir):
-    """argv minus the binary, per-run values (port, paths, keys) replaced by placeholders."""
     out, i, a = [], 0, list(argv[1:])
     while i < len(a):
         t = a[i]
@@ -778,7 +735,6 @@ def flag(a, *names):
 
 
 def summary(row, models_dir = None):
-    """One stable line per cell, the fields a launch review cares about."""
     if not row.get("argv"):
         return "NO LAUNCH " + (row.get("error") or "")[:120].replace("\n", " ")
     a = normalize(row["argv"], models_dir)
@@ -823,11 +779,6 @@ def golden_lines(results, models_dir = None):
     return ["%s  %s" % (cid, summary(results[cid], models_dir)) for cid in sorted(results)]
 
 
-# ---------------------------------------------------------------------------------------------------
-# Driver
-# ---------------------------------------------------------------------------------------------------
-
-
 def run_matrix(
     jobs = None,
     only = None,
@@ -843,8 +794,6 @@ def run_matrix(
         by_group = {}
         for c in todo:
             by_group.setdefault(c["group"], []).append(c)
-        # Chunks of one platform group, each its own process (one Studio import) forking its cells in
-        # turn; a pool of ``jobs`` keeps the cores busy whatever the group sizes.
         size = max(8, -(-len(todo) // (jobs * 2)))
         chunks = []
         for g, cs in by_group.items():

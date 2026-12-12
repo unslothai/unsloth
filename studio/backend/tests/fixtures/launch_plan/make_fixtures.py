@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regenerate the header-only GGUF fixtures behind test_launch_plan_guard.py.
-
-For each pinned repo revision this reads the start of every GGUF the launch planner can open (the chosen
-quant's shards, the mmproj files and the MTP / DFlash companions) with HTTP range requests, keeps the
-metadata and the tensor directory, and drops the weights. To keep the checked-in archive small the
-vocabulary strings are blanked except for markup-shaped tokens (the planner reads the token count and the
-sentinel tokens, nothing else), the merges are dropped and the scores are zeroed. Tensor names, shapes,
-types and offsets are byte-for-byte the originals, and the manifest records each file's true size, so
-the test can rebuild a sparse file the planner sizes exactly like the real download.
-
-    python studio/backend/tests/fixtures/launch_plan/make_fixtures.py
-
-Needs network access, never runs in CI. Writes headers.tar.gz and manifest.json next to this file.
-"""
+"""Regenerate the header-only GGUF fixtures (needs network; never runs in CI)."""
 
 from __future__ import annotations
 
@@ -29,8 +16,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# key -> (repo, revision, files). Every path is relative to the repo root and keeps the repo layout,
-# so the planner's sibling lookups (mmproj next to the weights, MTP/ at the repo root) see the real tree.
+# key -> (repo, revision, files). Paths keep the repo layout, so sibling lookups (mmproj, MTP/) resolve.
 MODELS = {
     "qwen4_35b_a3b_iq3xxs": (
         "unsloth/Qwen4-35B-A3B-GGUF",
@@ -69,7 +55,6 @@ MODELS = {
         ["Qwen3.8-27B-UD-Q4_K_XL.gguf"],
     ),
 }
-# Companions present in each repo at the pinned revision (picked up by the planner from the same tree).
 COMPANION_PREFIXES = ("mmproj-F16.gguf", "mmproj-BF16.gguf", "MTP/", "mtp-")
 
 _SCALAR = {
@@ -93,10 +78,7 @@ class _Short(Exception):
 
 
 def _parse(buf: bytes, tensors: bool = False):
-    """(version, n_tensors, kvs, tensor infos, alignment) from a GGUF prefix, or raise _Short.
-
-    The tensor infos come back as raw bytes, or as (name, dims, type) tuples with ``tensors``.
-    """
+    """Parse a GGUF prefix to (version, n_tensors, kvs, tensor infos, alignment); infos are raw bytes unless ``tensors``."""
     if buf[:4] != b"GGUF":
         raise ValueError("not a GGUF file")
     pos = [8]
