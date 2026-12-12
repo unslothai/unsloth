@@ -197,6 +197,9 @@ def _slice_map(
     """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
+    direct = _shard_runs(p, layouts)
+    if direct is not None:
+        return direct
     local = _local(p)
     rank = _rank()
     ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
@@ -213,6 +216,62 @@ def _slice_map(
     dst = (flat[mine] - low).long()
     del flat, mine
     return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _shard_runs(p, layouts = None):
+    """`_slice_map` without the id gather for a 1-D mesh Shard(d) DTensor whose sharded dim (for a fused / packed
+    tp parameter, every part of it) divides by the mesh size: rank r holds the r-th 1/tp of each part for every
+    outer index, so its runs follow from the global shape. Eligibility reads only metadata every rank shares
+    (global shape, placement, layout, mesh size), so either all ranks of the group gather or none does. None for
+    uneven shards, padded experts, multi-dim meshes and EP: those keep the id gather."""
+    if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return None
+    placement = p.placements[0]
+    shape = tuple(p.shape)
+    if type(placement).__name__ != "Shard" or not shape:  # not _StridedShard
+        return None
+    dim = placement.dim % len(shape)
+    tp = p.device_mesh.size()
+    layout = None if layouts is None else layouts().get(id(p))
+    if layout is None:
+        tag = getattr(p, "_unsloth_tp_parts", None)
+        layout = None if tag is None else (*tag[:2], tp, *tag[2:])
+    if layout is None:
+        parts = (shape[dim],)
+    elif len(layout) == 3 and layout[0] % len(shape) == dim and layout[2] == tp:
+        parts = tuple(int(n) for n in layout[1])
+    else:
+        return None
+    if sum(parts) != shape[dim] or any(n <= 0 or n % tp for n in parts):
+        return None
+    local_shape = (*shape[:dim], shape[dim] // tp, *shape[dim + 1 :])
+    if tuple(_local(p).shape) != local_shape:
+        return None
+    rank = p.device_mesh.get_local_rank()
+    outer = int(torch.Size(shape[:dim]).numel())
+    inner = int(torch.Size(shape[dim + 1 :]).numel())
+    sizes = torch.tensor(parts, dtype = torch.long)
+    steps = sizes // tp
+    o = torch.arange(outer, dtype = torch.long).unsqueeze(1)
+    src = (
+        o * (shape[dim] * inner) + (torch.cumsum(sizes, 0) - sizes + rank * steps) * inner
+    ).reshape(-1)
+    dst = (o * (local_shape[dim] * inner) + (torch.cumsum(steps, 0) - steps) * inner).reshape(-1)
+    lengths = (steps * inner).repeat(outer)
+    if src.numel() > 1:  # runs adjacent in both tensors are one run, as _as_runs merges them
+        joined = (src[1:] == src[:-1] + lengths[:-1]) & (dst[1:] == dst[:-1] + lengths[:-1])
+        if bool(joined.any()):
+            starts = torch.cat(
+                (torch.zeros(1, dtype = torch.long), (~joined).nonzero().squeeze(1) + 1)
+            )
+            ends = torch.cat((starts[1:], torch.tensor([src.numel()])))
+            total = torch.cat((torch.zeros(1, dtype = torch.long), torch.cumsum(lengths, 0)))
+            src, dst, lengths = src[starts], dst[starts], total[ends] - total[starts]
+    runs = torch.stack((src, dst, lengths))
+    n = int(lengths.sum())
+    if n < 2 or 3 * runs.shape[1] >= 2 * n:
+        return (shape, *_from_runs(runs), local_shape)
+    return (shape, runs, None, local_shape)
 
 
 def _as_runs(src, dst):
