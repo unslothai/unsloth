@@ -76,7 +76,7 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
   context:
     "The same short prompt at growing context windows, with load time for each. It measures what reserving the KV cache costs, not decoding with that much context filled.",
   parallel:
-    "1, 2 and 4 decode slots, one request at a time: what reserving extra slots costs a single chat. It does not measure several users at once.",
+    "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
