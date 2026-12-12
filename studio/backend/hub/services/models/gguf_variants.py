@@ -30,6 +30,7 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
+    external_table_precision,
     remember_listing,
     remembered_listing,
 )
@@ -288,7 +289,12 @@ def _with_remembered_engram(
             variants.append(v)
             continue
         ready = [p for p, hit in cached.items() if hit and p != own] if v.downloaded else []
-        if v.downloaded and _all_shards_cached(repo_id, v.filename, pinned_to):
+        # A quant with no table shard has its own table as a standalone file.
+        if v.downloaded and (
+            cached.get(own)
+            if external_table_precision(repo_id, v.quant)
+            else _all_shards_cached(repo_id, v.filename, pinned_to)
+        ):
             ready.insert(0, own)
         variants.append(v.model_copy(update = {"engram_precision": own, "engram_ready": ready}))
     return response.model_copy(
@@ -740,7 +746,7 @@ def _local_main_gguf_blobs_by_quant(
                 normalized = str(path).replace("\\", "/")
                 if not hashes:
                     continue
-                if _is_imatrix_filename(normalized):
+                if _is_imatrix_filename(normalized) or engram_table_precision(normalized):
                     # Nothing fetches an imatrix, so a stale copy on disk must not vouch for a variant's blobs.
                     continue
                 if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
@@ -2634,6 +2640,7 @@ async def get_gguf_variants_answer(
                         _is_mmproj_filename(f.name)
                         or _is_mtp_drafter_path(rel)
                         or _is_imatrix_filename(f.name)
+                        or engram_table_precision(rel)
                     ):
                         continue
                     q = gguf_variant_key(rel)
@@ -2641,7 +2648,7 @@ async def get_gguf_variants_answer(
                         continue
                     q = q.lower()
                     by_quant[q] = by_quant.get(q, 0) + size
-                # Standalone Engram tables are not .gguf, so the walk above skips them.
+                # The walk above skips .gguf_file tables and leaves .gguf ones out of by_quant.
                 for f in cached_engram_tables(snap):
                     try:
                         by_filename[f.relative_to(snap).as_posix().lower()] = f.stat().st_size
@@ -3113,6 +3120,11 @@ async def get_gguf_variants_answer(
                 repo_id,
                 repo_tables,
                 {q: r.engram_precision for q, r in requirements_by_quant.items() if r},
+                external = [
+                    q
+                    for q, r in requirements_by_quant.items()
+                    if r and r.engram_shard and engram_table_precision(r.engram_shard.path)
+                ],
             )
         return GgufVariantsResponse(
             repo_id = repo_id,

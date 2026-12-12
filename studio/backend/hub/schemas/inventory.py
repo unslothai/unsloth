@@ -27,7 +27,7 @@ LocalArtifactKind = Literal[
 
 
 class EngramTableDetail(BaseModel):
-    """A standalone Engram table a GGUF repo publishes (engram/*-engram-<PRECISION>.gguf_file)."""
+    """A standalone Engram table a GGUF repo publishes (engram/*-engram-<PRECISION>.gguf_file or ngram/*-ngram-<PRECISION>.gguf)."""
 
     precision: str = Field(..., description = "Precision label from the file name, e.g. 'Q8_0'")
     filename: str = Field(..., description = "Repo path of the table file")

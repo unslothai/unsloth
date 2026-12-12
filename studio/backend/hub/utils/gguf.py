@@ -102,6 +102,10 @@ def is_mtp_drafter_path(path: str) -> bool:
     return _gguf_names.is_mtp_drafter_path(path)
 
 
+def is_engram_table_path(path: str) -> bool:
+    return _gguf_names.is_engram_table_path(path)
+
+
 def is_reclaimable_drafter_path(path: str) -> bool:
     """Drafters a repo's last-variant delete may reclaim: MTP, fetched with every variant, and DSpark, fetched on opt-in. Both are useless once no main GGUF is left, and companion filtering hides them from the variant menu, so leaving one behind is an invisible allocation (DSpark is ~11 GB). DFlash is excluded even though Auto now launches it: the name doubles as a family a user picks for real weights, whole repos publish nothing but root-level ``dflash-*.gguf`` (Lucebox/Qwen3.6-27B-DFlash-GGUF), and the two outcomes are not symmetric, since reclaiming wrongly destroys weights a user chose while not reclaiming leaves ~1.5 GiB, an order of magnitude under the DSpark case this rule was written for. Locked by test_deleting_the_last_variant_keeps_a_dflash_weight."""
     p = path.replace("\\", "/").lower()
@@ -244,6 +248,7 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
         and not is_mmproj_filename(name)
         and not is_mtp_drafter_path(name)
         and not is_imatrix_filename(name)
+        and not is_engram_table_path(name)
         and not is_big_endian_gguf_path(name, extract_quant_label(name))
     ]
     if not gguf_files:
@@ -1499,7 +1504,11 @@ def list_gguf_variants(
             continue
         if not _is_selectable_repo_gguf(repo_id, filename):
             continue
-        if is_mtp_drafter_path(filename) or is_imatrix_filename(filename):
+        if (
+            is_mtp_drafter_path(filename)
+            or is_imatrix_filename(filename)
+            or is_engram_table_path(filename)
+        ):
             continue
         if is_mmproj_filename(filename):
             has_vision = True
@@ -1597,7 +1606,7 @@ def list_local_gguf_variants(
         except OSError:
             size = 0
         rel = file.relative_to(root).as_posix()
-        if _is_local_mtp_drafter(file, custom_root, rel):
+        if _is_local_mtp_drafter(file, custom_root, rel) or is_engram_table_path(rel):
             continue
         from utils.models.model_config import _extract_quant_label as _loader_quant
 

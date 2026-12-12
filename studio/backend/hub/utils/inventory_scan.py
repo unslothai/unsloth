@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 from hub.utils.gguf import (
     gguf_variant_key,
     is_big_endian_gguf_path,
+    is_engram_table_path,
     is_gguf_filename,
     is_imatrix_filename,
     is_mmproj_filename,
@@ -797,6 +798,7 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
             or is_mmproj_filename(rel)
             or is_mtp_drafter_path(rel)
             or is_imatrix_filename(rel)
+            or is_engram_table_path(rel)
         ):
             continue
         # Metadata vouching for a quant marks a torn snapshot ready: a set whose sidecars are all present answers the shard count exactly as the real files would.
