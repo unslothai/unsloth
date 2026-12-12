@@ -39,6 +39,7 @@ def _gathered_bytes(fn):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     total = [0]
+    received = [0]  # list collectives (the packed path) this rank received into
 
     def nbytes(x):
         if torch.is_tensor(x):
@@ -56,15 +57,19 @@ def _gathered_bytes(fn):
             kwargs = None,
         ):
             name = str(func)
-            if "allgather" in name and "c10d." in name and len(args) > 1:
+            if "c10d.gather_" in name and len(args) > 1:
                 total[0] += nbytes(args[1])
+                received[0] += nbytes(args[0])
+            elif "allgather" in name and "c10d." in name and len(args) > 1:
+                total[0] += nbytes(args[1])
+                received[0] += nbytes(args[0])
             elif "all_gather_into_tensor" in name:
                 total[0] += nbytes(args[0])
             return func(*args, **(kwargs or {}))
 
     with Count():
         out = fn()
-    return out, total[0]
+    return out, total[0], received[0]
 
 
 def _case(rank, world):
@@ -90,8 +95,10 @@ def _case(rank, world):
         for name, env in (("packed", "1"), ("dense", "0")):
             os.environ["UNSLOTH_BNB_PACKED_EXPORT"] = env
             with B.full_cpu_state_export(opt, writer_rank = writer):
-                sd, sent = _gathered_bytes(opt.state_dict)
+                sd, sent, received = _gathered_bytes(opt.state_dict)
             arms[name] = (sd["state"], sent)
+            if name == "packed":
+                packed_received = received
         os.environ.pop("UNSLOTH_BNB_PACKED_EXPORT")
         (packed, sent_p), (dense, sent_d) = arms["packed"], arms["dense"]
         diff = []
@@ -116,6 +123,7 @@ def _case(rank, world):
             "diff": diff,
             "sent_packed": sent_p,
             "sent_dense": sent_d,
+            "packed_received": packed_received,
             "writer_has_float32": rank != writer
             or all(dense[i]["state1"].dtype == torch.float32 for i in dense),
         }
@@ -183,3 +191,8 @@ def test_full_export_gathers_8bit_moments_packed():
             w = r[f"writer{writer}"]
             assert w["diff"] == [] and w["writer_has_float32"], (rank, writer, w)
             assert 0 < w["sent_packed"] * 3 < w["sent_dense"], (rank, writer, w)
+            # Only the checkpoint writer receives the packed moments.
+            if rank == writer:
+                assert w["packed_received"] > 0, (rank, writer, w)
+            else:
+                assert w["packed_received"] == 0, (rank, writer, w)
