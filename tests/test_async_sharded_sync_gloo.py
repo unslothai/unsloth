@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AsyncGRPO / AsyncDistillation merged vLLM sync from an FSDP2-sharded model (CPU gloo, 2 ranks).
-
-TRL's walk all-gathers every parameter on every rank in its training dtype (fp32 masters after Accelerate's
-FSDP2 upcast) and only then lets rank 0's client cast it to the manifest dtype and drop the weights the server
-preserves. Unsloth's walk must send rank 0's client the exact same stream while gathering half the bytes for
-fp32 masters with a 16-bit manifest, nothing on the other rank, and nothing for server-preserved weights."""
+"""AsyncGRPO / AsyncDistillation sharded vLLM sync: same stream from rank 0 as TRL, fewer bytes gathered."""
 
 import multiprocessing
 import os
@@ -14,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import ast  # noqa: E402
 import datetime  # noqa: E402
@@ -80,13 +75,11 @@ def _model(peft):
                 if "lora_" in name:
                     p.normal_(0, 0.05, generator = g)
     else:
-        # A frozen weight keeps its loaded dtype; the rest are trained.
         model.model.layers[0].mlp.down_proj.weight.requires_grad_(False)
     return model
 
 
 def _prepare(model, world):
-    # Accelerate's FSDP2 prepare: trainable 16-bit weights become fp32 masters, then fully_shard.
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import fully_shard
 
@@ -139,13 +132,12 @@ def _trainer(module, cls, model, manifest, rank, client_module):
         client._weight_update_info = manifest
         if "_sent" in client_cls.send_weights.__code__.co_names:
             client._sent = [name != PRESERVED for name in manifest["names"]]
-            client._update_info = manifest  # the server side is a stub here
+            client._update_info = manifest
         trainer.weight_transfer = client
     return trainer
 
 
 def _run_sync(trainer, client_module):
-    """Runs TRL's own _sync_weight_merged; rank 0 returns what its client put on the wire."""
     sent = []
 
     def producer(iterator, group, src, post_iter_func):
@@ -160,8 +152,6 @@ def _run_sync(trainer, client_module):
 
 
 class _Meter:
-    """Bytes each rank materializes as full tensors, through full_tensor() or a gather to rank 0."""
-
     def __init__(self):
         from torch.distributed.tensor import DTensor
         import torch.distributed as dist
@@ -325,23 +315,20 @@ def test_sharded_async_sync_gathers_less_and_sends_the_same():
         assert "crash" not in r0 and "crash" not in r1, (r0.get("crash"), r1.get("crash"))
         trl0, uns0, trl1, uns1 = r0["trl"], r0["unsloth"], r1["trl"], r1["unsloth"]
         assert uns0["installed"] and uns1["installed"], (uns0, uns1)
-        # Rank 0's client puts the identical stream on the wire.
         assert uns0["digest"] == trl0["digest"] and uns0["n_sent"] == trl0["n_sent"] > 0, (
             uns0,
             trl0,
         )
         assert uns0["dtypes"] == trl0["dtypes"] == ["torch.bfloat16"], (uns0, trl0)
         assert uns1["n_sent"] == trl1["n_sent"] == 0
-        # The other rank materializes no full tensor at all.
         assert trl1["bytes"] > 0 and uns1["bytes"] == 0, (trl1, uns1)
-        # Rank 0 still receives every row; an uneven split costs it at most one padding row per rank.
+        # Uneven split pads the gather by at most one row per rank, hence the 1% slack.
         assert uns0["bytes"] <= 1.01 * trl0["bytes"], (uns0, trl0)
         if trl0["has_sent_mask"]:
             assert not trl0["preserved_sent"] and not uns0["preserved_sent"]
-            # One gather fewer: the preserved embedding is never materialized.
             assert uns0["full_tensor_calls"] + uns0["gather_calls"] == trl0["full_tensor_calls"] - 1
         if case.endswith("_full"):
-            # fp32 masters with a bf16 manifest: about half the bytes (the gather pads the odd vocab by a row).
+            # fp32 masters sent as bf16: about half the bytes, plus the odd vocab's padding row.
             assert uns0["bytes"] < 0.55 * trl0["bytes"], (uns0, trl0)
 
 

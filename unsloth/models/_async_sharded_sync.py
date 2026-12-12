@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged vLLM weight sync for AsyncGRPOTrainer / AsyncDistillationTrainer on an FSDP2-sharded model.
-
-TRL's `_streaming_iter` calls `full_tensor()` on every parameter on every rank, in the dtype the parameter is
-trained in, and only then lets rank 0's transfer client cast it to the manifest dtype and drop what the server
-keeps itself. This walk is the same stream, but:
-
-* each shard is cast to the manifest dtype before it is gathered (fp32 masters sent as bf16 / fp16 move half
-  the bytes; a row concatenation commutes with an elementwise cast, so the values are bit identical);
-* a plain `Shard(0)` weight on a 1-D mesh over all ranks is gathered to rank 0 alone, the only rank that sends
-  it, instead of all-gathered into a full copy every other rank throws away;
-* weights the server preserves across updates (`--sleep-preserve-parameter-names`) are not gathered at all,
-  since the client drops them unread.
-
-It is only installed over a TRL walk, sync loop and client it recognises, so any change there keeps TRL's own.
-`UNSLOTH_ASYNC_SHARDED_SYNC=0` keeps TRL's walk.
-"""
+"""TRL's vLLM weight-sync walk for FSDP2 shards, sending the same values with fewer bytes gathered."""
 
 import hashlib
 import inspect
@@ -31,7 +16,6 @@ __all__ = ["install_sharded_stream"]
 
 
 def _digest(fn):
-    """Hash of a function's tokens, without comments or layout, so a reworded comment does not count."""
     try:
         return _digest_source(inspect.getsource(fn))
     except Exception:
@@ -47,7 +31,7 @@ def _digest_source(source):
         tokenize.DEDENT,
         tokenize.STRING,
     }
-    # Python 3.12 splits an f-string into tokens, older ones keep it one STRING: leave literals out.
+    # 3.12+ splits f-strings into tokens; drop their contents so digests match older Pythons.
     start = getattr(tokenize, "FSTRING_START", None)
     end = getattr(tokenize, "FSTRING_END", None)
     kept, depth = [], 0
@@ -61,8 +45,7 @@ def _digest_source(source):
     return hashlib.sha256(" ".join(kept).encode()).hexdigest()[:16]
 
 
-# TRL's own walk (1.19; 1.20 and later, which moves an offloaded shard to the device before gathering), the
-# sync loop that drives it on every rank, and the transfer clients that consume it on rank 0.
+# Known digests: TRL's walk (1.19; 1.20+ also moves offloaded shards to device), its sync loop, and send_weights.
 _KNOWN_WALKS = frozenset(("b21d64571d7850c0", "7bc40c4c546f078e"))
 _KNOWN_SYNCS = frozenset(("c31c309579f94c1f",))
 _KNOWN_SENDS = frozenset(("67e4415ffd546890", "d190b0e31e10c9f0"))
@@ -94,7 +77,6 @@ def _recognised(trainer):
 
 
 def install_sharded_stream(trainer):
-    """Replaces the trainer's `_streaming_iter` with the sharded walk; False keeps TRL's."""
     if os.environ.get("UNSLOTH_ASYNC_SHARDED_SYNC", "1") == "0":
         return False
     if getattr(trainer, "_lora_sync", False) or "_streaming_iter" in vars(trainer):
@@ -115,7 +97,7 @@ def _world():
 
 
 def _plan(trainer, module, count, device):
-    """Per entry (manifest dtype or None, sent), the same on every rank: rank 0's client holds the manifest."""
+    """Per entry (manifest dtype or None, sent), identical on every rank since only rank 0 holds the manifest."""
     cached = getattr(trainer, "_unsloth_sharded_sync_plan", None)
     if cached is not None and len(cached) == count:
         return cached
@@ -128,7 +110,7 @@ def _plan(trainer, module, count, device):
         sent = getattr(transfer, "_sent", None)
         if sent is None and isinstance(names, list):
             sent = [True] * len(names)
-        # Only TRL's own client casts each entry to the manifest dtype and drops unsent ones before reading them.
+        # Only TRL's client is known to cast to the manifest dtype and drop unsent entries unread.
         if (
             type(transfer) is module.WeightTransferClient
             and "send_weights" not in vars(transfer)
@@ -156,7 +138,7 @@ def _plan(trainer, module, count, device):
 
 
 def _gather_to_sender(param, dtype, dist, rank, world):
-    """Rows of a `Shard(0)` DTensor gathered on rank 0 (None elsewhere); False when the layout is not that."""
+    """Gathers a plain `Shard(0)` DTensor's rows to rank 0 (None elsewhere); False if it doesn't qualify."""
     from torch.distributed.tensor import Shard
 
     mesh = param.device_mesh
@@ -182,7 +164,7 @@ def _gather_to_sender(param, dtype, dist, rank, world):
     if dtype is not None:
         local = local.to(dtype)
     if local.size(0) != rows:
-        # torch.chunk layout: the last ranks hold fewer (or no) rows; pad so every rank sends `rows`.
+        # torch.chunk leaves the last ranks short; pad so every rank sends `rows`.
         padded = local.new_zeros((rows, *param.shape[1:]))
         padded[: local.size(0)].copy_(local)
         local = padded
@@ -216,15 +198,13 @@ def _stream(trainer, module):
     if any(isinstance(p, module.DTensor) for _, p in params):
         plan = _plan(trainer, module, len(params), device)
     else:
-        # FSDP1 / ZeRO-3: nothing here gathers, so no rank needs the manifest either.
         plan = [(None, True)] * len(params)
     dist, rank, world = _world()
     for (name, param), (dtype, sent) in zip(params, plan):
         if not sent:
-            # The client drops this entry before reading it, so no rank gathers it.
             yield name, None
             continue
-        # Nothing here is differentiated; NCCL gathers into chunk views, which autograd refuses to write.
+        # NCCL gathers into chunk views, which autograd refuses to write, hence no_grad.
         with torch.no_grad():
             if param in lora_layers:
                 with module.implicit_replication():
