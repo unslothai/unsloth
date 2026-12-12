@@ -475,8 +475,7 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         return None
     X2 = X.view(bsz, K) if X.is_contiguous() else X.reshape(bsz, K).contiguous()
     if A is not None:
-        # BLAS skips the adapters at scale 0 (0 * a NaN or an fp16 overflow in X @ A would be NaN), so drop them
-        # and keep the weight-only W8A16 base, as with no adapter (the W8A8 fallback also quantizes X).
+        # Scale 0 drops the adapters like BLAS does (0 * a NaN or fp16 overflow in X @ A is NaN); same base as no adapter.
         if scale == 0:
             A = B = None
         elif A.stride(1) != 1 or B.stride(1) != 1 or A.dtype != X.dtype or B.dtype != X.dtype:

@@ -186,7 +186,6 @@ def test_zero_scale_adapter_keeps_the_weight_only_base(monkeypatch):
         base = int8_decode.decode_linear_for_state(state, X, None, None, None, None)
         zero = int8_decode.decode_linear_for_state(state, X, A, B, 0.0, None)
         active = int8_decode.decode_linear_for_state(state, X, A, B, 2.0, None)
-    # None would send the projection to the W8A8 fallback, which also quantizes the activations.
     assert base is not None and zero is not None and active is not None
     assert launched[0] == (None, None) and launched[1] == (None, None)
     assert launched[2][0] is A and launched[2][1] is B
