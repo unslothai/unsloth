@@ -807,10 +807,6 @@ def split_tiled_decode(
             raise failure
     if os.environ.get("UNSLOTH_WAN_SPLIT_CANVAS", "1") != "0" and not grad:
         from .diffusion_vae_fused import _assemble_tiles
-
-        # After both stream waits: blend each tile with this VAE's own seam methods and copy its crop straight into
-        # one output, releasing each row once the next has blended against it (no row / full cat, no second clip).
-        # UNSLOTH_WAN_SPLIT_CANVAS=0 restores the stock joins.
         dec = _assemble_tiles(
             rows,
             blend_height,
