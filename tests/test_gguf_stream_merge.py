@@ -815,7 +815,6 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
 
 @pytest.mark.parametrize("split", (False, True))
 def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
-    # Query / key rows are stored in llama.cpp's rotary order: compared, merged and written one tile at a time.
     model = _packed_lora(tmp_path, split = split)
     # Multiples of 2**-8 keep float32 sums exact whatever the tile's matmul kernel, so only row placement can differ.
     with torch.no_grad():
@@ -827,7 +826,6 @@ def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
     rotary = ("attn_q.weight", "attn_k.weight")
     targets = [t for t in plan["targets"] if t[0]["name"].endswith(rotary)]
     assert targets
-    # The fixture's query / key rows really are permuted, so the scattered writes run.
     for info, _, layer, _ in targets:
         rows = int(info["ne"][1])
         orders = [o for o in sm._llama_row_orders(rows, plan["config"]) if o is not None]

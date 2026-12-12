@@ -974,7 +974,6 @@ _ROTARY_TENSORS = ("attn_q.weight", "attn_k.weight")
 
 
 def _row_candidates(rows, config, name, device):
-    """Distinct candidate GGUF row orders (None = identity) on `device`."""
     candidates = []
     seen = []
     # llama.cpp's converters reorder only the query and key rows; every other tensor is stored in model order.
@@ -991,8 +990,7 @@ def _row_candidates(rows, config, name, device):
 
 
 def _eliminate_row_orders(candidates, tiles, packed, name):
-    """The one candidate whose reordered `packed` rows equal every (start, file-order rows) tile; else fallback.
-    Repeated rows (e.g. all zeros) match several orders: ambiguous."""
+    """The one candidate matching every tile, else fallback; repeated rows (e.g. all zeros) can match several."""
     alive = list(candidates)
     for start, source in tiles:
         stop = start + source.shape[0]
@@ -1013,7 +1011,6 @@ def _eliminate_row_orders(candidates, tiles, packed, name):
 
 
 def _row_order(packed, source, rows, config, name):
-    """GGUF row order of `packed` (None = identity) against the whole file-order `source`."""
     if packed.shape != source.shape:
         raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
     candidates = _row_candidates(rows, config, name, packed.device)
@@ -1030,9 +1027,6 @@ def _write_rotary_tensor(
     resident = None,
     owner = None,
 ):
-    """Query / key target whose GGUF rows may be llama.cpp's rotary permutation of the model's rows. The source is
-    compared in file-order row tiles, then merged in model-order tiles, each written to its GGUF rows: at most one
-    tile of packed bytes per stage instead of whole-tensor copies."""
     from .gguf_packed import _effective_weight, _resident_packed
     from .gguf_requant import quantize_rows
 
@@ -1089,7 +1083,6 @@ def _write_rotary_tensor(
             if inverse is None:
                 dst.write(blocks.numpy())
                 continue
-            # This tile's GGUF rows, ascending; each run of adjacent rows is one write.
             targets, by_target = torch.sort(inverse[part])
             blocks = blocks[by_target].numpy()
             breaks = (torch.nonzero(targets[1:] - targets[:-1] != 1).flatten() + 1).tolist()
@@ -1097,7 +1090,6 @@ def _write_rotary_tensor(
                 dst.seek(base + int(targets[first]) * row_bytes)
                 dst.write(blocks[first:last])
             del blocks
-    # Every row is written; continue after the tensor for the next one.
     dst.seek(base + nbytes)
     return nbytes
 
