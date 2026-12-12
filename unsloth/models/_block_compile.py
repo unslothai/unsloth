@@ -2384,6 +2384,9 @@ def _hub_forwarded_params(fn):
 
 
 def _gdn_fp32_fn_id(original):
+    # The registry keeps its callables for the process: only a host with a gfx11 GPU can take the route.
+    if not (_GDN_FP32_FAULTS[0] or _rocm_fp32_fault_devices()):
+        return None
     try:
         from . import _gdn_op
         return None if _gdn_op._gdn_fp32 is None else _gdn_op.fp32_fn_id(original)
@@ -2853,6 +2856,10 @@ def _gdn_check_inputs(
         qk_heads = heads
     B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
     dev, dt = hidden_states.device, hidden_states.dtype
+    # fla's float32 kernels fault on gfx11 (float32 takes the torch op there), so a float32 first load
+    # checks the bfloat16 kernels the fast op would run; a float32 check fails and leaves the op off.
+    if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
