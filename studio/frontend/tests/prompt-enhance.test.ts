@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enhanceMaxTokens } from "../src/features/chat/utils/enhance-max-tokens.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const MENU = readSrc("components/assistant-ui/prompt-enhance-menu.tsx");
@@ -61,9 +62,10 @@ test("dictation waits for a running rewrite", () => {
 
 test("Undo from another chat also rewrites that chat's saved draft", () => {
   const undo = RUN.slice(RUN.indexOf('label: "Undo"'));
+  assert.match(undo, /target\(\)\?\.setText\(before\);/);
   assert.match(
     undo,
-    /target\(\)\?\.setText\(before\);\n\s+if \(!sameChat\(\)\) saveDraft\?\.\(before\);/,
+    /if \(!sameChat\(\)\) \{\n\s+saveDraft\?\.\(before, used\.map\(\(paste\) => paste\.text\)\);/,
   );
 });
 
@@ -74,7 +76,7 @@ test("the saved draft slot matches the composer's: query chats and shared drafts
   );
   assert.match(
     MENU,
-    /item\.remoteId \?\? queryId \?\? NEW_CHAT_DRAFT_ID,\n\s+shared,/,
+    /const draftId = item\.remoteId \?\? queryId \?\? NEW_CHAT_DRAFT_ID;\n\s+const draftKey = composerDraftKey\(draftId, shared\);\n\s+const pasteDraftKey = composerPasteDraftKey\(draftId, shared\);/,
   );
   assert.match(
     MENU,
@@ -110,4 +112,66 @@ test("Enhance prompt carries a New tag in the + menu", () => {
     MENU,
     /Enhance prompt\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
   );
+});
+
+test("a pasted-text chip is part of the draft; other attachments are not", async () => {
+  const { composerPastes, createPastedTextFile, draftWithPastes } = await import(
+    "../src/features/chat/utils/pasted-text.ts"
+  );
+  const long = "Meeting notes. ".repeat(300);
+  const second = "Second paste. ".repeat(300);
+  const attachments = [
+    { id: "a", file: createPastedTextFile(long) },
+    { id: "b", file: new File(["figures"], "figures.txt", { type: "text/plain" }) },
+    { id: "c", file: createPastedTextFile(second) },
+    { id: "d" },
+  ];
+  const pastes = composerPastes(attachments);
+  assert.deepEqual(
+    pastes.map((paste) => paste.id),
+    ["a", "c"],
+  );
+  assert.equal(
+    draftWithPastes("summarise this", pastes),
+    `summarise this\n\n${long}\n\n${second}`,
+  );
+  assert.equal(draftWithPastes("", pastes), `${long}\n\n${second}`);
+  assert.equal(draftWithPastes("  typed only ", []), "  typed only ");
+});
+
+test("Enhance prompt rewrites the pasted chips with the typed text and Undo brings them back", () => {
+  assert.match(
+    RUN,
+    /const pastes = composerPastes\(shown\.getState\(\)\.attachments\);\n\s+const draft = draftWithPastes\(before, pastes\);\n\s+if \(!draft\.trim\(\)/,
+  );
+  assert.match(RUN, /await enhancePrompt\(\n\s+draft,/);
+  const done = RUN.slice(RUN.indexOf("stream(after);"));
+  assert.match(
+    done,
+    /const left = settled \? \[\] : shown\.getState\(\)\.attachments;\n\s+const used = pastes\.filter\(\(paste\) =>\n\s+left\.some\(\(a\) => a\.id === paste\.id\),\n\s+\);\n\s+for \(const paste of used\) void shown\.attachment\(\{ id: paste\.id \}\)\.remove\(\);/,
+  );
+  const undo = RUN.slice(RUN.indexOf('label: "Undo"'));
+  assert.match(
+    undo,
+    /for \(const paste of used\) void target\(\)\?\.addAttachment\(paste\.file\);/,
+  );
+});
+
+test("a pasted chip alone enables Enhance prompt", () => {
+  assert.match(
+    THREAD,
+    /const composerHasDraft = useAuiState\(\n\s+\(\{ composer \}\) =>\n\s+composer\.text\.trim\(\)\.length > 0 \|\|\n\s+composer\.attachments\.some\(\(attachment\) =>\n\s+isPastedTextFile\(\(attachment as \{ file\?: File \}\)\.file\),/,
+  );
+  assert.match(THREAD, /disabled=\{!modelLoaded \|\| !composerHasDraft \|\|/);
+});
+
+test("a long local draft leaves the budget to the window, not its length", () => {
+  assert.match(
+    readSrc("features/chat/prompt-enhance.ts"),
+    /max_tokens: enhanceMaxTokens\(\n\s+isExternalModelId\(model\),\n\s+base\.max_tokens,\n\s+draft\.length,\n\s+\),/,
+  );
+  assert.equal(enhanceMaxTokens(false, 24, 8000), undefined);
+  assert.equal(enhanceMaxTokens(false, 24, 500), 2048);
+  assert.equal(enhanceMaxTokens(true, 24, 8000), 2048);
+  assert.equal(enhanceMaxTokens(true, 4096, 100), 4096);
 });
