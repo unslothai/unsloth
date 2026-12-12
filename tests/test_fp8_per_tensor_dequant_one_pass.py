@@ -26,7 +26,7 @@ def _same_bits(a, b):
     assert torch.equal(a[~nan].view(width), b[~nan].view(width))
 
 
-def test_cpu_fp16_small_and_trainable_keep_the_torch_expression():
+def test_cpu_keeps_the_torch_expression():
     w = _weight(4096, 1032, "cpu")
     s = torch.tensor(0.37)
     assert not K._per_tensor_dequant_one_pass_ok(w, s, torch.bfloat16)  # CPU
@@ -38,7 +38,7 @@ requires_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA G
 
 
 @requires_cuda
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("scale_dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("m, n", [(4096, 1032), (2049, 3000), (14336, 4096)])
 def test_one_pass_matches_the_two_pass_expression_bitwise(monkeypatch, dtype, scale_dtype, m, n):
@@ -46,25 +46,25 @@ def test_one_pass_matches_the_two_pass_expression_bitwise(monkeypatch, dtype, sc
     real = K._per_tensor_dequant_one_pass
     monkeypatch.setattr(K, "_per_tensor_dequant_one_pass", lambda *a: calls.append(1) or real(*a))
     w = _weight(m, n, "cuda")
-    for value in (0.0123, 3.7e-5, 448.0, 1.0):
+    for value in (0.0123, 3.7e-5, 448.0, 1.0, 200.0):
         s = torch.tensor(value, dtype = scale_dtype, device = "cuda")
         for scale in (s, s.view(1, 1), s.view(1)):
             out = K._blockwise_weight_dequant_any_shape(w, scale, [128, 128], dtype)
             ref = (w.to(torch.float32) * scale.float()).to(dtype)
             assert out.shape == ref.shape and out.dtype == dtype
             _same_bits(out, ref)
-    assert len(calls) == 12, "the one-pass route did not run"
+    assert len(calls) == 15, "the one-pass route did not run"
 
 
 @requires_cuda
-def test_small_fp16_and_trainable_weights_keep_the_torch_expression(monkeypatch):
+def test_small_and_trainable_weights_keep_the_torch_expression(monkeypatch):
     calls = []
     monkeypatch.setattr(K, "_per_tensor_dequant_one_pass", lambda *a: calls.append(1))
     s = torch.tensor(0.5, device = "cuda")
     small = _weight(1024, 1024, "cuda")
     big = _weight(4096, 1032, "cuda")
     K._blockwise_weight_dequant_any_shape(small, s, [128, 128], torch.bfloat16)
-    K._blockwise_weight_dequant_any_shape(big, s, [128, 128], torch.float16)
+    K._blockwise_weight_dequant_any_shape(big, s.cpu(), [128, 128], torch.bfloat16)
     trainable = torch.tensor(0.5, device = "cuda", requires_grad = True)
     out = K._blockwise_weight_dequant_any_shape(big, trainable, [128, 128], torch.bfloat16)
     assert out.requires_grad and calls == []
