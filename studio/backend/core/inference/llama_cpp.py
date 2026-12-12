@@ -20999,14 +20999,26 @@ class LlamaCppBackend:
         return avail
 
     def _host_commit_budget_mib(self) -> Optional[int]:
-        """Windows commit headroom plus page file growth, less other live servers' prompt caches;
-        None off Windows or unread."""
+        """Windows commit headroom plus page file growth, less other live servers' prompt caches and
+        the VRAM this load plans on discrete GPUs, which WDDM backs with commit (#16015); None off
+        Windows or unread."""
         headroom = _windows_host_commit_headroom_mib()
         if headroom is None:
             return None
         pagefile = _windows_pagefile_state()
         growth = pagefile.growth_mib if pagefile is not None else 0
-        return int(headroom) + int(growth) - self._other_sized_cache_mib()
+        budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
+        plan = dict(getattr(self, "_pending_plan_mib", None) or {})
+        if plan:
+            try:
+                # An APU's VRAM is its carve-out or host RAM, priced elsewhere.
+                unified = set(self._rocm_unified_memory_gpu_ids())
+                carve_out = not unified and self._windows_apu_carve_out_free_mib() is not None
+            except Exception:  # noqa: BLE001 -- unknown device class: no GPU charge
+                unified, carve_out = set(plan), False
+            if not carve_out:
+                budget -= sum(int(mib) for idx, mib in plan.items() if idx not in unified)
+        return budget
 
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
