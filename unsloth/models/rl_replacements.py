@@ -4402,6 +4402,72 @@ def _unsloth_rank_count_process_slice(source):
     )
 
 
+# Colocated vLLM with TRL's vllm_tensor_parallel_size > 1: every TP rank generates the group's gathered prompts,
+# then TRL converts every row's logprobs (a Python sort per token) and only afterwards keeps this rank's slice.
+_TP_OUTPUT_ROWS = re.compile(
+    r"^(?P<indent>[ \t]*)all_prompt_ids = \[output\.prompt_token_ids for output in all_outputs\]\n",
+    re.MULTILINE,
+)
+_TP_OUTPUT_BOUNDS = re.compile(
+    r"^(?P<indent>[ \t]*)local_rank_in_group = torch\.distributed\.get_rank\(group=self\.tp_group\)\n"
+    r"(?:(?P=indent)[^\n]*\n)*?"
+    r"(?P=indent)tp_slice = slice\([^\n]*\)\n",
+    re.MULTILINE,
+)
+
+
+def _unsloth_tp_rows_local_ok(all_outputs, gathered_prompts):
+    """Can this rank's rows be sliced before conversion with an identical result? One completion per request (the
+    slice is over requests and completions alike) and logprobs on every row: TRL returns None for all rows when one
+    row has none, and an empty slice would turn that None into []. Unscored batches convert nothing anyway."""
+    if os.environ.get("UNSLOTH_VLLM_TP_LOCAL_OUTPUTS", "1") == "0":
+        return False
+    try:
+        if len(all_outputs) != sum(len(x) for x in gathered_prompts):
+            return False
+        for request in all_outputs:
+            if len(request.outputs) != 1:
+                return False
+            if request.outputs[0].logprobs is None:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _unsloth_tp_local_outputs(source):
+    """Slice all_outputs to this TP rank's rows before TRL converts them, then make TRL's own slice a no-op.
+    TRL's offset lines are copied unchanged, so the rows kept are exactly the ones TRL would keep."""
+    rows = list(_TP_OUTPUT_ROWS.finditer(source))
+    bounds = list(_TP_OUTPUT_BOUNDS.finditer(source))
+    convert = source.find("extract_logprobs(all_outputs)")
+    if len(rows) != 1 or len(bounds) != 1 or convert == -1:
+        raise ValueError("unknown TRL tensor parallel output layout")
+    rows, bounds = rows[0], bounds[0]
+    if (
+        not (rows.start() < convert < bounds.start())
+        or "gathered_prompts" not in source[: rows.start()]
+    ):
+        raise ValueError("unexpected TRL tensor parallel output order")
+    indent, inner = rows.group("indent"), bounds.group("indent")
+    copied = textwrap.indent(textwrap.dedent(bounds.group(0)), indent + "    ")
+    early = (
+        f"{indent}_unsloth_local_tp_outputs = self.tensor_parallel_size > 1 and "
+        "_unsloth_tp_rows_local_ok(all_outputs, gathered_prompts)\n"
+        f"{indent}if _unsloth_local_tp_outputs:\n"
+        + copied
+        + f"{indent}    all_outputs = all_outputs[tp_slice]\n"
+    )
+    late = f"{inner}if _unsloth_local_tp_outputs:\n{inner}    tp_slice = slice(None)\n"
+    return (
+        source[: rows.start()]
+        + early
+        + source[rows.start() : bounds.end()]
+        + late
+        + source[bounds.end() :]
+    )
+
+
 _TOOL_ROW_LOOP = re.compile(
     r"^(?P<indent>[ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n", re.MULTILINE
 )
@@ -10130,6 +10196,22 @@ def vllm_generation_init_patch():
                 logger.info("Unsloth: Patched trl VLLMGeneration.generate server slice")
         except Exception as e:
             logger.info(f"Unsloth: Could not patch the VLLMGeneration.generate server slice: {e}")
+
+    # Also before install_generate_wrapper(): convert only this TP rank's logprobs (see _unsloth_tp_local_outputs).
+    if os.environ.get("UNSLOTH_VLLM_TP_LOCAL_OUTPUTS", "1") != "0":
+        try:
+            vllm_generation._unsloth_tp_rows_local_ok = _unsloth_tp_rows_local_ok
+            if patch_vllm_generation_method(
+                "generate",
+                _unsloth_tp_local_outputs,
+                "_unsloth_local_tp_outputs",
+                "local_tp_outputs",
+            ):
+                logger.info(
+                    "Unsloth: Patched trl VLLMGeneration.generate tensor parallel output slice"
+                )
+        except Exception as e:
+            logger.info(f"Unsloth: Kept TRL's tensor parallel output extraction: {e}")
 
     # Snapshot before patching: a HALF-patched VLLMGeneration is worse than none, since _init_vllm plus sync_weights without the generate-side adapter injection means no weight sync AND no LoRA, i.e. base-model rollouts with no error. If one of the three fails, restore all three.
     method_names = ("_init_vllm", "sync_weights", "generate")
