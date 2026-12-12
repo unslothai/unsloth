@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import subprocess
 import sys
 from pathlib import Path
@@ -617,6 +618,19 @@ def test_the_commit_budget_reserves_the_launch_and_its_checkpoints(monkeypatch):
     assert budget(["-m", "x"], {}, [(0, 1)], None, checkpoint_bytes = 6 * GIB) == (
         64 * 1024 - 1024 - launch - 6 * 1024
     )
+    assert budget(
+        ["-m", "x"], {}, [(0, 1)], None, checkpoint_bytes = 6 * GIB, draft_bytes = 3 * GIB
+    ) == (64 * 1024 - 1024 - launch - 9 * 1024)
+
+
+def test_a_cpu_drafter_reserves_its_private_kv_and_compute(monkeypatch):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(LlamaCppBackend, "_get_gguf_size_bytes", lambda self, p: 2 * GIB)
+    assert backend._cpu_draft_private_bytes(5 * GIB, "draft.gguf") == 3 * GIB
+    assert backend._cpu_draft_private_bytes(5 * GIB, None) == 0
+    assert backend._cpu_draft_private_bytes(None, "draft.gguf") == 0
+    src = inspect.getsource(LlamaCppBackend.load_model)
+    assert "draft_bytes = _rocm_copy_draft" in src
 
 
 def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):

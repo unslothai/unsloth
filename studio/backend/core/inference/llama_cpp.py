@@ -21003,6 +21003,7 @@ class LlamaCppBackend:
         integrated_gpu_ids: Iterable[int] = (),
         is_vulkan_backend: bool = False,
         checkpoint_bytes: int = 0,
+        draft_bytes: int = 0,
     ) -> Optional[int]:
         """Windows commit room for the copy (None off Windows or unread); an unpriced launch (APU,
         unified memory) charges nothing, as the Windows commit pre-checks do."""
@@ -21013,7 +21014,7 @@ class LlamaCppBackend:
         growth = pagefile.growth_mib if pagefile is not None else 0
         budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
         # Context checkpoints are private host memory the launch pricing leaves out.
-        budget -= max(0, int(checkpoint_bytes)) // (1024 * 1024)
+        budget -= (max(0, int(checkpoint_bytes)) + max(0, int(draft_bytes))) // (1024 * 1024)
         try:
             rows = list(detected_gpus or ())
             priced = self._windows_launch_commit_bytes(
@@ -21039,6 +21040,18 @@ class LlamaCppBackend:
         if priced:
             budget -= sum(int(v) for v in priced) // (1024 * 1024)
         return budget
+
+    def _cpu_draft_private_bytes(
+        self, fit_bytes: Optional[int], drafter_path: Optional[str]
+    ) -> int:
+        """A CPU-pinned drafter's private host bytes (KV, compute): its RAM fit minus the mapped weights."""
+        if not fit_bytes or not drafter_path:
+            return 0
+        try:
+            weights = int(self._get_gguf_size_bytes(drafter_path) or 0)
+        except Exception:  # noqa: BLE001 -- unread weights: reserve the whole fit
+            weights = 0
+        return max(0, int(fit_bytes) - max(0, weights))
 
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
@@ -31667,6 +31680,7 @@ class LlamaCppBackend:
                 _rocm_cache_state = 0
                 _rocm_copy_growth = 0
                 _rocm_copy_ckpt = 0
+                _rocm_copy_draft = 0
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -38102,6 +38116,10 @@ class LlamaCppBackend:
                             _rocm_cache_fit = _cache_fit
                             _rocm_copy_growth = _peak_growth
                             _rocm_copy_ckpt = _ckpt_host_bytes
+                            # A CPU-pinned drafter's KV and compute are private; its weights stay mapped.
+                            _rocm_copy_draft = self._cpu_draft_private_bytes(
+                                _cpu_draft_fit_bytes, _cpu_draft_path
+                            )
                             _rocm_cache_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
@@ -39971,6 +39989,7 @@ class LlamaCppBackend:
                             integrated_gpu_ids = _vulkan_igpu_ids,
                             is_vulkan_backend = is_vulkan_backend,
                             checkpoint_bytes = _rocm_copy_ckpt,
+                            draft_bytes = _rocm_copy_draft,
                         )
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
                             _copy_peak,
