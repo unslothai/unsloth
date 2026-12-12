@@ -6860,7 +6860,10 @@ def _checkpoint_aliases(
             pre, _, suf = first_param_name.partition(targets[0])
             target_names = [pre + tp + suf for tp in targets]
         else:
-            target_names = [first_param_name]
+            # A partial alias map makes failure depend on which sibling is visited first.
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: cannot resolve all weight converter targets for '{first_param_name}'."
+            )
         for target_name in target_names:
             out[target_name] = _ConversionKey(group, target_name)
     return out

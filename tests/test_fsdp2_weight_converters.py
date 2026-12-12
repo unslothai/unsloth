@@ -77,7 +77,7 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
         )
         index = {"attn.qkv.weight": ckpt_path, "attn.qkv.bias": ckpt_path}
 
-        # Without stacked_experts (TP/PP), the refusal is preserved.
+        # Without stacked_experts (TP), the refusal is preserved.
         with init_empty_weights():
             meta_tp = _TinyVisionModel(hidden)
         assert tp._checkpoint_aliases(meta_tp, index)["attn.q_proj.weight"] is None
@@ -259,3 +259,52 @@ def test_keys_to_ignore_on_load_missing_initialized_via_init_weights():
 
         assert torch.equal(model.proj.weight.detach(), w)
         assert torch.equal(model.layer_scale.lambda1.detach(), torch.full((hidden,), 0.25))
+
+
+def test_missing_linear_weight_uses_init_or_pipeline_placeholder(tmp_path):
+    from types import SimpleNamespace
+    from safetensors.torch import save_file
+
+    tp = _tp()
+    from unsloth.models import fsdp2_load
+
+    class Model(nn.Linear):
+        _keys_to_ignore_on_load_missing = [r"^weight$"]
+
+        def _init_weights(self, module):
+            nn.init.constant_(module.weight, 0.25)
+
+    save_file({"bias": torch.ones(4)}, str(tmp_path / "model.safetensors"))
+    mesh = SimpleNamespace(size = lambda: 2, get_local_rank = lambda: 0, mesh = torch.arange(2))
+    model = Model(4, 4, device = "meta")
+    fsdp2_load._materialize(model, str(tmp_path), {}, mesh, None, torch.device("cpu"))
+    assert torch.equal(model.weight, torch.full((4, 4), 0.25))
+    assert torch.equal(model.bias, torch.ones(4))
+
+    placeholder = nn.Parameter(torch.empty(0))
+    model = Model(4, 4, device = "meta")
+    tp._fill_from_checkpoint(
+        model, str(tmp_path), {}, torch.device("cpu"),
+        lambda old, reader, key: placeholder if key is None else None,
+        stacked_experts = True,
+    )
+    assert model.weight is placeholder
+
+
+def test_unresolvable_chunk_targets_refused_before_reads(monkeypatch):
+    import pytest
+    import transformers.conversion_mapping as mapping
+    import transformers.core_model_loading as loading
+
+    tp = _tp()
+    converter = loading.WeightConverter(
+        source_patterns = ["attn.qkv"],
+        target_patterns = ["attn.q_proj", "attn.k_proj", "attn.v_proj"],
+        operations = [loading.Chunk(dim = 0)],
+    )
+    monkeypatch.setattr(mapping, "get_model_conversion_mapping", lambda *a, **kw: [converter])
+    monkeypatch.setattr(
+        loading, "rename_source_key", lambda *a: ("renamed.weight", converter.source_patterns[0])
+    )
+    with pytest.raises(tp._TensorByTensorUnsupported, match = "cannot resolve all.*renamed.weight"):
+        tp._checkpoint_aliases(_TinyVisionModel(4), {"attn.qkv.weight": None}, stacked_experts = True)
