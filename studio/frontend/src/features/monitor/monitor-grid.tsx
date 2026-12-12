@@ -107,6 +107,31 @@ function gridMetrics(grid: HTMLElement): {
   };
 }
 
+function scrollParent(node: HTMLElement): HTMLElement | null {
+  for (let el = node.parentElement; el; el = el.parentElement) {
+    const { overflowY } = window.getComputedStyle(el);
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      el.scrollHeight > el.clientHeight
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function edgeScrollStep(scroller: HTMLElement, y: number): number {
+  const zone = 64;
+  const { top, bottom } = scroller.getBoundingClientRect();
+  if (y < top + zone) {
+    return -Math.ceil((top + zone - y) / 4);
+  }
+  if (y > bottom - zone) {
+    return Math.ceil((y - bottom + zone) / 4);
+  }
+  return 0;
+}
+
 function WidgetFrame({
   widget,
   size,
@@ -114,7 +139,7 @@ function WidgetFrame({
   dragging,
   gridRef,
   onDragStart,
-  onDragEnter,
+  onDragOver,
   onDragEnd,
   onMove,
   onResize,
@@ -127,7 +152,7 @@ function WidgetFrame({
   dragging: boolean;
   gridRef: RefObject<HTMLDivElement | null>;
   onDragStart: () => void;
-  onDragEnter: () => void;
+  onDragOver: (targetId: string | null) => void;
   onDragEnd: () => void;
   onMove: (delta: -1 | 1) => void;
   onResize: (size: WidgetSize | null) => void;
@@ -135,11 +160,88 @@ function WidgetFrame({
   focusRef: (node: HTMLButtonElement | null) => void;
 }): ReactElement {
   const frameRef = useRef<HTMLDivElement>(null);
-  const resizing = useRef(false);
   const [draft, setDraft] = useState<WidgetSize | null>(null);
   const shown = draft ?? size;
   const span = shown?.span ?? widget.span;
   const height = shown?.height;
+  const stopDrag = useRef<(() => void) | null>(null);
+
+  // Exiting edit mode mid-drag removes the overlay before its pointerup.
+  useEffect(() => {
+    if (!editing) {
+      stopDrag.current?.();
+    }
+  }, [editing]);
+  useEffect(() => () => stopDrag.current?.(), []);
+
+  // Not HTML5 drag and drop: Tauri's file-drop handler intercepts it.
+  function startDrag(event: PointerEvent<HTMLDivElement>): void {
+    const frame = frameRef.current;
+    if (
+      !frame ||
+      event.button !== 0 ||
+      (event.target as HTMLElement).closest("[data-no-drag]")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const box = frame.getBoundingClientRect();
+    const grab = { x: event.clientX - box.left, y: event.clientY - box.top };
+    const pointer = { x: event.clientX, y: event.clientY };
+    const scroller = scrollParent(frame);
+    let offset = { x: 0, y: 0 };
+    let active = false;
+    let raf = 0;
+
+    const follow = (): void => {
+      const rect = frame.getBoundingClientRect();
+      offset = {
+        x: pointer.x - grab.x - (rect.left - offset.x),
+        y: pointer.y - grab.y - (rect.top - offset.y),
+      };
+      frame.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+      const target = document
+        .elementsFromPoint(pointer.x, pointer.y)
+        .map((el) => el.closest<HTMLElement>("[data-widget]"))
+        .find((el) => el && el !== frame);
+      onDragOver(target?.dataset.widget ?? null);
+    };
+    const tick = (): void => {
+      if (scroller) {
+        scroller.scrollTop += edgeScrollStep(scroller, pointer.y);
+      }
+      follow();
+      raf = window.requestAnimationFrame(tick);
+    };
+    const move = (moveEvent: globalThis.PointerEvent): void => {
+      pointer.x = moveEvent.clientX;
+      pointer.y = moveEvent.clientY;
+      if (
+        !active &&
+        Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 4
+      ) {
+        active = true;
+        onDragStart();
+        raf = window.requestAnimationFrame(tick);
+      }
+    };
+    // On window: a reorder moves the node and drops pointer capture.
+    const end = (): void => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      window.cancelAnimationFrame(raf);
+      frame.style.transform = "";
+      stopDrag.current = null;
+      if (active) {
+        onDragEnd();
+      }
+    };
+    stopDrag.current = end;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
 
   function startResize(
     event: PointerEvent<HTMLElement>,
@@ -153,7 +255,6 @@ function WidgetFrame({
     }
     event.preventDefault();
     event.stopPropagation();
-    resizing.current = true;
     event.currentTarget.setPointerCapture(event.pointerId);
     const start = { x: event.clientX, y: event.clientY };
     const box = frame.getBoundingClientRect();
@@ -191,7 +292,6 @@ function WidgetFrame({
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
-      resizing.current = false;
       setDraft(null);
       onResize(latest);
     };
@@ -226,29 +326,18 @@ function WidgetFrame({
       ref={frameRef}
       data-widget={widget.id}
       className={cn(
-        "@container/page relative grid min-w-0",
+        "group/frame @container/page relative grid min-w-0",
         SPAN_CLASS[span],
-        dragging && "opacity-40",
+        dragging && "z-40 opacity-80 shadow-2xl",
       )}
       style={height != null ? { minHeight: height } : undefined}
-      draggable={editing}
-      onDragStart={(event) => {
-        if (!editing || resizing.current) {
-          event.preventDefault();
-          return;
-        }
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", widget.id);
-        onDragStart();
-      }}
-      onDragEnter={editing ? onDragEnter : undefined}
-      onDragOver={editing ? (event) => event.preventDefault() : undefined}
-      onDrop={editing ? (event) => event.preventDefault() : undefined}
-      onDragEnd={editing ? onDragEnd : undefined}
     >
       {widget.element}
       {editing && (
-        <div className="absolute inset-0 z-10 cursor-grab rounded-2xl border-2 border-dashed border-muted-foreground/35 bg-[color-mix(in_oklab,var(--foreground)_calc(2%*var(--contrast-wash-gain,1)),transparent)] active:cursor-grabbing">
+        <div
+          className="absolute inset-0 z-10 cursor-grab touch-none select-none rounded-2xl border-2 border-dashed border-muted-foreground/35 bg-[color-mix(in_oklab,var(--foreground)_calc(2%*var(--contrast-wash-gain,1)),transparent)] active:cursor-grabbing"
+          onPointerDown={startDrag}
+        >
           {EDGES.map((edge) => (
             <div
               key={edge.key}
@@ -258,7 +347,15 @@ function WidgetFrame({
               onDoubleClick={() => onResize(null)}
             />
           ))}
-          <div className="absolute top-0 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-full border border-border/60 bg-background p-0.5 text-muted-foreground shadow-sm">
+          <div
+            data-monitor-frame-controls={true}
+            className={cn(
+              "absolute top-0 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-full border border-border/60 bg-background p-0.5 text-muted-foreground shadow-sm transition-opacity",
+              dragging
+                ? "opacity-100"
+                : "pointer-events-none opacity-0 group-hover/frame:pointer-events-auto group-hover/frame:opacity-100 group-focus-within/frame:pointer-events-auto group-focus-within/frame:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+            )}
+          >
             <button
               ref={focusRef}
               type="button"
@@ -275,7 +372,7 @@ function WidgetFrame({
               title="Hide card"
               className="inline-flex size-7 items-center justify-center rounded-full transition-colors hover:bg-muted hover:text-foreground"
               onClick={onHide}
-              draggable={false}
+              data-no-drag={true}
             >
               <HugeiconsIcon icon={ViewOffSlashIcon} className="size-4" />
             </button>
@@ -366,17 +463,22 @@ export function MonitorGrid({
               }
             }}
             onDragStart={() => {
-              lastTarget.current = id;
+              lastTarget.current = null;
               setDragId(id);
             }}
-            onDragEnter={() => {
-              // Entering the card just swapped past would swap it straight back.
-              if (!dragId || id === lastTarget.current) {
+            onDragOver={(target) => {
+              // Unequal sizes leave the pointer on the card just swapped; re-swapping bounces.
+              if (target === lastTarget.current) {
                 return;
               }
-              lastTarget.current = id;
-              if (id !== dragId) {
-                commit(moveWidget(arranged, dragId, id));
+              lastTarget.current = target;
+              if (target) {
+                const { order: saved } = useMonitorLayoutStore.getState();
+                const current = arrangeWidgets(
+                  widgets.map((widget) => widget.id),
+                  saved,
+                );
+                setOrder(mergeOrder(saved, moveWidget(current, id, target)));
               }
             }}
             onDragEnd={() => {
@@ -423,28 +525,30 @@ export function LayoutEditBar({
   return (
     <div
       data-testid="monitor-layout-bar"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-dashed border-border px-4 py-2.5 text-ui-12"
+      className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-dashed border-border px-4 py-2.5 text-ui-12 md:grid md:grid-cols-[1fr_auto_1fr]"
     >
-      <span className="text-muted-foreground">
-        Drag cards to reorder. Drag an edge to resize.
-      </span>
-      {restorable.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-muted-foreground">Hidden:</span>
-          {restorable.map((widget) => (
-            <button
-              key={widget.id}
-              type="button"
-              onClick={() => setHidden(widget.id, false)}
-              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/60 pr-2.5 pl-2 text-foreground transition-colors hover:bg-muted"
-            >
-              <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
-              {widget.title}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="ml-auto flex items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="text-muted-foreground">
+          Drag cards to reorder. Drag an edge to resize.
+        </span>
+        {restorable.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-muted-foreground">Hidden:</span>
+            {restorable.map((widget) => (
+              <button
+                key={widget.id}
+                type="button"
+                onClick={() => setHidden(widget.id, false)}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border/60 pr-2.5 pl-2 text-foreground transition-colors hover:bg-muted"
+              >
+                <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
+                {widget.title}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
         <Button
           variant="ghost"
           size="sm"

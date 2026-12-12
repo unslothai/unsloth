@@ -43,7 +43,7 @@ import {
   NumericValueInput,
   isServedByLlamaCpp,
   presetLoadSettingNames,
-  snapToStep,
+  snapSliderToStep,
 } from "@/features/model-picker";
 import { RetrievalSettingsSection } from "@/features/rag";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
@@ -82,6 +82,8 @@ import {
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
+import { ensureServedWindow } from "./served-window-refresh";
+import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import {
   type ExternalProviderConfig,
@@ -115,6 +117,7 @@ import {
 import {
   type ProviderCapabilities,
   externalMaxTokensUnboundedAtMax,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   getExternalMinOutputTokens,
   modelCatalogVersion,
@@ -187,7 +190,7 @@ export function ParamSlider({
   inline?: boolean;
   commitWhileDragging?: boolean;
 }) {
-  const commit = (v: number) => onChange(snapToStep(v, step, min, max));
+  const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
   const { draft, sliderProps: draftProps } = useSliderDraft(
     value,
     commit,
@@ -881,11 +884,17 @@ export function ChatSettingsPanel({
     activeExternalProvider?.enablePromptCaching !== false;
   // The OpenRouter cap comes from the live catalog, which can land after this panel renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
+  useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
+  // The panel stays mounted, so re-read on open.
+  useEffect(() => {
+    if (open && isExternalModel) ensureServedWindow(activeExternalProvider);
+  }, [activeExternalProvider, isExternalModel, open]);
   const maxTokensMax = isExternalModel
     ? getExternalMaxOutputTokens(
         externalProviderType,
         externalSelection?.modelId,
         activeExternalProvider?.maxOutputTokens,
+        activeExternalProvider,
       )
     : localMaxTokensCeiling(baseContext, params.maxSeqLength);
   const maxTokensUnboundedAtMax =
@@ -940,6 +949,14 @@ export function ChatSettingsPanel({
       isExternalModel,
       maxTokens: params.maxTokens,
       maxTokensMax,
+      windowPending:
+        isExternalModel &&
+        externalServedWindowPending(
+          externalProviderType,
+          externalSelection?.modelId,
+          activeExternalProvider?.maxOutputTokens,
+          activeExternalProvider,
+        ),
     });
     if (clampedMaxTokens == null) {
       return;
@@ -954,6 +971,8 @@ export function ChatSettingsPanel({
     activeExternalProvider,
     activePreset,
     activePresetBaseline,
+    externalProviderType,
+    externalSelection?.modelId,
     isExternalModel,
     maxTokensMax,
     setParams,

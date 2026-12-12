@@ -529,7 +529,46 @@ def _case_scorers(rank, world, tmp, head):
     return out
 
 
-CASES = {"parity": _case_parity, "scorers": _case_scorers}
+def _case_padded_opd(rank, world, tmp):
+    """A head padded past unpadded_vocab_size, sharded by vocab rows: distillation scores normalize over the logical
+    vocabulary, not the padding rows."""
+    from torch.distributed.device_mesh import init_device_mesh
+
+    if "unsloth.models.rl_replacements" not in sys.modules:
+        stub = types.ModuleType("unsloth.models.rl_replacements")
+        stub._unsloth_pref_logit_transforms = lambda m: (0.0, 0.0, 0.0)
+        sys.modules["unsloth.models.rl_replacements"] = stub
+    import unsloth.models._on_policy_distillation as opd
+
+    ref, model = _build("frozen"), _build("frozen")
+    rows = _head(model).weight.shape[0]
+    logical = rows - 6
+    for m in (ref, model):
+        tpn._unwrap(m).config.unpadded_vocab_size = logical
+        with torch.no_grad():
+            _head(m).weight[logical:] *= 2000  # padding rows that would dominate the softmax
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    g = torch.Generator().manual_seed(3)
+    prompt = torch.randint(0, logical, (2, 4), generator = g)
+    completion = torch.randint(0, logical, (2, 3), generator = g)
+    pmask, cmask = torch.ones_like(prompt), torch.ones_like(completion)
+    route = opd._vocab_parallel_route(model)
+    out = {"route": route is not None}
+    with torch.no_grad():
+        out["tp"] = opd.score_completion_logps(model, prompt, pmask, completion, cmask)
+        ids = torch.cat([prompt, completion], 1)
+        h = tpn._unwrap(ref).model(input_ids = ids).last_hidden_state[:, prompt.shape[1] - 1 : -1]
+        lp = torch.log_softmax(_head(ref)(h).double()[..., :logical], -1)
+        out["ref"] = lp.gather(-1, completion.unsqueeze(-1)).squeeze(-1)
+        if route is not None:  # the hidden-state route an Unsloth forward would take
+            out["route_logps"] = opd._hidden_state_logps(
+                route, h, completion, torch.ones_like(completion, dtype = torch.bool), 1.0
+            )
+    return out
+
+
+CASES = {"parity": _case_parity, "scorers": _case_scorers, "padded_opd": _case_padded_opd}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -719,3 +758,13 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         assert res["rloo_logps"] is not None and res["rloo_gathers"] == 0
         _close(res["rloo_logps"], res["dpo_v1_ref"][0], "rloo logps", rtol = 1e-4)
         _close(*res["entropy_grad"], "confident-row entropy grad", rtol = 1e-4)
+
+
+def test_opd_padded_vocab_parallel_head_scores_the_logical_vocab():
+    for rank, res in enumerate(_spawn("padded_opd", 2)):
+        _close(res["tp"], res["ref"], f"rank {rank} padded opd logps", rtol = 1e-4)
+        if res["route"]:
+            _close(res["route_logps"], res["ref"], f"rank {rank} padded opd route logps", rtol = 1e-4)
+        assert (
+            res["route"] is False
+        )  # padded: scored from the gathered logits, sliced to the logical width
