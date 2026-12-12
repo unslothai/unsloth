@@ -77,7 +77,10 @@ def test_rows_gemv_adds_the_bias_before_rounding():
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
     skipped = [l for l in proc.stdout.splitlines() if l.startswith("SKIP ")]
     if skipped:
-        pytest.skip("this Triton's CPU interpreter cannot run the rows kernel: " + skipped[0][5:])
+        # Triton 3.9 interpreter rejects the kernel's scalar-masked loads (with or without a bias).
+        pytest.skip(
+            reason = "this Triton's CPU interpreter cannot run the rows kernel: " + skipped[0][5:]
+        )
     lines = [l for l in proc.stdout.splitlines() if l.startswith("OUT ")]
     assert lines, proc.stdout + proc.stderr
     for kernel, M, ref_finite, equal, sample, plain_inf in json.loads(lines[-1][4:]):
