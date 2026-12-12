@@ -17,6 +17,8 @@ export type VramBudgetSettings = {
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
+  /** Per-GPU overrides keyed by GPU index; GPUs absent here use `fraction`. */
+  perGpu: Record<number, number>;
 };
 
 type ApiVramBudgetSettings = {
@@ -31,6 +33,8 @@ type ApiVramBudgetSettings = {
   max_fraction: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  per_gpu?: Record<string, number>;
 };
 
 let inFlightVramBudget: Promise<VramBudgetSettings> | null = null;
@@ -114,6 +118,9 @@ function fromApi(settings: ApiVramBudgetSettings): VramBudgetSettings {
     minFraction: settings.min_fraction,
     maxFraction: settings.max_fraction,
     reloadRequired: settings.reload_required,
+    perGpu: Object.fromEntries(
+      Object.entries(settings.per_gpu ?? {}).map(([k, v]) => [Number(k), v]),
+    ),
   };
 }
 
@@ -233,6 +240,69 @@ export function updateVramBudgetSettings(
       ) {
         stageVramBudgetSave(fraction);
         retryVramBudgetSequence = stagedVramBudgetSequence;
+      }
+      throw error;
+    },
+  );
+}
+
+async function putVramBudgetPerGpu(
+  fractions: Record<number, number> | null,
+): Promise<VramBudgetSettings> {
+  const res = await authFetch("/api/settings/vram-budget/per-gpu", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fractions }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(res, "Failed to update VRAM budget per GPU"),
+    );
+  }
+  return fromApi(await res.json());
+}
+
+// The newest map this tab asked for: the route replaces the whole map, so an edit made while
+// another card's PUT is open must build on it, not on the last answer.
+// shortcut: kept after success, so another tab's per-GPU edit is overwritten by this tab's next one; clear it on a fresh GET if multi-tab matters.
+let pendingPerGpu: Record<number, number> | null = null;
+
+/** Sets or (with `null`) clears one GPU's override; joins the budget write chain so Run waits for it. */
+export function updateVramBudgetPerGpu(
+  index: number,
+  fraction: number | null,
+  base: Record<number, number>,
+): Promise<VramBudgetSettings> {
+  const next = { ...(pendingPerGpu ?? base) };
+  if (fraction === null) {
+    delete next[index];
+  } else {
+    next[index] = fraction;
+  }
+  pendingPerGpu = next;
+  const fractions = Object.keys(next).length > 0 ? next : null;
+  vramBudgetWriteGeneration += 1;
+  const generation = vramBudgetWriteGeneration;
+  vramBudgetWritesOpen += 1;
+  const write = vramBudgetWriteChain
+    .then(
+      () => putVramBudgetPerGpu(fractions),
+      () => putVramBudgetPerGpu(fractions),
+    )
+    .finally(() => {
+      vramBudgetWritesOpen -= 1;
+    });
+  vramBudgetWriteChain = write.catch(() => undefined);
+  vramBudgetNewestWrite = write;
+  return write.then(
+    (settings) =>
+      generation === vramBudgetWriteGeneration
+        ? publishVramBudget(settings)
+        : settings,
+    (error: unknown) => {
+      // The newest edit failed, so the next one rebuilds from the server's last answer.
+      if (pendingPerGpu === next) {
+        pendingPerGpu = null;
       }
       throw error;
     },

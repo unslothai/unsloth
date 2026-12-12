@@ -183,6 +183,103 @@ class TestWrite:
         assert written == {vb.VRAM_BUDGET_SETTING_KEY: None}
 
 
+class TestPerGpu:
+    def test_getter_parses_string_keys(self, monkeypatch):
+        monkeypatch.setattr(vb, "_cached_setting", lambda _key: {"0": 0.97, "1": 1.0})
+        assert vb.get_vram_budget_fractions_by_gpu() == {0: 0.97, 1: 1.0}
+
+    def test_bad_entries_are_dropped_silently(self, monkeypatch):
+        bad = {"x": 0.9, "-1": 0.9, "2": "nan", "3": 1.5, "4": True}
+        monkeypatch.setattr(vb, "_cached_setting", lambda _key: bad)
+        assert vb.get_vram_budget_fractions_by_gpu() == {}
+
+    def test_non_dict_stored_value_gives_empty(self, monkeypatch):
+        for stored in (0.9, "garbage", [0, 0.9], None):
+            monkeypatch.setattr(vb, "_cached_setting", lambda _key, s = stored: s)
+            assert vb.get_vram_budget_fractions_by_gpu() == {}
+
+    def test_global_budget_ignores_the_per_gpu_map(self, monkeypatch):
+        def _read(key):
+            return {"1": 1.0} if key == vb.VRAM_BUDGET_BY_GPU_SETTING_KEY else None
+
+        monkeypatch.setattr(vb, "_cached_setting", _read)
+        assert vb.get_vram_budget_fraction() == vb.VRAM_FRACTION_DEFAULT
+
+    @staticmethod
+    def _fake_db(monkeypatch):
+        import sys
+
+        written: dict = {}
+        monkeypatch.setitem(
+            sys.modules,
+            "storage.studio_db",
+            type("_M", (), {"upsert_app_settings": staticmethod(written.update)}),
+        )
+        monkeypatch.setattr(vb, "_invalidate", lambda _key: None)
+        return written
+
+    def test_setter_rejects_bad_input(self, monkeypatch):
+        self._fake_db(monkeypatch)
+        bad_inputs = [
+            {0: float("nan")},
+            {0: 0.05},
+            {0: 1.5},
+            {0: True},
+            {-1: 0.9},
+            {True: 0.9},
+            {"x": 0.9},
+        ]
+        for bad in bad_inputs:
+            with pytest.raises(ValueError):
+                vb.set_vram_budget_fractions_by_gpu(bad)
+
+    def test_setter_rejects_too_many_gpus(self, monkeypatch):
+        self._fake_db(monkeypatch)
+        too_many = {i: 0.9 for i in range(vb.VRAM_BUDGET_MAX_GPUS + 1)}
+        with pytest.raises(ValueError):
+            vb.set_vram_budget_fractions_by_gpu(too_many)
+
+    def test_setter_stores_string_keys_and_rereads(self, monkeypatch):
+        written = self._fake_db(monkeypatch)
+        monkeypatch.setattr(
+            vb, "_cached_setting", lambda _key: written.get(vb.VRAM_BUDGET_BY_GPU_SETTING_KEY)
+        )
+        result = vb.set_vram_budget_fractions_by_gpu({0: 0.97, "1": 1.0})
+        assert written == {vb.VRAM_BUDGET_BY_GPU_SETTING_KEY: {"0": 0.97, "1": 1.0}}
+        assert result == {0: 0.97, 1: 1.0}
+
+    def test_none_and_empty_clear_the_overrides(self, monkeypatch):
+        written = self._fake_db(monkeypatch)
+        assert vb.set_vram_budget_fractions_by_gpu(None) == {}
+        assert written == {vb.VRAM_BUDGET_BY_GPU_SETTING_KEY: None}
+        written.clear()
+        assert vb.set_vram_budget_fractions_by_gpu({}) == {}
+        assert written == {vb.VRAM_BUDGET_BY_GPU_SETTING_KEY: None}
+
+
+class TestPerGpuPayload:
+    @staticmethod
+    def _payload_module():
+        import routes.settings as rs
+        return rs
+
+    def test_rejects_boolean_values(self):
+        import pydantic
+        rs = self._payload_module()
+        with pytest.raises(pydantic.ValidationError):
+            rs.VramBudgetPerGpuPayload.model_validate({"fractions": {"0": True}})
+
+    def test_accepts_none_as_clear(self):
+        rs = self._payload_module()
+        assert rs.VramBudgetPerGpuPayload.model_validate({"fractions": None}).fractions is None
+
+    def test_omitting_fractions_is_rejected(self):
+        import pydantic
+        rs = self._payload_module()
+        with pytest.raises(pydantic.ValidationError):
+            rs.VramBudgetPerGpuPayload.model_validate({})
+
+
 class TestActiveFractionWiring:
     def test_llama_cpp_uses_the_setting(self, monkeypatch):
         import core.inference.llama_cpp as lc
@@ -192,6 +289,14 @@ class TestActiveFractionWiring:
     def test_llama_cpp_defaults_to_the_old_constant(self):
         import core.inference.llama_cpp as lc
         assert lc._active_vram_fraction() == lc._CTX_FIT_VRAM_FRACTION
+
+    def test_per_gpu_override_lowers_the_active_fraction(self, monkeypatch):
+        import core.inference.llama_cpp as lc
+
+        monkeypatch.setattr(vb, "get_vram_budget_fraction", lambda: 1.0)
+        monkeypatch.setattr(vb, "get_vram_budget_fractions_by_gpu", lambda: {1: 0.9})
+        assert lc._active_vram_fraction() == pytest.approx(0.9)
+        assert lc._active_vram_fraction_parts() == (1.0, {1: 0.9})
 
 
 class TestLaunchedMarker:
@@ -249,6 +354,22 @@ class TestLaunchedMarker:
     def test_adopt_is_allowed_when_placement_never_used_the_budget(self, monkeypatch):
         backend, lc = self._adoptable(monkeypatch, launched = None)
         monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.85)
+
+        assert backend.adopt_load_intent_if_matched(
+            lc.GgufLoadIntent(model_identifier = "owner/repo")
+        )
+
+    def test_adopt_is_refused_when_a_per_gpu_override_changed(self, monkeypatch):
+        backend, lc = self._adoptable(monkeypatch, launched = 0.5)
+        backend._vram_fraction_by_gpu_launched = (0.97, {0: 0.5})
+        monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.5)
+        monkeypatch.setattr(lc, "_active_vram_fraction_parts", lambda: (0.8, {0: 0.5}))
+
+        assert not backend.adopt_load_intent_if_matched(
+            lc.GgufLoadIntent(model_identifier = "owner/repo")
+        )
+
+        monkeypatch.setattr(lc, "_active_vram_fraction_parts", lambda: (0.97, {0: 0.5}))
 
         assert backend.adopt_load_intent_if_matched(
             lc.GgufLoadIntent(model_identifier = "owner/repo")
@@ -317,6 +438,22 @@ class TestRouteContract:
         monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
 
         assert not rs._vram_budget_reload_required(0.85)
+
+    def test_per_gpu_reload_compares_the_whole_budget(self, monkeypatch):
+        rs = self._settings_module()
+
+        class _Backend:
+            is_active = True
+            _vram_fraction_pending = None
+            _vram_fraction_launched = 0.5
+            _vram_fraction_by_gpu_launched = (0.97, {0: 0.5})
+
+        import routes.inference as ri
+
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
+
+        assert rs._vram_budget_reload_required(0.5, (0.8, {0: 0.5}))
+        assert not rs._vram_budget_reload_required(0.5, (0.97, {0: 0.5}))
 
 
 class TestDiffusionPath:
@@ -593,11 +730,15 @@ class TestFitTarget:
     def test_the_move_is_measured_from_the_card_that_makes_it_safe(self):
         # The broadcast value, kept wherever llama.cpp's device order is not provable; TestPerDeviceFitTarget covers the per-device list.
         compact = _shared_setup_1()
-        assert "if_vram_frac!=_CTX_FIT_VRAM_FRACTIONandgpus:" in compact
-        assert "_fit_target_delta_mib=(_CTX_FIT_VRAM_FRACTION-_vram_frac)*_scale" in compact
-        assert "_scale=(max(_scales)if_vram_frac<_CTX_FIT_VRAM_FRACTIONelsemin(_scales))" in compact
+        assert "ifgpusandany(_frac_of(_i)!=_CTX_FIT_VRAM_FRACTIONfor_i,_fingpus):" in compact
+        assert (
+            "_fit_target_delta_mib=max((_CTX_FIT_VRAM_FRACTION-_frac_of(_i))"
+            "*(total_by_idx.get(_i)or_f)for_i,_fingpus)" in compact
+        )
+        # The per-device dict and the auto trim each size a card from that card's own fraction.
+        assert "int(_idx):(_CTX_FIT_VRAM_FRACTION-_frac_of(_idx))" in compact
+        assert "_auto_fit_target_trim_mib(total_by_idx.get(_idx)or_free,_frac_of(_idx))" in compact
         assert "fit_target_delta_mib=_fit_target_delta_mib," in compact
-        assert "total_by_idx.get(_idx)or_freefor_idx,_freeingpus" in compact
 
 
 class TestPerDeviceFitTarget:

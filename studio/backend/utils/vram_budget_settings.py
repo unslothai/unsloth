@@ -9,11 +9,13 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from utils.account_context import OWNER, run_as
 
 VRAM_BUDGET_SETTING_KEY = "vram_budget_fraction"
+VRAM_BUDGET_BY_GPU_SETTING_KEY = "vram_budget_fraction_by_gpu"
+VRAM_BUDGET_MAX_GPUS = 64
 
 VRAM_FRACTION_ENV_VAR = "UNSLOTH_VRAM_FRACTION"
 
@@ -125,3 +127,58 @@ def set_vram_budget_fraction(fraction: Any = None) -> float:
     upsert_app_settings({VRAM_BUDGET_SETTING_KEY: parsed})
     _invalidate(VRAM_BUDGET_SETTING_KEY)
     return get_vram_budget_fraction()
+
+
+def _gpu_index(key: Any) -> Optional[int]:
+    """A non-negative GPU index from a stored or submitted key, else None. Bools are rejected because int(True) is 1."""
+    if isinstance(key, bool) or not isinstance(key, (int, str)):
+        return None
+    try:
+        index = int(key)
+    except ValueError:
+        return None
+    return index if index >= 0 else None
+
+
+def get_vram_budget_fractions_by_gpu() -> dict[int, float]:
+    """Per-GPU budget overrides, keyed by GPU index. Never raises: entries that do not parse are dropped, so the global budget applies to those GPUs."""
+    stored = _cached_setting(VRAM_BUDGET_BY_GPU_SETTING_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    fractions: dict[int, float] = {}
+    for key, value in stored.items():
+        index = _gpu_index(key)
+        fraction = coerce_fraction(value)
+        if index is not None and fraction is not None:
+            fractions[index] = fraction
+    return fractions
+
+
+def set_vram_budget_fractions_by_gpu(
+    fractions: Optional[Mapping[Any, Any]] = None,
+) -> dict[int, float]:
+    """Store per-GPU overrides, or clear them with ``None`` or ``{}`` so the global budget applies to every GPU."""
+    from storage.studio_db import upsert_app_settings
+
+    if not fractions:
+        upsert_app_settings({VRAM_BUDGET_BY_GPU_SETTING_KEY: None})
+        _invalidate(VRAM_BUDGET_BY_GPU_SETTING_KEY)
+        return get_vram_budget_fractions_by_gpu()
+
+    if len(fractions) > VRAM_BUDGET_MAX_GPUS:
+        raise ValueError(f"At most {VRAM_BUDGET_MAX_GPUS} GPUs can have a VRAM budget override.")
+    stored: dict[str, float] = {}
+    for key, value in fractions.items():
+        index = _gpu_index(key)
+        if index is None:
+            raise ValueError(f"GPU index must be a non-negative integer, got {key!r}.")
+        parsed = coerce_fraction(value)
+        if parsed is None:
+            raise ValueError(
+                f"VRAM budget for GPU {index} must be a number between {VRAM_FRACTION_MIN} and {VRAM_FRACTION_MAX}."
+            )
+        stored[str(index)] = parsed
+
+    upsert_app_settings({VRAM_BUDGET_BY_GPU_SETTING_KEY: stored})
+    _invalidate(VRAM_BUDGET_BY_GPU_SETTING_KEY)
+    return get_vram_budget_fractions_by_gpu()
