@@ -847,8 +847,17 @@ def _zeropower_2d(
             ortho_grad = Y[0]
         else:
             target = None
-            if out is not None and ns_steps > 0 and out.dtype == ortho_grad.dtype:
-                target = out.T if tall else out
+            # A tall weight would write through out.T, a column-major view: BLAS then runs the last product in
+            # another layout and rounds differently (MKL's AVX2 path), so the slice would differ from a separate
+            # 2-D step. Tall experts and non-contiguous slices (a .mT expert stack) take the copy instead.
+            if (
+                out is not None
+                and ns_steps > 0
+                and out.dtype == ortho_grad.dtype
+                and not tall
+                and out.is_contiguous()
+            ):
+                target = out
             for step in range(ns_steps):
                 gram_matrix = ortho_grad @ ortho_grad.T
                 gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)

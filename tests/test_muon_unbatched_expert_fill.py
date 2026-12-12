@@ -72,7 +72,10 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
         stack.grad = g.clone()
         a.step()
     assert most[0] == 0
-    assert direct[0] == len(grads) * (shape[0] - 1)
+    # Wide experts take the last product straight into their slice. A tall expert would write through a transposed
+    # view, which BLAS rounds differently (MKL's AVX2 path), so it is copied instead and stays bitwise equal.
+    tall = shape[1] > shape[2]
+    assert direct[0] == (0 if tall else len(grads) * (shape[0] - 1))
     monkeypatch.setattr(M, "_zeropower_2d", real)
     for g in grads:
         for p, gi in zip(mats, g.unbind(0)):
@@ -82,3 +85,27 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
     if not momentum_8bit:
         buf = a.state[stack]["momentum_buffer"]
         assert torch.equal(buf, torch.stack([b.state[p]["momentum_buffer"] for p in mats]))
+
+
+@pytest.mark.parametrize("nesterov", [True, False])
+def test_unbatched_column_major_wide_experts_match_separate_matrices(nesterov):
+    """A .mT expert stack has wide but column-major slices: writing the last product through them rounds
+    differently from a separate 2-D step on MKL's AVX2 path, so they take the copy and stay bitwise equal."""
+    M = _muon()
+    torch.manual_seed(0)
+    data = torch.randn(3, 33, 19).mT
+    grads = [torch.randn(3, 33, 19).mT for _ in range(2)]
+    keep = dict(memory_format = torch.preserve_format)
+    stack = torch.nn.Parameter(data.clone(**keep))
+    mats = [torch.nn.Parameter(t.clone(**keep)) for t in data.unbind(0)]
+    assert not stack.is_contiguous()
+    kw = dict(lr = 0.02, batched = False, nesterov = nesterov)
+    a = M.UnslothMuon([stack], **kw)
+    b = M.UnslothMuon(mats, **kw)
+    for g in grads:
+        stack.grad = g.clone(**keep)
+        a.step()
+        for p, gi in zip(mats, g.unbind(0)):
+            p.grad = gi.clone(**keep)
+        b.step()
+    assert torch.equal(stack.detach(), torch.stack([p.detach() for p in mats]))
