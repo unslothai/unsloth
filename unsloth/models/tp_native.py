@@ -4780,8 +4780,23 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         return grad, None, None, None, None, None
 
 
-def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+def _vocab_stats_tile(
+    head,
+    x,
+    targets,
+    transforms,
+    dtype,
+    group,
+    lo,
+    width,
+    vocab,
+    want,
+    keep = None,
+):
     multiply, divide, softcap, temperature = transforms
+    if keep is not None:
+        # A NaN hidden row would reach the head weight grad through 0 * NaN in grad_out^T @ x.
+        x = x.masked_fill(~keep.unsqueeze(-1), 0)
     z = _vocab_head_local(head, x, dtype).float()
     if multiply:
         z = z * multiply
@@ -4810,13 +4825,17 @@ def vocab_parallel_log_probs_and_entropy(
     dtype = None,
     return_stats = (),
     top1_dtype = None,
+    keep = None,
 ):
-    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits).
+    ``keep``: rows scored as zero hidden states (callers mask their outputs)."""
     group = head.__dict__["_unsloth_tp_group"]
     lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     lead = targets.shape
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    if keep is not None:
+        keep = keep.reshape(-1).to(device = x.device, dtype = torch.bool)
     want = {name: name in return_stats for name in _VOCAB_STATS}
     want["entropy"] = bool(return_entropy) or "entropy" in return_stats
     want["top1_dtype"] = top1_dtype
@@ -4853,6 +4872,7 @@ def vocab_parallel_log_probs_and_entropy(
             width,
             vocab,
             want,
+            None if keep is None else keep[start : start + tile_rows],
         )
         if grad_on:
             pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
@@ -5053,6 +5073,7 @@ def vocab_parallel_masked_logprobs(
         dtype = _vocab_scorer_dtype(head, weight),
         return_stats = stats or ("logps",),
         top1_dtype = top1_dtype,
+        keep = keep,
     )
     result = [torch.where(keep, out["logps"], 0.0)]
     for name in stats:

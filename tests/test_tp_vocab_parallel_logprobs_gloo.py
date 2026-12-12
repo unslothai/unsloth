@@ -588,7 +588,44 @@ def _case_padded_opd(rank, world, tmp):
     return out
 
 
-CASES = {"parity": _case_parity, "scorers": _case_scorers, "padded_opd": _case_padded_opd}
+def _case_masked_hidden(rank, world, tmp):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _build("lora")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    head = _head(model)
+    h, t, w_logp, w_ent = _inputs(model, rows = 1, cols = 3)
+    mask = torch.tensor([[True, False, True]])
+    out = {}
+    for fill in (None, float("nan"), float("inf")):
+        model.zero_grad(set_to_none = True)
+        x = h.clone()
+        if fill is not None:
+            x[0, 1] = fill
+        x.requires_grad_(True)
+        lp, ent = tpn.vocab_parallel_masked_logprobs(
+            x, head.weight, t, mask = mask, head = head, return_entropy = True
+        )
+        ((lp * w_logp).sum() + (ent * w_ent).sum()).backward()
+        out[str(fill)] = (
+            lp.detach(),
+            x.grad.clone(),
+            {
+                n: tpn._local(p.grad).clone()
+                for n, p in head.named_parameters()
+                if p.grad is not None
+            },
+        )
+    return out
+
+
+CASES = {
+    "parity": _case_parity,
+    "scorers": _case_scorers,
+    "padded_opd": _case_padded_opd,
+    "masked_hidden": _case_masked_hidden,
+}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -789,3 +826,16 @@ def test_opd_padded_vocab_parallel_head_scores_the_logical_vocab():
         assert (
             res["route"] is False
         )  # padded: scored from the gathered logits, sliced to the logical width
+
+
+def test_masked_row_with_nonfinite_hidden_leaves_head_grads_untouched():
+    for res in _spawn("masked_hidden", 2):
+        clean_lp, clean_x, clean_head = res["None"]
+        assert clean_head
+        for fill in ("nan", "inf"):
+            lp, x_grad, head_grads = res[fill]
+            assert torch.equal(lp, clean_lp), fill
+            assert torch.equal(x_grad, clean_x), fill
+            assert head_grads.keys() == clean_head.keys()
+            for name, grad in head_grads.items():
+                assert torch.equal(grad, clean_head[name]), (fill, name)
