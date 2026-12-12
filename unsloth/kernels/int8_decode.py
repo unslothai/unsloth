@@ -117,24 +117,26 @@ if triton is not None:
         # 64 bit row offsets: (N - 1) * stride_qn passes 2**31 on wide projections.
         q_rows = Q + rn.to(tl.int64)[None, :] * stride_qn
         h = tl.load(H + rg[:, None] * GROUP_K + rg[None, :])
-        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
         rr = tl.arange(0, BLOCK_R)
         r_mask = rr < R
-        xa = tl.zeros((BLOCK_M, BLOCK_R), dtype = tl.float32)
         k_start = pid_k * k_per_split
         k_end = tl.minimum(k_start + k_per_split, K)
-        for k0 in range(k_start, k_end, GROUP_K):
-            rk = k0 + rg
-            x = tl.load(X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0)
-            q = tl.load(q_rows + rk[:, None], mask = n_mask[None, :], other = 0)
-            xr = tl.dot(x, h, out_dtype = tl.float32)
-            acc = tl.dot(xr, q.to(tl.float32), acc)
-            if HAS_LORA:
-                a = tl.load(
-                    A + rr[None, :] * stride_ar + rk[:, None], mask = r_mask[None, :], other = 0.0
-                )
-                xa = tl.dot(x, a, xa)
         if SPLIT_K == 1:
+            acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+            xa = tl.zeros((BLOCK_M, BLOCK_R), dtype = tl.float32)
+            for k0 in range(k_start, k_end, GROUP_K):
+                rk = k0 + rg
+                x = tl.load(
+                    X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0
+                )
+                q = tl.load(q_rows + rk[:, None], mask = n_mask[None, :], other = 0)
+                xr = tl.dot(x, h, out_dtype = tl.float32)
+                acc = tl.dot(xr, q.to(tl.float32), acc)
+                if HAS_LORA:
+                    a = tl.load(
+                        A + rr[None, :] * stride_ar + rk[:, None], mask = r_mask[None, :], other = 0.0
+                    )
+                    xa = tl.dot(x, a, xa)
             s = tl.load(S + rn, mask = n_mask, other = 0.0)
             out = acc * (s * inv_norm)[None, :]
             if HAS_LORA:
@@ -150,13 +152,22 @@ if triton is not None:
                 mask = m_mask[:, None] & n_mask[None, :],
             )
         else:
-            tl.store(
-                P + pid_k * (BLOCK_M * N) + rm[:, None] * N + rn[None, :],
-                acc,
-                mask = n_mask[None, :] & (rm[:, None] < BLOCK_M),
-            )
+            # Split K with LoRA launches one extra program per split, past the last N tile: X @ A^T is the
+            # same for every N tile, so that program alone computes it and the N tiles run the base only.
+            lora_program = False
             if HAS_LORA:
-                # Every N tile computes the same X @ A^T slice: the first stores it after the base partials.
+                lora_program = pid_n * BLOCK_N >= N
+            if lora_program:
+                xa = tl.zeros((BLOCK_M, BLOCK_R), dtype = tl.float32)
+                for k0 in range(k_start, k_end, GROUP_K):
+                    rk = k0 + rg
+                    x = tl.load(
+                        X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0
+                    )
+                    a = tl.load(
+                        A + rr[None, :] * stride_ar + rk[:, None], mask = r_mask[None, :], other = 0.0
+                    )
+                    xa = tl.dot(x, a, xa)
                 tl.store(
                     P
                     + SPLIT_K * (BLOCK_M * N)
@@ -164,7 +175,21 @@ if triton is not None:
                     + rm[:, None] * BLOCK_R
                     + rr[None, :],
                     xa,
-                    mask = (rm[:, None] + pid_n * BLOCK_M < BLOCK_M) & (rr[None, :] < BLOCK_R),
+                )
+            else:
+                acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+                for k0 in range(k_start, k_end, GROUP_K):
+                    rk = k0 + rg
+                    x = tl.load(
+                        X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0
+                    )
+                    q = tl.load(q_rows + rk[:, None], mask = n_mask[None, :], other = 0)
+                    xr = tl.dot(x, h, out_dtype = tl.float32)
+                    acc = tl.dot(xr, q.to(tl.float32), acc)
+                tl.store(
+                    P + pid_k * (BLOCK_M * N) + rm[:, None] * N + rn[None, :],
+                    acc,
+                    mask = n_mask[None, :] & (rm[:, None] < BLOCK_M),
                 )
 
     @triton.jit(do_not_specialize = ["M"])
@@ -346,7 +371,8 @@ class NoTileFits(RuntimeError):
 
 def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
             has_lora, sk, block_m, bn, block_r, warps, stages):  # fmt: skip
-    _int8_decode_kernel[(triton.cdiv(N, bn), sk)](
+    # Split K with LoRA: one more program per split computes the shared X @ A^T partial.
+    _int8_decode_kernel[(triton.cdiv(N, bn) + (1 if has_lora and sk > 1 else 0), sk)](
         X,
         h,
         Q,
