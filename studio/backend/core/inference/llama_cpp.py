@@ -37895,14 +37895,25 @@ class LlamaCppBackend:
                                     == self._FIT_LOAD_MODE
                                 )
 
+                            # Lock as the launch will: Model Memory adds its keep-resident lock
+                            # and, with no-reserve, strips a pass-through --mlock.
+                            _copy_policy_managed, _copy_policy_extras = apply_model_memory_policy(
+                                _fit_extras,
+                                supports_load_mode = load_mode_support(server_caps),
+                                weights_in_host_memory = True,
+                                env = _fit_env,
+                                settings = _mem_settings,
+                            )
+                            _copy_sizing_locked = _argv_locks_pages(
+                                [*_copy_policy_managed, *_copy_policy_extras]
+                            )
+
                             def _copy_holds(mib: int) -> bool:
                                 peak = self._rocm_expert_copy_peak(
                                     _cache_fit,
                                     self._llama_server_growth_bytes(mib * 1024 * 1024, _map_state),
                                     _moe_host_expert_bytes,
-                                    # Model Memory's keep-resident lock lands later in the argv.
-                                    locked = _argv_locks_pages(_fit_extras or ())
-                                    or (_mem_settings[0] and not _mem_settings[1]),
+                                    locked = _copy_sizing_locked,
                                 )
                                 return peak is not None and self._rocm_expert_copy_fits(
                                     peak, _moe_host_expert_bytes

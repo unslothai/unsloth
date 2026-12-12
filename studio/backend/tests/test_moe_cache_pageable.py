@@ -595,3 +595,26 @@ def test_a_named_load_mode_never_reaches_the_rocm_mapped_cache_sizer(
     backend, cmd = _spilled_qwen4(tmp_path, **kwargs)
     assert lc._argv_locks_pages(cmd), cmd
     assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_stripped_mlock_is_not_priced_when_sizing_for_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # Model Memory's no-reserve strips a pass-through --mlock before launch, so the copy is
+    # priced unlocked: the source pages it replaces are released.
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (False, True))
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy", extra_args = ["--mlock"])
+    assert not lc._argv_locks_pages(cmd), cmd
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_peak = backend._host_peak_estimate_bytes
+    short_mib = 1024
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path, extra_args = ["--mlock"])
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
