@@ -166,3 +166,53 @@ def test_fused_quant_nan_blocks_and_compile():
     )  # float32: sm75 cannot compile torchao's bf16 path either
     torch._dynamo.reset()
     torch.compile(lambda t: qes.fake_quantize_expert_stack(t, cfg), fullgraph = True)(w)
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
+def test_fake_quant_contiguous_strided_and_roundtrip_parity():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_nvfp4_fq_parity", str(KERNEL))
+    fq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fq)
+
+    dtypes = [torch.float32]
+    if torch.cuda.is_bf16_supported():
+        dtypes.append(torch.bfloat16)
+
+    g = torch.Generator(device = "cuda").manual_seed(17)
+    for dt in dtypes:
+        # 2D contiguous, transposed (stride_k != 1), sliced (stride_n != K), odd rows, NaN/-0.0
+        base_2d = torch.randn(137, 272, generator = g, device = "cuda", dtype = dt)
+        base_2d[3, 17] = float("nan")
+        base_2d[7, 0] = -0.0
+        transposed_2d = torch.randn(128, 96, generator = g, device = "cuda", dtype = dt).t()
+        sliced_2d = torch.randn(64, 160, generator = g, device = "cuda", dtype = dt)[:, :128]
+        # 3D MoE expert stack (contiguous + transposed expert matrices)
+        moe_3d = torch.randn(16, 64, 128, generator = g, device = "cuda", dtype = dt)
+        moe_3d_t = torch.randn(8, 128, 64, generator = g, device = "cuda", dtype = dt).transpose(1, 2)
+
+        for x in (base_2d, transposed_2d, sliced_2d, moe_3d, moe_3d_t):
+            xc = x.contiguous()
+            pts_list = [None]
+            if x.dim() == 3:
+                pts_list.append(
+                    torch.full((x.shape[0], 1, 1), 0.25, device = "cuda", dtype = torch.float32)
+                )
+            else:
+                pts_list.append(torch.tensor(0.25, device = "cuda", dtype = torch.float32))
+            for pts in pts_list:
+                out_any = fq.nvfp4_fake_quantize_fused(x, pts)
+                out_contig = fq.nvfp4_fake_quantize_fused(xc, pts)
+                assert out_any is not None and out_contig is not None
+                assert torch.equal(out_any.isnan(), out_contig.isnan())
+                m = ~out_contig.isnan()
+                assert torch.equal(out_any[m], out_contig[m])
+
+                # 2D quantize -> dequantize roundtrip must match one-pass fake_quantize bit-for-bit
+                if xc.dim() == 2:
+                    scale, qdata = fq.nvfp4_quantize_fused(xc, pts)
+                    deq = fq.nvfp4_dequantize_fused(qdata, scale, pts, dt)
+                    assert deq is not None
+                    assert torch.equal(deq.isnan(), out_contig.isnan())
+                    assert torch.equal(deq[m], out_contig[m])
