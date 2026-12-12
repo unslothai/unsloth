@@ -61,6 +61,7 @@ function TextFile({
   scale,
   tabId,
   reloadNonce,
+  diff,
 }: {
   blob: Blob;
   name: string;
@@ -69,6 +70,7 @@ function TextFile({
   scale: number;
   tabId: string | undefined;
   reloadNonce: number;
+  diff?: string;
 }) {
   const [text, setText] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
@@ -107,6 +109,13 @@ function TextFile({
     if (kind === "markdown") return "markdown";
     return attachmentTextLanguage(name, null);
   }, [text, name, kind]);
+  if (diff && view.mode === "changes") {
+    return (
+      <div className={cn("size-full overflow-auto", view.wrap && WRAP_CLASS)} style={{ zoom: scale }}>
+        <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
+      </div>
+    );
+  }
   if (text === null) return <Spinner className="m-auto size-6" />;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
@@ -194,6 +203,7 @@ export function FileView({
   tabId,
   reloadNonce = 0,
   saved = false,
+  diff,
 }: {
   blob: Blob;
   name: string;
@@ -203,6 +213,7 @@ export function FileView({
   tabId?: string;
   reloadNonce?: number;
   saved?: boolean;
+  diff?: string;
 }) {
   const t = useT();
   const media = plainText || saved ? null : mediaKind(name, contentType);
@@ -268,6 +279,7 @@ export function FileView({
         scale={scale}
         tabId={tabId}
         reloadNonce={reloadNonce}
+        diff={diff}
       />
     );
   }

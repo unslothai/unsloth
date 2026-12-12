@@ -524,6 +524,7 @@ export const hi = {
       requestEditsPrompt: "{name} में बदलाव करें: ",
       preview: "प्रीव्यू",
       source: "सोर्स",
+      changes: "बदलाव",
       viewMode: "फ़ाइल व्यू",
       runAgain: "फिर से चलाएँ",
       console: "कंसोल",

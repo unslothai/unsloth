@@ -534,6 +534,7 @@ export const he = {
       requestEditsPrompt: "ערוך את {name}: ",
       preview: "תצוגה מקדימה",
       source: "מקור",
+      changes: "שינויים",
       viewMode: "תצוגת קובץ",
       runAgain: "הרץ שוב",
       console: "מסוף",

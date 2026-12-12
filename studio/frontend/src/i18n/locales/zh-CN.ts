@@ -524,6 +524,7 @@ export const zhCN = {
       requestEditsPrompt: "编辑 {name}: ",
       preview: "预览",
       source: "源代码",
+      changes: "更改",
       viewMode: "文件视图",
       runAgain: "重新运行",
       console: "控制台",

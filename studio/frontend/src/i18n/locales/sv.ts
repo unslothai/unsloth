@@ -536,6 +536,7 @@ export const sv = {
       requestEditsPrompt: "Redigera {name}: ",
       preview: "Förhandsgranskning",
       source: "Källa",
+      changes: "Ändringar",
       viewMode: "Filvy",
       runAgain: "Kör igen",
       console: "Konsol",

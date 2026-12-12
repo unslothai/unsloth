@@ -500,6 +500,7 @@ export const en = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Preview",
       source: "Source",
+      changes: "Changes",
       viewMode: "File view",
       runAgain: "Run again",
       console: "Console",

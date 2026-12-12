@@ -547,6 +547,7 @@ export const tr = {
       requestEditsPrompt: "Düzenle: {name}: ",
       preview: "Önizleme",
       source: "Kaynak",
+      changes: "Değişiklikler",
       viewMode: "Dosya görünümü",
       runAgain: "Yeniden çalıştır",
       console: "Konsol",

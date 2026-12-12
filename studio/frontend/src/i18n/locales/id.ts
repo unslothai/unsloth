@@ -547,6 +547,7 @@ export const id = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Pratinjau",
       source: "Sumber",
+      changes: "Perubahan",
       viewMode: "Tampilan file",
       runAgain: "Jalankan lagi",
       console: "Konsol",

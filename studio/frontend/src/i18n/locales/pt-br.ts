@@ -524,6 +524,7 @@ export const ptBR = {
       requestEditsPrompt: "Edite {name}: ",
       preview: "Pré-visualização",
       source: "Código-fonte",
+      changes: "Alterações",
       viewMode: "Visualização do arquivo",
       runAgain: "Executar novamente",
       console: "Console",

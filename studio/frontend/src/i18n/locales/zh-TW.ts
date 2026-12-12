@@ -527,6 +527,7 @@ export const zhTW = {
       requestEditsPrompt: "編輯 {name}：",
       preview: "預覽",
       source: "原始碼",
+      changes: "變更",
       viewMode: "檔案檢視",
       runAgain: "重新執行",
       console: "主控台",

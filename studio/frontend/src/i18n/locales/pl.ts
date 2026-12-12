@@ -548,6 +548,7 @@ export const pl = {
       requestEditsPrompt: "Edytuj {name}: ",
       preview: "Podgląd",
       source: "Źródło",
+      changes: "Zmiany",
       viewMode: "Widok pliku",
       runAgain: "Uruchom ponownie",
       console: "Konsola",

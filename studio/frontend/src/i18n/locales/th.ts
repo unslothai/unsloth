@@ -529,6 +529,7 @@ export const th = {
       requestEditsPrompt: "แก้ไข {name}: ",
       preview: "ตัวอย่าง",
       source: "ซอร์ส",
+      changes: "การเปลี่ยนแปลง",
       viewMode: "มุมมองไฟล์",
       runAgain: "เรียกใช้อีกครั้ง",
       console: "คอนโซล",
