@@ -2788,10 +2788,20 @@ def _run_attention(
             and context.is_causal
             and xformers is not None
             and context.seq_info is None
-            and 1 < q_len < kv_seq_len == K.shape[-2]
+            and (q_len > 1 or sliding_window is not None)
+            and 0 < q_len < kv_seq_len == K.shape[-2]
             and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
         ):
             # Queries are the last q_len keys: bottom-right aligned, unlike SDPA's top-left is_causal.
+            base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
+        if (
+            sliding_window is not None
+            and q_len == kv_seq_len > sliding_window
+            and type(base_mask).__name__ == "LowerTriangularMask"
+            and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
+        ):
+            # LowerTriangularMask has no make_local_attention; the bottom-right mask equals it when
+            # square and does, so the window survives.
             base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
         attn_bias = build_xformers_block_causal_mask(
             context.seq_info,
