@@ -104,7 +104,10 @@ def test_fast_reader_fields_match_the_stock_reader(tiny):
     assert stock.data_offset == fast.data_offset
     for name, field in stock.fields.items():
         other = fast.fields[name]
-        assert other.contents() == field.contents(), name
+        if hasattr(
+            field, "contents"
+        ):  # gguf >= 0.16; older readers are covered through load_gguf_checkpoint
+            assert other.contents() == field.contents(), name
         assert other.offset == field.offset
         bulk = other.types[-1] is _BULK
         assert bulk == (field.types[0] == gguf.GGUFValueType.ARRAY and len(field.data) >= 64), name
@@ -113,7 +116,9 @@ def test_fast_reader_fields_match_the_stock_reader(tiny):
 def test_read_metadata_matches_the_stock_reader(tiny):
     reader = pytest.importorskip("transformers.integrations.gguf.reader")
     if not hasattr(reader, "_read_metadata"):
-        pytest.skip("transformers without its own GGUF reader")
+        pytest.skip(
+            reason = "transformers < 5.18 has no reader._read_metadata; nothing is patched there"
+        )
     _, path = tiny
     asked = ("tokenizer.ggml.tokens", "tokenizer.ggml.merges")
     stock = [reader._read_metadata(reader._mapped(path), path, arrays) for arrays in ((), asked)]
