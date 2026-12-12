@@ -2591,9 +2591,6 @@ def _scanning_gguf_splits():
         _SCAN_GGUF_SPLITS.set(max(0, _SCAN_GGUF_SPLITS.get() - 1))
 
 
-# One GGUF load reads the file's metadata several times (AutoConfig probes, the config itself, the tokenizer), each a
-# full gguf.GGUFReader parse of every field: a Qwen3 vocabulary alone is over a million small reads (seconds each).
-# Within one load call the parse is kept and every caller gets its own copy.
 _GGUF_METADATA_MEMO = contextvars.ContextVar("_unsloth_gguf_metadata_memo", default = None)
 _GGUF_METADATA_HOOKED = []
 
@@ -2627,7 +2624,6 @@ def _install_gguf_metadata_memo():
         **kwargs,
     ):
         memo = _GGUF_METADATA_MEMO.get()
-        # Metadata only: a tensor read (model_to_load, torch_dtype) always runs.
         if memo is None or return_tensors or args or kwargs:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
         try:
@@ -2642,8 +2638,7 @@ def _install_gguf_metadata_memo():
         return copy.deepcopy(parsed)
 
     module.load_gguf_checkpoint = load_gguf_checkpoint
-    # transformers 5.x binds the name at import (configuration_utils, tokenization_auto, ...): rebind those too.
-    # Modules imported later read the wrapper from modeling_gguf_pytorch_utils.
+    # Older transformers (4.57) bind the name at import: rebind loaded modules; later imports get the wrapper.
     for name, other in list(sys.modules.items()):
         if (
             name.startswith("transformers.")

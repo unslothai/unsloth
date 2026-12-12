@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A GGUF load reads the file's metadata (AutoConfig probes, the config, the tokenizer) with one gguf.GGUFReader
-parse, not one per read; each caller still gets its own copy, and tensor reads are never served from it."""
 
 from pathlib import Path
 
@@ -39,9 +37,7 @@ def counted(monkeypatch, tmp_path):
 
     path = tmp_path / "tiny.gguf"
     _write_gguf(path)
-    if hasattr(
-        gp, "_install_gguf_metadata_memo"
-    ):  # absent before the memo: the load test counts every parse
+    if hasattr(gp, "_install_gguf_metadata_memo"):
         gp._install_gguf_metadata_memo()
         assert module.load_gguf_checkpoint.__wrapped__ is gp._GGUF_METADATA_HOOKED[0]
     parses = []
@@ -94,7 +90,7 @@ def test_tensor_reads_are_never_memoized(counted):
     module, path, parses = counted
     with gp._gguf_metadata_memo():
         module.load_gguf_checkpoint(path, return_tensors = False)
-        try:  # transformers wants the model for a tensor read; only the parse count matters here
+        try:
             module.load_gguf_checkpoint(path, return_tensors = True)
         except Exception:
             pass
@@ -102,13 +98,12 @@ def test_tensor_reads_are_never_memoized(counted):
 
 
 def test_a_gguf_load_call_parses_the_metadata_once(counted, tmp_path):
-    # The loader entry point (FastLanguageModel / FastModel.from_pretrained) opens the scope around the whole load.
     module, path, parses = counted
     reads = []
 
     @gp.gguf_packed_config_scope
     def from_pretrained(model_name, **kwargs):
-        for _ in range(4):  # AutoConfig probes, the config, the tokenizer
+        for _ in range(4):
             reads.append(module.load_gguf_checkpoint(path, return_tensors = False)["config"])
         return None, None
 
@@ -118,7 +113,6 @@ def test_a_gguf_load_call_parses_the_metadata_once(counted, tmp_path):
 
 
 def test_names_transformers_bound_at_import_are_wrapped(monkeypatch):
-    # transformers 5.5 to 5.18: configuration_utils / tokenization_auto import load_gguf_checkpoint at module import.
     import sys
     import types
 
