@@ -403,6 +403,9 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
                 or values.get("format_type") in ("raw", "raw_text")
             ),
         ),
+        "objective": values.get("objective", "sft"),
+        "rl_settings": dict(values.get("rl_settings") or {}),
+        "reward_specs": list(values.get("reward_specs") or []),
         "finetune_vision_layers": values.get("finetune_vision_layers", True),
         "finetune_language_layers": values.get("finetune_language_layers", True),
         "finetune_attention_modules": values.get("finetune_attention_modules", True),
@@ -835,6 +838,8 @@ class TrainingProgress:
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
+    # Reward / KL / preference numbers from DPO, ORPO and GRPO logs, keyed as TRL logs them.
+    rl_metrics: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
@@ -1296,6 +1301,7 @@ class TrainingBackend:
     mp.Queue."""
 
     FLUSH_THRESHOLD: int = 10
+    RL_SAMPLE_LIMIT: int = 12
 
     def __init__(self):
         init_job_owner(
@@ -1349,6 +1355,9 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
+        self.rl_metric_history: list[dict] = []
+        # Newest last, capped at RL_SAMPLE_LIMIT; each carries a "seq" so a poll can ask for newer ones.
+        self.rl_samples: list[dict] = []
         self.eval_enabled: bool = False
         self.current_theme: str = "light"
 
@@ -1394,6 +1403,8 @@ class TrainingBackend:
             "grad_norm_step_history",
             "eval_loss_history",
             "eval_step_history",
+            "rl_metric_history",
+            "rl_samples",
         ):
             getattr(self, name).clear()
         self.current_job_id = self.current_start_request_id = None
@@ -2128,6 +2139,8 @@ class TrainingBackend:
             self.grad_norm_step_history.clear()
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
+            self.rl_metric_history.clear()
+            self.rl_samples.clear()
             self.eval_enabled = False
             self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
@@ -3359,6 +3372,17 @@ class TrainingBackend:
                 self._progress.grad_norm = event.get("grad_norm", self._progress.grad_norm)
                 self._progress.num_tokens = event.get("num_tokens", self._progress.num_tokens)
                 self._progress.eval_loss = event.get("eval_loss")
+                rl_metrics = event.get("rl_metrics")
+                self._progress.rl_metrics = rl_metrics
+                _rl_step = event.get("step", 0)
+                if (
+                    rl_metrics
+                    and _rl_step > 0
+                    and (
+                        not self.rl_metric_history or _rl_step > self.rl_metric_history[-1]["step"]
+                    )
+                ):
+                    self.rl_metric_history.append({"step": _rl_step, **rl_metrics})
                 _peak = event.get("peak_memory_gb")
                 if _peak is not None:
                     try:
@@ -3420,6 +3444,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl": event.get("rl_metrics") if step > 0 else None,
                     }
                 )
 
@@ -3450,6 +3475,22 @@ class TrainingBackend:
 
             elif etype == "eval_configured":
                 self.eval_enabled = True
+
+            elif etype == "samples":
+                seq = self.rl_samples[-1]["seq"] + 1 if self.rl_samples else 1
+                self.rl_samples.append(
+                    {
+                        # A new run publishes its id before this list is cleared: readers
+                        # match on it, so the last run's samples never show under the new one.
+                        "job_id": self.current_job_id,
+                        "seq": seq,
+                        "step": event.get("step"),
+                        "prompt": event.get("prompt") or "",
+                        "answer": event.get("answer"),
+                        "items": event.get("items") or [],
+                    }
+                )
+                del self.rl_samples[: -self.RL_SAMPLE_LIMIT]
 
             elif etype == "output_dir":
                 event_output_dir = event.get("output_dir")
