@@ -72,3 +72,15 @@ def test_empty_and_unsupported_backends_keep_the_list_gather(gloo_group, monkeyp
     out = tp_native._dp_gather_rows(torch.arange(3), 1, gloo_group)
     assert torch.equal(out, torch.arange(3))
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("path", ["gather_into", "list"])
+def test_a_tensor_that_requires_grad_gathers_detached(gloo_group, monkeypatch, path):
+    if path == "list":
+        monkeypatch.setattr(dist, "get_backend", lambda group = None: "mpi")
+    leaf = torch.randn(3, requires_grad = True)
+    for t in (leaf, leaf * 2, (leaf**2).mean()):
+        out = tp_native._dp_gather_rows(t, 1, gloo_group)
+        assert not out.requires_grad
+        assert torch.equal(out, (t.reshape(1) if t.ndim == 0 else t).detach())
+    assert leaf.grad is None
