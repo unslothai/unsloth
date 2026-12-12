@@ -594,6 +594,7 @@ def _new_cudagraph_state():
         "notes": set(),
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
+        "gc_kinds": weakref.WeakSet(),
     }
 
 
@@ -628,6 +629,52 @@ _SHAPES_NOTE = (
     "lengths). Pad every batch to one length (padding='max_length') to keep them, or raise "
     "UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES."
 )
+
+
+_MIXED_KEEP_NOTE = (
+    "Unsloth: block CUDA graphs turned off: some decoder layers keep their activations while others "
+    "recompute them (UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP=off)."
+)
+
+
+# Partial keep: only one layer kind graphs: "recompute" (default), "kept" (crashed on L4 forced on), "off" none.
+_MIXED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", "recompute").strip().lower()
+if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
+    _MIXED_GRAPHS = "recompute"
+
+
+def _gc_kind(layer):
+    if not layer.training:
+        return None
+    if layer.__dict__.get("_unsloth_skip_checkpoint", False):
+        return "kept"
+    return "recompute" if getattr(layer, "gradient_checkpointing", False) else None
+
+
+def _checkpoint_keep_mixed(layer):
+    """True when blocks seen so far, read now, mix kept and recomputed layers (graphs next to kept ones slow or break)."""
+    seen = _CUDAGRAPH_STATE["gc_kinds"]
+    try:
+        seen.add(layer)
+        kinds = set()
+        for m in list(seen):
+            kinds.add(_gc_kind(m))
+            if "kept" in kinds and "recompute" in kinds:
+                return True
+    except TypeError:
+        pass
+    return False
+
+
+def _mixed_keep_plain(layer):
+    """Graphed-kind layers skip the mix check (they only register, so no O(layers) scan)."""
+    if _gc_kind(layer) != _MIXED_GRAPHS:
+        return _checkpoint_keep_mixed(layer)
+    try:
+        _CUDAGRAPH_STATE["gc_kinds"].add(layer)
+    except TypeError:
+        pass
+    return False
 
 
 _PACKED_STOCK_NOTE = (
@@ -1697,6 +1744,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
         return "non-reentrant checkpointing"
+    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
+        return "some layers keep activations, others recompute them"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
     if _graphs_unsafe_int8(layer, note = False):
@@ -3967,7 +4016,9 @@ def _wrap(
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     shape = tuple(hidden_states.shape)
-                    if _packed_kwargs(kwargs):
+                    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
+                        _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
+                    elif _packed_kwargs(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _CUDAGRAPH_MAX_SHAPES:
@@ -3989,6 +4040,7 @@ def _wrap(
                     or _graphs_unsafe_int8(self)
                     or flex
                     or side
+                    or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain
