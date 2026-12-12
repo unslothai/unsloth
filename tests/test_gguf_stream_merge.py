@@ -833,7 +833,7 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
     for info in tiled:
         nbytes = sm._tensor_nbytes(info)
         rows, cols = int(info["ne"][1]), int(info["ne"][0])
-        tile = max(1, 3 * _HIDDEN // cols) * (nbytes // rows)
+        tile = sm._merge_step("cpu", cols) * (nbytes // rows)
         assert tile < nbytes
         assert nbytes not in sizes, info["name"]
         assert sizes.count(tile) >= 2, info["name"]

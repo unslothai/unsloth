@@ -973,6 +973,17 @@ def _float32_math(device):
 
 
 _MERGE_CHUNK_ELEMENTS = 1 << 24
+
+
+def _merge_step(device, cols):
+    """Rows per tile. The float64 delta (and its float32 copy) would raise a tile's peak above the float32 path's, so
+    those devices take half the elements per tile."""
+    elements = _MERGE_CHUNK_ELEMENTS
+    if torch.device(device).type in _FLOAT64_DELTA_DEVICES:
+        elements //= 2
+    return max(1, elements // cols)
+
+
 # Largest merged |weight| each requantized type stores without an infinity. The block types keep their scales and
 # minimums in float16, each bounded by the block's largest |weight|, so float16's maximum is a safe bound for them;
 # float32 holds any finite value and bfloat16 shares float32's exponent range (its largest finite value is below).
@@ -1037,7 +1048,7 @@ def _merged_tensor_bytes(
     order = _row_order(packed, source, rows, config, info["name"])
     del source, raw
     blocks = torch.empty_like(packed)
-    step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
+    step = _merge_step(device, cols)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
@@ -1097,7 +1108,7 @@ def _write_merged_tensor(
         raise StreamMergeFallback(
             f"{info['name']}: the loaded blocks are not the source tensor's shape"
         )
-    step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
+    step = _merge_step(device, cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
     with _float32_math(device):
