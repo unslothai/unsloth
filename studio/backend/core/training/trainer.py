@@ -444,6 +444,18 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
         )
 
 
+def _formatted_text_only(dataset, final_format: str):
+    """Only the formatted ``text`` column: stock TRL (the CPU SFTTrainer) reads a leftover ``prompt``
+    column as prompt/completion data and a ``messages`` column as a chat to re-render. A
+    prompt/completion pair stays, as unsloth's own SFT path trains on it."""
+    if dataset is None or final_format == "raw_text":
+        return dataset
+    columns = resolve_column_names(dataset)
+    if "text" not in columns or "input_ids" in columns or {"prompt", "completion"} <= set(columns):
+        return dataset
+    return dataset.select_columns(["text"])
+
+
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
 _UNSET = object()
 
@@ -5602,15 +5614,19 @@ class UnslothTrainer:
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
+                    train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
+                    if not online_decision.enabled:  # the online view is never mapped by TRL
+                        train_dataset = _formatted_text_only(train_dataset, dataset_final_format)
+                        sft_eval_dataset = _formatted_text_only(eval_dataset, eval_final_format)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": train_dataset,
                         "data_collator": data_collator,
                         "args": sft_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = sft_eval_dataset
                     self.trainer = SFTTrainer(**trainer_kwargs)
                 # Restore the full processor so checkpoints include preprocessor_config.json (GGUF export).
                 if sft_tokenizer is not self.tokenizer:

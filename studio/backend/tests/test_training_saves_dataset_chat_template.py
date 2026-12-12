@@ -103,8 +103,11 @@ def _train_with(
     tmp_path,
     monkeypatch,
     own_template = None,
+    captured = None,
+    format_type = "auto",
+    with_eval = False,
 ):
-    captured = {}
+    captured = {} if captured is None else captured
     monkeypatch.setattr(tmod, "SFTConfig", lambda **kwargs: kwargs, raising = False)
     monkeypatch.setattr(tmod, "SFTTrainer", lambda **kwargs: captured.update(kwargs), raising = False)
     monkeypatch.setattr(tmod, "resolve_output_dir", lambda p: tmp_path, raising = True)
@@ -114,6 +117,7 @@ def _train_with(
         dataset,
         model_name = trainer.model_name,
         tokenizer = trainer.tokenizer,
+        format_type = format_type,
         num_proc = 1,
     )
     assert dataset_info["success"], dataset_info["errors"]
@@ -130,6 +134,7 @@ def _train_with(
             gradient_accumulation_steps = 1,
             max_steps = 1,
             output_dir = str(tmp_path),
+            eval_dataset = dataset_info["dataset"] if with_eval else None,
         )
     assert captured, "SFTTrainer was never built, so this asserts nothing"
     assert captured["tokenizer"] is trainer.tokenizer
@@ -176,3 +181,37 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 
     assert trainer.tokenizer.chat_template == "own-template"
     assert trainer.tokenizer.eos_token == BASE_EOS
+
+
+@pytest.mark.parametrize(
+    "rows, format_type, kept",
+    [
+        # HuggingFaceH4/ultrachat_200k (train_sft) and no_robots keep a prompt string beside messages.
+        (
+            {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
+            "auto",
+            ["text"],
+        ),
+        # Columns the other paths train on stay: unsloth's prompt/completion pairs, token ids, raw text.
+        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", None),
+        ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", None),
+        ({"text": ["A plain document."], "source": ["web"]}, "raw", None),
+    ],
+)
+def test_sft_trainer_reads_only_the_formatted_text(
+    rows, format_type, kept, trainer, tmp_path, monkeypatch
+):
+    captured = {}
+    dataset_info = _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        format_type = format_type,
+        with_eval = True,
+    )
+
+    kept = kept or dataset_info["dataset"].column_names
+    assert captured["train_dataset"].column_names == kept
+    assert captured["eval_dataset"].column_names == kept
