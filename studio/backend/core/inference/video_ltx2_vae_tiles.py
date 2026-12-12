@@ -19,6 +19,8 @@ WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 BANDED_OUTPUT_ENV = "UNSLOTH_LTX_VAE_BANDED_OUTPUT"
 # Budgeted multi-row decode without host bands: only the unfinished rows stay fp32 on the card. "0" = off.
 DEVICE_STRIPS_ENV = "UNSLOTH_LTX_VAE_DEVICE_STRIPS"
+# Budgeted one-row decode without host bands: columns wait in decoder precision, fp32 only after the last. "0" = off.
+DEFER_COLUMNS_ENV = "UNSLOTH_LTX_VAE_DEFER_COLUMNS"
 _HOST_RESERVE_BYTES = 4 * 2**30
 
 # Stock tile side: the smallest tile, so the tightest tier never needs more per tile than stock.
@@ -492,6 +494,33 @@ class _DeviceStrips:
                 self.done.append(self.open.pop(lo).to(self.dtype))
 
 
+def _blend_columns(
+    first: Any, vae: Any, z: Any, temb: Any, causal: Any, tw: int, ws: list, wy: list, wx: list
+) -> Any:
+    """Keep the one-row grid's columns in decoder precision; blend in fp32 only after the last decoder call."""
+    import torch
+
+    tiles = [first]
+    for x in ws[1:]:
+        tiles.append(vae.decoder(z[..., x : x + tw], temb, causal = causal))
+    ratio = int(vae.spatial_compression_ratio)
+    frames = first.shape[2]
+    weights = [wy[0].view(-1, 1) * col.view(1, -1) for col in wx]
+    result = first.new_empty((*first.shape[:-1], z.shape[-1] * ratio))
+    # fp32 workspace bounded to one frame slab: same per-pixel addcmul order as the full accumulator.
+    step = min(8, frames // 12)
+    for start in range(0, frames, step):
+        dst = result[:, :, start : start + step]
+        slab = torch.zeros_like(dst, dtype = torch.float32)
+        for x, tile, weight in zip(ws, tiles, weights):
+            slab[..., x * ratio : (x + tw) * ratio].addcmul_(
+                tile[:, :, start : start + step].float(), weight
+            )
+        dst.copy_(slab)
+        del slab
+    return result
+
+
 def _decode_tiles(
     vae: Any,
     z: Any,
@@ -518,6 +547,19 @@ def _decode_tiles(
             tile = vae.decoder(z[:, :, :, y : y + th, x : x + tw], temb, causal = causal)
             if out is None:
                 dtype = tile.dtype
+                # One tile row cannot use device strips: retain the columns (at most 1.6 clip widths) instead.
+                if (
+                    fp32_accum
+                    and len(hs) == 1
+                    and not torch.compiler.is_compiling()
+                    and os.environ.get(DEFER_COLUMNS_ENV, "").strip() != "0"
+                    and not torch.is_grad_enabled()
+                    and tile.device.type in ("cpu", "cuda")
+                    and dtype in (torch.float16, torch.bfloat16)
+                    and len(ws) * tw * 5 <= width * 8
+                    and tile.shape[2] >= 17
+                ):
+                    return _blend_columns(tile, vae, z, temb, causal, tw, ws, wy, wx)
                 # Unbudgeted (nothing fit): accumulate in the tile dtype, else the fp32 buffer exceeds stock's peak.
                 strips = (
                     fp32_accum
