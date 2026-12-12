@@ -4667,6 +4667,17 @@ def _all_reduce_sum(tensor, group):
 _VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
 
 
+def _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp):
+    """First-order d logp / d z in one fresh tile (saved z stays intact for a checkpoint replay)."""
+    grad = z - m.unsqueeze(-1)
+    grad.sub_(log_s.unsqueeze(-1)).exp_().mul_(-grad_logp.unsqueeze(-1))
+    index = local_target.unsqueeze(-1)
+    kept = grad.gather(-1, index).squeeze(-1)
+    grad.scatter_(-1, index, torch.where(owned, grad_logp * -torch.expm1(logp), kept).unsqueeze(-1))
+    # Masked rows (zero upstream grad) may have nonfinite logits: 0 * NaN would reach the head and hidden grads.
+    return grad.masked_fill_((grad_logp == 0).unsqueeze(-1), 0.0)
+
+
 class _VocabParallelSoftmaxStats(torch.autograd.Function):
     """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
 
@@ -4733,6 +4744,15 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
             return None, None, None, None, None, None
         z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
+        if grad_entropy is None and not torch.is_grad_enabled():
+            return (
+                _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         # (z - m) - log_s: m + log_s would round log_s away on a confident row.
         log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
         p = torch.exp(log_p)
@@ -4753,11 +4773,31 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # write the owned target column whole, not as 1 + (-p_t), which rounds.
         kept = grad.gather(-1, index).squeeze(-1)
         grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
+        if not torch.is_grad_enabled():
+            idle = (grad_entropy == 0) if grad_logp is None else (grad_logp == 0)
+            if grad_logp is not None and grad_entropy is not None:
+                idle = idle & (grad_entropy == 0)
+            grad.masked_fill_(idle.unsqueeze(-1), 0.0)
         return grad, None, None, None, None, None
 
 
-def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+def _vocab_stats_tile(
+    head,
+    x,
+    targets,
+    transforms,
+    dtype,
+    group,
+    lo,
+    width,
+    vocab,
+    want,
+    keep = None,
+):
     multiply, divide, softcap, temperature = transforms
+    if keep is not None:
+        # A NaN hidden row would reach the head weight grad through 0 * NaN in grad_out^T @ x.
+        x = x.masked_fill(~keep.unsqueeze(-1), 0)
     z = _vocab_head_local(head, x, dtype).float()
     if multiply:
         z = z * multiply
@@ -4786,13 +4826,17 @@ def vocab_parallel_log_probs_and_entropy(
     dtype = None,
     return_stats = (),
     top1_dtype = None,
+    keep = None,
 ):
-    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits).
+    ``keep``: rows scored as zero hidden states (callers mask their outputs)."""
     group = head.__dict__["_unsloth_tp_group"]
     lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     lead = targets.shape
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    if keep is not None:
+        keep = keep.reshape(-1).to(device = x.device, dtype = torch.bool)
     want = {name: name in return_stats for name in _VOCAB_STATS}
     want["entropy"] = bool(return_entropy) or "entropy" in return_stats
     want["top1_dtype"] = top1_dtype
@@ -4829,6 +4873,7 @@ def vocab_parallel_log_probs_and_entropy(
             width,
             vocab,
             want,
+            None if keep is None else keep[start : start + tile_rows],
         )
         if grad_on:
             pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
@@ -5029,6 +5074,7 @@ def vocab_parallel_masked_logprobs(
         dtype = _vocab_scorer_dtype(head, weight),
         return_stats = stats or ("logps",),
         top1_dtype = top1_dtype,
+        keep = keep,
     )
     result = [torch.where(keep, out["logps"], 0.0)]
     for name in stats:
