@@ -72,7 +72,12 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/chat-snippet-target": {},
       "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
-      "@/features/hub": { formatBytes: (bytes: number) => `${bytes} B` },
+      "@/features/library": {
+        formatSize: (bytes: number | null) =>
+          bytes === null ? null : `${bytes} B`,
+      },
+      "@/components/ui/button": { Button: "button" },
+      "@/lib/sort-icon": { SortIcon: [] },
       "@/features/settings": {},
       "@/lib/native-files": {},
       "@/lib/toast": {},
@@ -81,6 +86,7 @@ test("new inventories only build file groups and rows while the popover content 
       "../stores/chat-runtime-store": {},
       "../utils/rewind": {},
       "./chat-file-icon": {
+        CHAT_FILE_ICON_BUTTON: "",
         ChatFileIcon: () => null,
         chatFileExtension: () => "txt",
       },
@@ -134,7 +140,20 @@ function loadPreview(stubs: Record<string, unknown> = {}) {
       },
       "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
       "../lib/chat-file-preview-source": previewSource,
-      "./chat-file-icon": { ChatFileIcon: () => null },
+      "./chat-file-icon": {
+        CHAT_FILE_ICON_BUTTON: "",
+        ChatFileIcon: () => null,
+      },
+      "@/components/assistant-ui/code-toggle-icon": {
+        CodeToggleIcon: () => null,
+      },
+      "@/lib/play-icon": { PlayIcon: () => null },
+      "@/components/ui/tooltip": {
+        Tooltip: (props: { children: React.ReactNode }) => props.children,
+        TooltipTrigger: (props: { children: React.ReactNode }) =>
+          props.children,
+        TooltipContent: () => null,
+      },
       ...stubs,
     },
   );
@@ -187,4 +206,5 @@ test("an HTML file opens as a rendered page with a code toggle", () => {
   const html = renderPreview(page);
   assert.match(html, /<iframe/);
   assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /library\.preview\.code/);
 });

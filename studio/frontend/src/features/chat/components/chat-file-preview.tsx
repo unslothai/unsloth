@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CodeToggleIcon } from "@/components/assistant-ui/code-toggle-icon";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { CodeSourceView } from "@/components/code-source-view";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import {
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -24,16 +31,11 @@ import {
   inlineImageExceedsLimit,
 } from "../lib/chat-file-preview-source";
 import type { ChatFile } from "../lib/chat-files";
-import { ChatFileIcon } from "./chat-file-icon";
+import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 
-const SURFACE =
-  "min-h-0 overflow-hidden rounded-xl border border-wash-8 bg-background";
+const SURFACE = "min-h-0 overflow-hidden rounded-lg border bg-background";
 const BODY_HEIGHT =
   "h-[min(45dvh,calc(18rem*var(--ui-space-scale,1)))] sm:h-auto sm:flex-1";
-// Transparent images read as images, not as holes in the panel.
-const CHECKERBOARD =
-  "bg-[conic-gradient(var(--checker)_25%,transparent_0_50%,var(--checker)_0_75%,transparent_0)] bg-size-[16px_16px] [--checker:color-mix(in_srgb,var(--foreground)_5%,transparent)]";
-
 function Notice({ message }: { message: TranslationKey }) {
   const t = useT();
   return (
@@ -73,8 +75,7 @@ function PreviewImage({ file, source }: { file: ChatFile; source: string }) {
       className={cn(
         SURFACE,
         BODY_HEIGHT,
-        CHECKERBOARD,
-        "grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center p-3",
+        "bg-muted/50 grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center p-3",
       )}
     >
       {src && !message ? (
@@ -176,32 +177,37 @@ function PreviewText({
   );
 }
 
-function ViewToggle({
-  value,
-  onChange,
+function ViewButton({
+  label,
+  active,
+  onClick,
+  children,
 }: {
-  value: "preview" | "code";
-  onChange: (value: "preview" | "code") => void;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
 }) {
-  const t = useT();
   return (
-    <div className="flex shrink-0 items-center rounded-lg bg-wash-5 p-0.5">
-      {(["preview", "code"] as const).map((option) => (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
         <button
-          key={option}
           type="button"
-          aria-pressed={value === option}
-          onClick={() => onChange(option)}
-          className="rounded-md px-2 py-0.5 text-ui-12 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
-        >
-          {t(
-            option === "preview"
-              ? "library.preview.preview"
-              : "library.preview.code",
+          aria-label={label}
+          aria-pressed={active}
+          onClick={onClick}
+          className={cn(
+            CHAT_FILE_ICON_BUTTON,
+            active && "bg-accent text-foreground",
           )}
+        >
+          {children}
         </button>
-      ))}
-    </div>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -238,40 +244,57 @@ export function ChatFilePreview({
   return (
     <section
       aria-label={file.name}
-      className="flex min-w-0 flex-col gap-2 p-2 sm:absolute sm:inset-0"
+      className="flex min-w-0 flex-col gap-2.5 p-3 sm:absolute sm:inset-0"
     >
-      <header className="flex min-h-9 items-center gap-2.5 ps-1">
+      <header className="flex min-h-9 items-center gap-2.5 ps-3">
         <ChatFileIcon file={file} />
         <div className="min-w-0 flex-1">
           <p
             title={file.name}
             dir="auto"
-            className="truncate text-ui-13 font-medium leading-tight"
+            className="truncate text-sm font-medium leading-tight"
             aria-live="polite"
           >
             {file.name}
           </p>
           {meta && (
-            <p className="truncate text-ui-11 tabular-nums text-muted-foreground">
+            <p className="truncate text-xs tabular-nums text-muted-foreground">
               {meta}
             </p>
           )}
         </div>
-        {kind === "html" && (
-          <ViewToggle value={htmlView} onChange={setHtmlView} />
-        )}
         <div className="flex shrink-0 items-center">
+          {kind === "html" && (
+            <>
+              <ViewButton
+                label={t("library.preview.code")}
+                active={htmlView === "code"}
+                onClick={() => setHtmlView("code")}
+              >
+                <CodeToggleIcon className="size-4" />
+              </ViewButton>
+              <ViewButton
+                label={t("library.preview.preview")}
+                active={htmlView === "preview"}
+                onClick={() => setHtmlView("preview")}
+              >
+                <PlayIcon strokeWidth={1.75} className="size-4" />
+              </ViewButton>
+            </>
+          )}
           {actions}
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
+            className={CHAT_FILE_ICON_BUTTON}
             aria-label={t("imageViewer.close")}
             onClick={onClose}
           >
-            <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
-          </Button>
+            <HugeiconsIcon
+              icon={Cancel01Icon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+          </button>
         </div>
       </header>
       {kind === "image" && source !== null ? (
@@ -285,25 +308,22 @@ export function ChatFilePreview({
         />
       )}
       {count > 1 && (
-        <div className="flex items-center justify-center gap-1">
+        <div className="flex items-center justify-center gap-2">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-7 rounded-lg text-muted-foreground hover:text-foreground aria-disabled:pointer-events-none aria-disabled:opacity-40"
             aria-label={t("imageViewer.previous")}
             // Not disabled: a button disabled under focus drops focus to the page.
             aria-disabled={index === 0}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             onClick={onPrevious}
           >
-            <HugeiconsIcon
-              icon={ArrowLeft01Icon}
-              className="size-4 rtl:-scale-x-100"
-            />
+            <HugeiconsIcon icon={ArrowUp01Icon} className="size-4" />
           </Button>
           <span
             dir="ltr"
-            className="min-w-12 text-center text-ui-11 tabular-nums text-muted-foreground"
+            className="text-xs tabular-nums text-muted-foreground"
           >
             {(index + 1).toLocaleString(locale)} /{" "}
             {count.toLocaleString(locale)}
@@ -312,15 +332,12 @@ export function ChatFilePreview({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-7 rounded-lg text-muted-foreground hover:text-foreground aria-disabled:pointer-events-none aria-disabled:opacity-40"
             aria-label={t("imageViewer.next")}
             aria-disabled={index === count - 1}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             onClick={onNext}
           >
-            <HugeiconsIcon
-              icon={ArrowRight01Icon}
-              className="size-4 rtl:-scale-x-100"
-            />
+            <HugeiconsIcon icon={ArrowDown01Icon} className="size-4" />
           </Button>
         </div>
       )}
