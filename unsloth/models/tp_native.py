@@ -6946,11 +6946,25 @@ def _fill_from_checkpoint(
                 return aliases[n]
         return None
 
+    ignore_missing_patterns = [
+        re.compile(pattern)
+        for mod in model.modules()
+        for pattern in (getattr(mod, "_keys_to_ignore_on_load_missing", None) or ())
+    ]
+    pretrained_owners = {}
+    for mod in model.modules():
+        if callable(getattr(mod, "_init_weights", None)):
+            for child in mod.modules():
+                pretrained_owners[id(child)] = mod
+
     # Every tensor resolved and checked before the first read (a refusal reads nothing).
     slots = []
     for old, where, names in _parameter_slots(model).values():
         key = find(names)
         if key is None:
+            if any(pat.search(n) for n in names for pat in ignore_missing_patterns):
+                slots.append((old, where, None, None))
+                continue
             raise ValueError(
                 f"Unsloth: {label} sharded loading found no checkpoint tensor for '{names[0]}'; load "
                 f"this model without sharded loading ({fallback})."
@@ -7002,6 +7016,21 @@ def _fill_from_checkpoint(
     reader._conversion_cache = _ConversionCache(reader, model)
     try:
         for old, where, key, quantized_module in slots:
+            if key is None:
+                target = torch.device("cpu") if id(old) in host else device
+                new = nn.Parameter(
+                    torch.empty(old.shape, dtype = old.dtype, device = target),
+                    requires_grad = old.requires_grad,
+                )
+                for module, pname in where:
+                    module._parameters[pname] = new
+                    owner = pretrained_owners.get(id(module), model)
+                    init_fn = getattr(owner, "_init_weights", None)
+                    if callable(init_fn):
+                        with torch.no_grad():
+                            init_fn(module)
+                full_numel += old.numel()
+                continue
             new = read_local(old, reader, key)
             if new is None and quantized_module is not None:
                 new = reader.quant.whole(key, quantized_module, device)

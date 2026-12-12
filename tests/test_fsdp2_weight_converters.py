@@ -213,3 +213,45 @@ def test_match_converter_preserves_shared_source_pattern_across_scopes():
     assert (
         tp._match_converter(candidates, "other_scope.layer.0.attention.q_proj.weight", None) is None
     )
+
+
+def test_keys_to_ignore_on_load_missing_initialized_via_init_weights():
+    from accelerate import init_empty_weights
+    from safetensors.torch import save_file
+    from unsloth.models import tp_native as tp
+
+    class _LayerScale(nn.Module):
+        def __init__(self, hidden):
+            super().__init__()
+            self.lambda1 = nn.Parameter(torch.ones(hidden))
+
+    class _ModelWithIgnoredMissing(nn.Module):
+        _keys_to_ignore_on_load_missing = [r"layer_scale\.lambda1"]
+
+        def __init__(self, hidden):
+            super().__init__()
+            self.proj = nn.Linear(hidden, hidden, bias = False)
+            self.layer_scale = _LayerScale(hidden)
+
+        def _init_weights(self, module):
+            if isinstance(module, _LayerScale):
+                nn.init.constant_(module.lambda1, 0.25)
+
+    hidden = 4
+    w = torch.arange(hidden * hidden, dtype = torch.float32).reshape(hidden, hidden)
+    with tempfile.TemporaryDirectory() as d:
+        save_file({"proj.weight": w}, os.path.join(d, "model.safetensors"))
+        with init_empty_weights():
+            model = _ModelWithIgnoredMissing(hidden)
+
+        tp._fill_from_checkpoint(
+            model,
+            d,
+            {},
+            torch.device("cpu"),
+            lambda old, reader, key: None,
+            stacked_experts = True,
+        )
+
+        assert torch.equal(model.proj.weight.detach(), w)
+        assert torch.equal(model.layer_scale.lambda1.detach(), torch.full((hidden,), 0.25))
