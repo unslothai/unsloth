@@ -264,9 +264,9 @@ export function ProjectsPage({
   >(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const folderImeRef = useRef(newInputImeState());
-  const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const savedOpenFolderIds = useProjectFoldersStore((s) => s.openFolderIds);
+  const openFolderIds = useMemo(() => new Set(savedOpenFolderIds), [savedOpenFolderIds]);
+  const setFolderOpen = useProjectFoldersStore((s) => s.setFolderOpen);
   const projectFolders = useProjectFoldersStore((s) => s.folders);
   const folderByChatId = useProjectFoldersStore((s) => s.folderByChatId);
   const createProjectFolder = useProjectFoldersStore((s) => s.createFolder);
@@ -282,9 +282,9 @@ export function ProjectsPage({
   const [importing, setImporting] = useState(false);
   // null = Recents
   const [importTargetId, setImportTargetId] = useState<string | null>(null);
-  const [openProjectIds, setOpenProjectIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const savedOpenProjectIds = useProjectFoldersStore((s) => s.openProjectIds);
+  const openProjectIds = useMemo(() => new Set(savedOpenProjectIds), [savedOpenProjectIds]);
+  const setProjectOpen = useProjectFoldersStore((s) => s.setProjectOpen);
   // "error" is a failed first load; reopening retries rather than trusting it.
   const [projectChats, setProjectChats] = useState<
     Record<string, SidebarItem[] | "loading" | "error">
@@ -334,14 +334,11 @@ export function ProjectsPage({
       });
   }, [setStale]);
 
-  const openProjectIdsRef = useRef(openProjectIds);
-  useEffect(() => {
-    openProjectIdsRef.current = openProjectIds;
-  }, [openProjectIds]);
+  const visibleOpenProjectIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     const debounce = createHistoryRefreshDebounce(
       () => {
-        const open = openProjectIdsRef.current;
+        const open = visibleOpenProjectIdsRef.current;
         // A closed project's load may still be in flight; it must not refill the cache.
         for (const [id, seq] of loadSeqRef.current) {
           if (!open.has(id)) loadSeqRef.current.set(id, seq + 1);
@@ -419,9 +416,24 @@ export function ProjectsPage({
   const listedProjects = ordered ?? sortedProjects;
   const isSearching = ordered ? searching : query.trim() !== "";
   const visibleCount = baseFit + extraCount;
-  const visibleProjects = isSearching
-    ? listedProjects
-    : listedProjects.slice(0, visibleCount);
+  const visibleProjects = useMemo(
+    () => (isSearching ? listedProjects : listedProjects.slice(0, visibleCount)),
+    [isSearching, listedProjects, visibleCount],
+  );
+  useEffect(() => {
+    const previous = visibleOpenProjectIdsRef.current;
+    const open = new Set(visibleProjects.map(({ id }) => id).filter((id) => openProjectIds.has(id)));
+    visibleOpenProjectIdsRef.current = open;
+    // Restored, newly shown, and reopened rows all use the same lazy load.
+    for (const projectId of open) {
+      if (previous.has(projectId)) continue;
+      const cached = projectChats[projectId];
+      if (cached === "loading") continue;
+      const loaded = cached !== undefined && cached !== "error";
+      if (loaded && !staleProjectIds.has(projectId)) continue;
+      loadProjectChats(projectId, loaded);
+    }
+  }, [visibleProjects, openProjectIds, projectChats, staleProjectIds, loadProjectChats]);
   const hasMore = !isSearching && listedProjects.length > visibleCount;
 
   const tourSteps = useMemo(
@@ -471,19 +483,7 @@ export function ProjectsPage({
   }, [hasMore, visibleCount]);
 
   function toggleProjectChats(projectId: string) {
-    const opening = !openProjectIds.has(projectId);
-    setOpenProjectIds((prev) => {
-      const next = new Set(prev);
-      if (opening) next.add(projectId);
-      else next.delete(projectId);
-      return next;
-    });
-    if (!opening) return;
-    const cached = projectChats[projectId];
-    const loaded = cached !== undefined && cached !== "error";
-    if (loaded && !staleProjectIds.has(projectId)) return;
-    // Stale rows stay on screen while the retry runs.
-    loadProjectChats(projectId, loaded);
+    setProjectOpen(projectId, !openProjectIds.has(projectId));
   }
 
   function openChat(item: SidebarItem, projectId: string) {
@@ -555,15 +555,7 @@ export function ProjectsPage({
   }
 
   function toggleFolderOpen(folderId: string) {
-    setOpenFolderIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(folderId)) {
-        next.delete(folderId);
-      } else {
-        next.add(folderId);
-      }
-      return next;
-    });
+    setFolderOpen(folderId, !openFolderIds.has(folderId));
   }
 
   function startFolderRename(folder: ProjectFolder) {
@@ -597,11 +589,11 @@ export function ProjectsPage({
     }
     const parentId = dialog.parentId;
     if (parentId !== null) {
-      setOpenFolderIds((prev) => new Set(prev).add(parentId));
+      setFolderOpen(parentId, true);
     }
     if (dialog.chatId) {
       setChatProjectFolder(dialog.chatId, id);
-      setOpenFolderIds((prev) => new Set(prev).add(id));
+      setFolderOpen(id, true);
     }
   }
 
@@ -764,6 +756,7 @@ export function ProjectsPage({
     setDeleteFilesOnDelete(false);
     try {
       await deleteChatProject(target.id, { deleteFiles });
+      setProjectOpen(target.id, false);
       // As the sidebar's delete: its chats went with it, and the runtime must not reopen it.
       notifyChatHistoryUpdated();
       const runtime = useChatRuntimeStore.getState();

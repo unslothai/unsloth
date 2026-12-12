@@ -22,6 +22,10 @@ export interface ProjectFolder {
 export interface ProjectFoldersState {
   folders: ProjectFolder[];
   folderByChatId: Record<string, string>;
+  openProjectIds: string[];
+  openFolderIds: string[];
+  setProjectOpen: (projectId: string, open: boolean) => void;
+  setFolderOpen: (folderId: string, open: boolean) => void;
   createFolder: (
     projectId: string,
     parentId: string | null,
@@ -164,6 +168,17 @@ function reattachUnreachable(byId: ReadonlyMap<string, ProjectFolder>): void {
   }
 }
 
+function readOpenIds(saved: unknown): string[] {
+  return Array.isArray(saved)
+    ? [...new Set(saved.filter((id): id is string => typeof id === "string" && id.length > 0))]
+    : [];
+}
+
+function setOpen(ids: string[], id: string, open: boolean): string[] {
+  if (ids.includes(id) === open) return ids;
+  return open ? [...ids, id] : ids.filter((existing) => existing !== id);
+}
+
 export function mergePersistedProjectFolders(
   persisted: unknown,
   current: ProjectFoldersState,
@@ -187,7 +202,13 @@ export function mergePersistedProjectFolders(
       }
     }
   }
-  return { ...current, folders: [...byId.values()], folderByChatId };
+  return {
+    ...current,
+    folders: [...byId.values()],
+    folderByChatId,
+    openProjectIds: readOpenIds(saved?.openProjectIds),
+    openFolderIds: readOpenIds(saved?.openFolderIds).filter((id) => byId.has(id)),
+  };
 }
 
 export const useProjectFoldersStore = create<ProjectFoldersState>()(
@@ -195,6 +216,17 @@ export const useProjectFoldersStore = create<ProjectFoldersState>()(
     (set) => ({
       folders: [],
       folderByChatId: chatFolderMap(),
+      openProjectIds: [],
+      openFolderIds: [],
+      setProjectOpen: (projectId, open) =>
+        set((state) => ({
+          openProjectIds: setOpen(state.openProjectIds, projectId, open),
+        })),
+      setFolderOpen: (folderId, open) =>
+        set((state) => {
+          if (open && !state.folders.some((folder) => folder.id === folderId)) return state;
+          return { openFolderIds: setOpen(state.openFolderIds, folderId, open) };
+        }),
       createFolder: (projectId, parentId, name) => {
         const clean = normalizeFolderName(name);
         if (!(clean && projectId)) {
@@ -264,7 +296,11 @@ export const useProjectFoldersStore = create<ProjectFoldersState>()(
               folderByChatId[chatId] = promoteTo;
             }
           }
-          return { folders, folderByChatId };
+          return {
+            folders,
+            folderByChatId,
+            openFolderIds: setOpen(state.openFolderIds, folderId, false),
+          };
         }),
       setChatFolder: (chatId, folderId) =>
         set((state) => {
