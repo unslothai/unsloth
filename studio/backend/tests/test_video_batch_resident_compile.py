@@ -656,3 +656,38 @@ def test_a_render_stance_over_an_unparked_idle_compile_never_marks_the_size_read
     _assert_batch_replays(state, dit)
     assert video_batch_compile.shapes(state).describe()["retries"] == {repr(KEY): 1}
     video_batch_compile.close(state)
+
+
+def test_a_row_cap_below_every_compiled_size_records_and_compiles_nothing(resident, monkeypatch):
+    monkeypatch.setenv(video_batch.MAX_ENV, "1")
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    solo_graphs = len(log)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    shapes = video_batch_compile.shapes(state)
+    if shapes is not None:
+        _wait(shapes)
+        assert not shapes.calls and shapes.job is None, shapes.describe()
+    assert len(log) == solo_graphs, "no idle compile at a size the row cap never batches"
+    assert video_batch_compile.ready_sizes(state, KEY) == frozenset()
+    video_batch_compile.close(state)
+
+
+def test_a_finished_idle_compile_drops_its_input_clones(resident):
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    shapes = _record_and_compile(state, dit)
+    assert video_batch_compile.ready_sizes(state, KEY) == frozenset(video_batch_compile.SIZES)
+    job = shapes.job
+    assert job is not None and job.state == "done"
+    assert (
+        not job.calls and not job.samples
+    ), "the finished job still holds its recorded input clones"
+    assert KEY not in shapes.calls
+    video_batch_compile.close(state)
