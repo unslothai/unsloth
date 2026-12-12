@@ -763,8 +763,7 @@ def score_completion_logps(
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
                     is_terminal = torch.isin(targets, ids_t) & keep_mask
-                    # The gap is 0 off the stop rows, so only they need the target's own log-prob too. Inputs are
-                    # replicated across a TP group, so every rank takes the same branch and issues the same calls.
+                    # TP-replicated inputs keep every rank on the same branch below, so the collectives match.
                     token = (
                         torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
                         if terminal_gap

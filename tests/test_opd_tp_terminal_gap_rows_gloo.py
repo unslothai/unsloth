@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Distillation's terminal gap on a vocab-parallel head (2 Gloo ranks, CPU): the head projects only the stop rows,
-every rank issues the same scorer calls, and the scores match a float64 dense oracle."""
-
 import multiprocessing
 import os
 
@@ -28,7 +25,6 @@ TERMINAL = (7, 11)
 
 
 def _hidden_forward(model):
-    # Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1: the final hidden states as ``.logits``.
     original = model.forward
 
     def forward(*args, **kwargs):
@@ -69,7 +65,7 @@ def _case_gap_rows(rank, world, tmp):
     completion[1, 5] = 11
     completion[2, 1] = 7
     cmask[2, 4:] = 0
-    completion[2, 5] = 11  # masked stop: not scored
+    completion[2, 5] = 11
     terminal = torch.tensor(TERMINAL)
 
     seen = []
@@ -100,7 +96,6 @@ def _case_gap_rows(rank, world, tmp):
                     list(seen),
                     opd.SCORING_ROUTES["hidden_states"] - before,
                 )
-                # float64 dense oracle on the unsharded copy.
                 want = torch.zeros(B, C, dtype = torch.float64)
                 for b in range(B):
                     ids = torch.cat([prompt[b][pmask[b].bool()], comp[b]])
@@ -163,13 +158,11 @@ def test_terminal_gap_projects_only_stop_rows_on_vocab_parallel_head():
                     got.double(), res[(gap, name, "want")], rtol = 1e-4, atol = 1e-4
                 )
                 if gap and name == "stops":
-                    # one call per terminal id plus the targets' own, all on the stop rows only
                     assert seen == [stops] * (len(TERMINAL) + 1), seen
                 elif gap:
                     assert seen == [] and torch.all(got == 0), seen
                 else:
                     assert seen[0] == 4 * 6, seen
-        # the ranks issue the same scorer calls with the same shapes (collectives stay matched)
         for key in res:
             if len(key) == 2:
                 assert res[key][1] == results[0][key][1], (rank, key)
