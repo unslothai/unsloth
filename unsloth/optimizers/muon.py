@@ -1160,6 +1160,17 @@ def _is_muon_shape(p):
     return p.ndim in (2, 3)
 
 
+def _check_muon_shapes(params):
+    # torch accepts (name, tensor) pairs as params.
+    params = [p[1] if isinstance(p, tuple) else p for p in params]
+    bad = [tuple(p.shape) for p in params if not _is_muon_shape(p)]
+    if bad:
+        raise ValueError(
+            f"Unsloth: Muon takes 2-D matrices and 3-D stacks of matrices, got shapes {bad[:4]}. "
+            "Put these parameters in a group with use_muon = False (AdamW)."
+        )
+
+
 def _embedding_weight_ids(model):
     ids = set()
     for owner in (model, getattr(model, "module", None)):
@@ -1451,13 +1462,6 @@ class UnslothMuon(torch.optim.Optimizer):
                     continue
                 routed = dict(muon_defaults if use_muon else adamw_defaults)
                 routed.update(group)
-                if use_muon:
-                    bad = [tuple(p.shape) for p in members if not _is_muon_shape(p)]
-                    if bad:
-                        raise ValueError(
-                            f"Unsloth: Muon takes 2-D matrices and 3-D stacks of matrices, got shapes {bad[:4]}. "
-                            "Put these parameters in a group with use_muon = False (AdamW)."
-                        )
                 routed["use_muon"] = use_muon
                 routed["params"] = members
                 groups.append(routed)
@@ -1493,13 +1497,21 @@ class UnslothMuon(torch.optim.Optimizer):
     def add_param_group(self, param_group):
         routes = self.__dict__.get("_route_defaults")
         if routes is None or "use_muon" in param_group:
+            param_group = dict(param_group)
+            members = param_group["params"]
+            if isinstance(members, torch.Tensor):
+                members = [members]
+            elif not isinstance(members, (list, tuple, set)):
+                # A generator would be used up by the check before the base class reads it.
+                members = list(members)
+            param_group["params"] = members
+            if param_group.get("use_muon", False):
+                _check_muon_shapes(members)
             if routes is not None:
-                param_group = dict(param_group)
                 for key, value in routes[bool(param_group["use_muon"])].items():
                     param_group.setdefault(key, value)
             super().add_param_group(param_group)
-            members = param_group["params"]
-            self._track_rounding([members] if isinstance(members, torch.Tensor) else members)
+            self._track_rounding(param_group["params"])
             return
         group = dict(param_group)
         members = group.pop("params")
