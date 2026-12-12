@@ -4955,6 +4955,49 @@ def _wait_packed_state(state):
     return rebuilt
 
 
+def _uneven_dtensor(value):
+    sizes = list(value.shape)
+    for axis, placement in enumerate(value.placements):
+        if placement.is_shard():
+            ways = value.device_mesh.size(axis)
+            if sizes[placement.dim] % ways:
+                return True
+            sizes[placement.dim] //= ways
+    return False
+
+
+def _float32_uneven_torchao_moments(optimizer, state_dict):
+    """Packing depends on local element count, so unevenly split torchao moments reach the gather as float32."""
+    from torch.distributed.tensor import DTensor
+    from .portable_resume import _TORCHAO_MOMENTS, _dense
+
+    changed = {}
+    for index, entry in (state_dict.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+            value = entry[key]
+            if (
+                isinstance(value, DTensor)
+                and type(value._local_tensor) is not torch.Tensor
+                and _uneven_dtensor(value)
+            ):
+                changed.setdefault(index, dict(entry))[key] = _dense(value)
+    if changed:
+        return {**state_dict, "state": {**state_dict["state"], **changed}}
+    return None
+
+
+@contextlib.contextmanager
+def _torchao_full_export(optimizer):
+    from .portable_resume import _torchao_low_bit
+    if not _torchao_low_bit(optimizer):
+        yield
+        return
+    with optimizer.register_state_dict_post_hook(_float32_uneven_torchao_moments):
+        yield
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -4975,7 +5018,7 @@ def native_save_optimizer(
     from .fsdp2_bnb_optim import full_cpu_state_export
 
     export = full_cpu_state_export(optimizer, writer_rank)
-    with export, _host_state_gatherable(optimizer):
+    with export, _host_state_gatherable(optimizer), _torchao_full_export(optimizer):
         state = get_optimizer_state_dict(
             model,
             optimizer,
