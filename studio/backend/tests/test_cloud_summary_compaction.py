@@ -1226,7 +1226,7 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
 def test_a_reused_summary_still_recalls_for_the_newest_turn(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    # An archived thread runs the recall loop, which stops early on a client that reads as gone.
+    # Without search_conversation available, a replayed summary must still recall inline.
     _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
@@ -1237,12 +1237,76 @@ def test_a_reused_summary_still_recalls_for_the_newest_turn(
         {"role": "user", "content": "Check the cardiology report again for the telefono."},
     ]
     chunks, summaries, [sent] = _bodies(
-        _SummarisingHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+        _SummarisingHandler,
+        messages = later,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
     )
     assert summaries == []
     assert "055 794 3321" in str(sent["messages"][-1]["content"])
     [truncation] = _truncations(chunks)
     assert truncation["recalled_chunks"] > 0
+
+
+def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offered(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    # Regression for #22817: once search_conversation is offered on a replayed summary, skip
+    # inline recall so <recalled_conversation> does not move across user turns and bust KV cache.
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-prefix-cache"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    turn2 = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks2, summaries2, [sent2] = _bodies(
+        _SummarisingHandler, messages = turn2, thread_id = thread, **_SMALL_TRIGGER
+    )
+    turn3 = [
+        *turn2,
+        {"role": "assistant", "content": "Still checking."},
+        {"role": "user", "content": "What else did the cardiology report mention?"},
+    ]
+    chunks3, summaries3, [sent3] = _bodies(
+        _SummarisingHandler, messages = turn3, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries2 == [] and summaries3 == []
+    for sent, chunks in ((sent2, chunks2), (sent3, chunks3)):
+        tool_names = {(t.get("function") or {}).get("name") for t in (sent.get("tools") or ())}
+        assert "search_conversation" in tool_names
+        assert "<recalled_conversation>" not in json.dumps(sent["messages"])
+        [truncation] = _truncations(chunks)
+        assert "recalled_chunks" not in truncation
+    assert sent3["messages"][: len(sent2["messages"])] == sent2["messages"]
+
+
+def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from test_cloud_evict_compaction import _RefusesToolsHandler
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-refused-tools"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    later = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks, summaries, chats = _bodies(
+        _RefusesToolsHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries == []
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    assert "<recalled_conversation>" not in json.dumps(refused["messages"])
+    assert "055 794 3321" in str(resent["messages"][-1]["content"])
+    assert not [c for c in chunks if "error" in c]
 
 
 def _long_system_prompt_chat(thread: str) -> list[dict]:
