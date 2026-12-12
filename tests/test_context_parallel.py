@@ -834,6 +834,62 @@ def test_find_unused_parameters_is_off_under_cp_unless_the_user_set_it(monkeypat
     assert args.ddp_find_unused_parameters is expected
 
 
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        (dict(layerdrop = 0.5), True),
+        (dict(layerdrop = 0.0), False),
+        (dict(text_config = dict(decoder_layerdrop = 0.1)), True),
+        (dict(add_cross_attention = True), True),
+        (dict(add_cross_attention = True, is_encoder_decoder = True), False),
+        (dict(cross_attention_layers = [3, 8]), True),
+        (dict(num_experts_per_tok = 2), False),
+    ],
+)
+def test_find_unused_parameters_stays_on_for_models_that_skip_layers(monkeypatch, config, expected):
+    import types
+
+    def ns(d):
+        return types.SimpleNamespace(
+            **{k: ns(v) if isinstance(v, dict) else v for k, v in d.items()}
+        )
+
+    _cp_env(monkeypatch)
+    monkeypatch.setattr(
+        cp,
+        "ContextParallelManager",
+        lambda size, *rest, **kwargs: types.SimpleNamespace(
+            size = size,
+            backend = "ring",
+            device_mesh = object(),
+            attach_attention_hooks = lambda model: None,
+        ),
+    )
+    args = types.SimpleNamespace(
+        context_parallel_size = 2, label_smoothing_factor = 0.0, ddp_find_unused_parameters = None
+    )
+    handler = types.SimpleNamespace(find_unused_parameters = True)
+    accelerator = types.SimpleNamespace(
+        distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
+        state = types.SimpleNamespace(device_mesh = None),
+        ddp_handler = handler,
+    )
+    trainer = types.SimpleNamespace(
+        _context_parallel_manager = types.SimpleNamespace(device_mesh = object(), fsdp2 = False),
+        accelerator = accelerator,
+        args = args,
+        model = types.SimpleNamespace(config = ns(config)),
+    )
+    monkeypatch.setattr(cp, "_restore_parallelism_config", lambda state: None)
+    monkeypatch.setattr(cp, "_cp_scaler_start", lambda trainer, accelerator: None)
+    cp._install_accelerator_state(trainer)
+    assert args.ddp_find_unused_parameters is expected
+    assert handler.find_unused_parameters is expected
+    args.ddp_find_unused_parameters = False
+    cp._install_accelerator_state(trainer)
+    assert args.ddp_find_unused_parameters is False and handler.find_unused_parameters is False
+
+
 def test_active_manager_is_visible_from_the_autograd_device_thread(monkeypatch):
     import threading
 
@@ -1759,3 +1815,15 @@ def test_ring_keeps_efficient_attention_for_float32_models_only(dtype):
     manager = _manager()
     manager.attach_attention_hooks(model)
     assert manager._ring_float32 is (dtype == torch.float32)
+
+
+@pytest.mark.parametrize("backend", ["ring", "ulysses"])
+def test_position_bound_is_the_callers_before_alignment_padding(backend):
+    # LongRoPE picks its factors from this bound; the appended alignment positions are not the caller's.
+    manager = _manager(size = 4)
+    manager.backend = backend
+    inputs = {"input_ids": torch.ones(1, 6, dtype = torch.long)}
+    manager._prepare_inputs(inputs)
+    assert inputs["position_ids"].shape[1] == 8
+    assert int(inputs["position_ids"].max()) == 7
+    assert int(manager.position_bound) == 5

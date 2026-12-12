@@ -41,6 +41,7 @@ from .constants import (
 from .parse import apply_update, coerce_event, parse_log_message
 from .types import Job
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 
 logger = get_logger(__name__)
 
@@ -660,6 +661,8 @@ class JobManager:
                         retired_job = job
                 if retired_job is not None:
                     self._retire_workflow_key(retired_job)
+                    if retired_job.status == "error":
+                        log_job_error("data recipe", retired_job.error, retired_job.job_id)
             except Exception:
                 logger.exception("Data-recipe job pump: finalization after worker exit failed")
             return
@@ -674,6 +677,8 @@ class JobManager:
             if self._job is None or self._job.job_id != job.job_id:
                 return
             if et == EVENT_JOB_STARTED:
+                if self._job.status in {"cancelling", "cancelled", "completed", "error"}:
+                    return
                 self._job.status = "active"
                 self._job.artifact_path = event.get("artifact_path") or self._job.artifact_path
                 self._job.execution_type = event.get("execution_type") or self._job.execution_type
@@ -690,6 +695,8 @@ class JobManager:
                     self._job.progress.percent = 100.0
                 terminal = True
             if et == EVENT_JOB_ERROR:
+                if self._job.status in {"completed", "error", "cancelled"}:
+                    return
                 self._job.status = "error"
                 self._job.finished_at = time.time()
                 self._job.error = event.get("error") or "error"
@@ -706,6 +713,8 @@ class JobManager:
             self._retire_workflow_key(job)
 
         self._emit(event)
+        if et == EVENT_JOB_ERROR:
+            log_job_error("data recipe", job.error, job.job_id, stack = event.get("stack"))
 
     def _retire_workflow_key(self, job: Job) -> None:
         """Best-effort: errors are swallowed, since the key expires on its own after 24h."""

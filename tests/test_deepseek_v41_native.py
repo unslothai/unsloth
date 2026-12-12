@@ -2,12 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """Unsloth's native DeepSeek-V4.1 on CPU with tiny random configs."""
 
+import builtins
 import os
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from dsv41_native import native_experts_forward  # noqa: E402
 from real_accelerator import has_real_cuda  # noqa: E402
 from unsloth.models.deepseek_v41 import register_deepseek_v41, transformers_has_deepseek_v41  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
@@ -36,9 +38,8 @@ def _zoo_resolves_native():
         return False
 
 
-# Capability probes for the companion unsloth_zoo (not version strings): on an unsloth_zoo without them these tests
-# skip; the model falls back (Parameter-backed engram tables, the torch sparse attention, plain-PEFT grouped
-# blocks) or refuses (gradient checkpointing without the replay).
+# unsloth_zoo feature probes, not versions: without them tests skip and the model falls back (engram
+# tables, torch sparse attention, PEFT blocks) or refuses (checkpointing without replay).
 needs_frozen_tables = pytest.mark.skipif(
     not hasattr(_zoo_dsv41(), "make_deepseek_v41_engram_table"),
     reason = "unsloth_zoo without the parameter-free DeepSeek-V4.1 engram table (unsloth-zoo #2510)",
@@ -560,6 +561,24 @@ def _e8m0_pow2(amax, qmax):
     return torch.exp2(torch.ceil(torch.log2((amax / qmax).clamp_min(2.0**-126))))
 
 
+def _fp8_dequantizes_on_cpu(monkeypatch):
+    """These tests load the FP8 release onto CPU and run it in float32. transformers dequantizes a pre-quantized FP8
+    checkpoint only on a host with no CUDA / XPU device; with a GPU present it keeps FP8 linears on CPU (no .float(),
+    no CPU init of a missing fp8 weight). Pin the CPU-host behaviour so the test means the same on every host."""
+    try:
+        from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+    except Exception:
+        return
+    original = FineGrainedFP8HfQuantizer.validate_environment
+
+    def validate_environment(self, *args, **kwargs):
+        if self.pre_quantized:
+            self.quantization_config.dequantize = True
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(FineGrainedFP8HfQuantizer, "validate_environment", validate_environment)
+
+
 def _quantized_release(tmp_path, model):
     """Write the tiny model in the release's fp8 / fp4 storage with its quantization_config."""
     import json
@@ -639,6 +658,7 @@ def test_every_call_shape_loads_the_release_without_missing_or_unexpected_keys(
         pytest.skip("torch without float8_e8m0fnu")
     from transformers import AutoConfig, AutoModelForCausalLM
 
+    _fp8_dequantizes_on_cpu(monkeypatch)
     src = _quantized_release(tmp_path, _tiny_model())
     if convert == "1":
         monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
@@ -755,6 +775,7 @@ def test_parameter_backed_fp8_engram_keeps_its_block_scale_on_load(tmp_path, mon
     """Released fp8 engram rows load into Parameter-backed tables identically to the frozen store."""
     if not hasattr(torch, "float8_e8m0fnu"):
         pytest.skip("torch without float8_e8m0fnu")
+    _fp8_dequantizes_on_cpu(monkeypatch)
     src = _quantized_release(tmp_path, _tiny_model())
     if convert == "1":
         monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
@@ -789,6 +810,7 @@ def test_a_released_checkpoint_in_a_subfolder_loads_from_that_subfolder(
         pytest.skip("torch without float8_e8m0fnu")
     import shutil
 
+    _fp8_dequantizes_on_cpu(monkeypatch)
     src = _quantized_release(tmp_path, _tiny_model())
     root = tmp_path / "repo"
     shutil.copytree(src, root / "sub")
@@ -965,6 +987,7 @@ def test_a_config_that_does_not_fit_the_release_raises_instead_of_random_init(
 ):
     if not hasattr(torch, "float8_e8m0fnu"):
         pytest.skip("torch without float8_e8m0fnu")
+    _fp8_dequantizes_on_cpu(monkeypatch)
     src = _quantized_release(tmp_path, _tiny_model())
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
     text = DeepseekV41Config.from_pretrained(src).text_config.to_dict()
@@ -1036,6 +1059,13 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
     """Padding-free packing at the window / compressor / indexer boundaries matches per-document runs.
     16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
     model = _tiny_model(index_n_heads = 16)
+    # The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (up to 500x at the
+    # default 1e-6 clamp), so the packed and per-document sums of the same terms differ past rtol 1e-4 for
+    # some weights (another seed, or the Parameter table drawing other init values). Clamp it as the
+    # parallel parity tests do, so the tolerance measures packing only.
+    for layer in model.model.layers:
+        if layer.engram is not None:
+            layer.engram.clamp_value = 1e-2
     text = model.config.text_config
     lengths = [1, text.sliding_window, text.sliding_window + 1, 2, 17, 5]
     assert 17 > text.index_topk * 2  # past the indexer budget at ratio 1 and 2
@@ -1318,6 +1348,21 @@ def _zoo_ast_rewriter():
     return module
 
 
+def _free_globals(source):
+    """Names a module source's functions (nested ones included) read from module globals."""
+    import symtable
+
+    found, stack = set(), [symtable.symtable(source, "<rewritten>", "exec")]
+    while stack:
+        table = stack.pop()
+        if table.get_type() != "module":
+            found.update(
+                s.get_name() for s in table.get_symbols() if s.is_global() and s.is_referenced()
+            )
+        stack.extend(table.get_children())
+    return found
+
+
 def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
     """The fused-CE rewrite also handles labels with logits_to_keep."""
     import inspect
@@ -1352,7 +1397,13 @@ def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
         unsloth_fused_lm_head_loss = fused,
         EMPTY_LOGITS = torch.empty(0),
         _can_fuse_loss = lambda f: True,
+        # unsloth-zoo #2768: the rewrite fuses only models Unsloth loaded.
+        _fuses_model = lambda module: True,
     )
+    missing = _free_globals(rewritten) - set(namespace) - set(dir(builtins))
+    assert (
+        not missing
+    ), f"zoo's rewritten forward reads globals this test does not provide: {sorted(missing)}"
     exec(rewritten, namespace)
     forward = namespace["forward"]
     model = _tiny_model().eval()
@@ -1534,7 +1585,9 @@ def test_plain_and_right_padded_batches_take_no_relayout(monkeypatch):
     assert calls == []
 
 
-def test_experts_fallback_matches_a_per_token_fp64_oracle():
+def test_experts_fallback_matches_a_per_token_fp64_oracle(monkeypatch):
+    # The subject is Unsloth's sorted loop; zoo's MoE backend may have replaced forward earlier in this process.
+    monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     config = _tiny_config(swiglu_limit = 0.5).text_config  # small limit: the clamps really fire
     torch.manual_seed(0)
     experts = dsv41._DeepseekV41Experts(config, 4)
@@ -1845,7 +1898,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
     assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
-    weights, _ = router(x)
+    _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
 
@@ -1887,7 +1940,7 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     pre, post, comb = hc(torch.zeros(1, 3, config.hc_mult, config.hidden_size, dtype = torch.float16))
     assert all(torch.isfinite(t).all() for t in (pre, post, comb))
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2).half()
-    weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
+    _, weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
     assert torch.isfinite(weights).all()
 
 

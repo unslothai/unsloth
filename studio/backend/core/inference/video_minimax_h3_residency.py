@@ -9,17 +9,23 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from typing import Any, Optional
 
 H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 
 # Decimal GB each H3 render phase needs on top of the resident set (B200 peaks).
 H3_STREAM_WINDOW_GB = 1.5
-#   per million pixel-frames
-H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
+#   per million pixel-frames; measured peak reserved <= 0.039 (INT8, G4, up to 1344x768x192), 0.045 with slack
+H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
+#   picker tier keeps the old charge (new one validated only for residency + guard), so 12 GB cards keep GGUF
+H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
 #   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
 H3_FRAGMENTATION_FRACTION = 0.5
+#   VAE decode floor; it also grows with the clip (measured 6.6 GB at 864x480x124, 11.35 at 1344x768x192)
 H3_VAE_DECODE_GB = 6.0
+H3_VAE_DECODE_BASE_GB = 5.2
+H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
 H3_PHASE_OVERHEAD_GB = 1.8
 #   top-level group: 0.81 GB int8
 H3_TOP_LEVEL_GB = 1.0
@@ -42,16 +48,27 @@ def h3_phase_need_gb(
     te_streamed_gb: float,
     fragmentation: bool = True,
     top_gb: float = 0.0,
+    activation_gb_per_mpixel_frame: Optional[float] = None,
 ) -> float:
     """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
     residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
-    activations = H3_ACTIVATION_GB_PER_MPIXEL_FRAME * width * height * num_frames / 1_000_000
+    volume = width * height * num_frames / 1_000_000
+    per = (
+        H3_ACTIVATION_GB_PER_MPIXEL_FRAME
+        if activation_gb_per_mpixel_frame is None
+        else float(activation_gb_per_mpixel_frame)
+    )
+    activations = per * volume
     slack = H3_FRAGMENTATION_FRACTION if fragmentation else 0.0
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
     # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
-    decode = max(H3_VAE_DECODE_GB, sol_decode_need_gb(width, height, num_frames))
+    decode = max(
+        H3_VAE_DECODE_GB,
+        H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume,
+        sol_decode_need_gb(width, height, num_frames),
+    )
     return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
 
 
@@ -203,6 +220,16 @@ def _host_copy_of(tensor: Any) -> Any:
     return _pin_host_tensor(host)
 
 
+def _rebuild_pin_cost(group: Any) -> int:
+    """Host bytes the allocator's pinned copies of ``group``'s device weights take (a power-of-two block each)."""
+    from .diffusion_pinned_arena import _pow2_ceil
+    return sum(
+        _pow2_ceil(int(leaf.numel()) * int(leaf.element_size()))
+        for t in _group_tensors(group)
+        for leaf in _host_leaves(t if _is_wrapper(t) else t.data)
+    )
+
+
 def rebuild_host_copy(
     group: Any,
     *,
@@ -216,13 +243,14 @@ def rebuild_host_copy(
         return 0
     import torch
 
+    cost = need if _registers_host() else _rebuild_pin_cost(group)
     if host_yield is not None:
         try:
             from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
             total, available = host_ram_mib()
             if available is not None:
                 keep = max(H3_REBUILD_KEEP_MIB, int(encoder_resident_keep_mib(total)))
-                deficit = (need >> 20) + keep - int(available)
+                deficit = (cost >> 20) + keep - int(available)
                 if deficit > 0:
                     host_yield(deficit << 20)
         except Exception as exc:  # noqa: BLE001 -- rebuild anyway
@@ -285,7 +313,7 @@ def _pin_cost(leaf: Any) -> int:
     from .diffusion_pinned_arena import _packable, _pow2_ceil
 
     nbytes = int(leaf.numel()) * int(leaf.element_size())
-    if type(leaf) is torch.Tensor and _packable(leaf):
+    if _registers_host() and type(leaf) is torch.Tensor and _packable(leaf):
         return -(-nbytes // 4096) * 4096
     return _pow2_ceil(nbytes)
 
@@ -295,8 +323,7 @@ def _repin_leaves_in(
     keys: set,
     depth: int = 0,
 ) -> tuple[Any, int]:
-    """``src`` with only its inner tensors stored in one of ``keys`` re-pinned (exact copies); the others are shared.
-    Returns ``(src, 0)`` when none is."""
+    """Re-pins inner tensors of src stored in keys (exact copies); returns (src, 0) if none."""
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
     if depth < 4 and is_traceable_wrapper_subclass(src):
@@ -1042,6 +1069,12 @@ def _host_leaves(tensor: Any) -> list:
     return [leaf for leaf in _plain_leaves(tensor) if leaf.numel() > 0]
 
 
+def _registers_host() -> bool:
+    """``cudaHostRegister`` copies only on Linux, as every other registered pin (``_fast_pin_supported``): on Windows
+    the H3 re-fit ran it on the render thread, where a refusal the runtime keeps pending fails the next launch."""
+    return sys.platform.startswith("linux")
+
+
 def _pin_host_tensor(src: Any) -> Any:
     """Pinned copy of ``src``; torchao wrapper subclasses are rebuilt from pinned inner tensors like ``PinnedArena.pin``."""
     import torch
@@ -1054,12 +1087,19 @@ def _pin_host_tensor(src: Any) -> Any:
         names, ctx = src.__tensor_flatten__()
         inner = {name: _pin_host_tensor(getattr(src, name)) for name in names}
         return type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
-    if type(src) is torch.Tensor and _packable(src):
+    if _registers_host() and type(src) is torch.Tensor and _packable(src):
         try:
             return registered_host_copy(src)
         except Exception:  # noqa: BLE001 -- registration refused: the allocator's pin for this tensor
             pass
-    return src.pin_memory()
+    pinned = src.pin_memory()
+    if type(src) is torch.Tensor and (
+        pinned is src or pinned.untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
+    ):
+        # pin_memory() hands an already-pinned tensor (a slab view) back as itself, keeping the whole slab alive
+        pinned = torch.empty_like(src, pin_memory = True)
+        pinned.copy_(src)
+    return pinned
 
 
 def _reads(tensor: Any, src: Any) -> bool:

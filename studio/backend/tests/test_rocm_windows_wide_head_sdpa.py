@@ -4,6 +4,7 @@
 """Windows ROCm: SDPA calls with a head wider than 256 (Gemma 4's global layers) must run on the math backend, since
 the fused kernels that take them there compute them wrong. Heads up to 256 and every other platform are untouched."""
 
+import shutil
 import sys
 import types
 
@@ -56,6 +57,35 @@ def test_other_calls_keep_the_stock_dispatch(recorder, head_dim, device):
     assert entered == []
 
 
+def test_a_nested_cpu_query_reaches_the_stock_dispatch():
+    # A strided NestedTensor raises on ``.shape``: the guard must not ask for it before the device says "not cuda".
+    import torch.nn.functional as F
+
+    q = torch.nested.nested_tensor([torch.randn(2, 5, 32), torch.randn(2, 7, 32)])
+    out = G.guard_sdpa(F.scaled_dot_product_attention)(q, q, q)
+    assert out.is_nested
+    ref = F.scaled_dot_product_attention(q, q, q)
+    for a, b in zip(out.unbind(), ref.unbind()):
+        torch.testing.assert_close(a, b)
+
+
+@pytest.mark.parametrize("head_dim, wide", [(128, False), (512, True)])
+def test_a_nested_cuda_query_is_judged_by_its_head(head_dim, wide):
+    class _Nested:
+        is_nested = True
+        device = types.SimpleNamespace(type = "cuda")
+
+        @property
+        def shape(self):
+            raise RuntimeError("NestedTensorImpl doesn't support sizes")
+
+        def size(self, dim):
+            assert dim == -1
+            return head_dim
+
+    assert G._wide_cuda_head(_Nested()) is wide
+
+
 def test_install_wraps_sdpa_on_windows_rocm_only(monkeypatch):
     F = torch.nn.functional
     stock = F.scaled_dot_product_attention
@@ -90,8 +120,7 @@ def test_llm_workers_install_the_guard(worker):
 
 
 def test_overlapping_wide_head_calls_restore_the_callers_backends_once():
-    """The first of two overlapping wide-head calls returning first must not put the fused kernels back under the
-    second; the caller's backends come back once, after the last returns."""
+    """Of overlapping wide-head calls, only the last to return restores the caller's backends."""
     import threading
 
     seen = {}
@@ -127,3 +156,31 @@ def test_overlapping_wide_head_calls_restore_the_callers_backends_once():
     threads["b"].join(5)
     assert seen == {"a": {attention.SDPBackend.MATH}, "b": {attention.SDPBackend.MATH}}
     assert set(attention._cur_sdpa_kernel_backends()) == before
+
+
+@pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
+def test_guarded_wide_head_compiles_fullgraph(monkeypatch, backend):
+    # Studio installs this guard before unsloth's, which then keeps it: its wide-head branch must trace with no break
+    if backend == "inductor" and sys.platform == "win32" and shutil.which("cl") is None:
+        # Inductor's CPU backend builds C++ with MSVC, which a plain Windows runner does not have on PATH.
+        pytest.skip(
+            "inductor CPU needs MSVC (cl) on Windows; the aot_eager case still traces the guard"
+        )
+    F = torch.nn.functional
+    monkeypatch.setattr(G, "_wide_cuda_head", lambda q: q.shape[-1] > G.WIDEST_FUSED_HEAD_DIM)
+    guarded = G.guard_sdpa(F.scaled_dot_product_attention)
+    g = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(1, 2, 8, 512, generator = g) for _ in range(3))
+    before = attention._cur_sdpa_kernel_backends()
+    want = guarded(q, k, v, is_causal = True)
+    torch._dynamo.reset()
+    try:
+        got = torch.compile(
+            lambda q, k, v: guarded(q, k, v, is_causal = True), backend = backend, fullgraph = True
+        )(q, k, v)
+    finally:
+        torch._dynamo.reset()
+    # Inductor lowers the math SDPA to its own kernel: same result to fp32 rounding (up to ~1e-6 on a
+    # 512-wide head, which a fixed 1e-6 atol failed on some CPUs), not bit for bit.
+    torch.testing.assert_close(got, want)
+    assert attention._cur_sdpa_kernel_backends() == before and G._HELD == [0, None]

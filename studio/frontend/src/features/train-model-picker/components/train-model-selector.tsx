@@ -32,8 +32,8 @@ import {
   hfApiToken,
   looksLikeLocalPath,
   matchTokens,
+  modelSearchTerms,
   normalizeModelIdentity,
-  tokenizeQuery,
   useHfTokenStore,
   useHubInfiniteScroll,
   useHubInventory,
@@ -216,16 +216,15 @@ function filterTrainableLocalModels(
   models: readonly TrainModelDeviceItem[],
   query: string,
 ): TrainModelDeviceItem[] {
-  const tokens = tokenizeQuery(query);
+  const haystack = (model: TrainModelDeviceItem) =>
+    `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`;
+  const tokens = modelSearchTerms(query, (typed) =>
+    models.some((model) => matchTokens(haystack(model), typed)),
+  );
   if (tokens.length === 0) {
     return [...models];
   }
-  return models.filter((model) =>
-    matchTokens(
-      `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`,
-      tokens,
-    ),
-  );
+  return models.filter((model) => matchTokens(haystack(model), tokens));
 }
 
 function shouldShowFreeformModelOption({
@@ -413,6 +412,43 @@ export function TrainModelSelector({
     );
   }, [localRows, isTrainableLocalRow]);
 
+  const blockedGgufModels = useMemo<TrainModelDeviceItem[]>(
+    () => [
+      ...cachedRows
+        .filter(
+          (row) =>
+            row.modelFormat === "gguf" &&
+            !row.partial &&
+            row.capabilities.canChat &&
+            !row.capabilities.canTrain &&
+            row.capabilities.trainBlockReason,
+        )
+        .map((row) => ({
+          ...toCachedTrainModelDeviceItem(
+            row,
+            t("studio.modelPicker.hfCacheLabel"),
+          ),
+          disabledReason: row.capabilities.trainBlockReason ?? undefined,
+        })),
+      ...localRows
+        .filter(
+          (row) =>
+            row.modelFormat === "gguf" &&
+            !row.partial &&
+            row.capabilities.canChat &&
+            !row.capabilities.canTrain &&
+            row.capabilities.trainBlockReason,
+        )
+        .map((row) => ({
+          ...toLocalTrainModelDeviceItem(
+            row,
+            t(localModelSourceLabelKey(row.source)),
+          ),
+          disabledReason: row.capabilities.trainBlockReason ?? undefined,
+        })),
+    ],
+    [cachedRows, localRows, t],
+  );
   const trainableLocalModels = useMemo<TrainModelDeviceItem[]>(
     () =>
       [
@@ -463,6 +499,16 @@ export function TrainModelSelector({
   const filteredLocalModels = useMemo(
     () => filterTrainableLocalModels(eligibleLocalModels, picker.deviceQuery),
     [eligibleLocalModels, picker.deviceQuery],
+  );
+  const filteredBlockedGgufModels = useMemo(
+    () =>
+      requiredModelType && requiredModelType !== "text"
+        ? []
+        : filterTrainableLocalModels(
+            [...blockedGgufModels].sort(compareTrainModelDeviceItems),
+            picker.deviceQuery,
+          ),
+    [blockedGgufModels, picker.deviceQuery, requiredModelType],
   );
 
   const selectedDeviceItemKey = useMemo(() => {
@@ -806,7 +852,7 @@ export function TrainModelSelector({
       }
       deviceContent={
         <TrainModelDeviceList
-          items={filteredLocalModels}
+          items={[...filteredLocalModels, ...filteredBlockedGgufModels]}
           isLoading={isLoadingLocalModels}
           error={localModelsError}
           warning={inventoryWarning}

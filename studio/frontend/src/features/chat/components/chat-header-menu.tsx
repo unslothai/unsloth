@@ -23,7 +23,7 @@ import { resumesThought } from "@/features/model-picker";
 import { isNpuModelId } from "@/features/npu";
 import { useShortcutLabel } from "@/features/settings";
 import type { ShortcutId } from "@/features/settings";
-import { useT } from "@/i18n";
+import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -32,25 +32,33 @@ import {
   ArchiveIcon,
   BubbleChatTemporaryIcon,
   Cancel01Icon,
+  Clock01Icon,
+  Moon02Icon,
   CollapseIcon,
   Download01Icon,
   Edit03Icon,
   LayerIcon,
-  MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
   PlusSignIcon,
-  Refresh01Icon,
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { ForkIcon } from "@/lib/fork-icon";
-import { type ReactNode, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  Suspense,
+  lazy,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { formatWakeTime, sleepPresets } from "../utils/chat-sleep";
 import {
   type ActiveChatMenu,
   useActiveChatMenuStore,
@@ -71,7 +79,6 @@ import {
   chatExportOptions,
   exportConversationByFormat,
   getSidebarItemThreadIds,
-  regenerateChatTitleWithToast,
 } from "./chat-row-menu";
 import {
   chatFolderSessionId,
@@ -90,9 +97,52 @@ export const CHAT_MENU = MENU;
 const MOVE_TO_LIST =
   "no-scrollbar -my-0.5 max-h-[calc(260px*var(--ui-space-scale,1))] overflow-y-auto overscroll-contain";
 
+// Lazy: the scheduled tasks module loads with /tasks.
+const TaskDialog = lazy(() =>
+  import("@/features/scheduled-tasks/task-dialog").then((m) => ({
+    default: m.TaskDialog,
+  })),
+);
+
 function Shortcut({ id }: { id: ShortcutId }) {
   const label = useShortcutLabel(id);
   return label ? <DropdownMenuShortcut>{label}</DropdownMenuShortcut> : null;
+}
+
+/** The sidebar row's Sleep submenu, for the open chat. */
+function SleepSubmenu({ sleep }: { sleep: NonNullable<ActiveChatMenu["sleep"]> }) {
+  const t = useT();
+  const locale = useLocale();
+  const now = Date.now();
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="gap-2.5">
+        <HugeiconsIcon icon={Moon02Icon} strokeWidth={1.75} className={ICON} />
+        {t("shell.sleep.sleep")}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className={cn(MENU, "w-64")}>
+        {sleepPresets(new Date(now)).map((preset) => (
+          <DropdownMenuItem key={preset.id} onSelect={() => sleep.until(preset.at)}>
+            <span className="truncate tabular-nums">
+              {t(`shell.sleep.${preset.id}` as TranslationKey)}
+              <span className="text-muted-foreground">
+                {" · "}
+                {formatWakeTime(preset.at, now, locale)}
+              </span>
+            </span>
+          </DropdownMenuItem>
+        ))}
+        {sleep.generating ? (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <DropdownMenuItem onSelect={sleep.whenFinished}>{t("shell.sleep.whenFinished")}</DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuSeparator className="mx-3" />
+        <DropdownMenuItem onSelect={sleep.custom}>{t("shell.sleep.custom")}</DropdownMenuItem>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
 }
 
 function Item({
@@ -168,7 +218,13 @@ function TemporaryChatButton({
   );
 }
 
-function ChatMenuItems({ menu }: { menu: ActiveChatMenu }) {
+function ChatMenuItems({
+  menu,
+  onAddScheduledTask,
+}: {
+  menu: ActiveChatMenu;
+  onAddScheduledTask: () => void;
+}) {
   const t = useT();
   const preStreamRunActive = useSyncExternalStore(
     subscribePreStreamRunReservations,
@@ -208,13 +264,9 @@ function ChatMenuItems({ menu }: { menu: ActiveChatMenu }) {
       return;
     }
     requestThreadCompaction(menu.item.id);
-    toast.info(t("chatMenu.compactQueued"));
   };
   const favorite = useChatFavoritesStore((state) =>
     state.chatIds.includes(menu.item.id),
-  );
-  const generating = useChatRuntimeStore((s) =>
-    getSidebarItemThreadIds(menu.item).some((id) => Boolean(s.runningByThreadId[id])),
   );
   // As the Library exports one: each thread behind the chat, a comparison's two included.
   const exportAs = async (format: ConversationExportFormat) => {
@@ -233,14 +285,6 @@ function ChatMenuItems({ menu }: { menu: ActiveChatMenu }) {
       <Item icon={Edit03Icon} onSelect={menu.rename} shortcut="renameChat">
         {t("common.rename")}
       </Item>
-      <Item
-        icon={Refresh01Icon}
-        onSelect={() => void regenerateChatTitleWithToast(menu.item)}
-        disabled={generating}
-      >
-        {t("library.menu.regenerateTitle")}
-      </Item>
-      <DropdownMenuSeparator className="mx-3" />
       <Item
         icon={menu.pinned ? PinOffIcon : PinIcon}
         onSelect={menu.togglePin}
@@ -406,6 +450,11 @@ function ChatMenuItems({ menu }: { menu: ActiveChatMenu }) {
           />
         </DropdownMenuSubContent>
       </DropdownMenuSub>
+      <DropdownMenuSeparator className="mx-3" />
+      <Item icon={Clock01Icon} onSelect={onAddScheduledTask}>
+        {t("chatMenu.addScheduledTask")}
+      </Item>
+      {menu.sleep ? <SleepSubmenu sleep={menu.sleep} /> : null}
       {/* Only with the folder items, or it doubles the next separator. */}
       {chatFolderSessionId(menu.item) ? <DropdownMenuSeparator className="mx-3" /> : null}
       <OpenChatFolderItem item={menu.item} />
@@ -421,7 +470,6 @@ function ChatMenuItems({ menu }: { menu: ActiveChatMenu }) {
   );
 }
 
-/** A saved chat's menu, or the temporary toggle on a new chat. Saved chats cannot turn temporary. */
 export function ChatHeaderMenu({
   temporary,
   onToggleTemporary,
@@ -429,47 +477,68 @@ export function ChatHeaderMenu({
   temporary: boolean;
   onToggleTemporary: () => void;
 }) {
-  const t = useT();
   const menu = useActiveChatMenuStore((state) => state.menu);
-  const label = t("chatMenu.more");
-  if (temporary || !menu) {
-    return (
-      <TemporaryChatButton temporary={temporary} onToggle={onToggleTemporary} />
-    );
+  if (!temporary && menu) {
+    return null;
   }
   return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <DropdownMenuTrigger asChild={true}>
-            <button
-              type="button"
-              aria-label={label}
-              className={CHAT_MENU_TRIGGER}
-            >
-              <HugeiconsIcon
-                icon={MoreHorizontalIcon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-            </button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent
-          side="bottom"
+    <TemporaryChatButton temporary={temporary} onToggle={onToggleTemporary} />
+  );
+}
+
+/** `threadId` guards against a menu left from the previous chat. */
+export function ChatTitleMenu({
+  threadId,
+  fallback,
+}: {
+  threadId: string | null | undefined;
+  fallback?: ReactNode;
+}) {
+  const t = useT();
+  const menu = useActiveChatMenuStore((state) => state.menu);
+  const [taskProject, setTaskProject] = useState<string | null | undefined>();
+  if (!menu || !threadId || menu.item.id !== threadId) {
+    return fallback ?? null;
+  }
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            aria-label={`${t("chatMenu.more")}: ${menu.item.title}`}
+            className="chat-title-trigger mr-[calc(6px*var(--ui-space-scale,1))] ml-[calc(6px*var(--ui-space-scale,1))] flex h-[var(--studio-chat-control-height,34px)] min-w-0 max-w-[min(28rem,45vw)] shrink cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-ui-13p5 font-medium text-foreground transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover"
+          >
+            <span className="min-w-0 truncate">{menu.item.title}</span>
+            <HugeiconsIcon
+              icon={ChevronDownStandardIcon}
+              strokeWidth={1.75}
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        {/* ml-0: align with the title's hover box. */}
+        <DropdownMenuContent
+          align="start"
           sideOffset={6}
-          className="tooltip-compact"
+          className={cn(MENU, "w-64 data-[align=start]:ml-0")}
         >
-          {label}
-        </TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent
-        align="end"
-        sideOffset={6}
-        className={cn(MENU, "w-64")}
-      >
-        <ChatMenuItems menu={menu} />
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <ChatMenuItems
+            menu={menu}
+            onAddScheduledTask={() => setTaskProject(menu.project?.id ?? null)}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {taskProject !== undefined && (
+        <Suspense fallback={null}>
+          <TaskDialog
+            task={null}
+            initialProjectId={taskProject}
+            chat={{ id: menu.item.id, title: menu.item.title }}
+            onClose={() => setTaskProject(undefined)}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }

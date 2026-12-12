@@ -175,14 +175,20 @@ def _spawn(
 
 def test_kv_heads_below_tp_are_replicated_per_rank():
     # tp 4 over 2 KV heads: ranks 0, 1 compute head 0 and ranks 2, 3 head 1.
-    overrides = {"num_attention_heads": 8, "num_key_value_heads": 2, "intermediate_size": 64}
+    # head_dim is pinned: the tiny Qwen3 repo's own default moved (128 -> 16 in its Nov 2026 re-upload).
+    overrides = {
+        "num_attention_heads": 8,
+        "num_key_value_heads": 2,
+        "intermediate_size": 64,
+        "head_dim": 16,
+    }
     results = _spawn("layout", 4, arch = "qwen3", overrides = overrides)
     for rank, res in enumerate(results):
         assert res["kv_replicated"]
         assert res["styles"]["k_proj"] == res["styles"]["v_proj"] == tpn.KV_REPLICATED
         assert res["styles"]["q_proj"] == tpn.COLWISE and res["styles"]["o_proj"] == tpn.ROWWISE
         assert res["heads"] == (2, 1, 2), res["heads"]  # 8 / 4 query heads over 1 local KV head
-        head_dim = 128
+        head_dim = overrides["head_dim"]
         assert res["rows"] == ((rank // 2) * head_dim, head_dim), res["rows"]
         assert res["k_placements"] == [True]
         assert res["saved_groups"] == 4  # tp_replica restores the 1-GPU grouping
@@ -256,10 +262,29 @@ def test_kv_heads_below_tp_env_trainer_matches_one_process():
         _close(res["a"], ref["a"], what = rank)
 
 
-def test_kv_heads_not_dividing_tp_are_refused():
+def test_kv_heads_not_dividing_tp_spread_one_head_per_query_head():
+    from test_tp_native_oracle import ARCHS
+    repo, base = ARCHS["qwen3"]
+    for heads, kv_heads in ((12, 3), (12, 6)):
+        model = build(repo, {**base, "num_attention_heads": heads, "num_key_value_heads": kv_heads})
+        attention = [r for r in tpn.derive_tp_plan(model, 4).regions if r.kind == "attention"]
+        assert attention and all(r.kv_spread and r.kv_replicated for r in attention)
+        region = attention[0]
+        # Query heads 3r .. 3r + 2 of rank r read key / value heads (3r + q) // (heads // kv_heads).
+        for rank in range(4):
+            rows = tpn._spread_kv_rows(region, rank, 4).view(3, region.head_dim)
+            group = heads // kv_heads
+            want = [(3 * rank + q) // group for q in range(3)]
+            assert (rows[:, 0] // region.head_dim).tolist() == want, (heads, kv_heads, rank)
+            assert (rows - rows[:, :1] == torch.arange(region.head_dim)).all()
+
+
+def test_kv_heads_not_dividing_tp_fused_qkv_is_refused():
     from test_tp_native_oracle import ARCHS
 
-    repo, base = ARCHS["qwen3"]
-    model = build(repo, {**base, "num_attention_heads": 12, "num_key_value_heads": 3})
-    with pytest.raises(ValueError, match = "not a multiple of it"):
+    repo, base = ARCHS["phi3"]
+    model = build(
+        repo, {**base, "hidden_size": 96, "num_attention_heads": 12, "num_key_value_heads": 6}
+    )
+    with pytest.raises(ValueError, match = "does not divide num_key_value_heads = 6.*fused into"):
         tpn.derive_tp_plan(model, 4)

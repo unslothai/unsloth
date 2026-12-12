@@ -181,16 +181,14 @@ class TestDataCollatorsNoTorchVenv:
         assert b"OK: DataCollatorSpeechSeq2SeqWithPadding instantiated" in result.stdout
 
     def test_dataclass_deepseek_collator_instantiable(self, no_torch_venv):
-        """DeepSeekOCRDataCollator can be instantiated with processor=None."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
             loggers.get_logger = lambda n: None
             sys.modules['loggers'] = loggers
             exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = DeepSeekOCRDataCollator(processor=None)
-            assert obj.processor is None, "processor should be None"
-            assert obj.max_length == 2048, "default max_length should be 2048"
+            obj = DeepSeekOCRDataCollator(tokenizer=None, model=None)
+            assert obj.image_size == 640 and obj.crop_mode is True, "default Gundam preset"
             assert obj.ignore_index == -100, "default ignore_index should be -100"
             print("OK: DeepSeekOCRDataCollator instantiated")
         """)

@@ -8,7 +8,15 @@ import type {
   ProviderAuthStatus,
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
-import { normalizeAutoCompactTokens } from "./utils/auto-compaction.ts";
+import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
+import {
+  normalizeAutoCompactTokens,
+  normalizeAutoCompactPercent,
+  normalizeAutoCompactPercentByModel,
+  normalizeCompactionMode,
+  type ProviderCompactionMode,
+} from "./utils/auto-compaction.ts";
 import {
   type CustomReasoningConfig,
   normalizeCustomReasoningConfig,
@@ -23,14 +31,21 @@ export interface ExternalProviderConfig {
   baseUrl: string;
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
+  requestUsage?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
+  /** Ids typed into the manual box, kept there whether or not the endpoint lists them. */
+  manualModels?: string[];
   /** The type as the backend stores it (may differ from providerType). Absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
   /** Tokens after which chats on this connection compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
+  /** Percent of the model's window; replaces autoCompactTokens. */
+  autoCompactPercent?: number;
+  autoCompactPercentByModel?: Record<string, number>;
+  compactionMode?: ProviderCompactionMode;
   extraHeaders?: Record<string, string>;
 
   hasApiKey?: boolean;
@@ -136,6 +151,7 @@ export function connectionApiFields(
 }
 
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
+  "github_copilot",
   "cohere",
   "deepseek",
   "mistral",
@@ -163,6 +179,7 @@ export type ProviderModelCapability = {
   vision?: boolean;
   studio_tools?: boolean;
   thinking?: boolean;
+  thinkingByBaseUrl?: Record<string, boolean>;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<
@@ -285,6 +302,7 @@ const MIXED_CATALOG_PROVIDER_TYPES = new Set([
 ]);
 // Mirrors _CATALOG_VISION_NAMESPACES: mixed catalogs whose model catalog answers vision per model.
 const CATALOG_VISION_PROVIDER_TYPES = new Set([
+  "openrouter",
   "qwencloud",
   "zai",
   "opencode",
@@ -300,6 +318,7 @@ const CATALOG_VISION_PROVIDER_TYPES = new Set([
 export function providerModelTakesMcpImages(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: Pick<ExternalProviderConfig, "id" | "baseUrl">,
 ): boolean {
   if (providerTypeSupportsVision(providerType) === false) return false;
   hydrateProviderModelCapabilities();
@@ -309,7 +328,7 @@ export function providerModelTakesMcpImages(
   }
   if (providerType && MIXED_CATALOG_PROVIDER_TYPES.has(providerType)) {
     if (!CATALOG_VISION_PROVIDER_TYPES.has(providerType)) return false;
-    return modelCatalogSupportsVision(providerType, modelId) === true;
+    return modelCatalogSupportsVision(providerType, modelId, connection) === true;
   }
   return true;
 }
@@ -335,17 +354,29 @@ export function providerModelSupportsStudioTools(
 export function providerModelSupportsThinking(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  baseUrl?: string | null,
 ): boolean | null {
   if (!providerType || !modelId) return null;
   hydrateProviderModelCapabilities();
+  const capability = registryCapabilitiesFor(providerType)?.[modelId];
   const value =
-    registryCapabilitiesFor(providerType)?.[modelId]?.thinking;
+    capability?.thinkingByBaseUrl?.[thinkingBaseUrlKey(baseUrl)] ??
+    capability?.thinking;
   return typeof value === "boolean" ? value : null;
+}
+
+function thinkingBaseUrlKey(baseUrl: string | null | undefined): string {
+  try {
+    return normalizeProviderBaseUrl(baseUrl ?? "", { appendOpenAiVersionPath: true }) ?? "";
+  } catch {
+    return baseUrl?.trim().replace(/\/+$/, "") ?? "";
+  }
 }
 
 export function learnCatalogModelCapabilities(
   providerType: string,
   models: readonly { id: string; capabilities?: string[] | null }[],
+  baseUrl?: string | null,
 ): void {
   if (!providerType) return;
   const stored = getProviderModelCapabilities(providerType) ?? {};
@@ -357,7 +388,10 @@ export function learnCatalogModelCapabilities(
     if (!modelId || !Array.isArray(names)) continue;
     merged[modelId] = {
       ...stored[modelId],
-      thinking: names.includes("thinking"),
+      thinkingByBaseUrl: {
+        ...stored[modelId]?.thinkingByBaseUrl,
+        [thinkingBaseUrlKey(baseUrl)]: names.includes("thinking"),
+      },
     };
     learned = true;
   }
@@ -390,6 +424,7 @@ export function externalModelTakesVideo(
   const providerType = provider.backendProviderType ?? provider.providerType;
   return (
     isCustomProviderType(providerType) &&
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE &&
     !(providerType === LEGACY_CUSTOM_PROVIDER_TYPE && provider.apiType === "responses")
   );
 }
@@ -433,7 +468,9 @@ export function supportsProviderMaxOutputTokens(
   if (!uiProviderType) return false;
   return (
     uiProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
-    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE
+    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
+    uiProviderType !== "github_copilot" &&
+    backendProviderType !== "github_copilot"
   );
 }
 
@@ -452,6 +489,8 @@ export function isOpenCodeProviderType(
 export function connectionPickerValue(providerType: string): string {
   return isOpenCodeProviderType(providerType) ? "opencode" : providerType;
 }
+
+export { REMOTE_UNSLOTH_PROVIDER_TYPE };
 
 export const CUSTOM_PROVIDER_PRESETS = [
   {
@@ -478,6 +517,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     displayName: "Ollama",
     baseUrlPlaceholder: "http://localhost:11434/v1",
     modelIdsPlaceholder: "gpt-oss:20b\nqwen3:14b",
+  },
+  {
+    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
+    displayName: "Remote Unsloth",
+    baseUrlPlaceholder: "https://studio.example.com/v1",
+    modelIdsPlaceholder: "unsloth/Qwen3.5-9B-GGUF",
   },
   // Cloud platforms that need an endpoint and typed model IDs, so they use the same form as a custom server.
   {
@@ -604,6 +649,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "vllm",
   "sglang",
   "llama_cpp",
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
 export function supportsRemoteModelCatalog(
@@ -613,13 +659,6 @@ export function supportsRemoteModelCatalog(
     providerType != null &&
     REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES.has(providerType)
   );
-}
-
-/** Presets that hide the API-key field. Not Ollama: Ollama cloud requires a key. */
-export function customPresetSkipsApiKeyField(
-  providerType: string | null | undefined,
-): boolean {
-  return providerType === "llama_cpp";
 }
 
 export function allowsManualModelIdsWithCatalog(
@@ -676,6 +715,7 @@ export function toExternalBackendProviderType(
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
+  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
@@ -756,12 +796,16 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
       raw.apiType !== "responses" && raw.decisionsOnly !== true
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
+    requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
     availableModels: (raw.availableModels ?? [])
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
+    manualModels: Array.isArray(raw.manualModels)
+      ? raw.manualModels.filter((model): model is string => typeof model === "string")
+      : undefined,
     backendProviderType:
       typeof raw.backendProviderType === "string" &&
       raw.backendProviderType.trim().length > 0
@@ -769,6 +813,11 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         : undefined,
     maxOutputTokens: normalizeProviderMaxOutputTokens(raw.maxOutputTokens),
     autoCompactTokens: normalizeAutoCompactTokens(raw.autoCompactTokens),
+    autoCompactPercent: normalizeAutoCompactPercent(raw.autoCompactPercent),
+    autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
+      raw.autoCompactPercentByModel,
+    ),
+    compactionMode: normalizeCompactionMode(raw.compactionMode),
     extraHeaders: extraHeadersFromSaved(raw.extraHeaders),
     enablePromptCaching: supportsProviderPromptCaching(providerType)
       ? raw.enablePromptCaching !== false

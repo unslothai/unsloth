@@ -35,6 +35,9 @@ export function useScrollFades() {
   return {
     attach: setNode,
     onScroll: (e: UIEvent<HTMLElement>) => update(e.currentTarget),
+    refresh: useCallback(() => {
+      if (node) update(node);
+    }, [node, update]),
     className: cn(scrolled && "is-scrolled", moreBelow && "is-bottom-faded"),
   };
 }

@@ -226,7 +226,7 @@ class _Run:
         return next((d for d in self.displays if d.primary), self.displays[0])
 
     def _shoot(self) -> screen.Shot:
-        return screen.take(self.backend, self._display())
+        return screen.take(self.backend, self._display(), self.session.budget)
 
     def _adopt(self, shot: screen.Shot) -> None:
         self.session.frame = shot.frame
@@ -283,7 +283,7 @@ class _Run:
         return frame
 
     def _under(self, x: float, y: float, front: FrontWindow) -> FrontWindow:
-        return self.backend.window_at(x, y) or front
+        return policy.window_or_front(self.backend.window_at(x, y), front, x, y)
 
     def _on_own_window(self, x: float, y: float, front: FrontWindow) -> bool:
         """A click on a waiting Allow button there would be the model approving itself."""
@@ -372,9 +372,12 @@ class _Run:
             self.wants_shot = True
         elif op == "zoom":
             frame = self._frame()
-            x0, y0 = self._image_point(frame, *action["region"][:2])
-            x1, y1 = self._image_point(frame, *action["region"][2:])
-            self.zoomed = screen.zoom(self._shoot(), (x0, y0, x1, y1))
+            # Through the desktop: the new capture may be another size than the screenshot read.
+            left, top = frame.to_desktop(*self._image_point(frame, *action["region"][:2]))
+            right, bottom = frame.to_desktop(*self._image_point(frame, *action["region"][2:]))
+            shot = self._shoot()
+            region = (*shot.frame.from_desktop(left, top), *shot.frame.from_desktop(right, bottom))
+            self.zoomed = screen.zoom(shot, region, self.session.budget)
         elif op == "cursor":
             pass
         elif op == "wait":
@@ -446,7 +449,7 @@ class _Run:
             for chord in action["chords"]:
                 if policy.blocked_chord(chord):
                     raise _Halt(
-                        f"{chord_text(chord)} locks the screen or ends the session, so it is "
+                        f"{chord_text(chord)} takes the screen away or ends the session, so it is "
                         "never sent."
                     )
             for _ in range(action["repeat"]):

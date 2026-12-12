@@ -132,6 +132,7 @@ import {
   PlusSignIcon,
   PowerIcon,
   PencilEdit02Icon,
+  Refresh01Icon,
   LayoutAlignLeftIcon,
   Sun03Icon,
   UserCircleIcon,
@@ -141,8 +142,11 @@ import {
   PanelLeftIcon,
   LeftToRightListBulletIcon,
   LayerIcon,
+  ActivityIcon,
   ApiIcon,
   Clock01Icon,
+  AiTranslateIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -152,6 +156,7 @@ import {
   TooltipContent,
   TooltipProvider,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -167,15 +172,27 @@ import {
 } from "@tanstack/react-router";
 import {
   archiveChatItem,
+  type ChatSleepTarget,
   deleteChatItem,
   renameChatItem,
   type SidebarItem,
+  sleepChatItems,
+  wakeChatItems,
 } from "@/features/chat/hooks/use-chat-sidebar-items";
+import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog";
+import {
+  formatWakeTime,
+  wakeCheckDelay,
+  sleepIsOver,
+  anyRunGoesOn,
+  sleepPresets,
+} from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
 import {
   canForkChatRow,
   forkChatRow,
   getSidebarItemThreadIds,
+  regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
 import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
@@ -192,8 +209,12 @@ import {
 import {
   notifyChatHistoryUpdated,
   CHAT_HISTORY_UPDATED_EVENT,
+  chatSleepSupported,
   fetchSidebarThreadRows,
+  subscribeChatSleepSupport,
 } from "@/features/chat/api/chat-api";
+import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
+import { getResearchThreadState } from "@/features/chat/api/research-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
@@ -221,7 +242,10 @@ import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
+  customSectionUpdatedSortChoice,
+  discardUndoneSidebarPlacements,
   showsInRecents,
+  insertIdAt,
   moveIdBy,
   placeIdAt,
   projectOrderScope,
@@ -239,6 +263,7 @@ import {
   type SidebarOrganizeBy,
   type SidebarProjectSort,
 } from "@/features/chat/stores/sidebar-organization-store";
+import { useSidebarCollapseStore } from "@/features/chat/stores/sidebar-collapse-store";
 import type { ProjectRecord } from "@/features/chat/types";
 import {
   type ChatNavigationState,
@@ -320,13 +345,17 @@ import type { TrainingRunSummary } from "@/features/training";
 import { useExportRuntimeStore } from "@/features/export";
 import {
   Fragment,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ComponentType,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
@@ -337,6 +366,7 @@ import {
   type SidebarDragItem,
   type SidebarDropContext,
   type SidebarDropEffects,
+  type SidebarDropPlace,
   type SidebarDropPlan,
   type SidebarSection,
 } from "@/features/chat/lib/sidebar-drag";
@@ -349,10 +379,18 @@ import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
-import { translate, useT, type TranslationKey } from "@/i18n";
+import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
+// Lazy: keeps the mark (and its chat-index load) off the sidebar's first paint.
+const CharacterChatMark = lazy(() =>
+  import("@/features/characters/sidebar-mark").then((m) => ({ default: m.CharacterChatMark })),
+);
+
 const RECENT_SLOT_NUMBERS = [1, 2, 3, 4, 5, 6] as const;
+
+const NAV_TAG =
+  "shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent";
 
 const SETTINGS_TAB_MENU_ITEMS: Record<
   "profile" | "appearance" | "resources" | "chat" | "connections",
@@ -375,6 +413,7 @@ type NavRowDef = {
   // Capability not yet measured: rendered with a spinner, neither enabled nor greyed.
   pending?: boolean;
   pendingTooltip?: string;
+  description?: string;
   // Greyed out but clickable: Train on an upgradable Chat only install opens the full install dialog.
   dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
@@ -569,6 +608,13 @@ const CONTEXT_ROW_MENU: RowMenuParts = {
 // style after the :has(), which WebKit re-checks across the whole document on every keystroke.
 const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
+const NO_SLEEPING_CHATS: SidebarItem[] = [];
+const SLEEP_RUN_RECHECK_MS = 5_000;
+/** The sleeping chats `query` leaves out: archiving a whole list must take them too. */
+const readSleepingRows = (query: Parameters<typeof readAllSidebarRows>[0]) =>
+  chatSleepSupported()
+    ? readAllSidebarRows({ ...query, sleeping: true })
+    : Promise.resolve<SidebarItem[]>([]);
 const REVEAL_WITH_OPEN_MENU_RECENT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 
@@ -712,9 +758,7 @@ function NavItem({
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon! shrink-0 translate-x-0.5 group-data-[collapsible=icon]:translate-x-0 group-hover/menu-button:animate-icon-pop" />
         <span className="text-ui-14p5 leading-ui-19 tracking-nav">{label}</span>
         {badge && (
-          <Badge variant="accent" className="group-data-[collapsible=icon]:hidden">
-            {badge}
-          </Badge>
+          <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
         )}
         {waiting ? (
           <>
@@ -991,6 +1035,28 @@ const MORE_DOTS_ICON: IconSvgElement = [
 ];
 const MORE_DOTS_NOTICE_ICON = withNoticeDot(MORE_DOTS_ICON);
 
+function MoreItemDescription({
+  description,
+  hint,
+  side,
+  children,
+}: {
+  description?: string;
+  hint?: string;
+  side: "left" | "right";
+  children: ReactElement;
+}) {
+  if (!description || hint) return children;
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipContent side={side} sideOffset={8} className="tooltip-compact">
+        {description}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function MoreMenuItem({
   icon,
   label,
@@ -998,6 +1064,7 @@ function MoreMenuItem({
   disabled,
   dimmed,
   tooltip,
+  description,
   badge,
   spinner,
   newAction,
@@ -1010,6 +1077,7 @@ function MoreMenuItem({
   disabled?: boolean;
   dimmed?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   newAction?: NavRowDef["newAction"];
@@ -1017,6 +1085,7 @@ function MoreMenuItem({
   onIntent?: () => void;
 }) {
   return (
+    <MoreItemDescription description={description} hint={tooltip} side="right">
     <DropdownMenuItem
       disabled={disabled}
       // keep the tooltip while capability measurement leaves the row enabled.
@@ -1027,9 +1096,8 @@ function MoreMenuItem({
       className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {/* -my-0.5: a 20px badge would make the row 36px. */}
-      {badge && <Badge variant="accent" className="-my-0.5">{badge}</Badge>}
+      <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
+      {badge && <span className={cn(NAV_TAG, "mr-auto")}>{badge}</span>}
       {spinner && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
       {newAction && (
         <button
@@ -1050,6 +1118,7 @@ function MoreMenuItem({
         </button>
       )}
     </DropdownMenuItem>
+    </MoreItemDescription>
   );
 }
 
@@ -1059,6 +1128,7 @@ type MediaMoreSubmenuProps<Id extends string> = {
   active: boolean;
   disabled?: boolean;
   tooltip?: string;
+  description?: string;
   badge?: string;
   spinner?: boolean;
   onIntent?: () => void;
@@ -1073,6 +1143,7 @@ function MediaMoreSubmenu<Id extends string>({
   active,
   disabled,
   tooltip,
+  description,
   badge,
   spinner,
   onIntent,
@@ -1089,6 +1160,8 @@ function MediaMoreSubmenu<Id extends string>({
 }) {
   return (
     <DropdownMenuSub>
+      {/* Left: the workflow submenu opens to the right. */}
+      <MoreItemDescription description={description} hint={tooltip} side="left">
       <DropdownMenuSubTrigger
         disabled={disabled}
         title={tooltip}
@@ -1104,11 +1177,12 @@ function MediaMoreSubmenu<Id extends string>({
       >
         <HugeiconsIcon icon={icon} strokeWidth={1.75} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {badge && <Badge variant="accent" className="-my-0.5">{badge}</Badge>}
+        {badge && <span className={NAV_TAG}>{badge}</span>}
         {spinner && (
           <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
         )}
       </DropdownMenuSubTrigger>
+      </MoreItemDescription>
       <DropdownMenuSubContent {...contentProps} className="sidebar-more-menu w-44 p-1">
         {tabs.map((tab) => (
           <DropdownMenuItem
@@ -1345,6 +1419,13 @@ export function AppSidebar() {
     setOpenMobile,
     state: sidebarState,
   } = useSidebar();
+  // On <html>, not a :has() over the thread, which would restyle it on every change.
+  const glassFrame = pinned && usesCustomTitlebar;
+  useEffect(() => {
+    const el = document.documentElement;
+    el.toggleAttribute("data-sidebar-glass-frame", glassFrame);
+    return () => el.removeAttribute("data-sidebar-glass-frame");
+  }, [glassFrame]);
   const navigate = useNavigate();
   const router = useRouter();
   const [rowNavigation] = useState(() =>
@@ -1487,7 +1568,14 @@ export function AppSidebar() {
 
   const isChatRoute = pathname.startsWith("/chat");
   const isStudioRoute = pathname === "/studio" || pathname.startsWith("/studio/");
-  const [chatOpen, setChatOpen] = useState(true);
+  const collapsedKeys = useSidebarCollapseStore((state) => state.collapsedKeys);
+  const setSidebarOpen = useSidebarCollapseStore((state) => state.setOpen);
+  const chatOpen = !collapsedKeys.includes("recents");
+  const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
+  const [sleepingOpen, setSleepingOpen] = useState(false);
+  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>(null);
+  const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
+  const locale = useLocale();
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1516,16 +1604,8 @@ export function AppSidebar() {
   const handleMoreTooltipOpenChange = useCallback((next: boolean) => {
     if (!(next && moreFocusReturning.current)) setMoreTooltipOpen(next);
   }, []);
-  const [runsOpen, setRunsOpen] = useState(true);
-
-  useEffect(() => {
-    if (!isChatRoute) return;
-    queueMicrotask(() => setChatOpen(true));
-  }, [isChatRoute]);
-  useEffect(() => {
-    if (!isStudioRoute) return;
-    queueMicrotask(() => setRunsOpen(true));
-  }, [isStudioRoute]);
+  const runsOpen = !collapsedKeys.includes("runs");
+  const setRunsOpen = (open: boolean) => setSidebarOpen("runs", open);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -1773,6 +1853,13 @@ export function AppSidebar() {
             lookupOnly: true,
           }
         : null,
+      sleeping: sleepSupported
+        ? {
+            query: sidebarRowQuery({ sleeping: true }),
+            initialLimit: Number.MAX_SAFE_INTEGER,
+            lookupOnly: true,
+          }
+        : null,
     };
     for (const section of customSections) {
       const members = sectionFiledChatIds.filter((id) => sectionByChatId[id] === section.id);
@@ -1827,6 +1914,7 @@ export function AppSidebar() {
     slotActiveId,
     openedChatIds,
     runningThreadKey,
+    sleepSupported,
   ]);
   const {
     lists: chatRowLists,
@@ -1910,9 +1998,11 @@ export function AppSidebar() {
       ),
     [listedChatItems, pinnedIdSet, sectionByChatId, organizeBy],
   );
-  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const pinnedOpen = !collapsedKeys.includes("pinned");
+  const setPinnedOpen = (open: boolean) => setSidebarOpen("pinned", open);
   const pinnedPages = usePinnedPages();
-  const [projectsOpen, setProjectsOpen] = useState(true);
+  const projectsOpen = !collapsedKeys.includes("projects");
+  const setProjectsOpen = (open: boolean) => setSidebarOpen("projects", open);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
   const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
@@ -2022,19 +2112,19 @@ export function AppSidebar() {
     setProjectPageLimit((count) => count + SIDEBAR_PAGE_SIZE);
   }, []);
   // Default expanded; the row toggles this. Show-more reveals chats past the limit.
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const collapsedProjectIds = useMemo(() => {
+    const prefix = projectOrderScope("");
+    return new Set(
+      collapsedKeys
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
+  }, [collapsedKeys]);
   const [expandedChatProjectIds, setExpandedChatProjectIds] = useState<
     Set<string>
   >(() => new Set());
   const toggleProjectCollapsed = (id: string) =>
-    setCollapsedProjectIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSidebarOpen(projectOrderScope(id), collapsedProjectIds.has(id));
   const toggleProjectShowAll = (id: string) =>
     setExpandedChatProjectIds((prev) => {
       const next = new Set(prev);
@@ -2364,18 +2454,13 @@ export function AppSidebar() {
     }
     return map;
   }, [customSectionRows]);
-  const [collapsedSectionIds, setCollapsedSectionIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const collapsedSectionIds = useMemo(
+    () => new Set(collapsedKeys.map(customSectionIdOf).filter((id) => id !== null)),
+    [collapsedKeys],
   );
   const setCustomSectionOpen = useCallback((sectionId: string, open: boolean) => {
-    setCollapsedSectionIds((prev) => {
-      if (prev.has(sectionId) !== open) return prev;
-      const next = new Set(prev);
-      if (open) next.delete(sectionId);
-      else next.add(sectionId);
-      return next;
-    });
-  }, []);
+    setSidebarOpen(customSectionScope(sectionId), open);
+  }, [setSidebarOpen]);
   const customSectionProjectRecords = useMemo(
     () =>
       visibleCustomSections.flatMap((section) =>
@@ -2746,12 +2831,49 @@ export function AppSidebar() {
     selectRenderedChats();
   }, [selectAllPending, selectRenderedChats]);
 
-  const manualOrderWritesRef = useRef(new Map<string, number>());
+  const manualOrderWritesRef = useRef(new Map<string, {
+    placements: SidebarDropPlace[];
+    baseOrder: string[];
+    wasManual: boolean;
+    updatedSortChoice: number | null;
+  }>());
   const writeManualOrder = useCallback(
-    (scope: string, ids: string[]) => {
+    (scope: string, ids: string[], place?: SidebarDropPlace, restoreManual = true) => {
       const writes = manualOrderWritesRef.current;
-      const generation = (writes.get(scope) ?? 0) + 1;
-      writes.set(scope, generation);
+      const previous = writes.get(scope);
+      const placements = [...(previous?.placements ?? [])];
+      if (place) placements.push(place);
+      const state = useSidebarOrganizationStore.getState();
+      const section = customSectionIdOf(scope);
+      const write = {
+        placements,
+        baseOrder: previous?.baseOrder ?? state.manualOrder[scope] ?? [],
+        wasManual: previous?.wasManual ?? state.customSections.some(({ id, sort }) => id === section && sort === "manual"),
+        updatedSortChoice: section !== null && restoreManual ? customSectionUpdatedSortChoice(section) : null,
+      };
+      writes.set(scope, write);
+      const settle = (order: string[], current: string[]) => {
+        if (writes.get(scope) !== write) return;
+        const effective = write.wasManual && place && placements.length > 1
+          ? discardUndoneSidebarPlacements(write.baseOrder, ids, placements)
+          : placements;
+        const changed = current.length !== write.baseOrder.length ||
+          current.some((id, index) => id !== write.baseOrder[index]);
+        if (changed && effective.length && section !== null) {
+          order = applyManualOrder(order, current, (id) => id);
+          for (const { id, targetId, edge } of effective) {
+            order = insertIdAt(order, id, targetId, edge);
+          }
+        }
+        if (effective.length > 0 || placements.length === 0) setManualOrder(scope, order, effective);
+        if (effective.length > 0 && section !== null &&
+          write.updatedSortChoice === customSectionUpdatedSortChoice(section) &&
+          useSidebarOrganizationStore.getState().customSections.some(({ id, sort }) => id === section && sort === "updated")) {
+          setCustomSectionSort(section, "manual");
+        }
+        writes.delete(scope);
+        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
+      };
       const slot =
         scope === RECENTS_ORDER_SCOPE
           ? "recents"
@@ -2763,19 +2885,19 @@ export function AppSidebar() {
                 ? `folder:${scope.slice("project:".length)}`
                 : null;
       const query = slot ? chatRowSlots[slot]?.query : undefined;
+      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
       if (!slot || !query || !chatRowLists[slot]?.hasMore) {
-        setManualOrder(scope, ids);
-        setPendingManualOrder(({ [scope]: _superseded, ...rest }) => rest);
+        settle(ids, saved);
         return;
       }
-      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
+      if (section !== null && place?.unpinKind) {
+        const { unpinKind, ...placement } = place;
+        state.recordUnpinFilings(unpinKind, section, [place.id]);
+        // The delayed rank write must not file the row again after a newer edit.
+        placements[placements.length - 1] = placement;
+      }
       const shown = mergeManualOrderTail(ids, saved);
       setPendingManualOrder((pending) => ({ ...pending, [scope]: shown }));
-      const settle = (order: string[]) => {
-        if (writes.get(scope) !== generation) return;
-        setManualOrder(scope, order);
-        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
-      };
       // a partial order would rank every unloaded row ahead of the ones just arranged, so it is never
       // saved: a read that keeps failing leaves the saved order as it was
       const readAll = async () => {
@@ -2791,15 +2913,16 @@ export function AppSidebar() {
       void readAll()
         .then((all) => {
           const current = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
-          settle(settledManualOrder(ids, all, current));
+          settle(settledManualOrder(ids, all, current), current);
         })
         .catch(() => {
-          if (writes.get(scope) !== generation) return;
+          if (writes.get(scope) !== write) return;
+          writes.delete(scope);
           setPendingManualOrder(({ [scope]: _dropped, ...rest }) => rest);
           toast.error("Couldn't save the new order");
         });
     },
-    [setManualOrder, chatRowSlots, chatRowLists],
+    [setManualOrder, setCustomSectionSort, chatRowSlots, chatRowLists],
   );
 
   // Escape leaves a selection via a passive listener: dictation's Escape reads defaultPrevented first
@@ -3093,6 +3216,8 @@ export function AppSidebar() {
         writeManualOrder(
           order.scope,
           before ? landedOrder(order, before[order.scope]) : order.ids,
+          order.place,
+          !superseded,
         );
       }
       if (superseded) return;
@@ -3190,7 +3315,12 @@ export function AppSidebar() {
     const next = moveIdBy(orderedIds, item.id, delta);
     if (next === orderedIds) return;
     const resorts = sort !== undefined && sort.value !== "manual";
-    writeManualOrder(item.scope, next);
+    const targetId = orderedIds[next.indexOf(item.id)];
+    writeManualOrder(item.scope, next, {
+      id: item.id,
+      targetId,
+      edge: delta < 0 ? "top" : "bottom",
+    });
     if (resorts) {
       sort.set("manual");
       toast.info(t("shell.organize.switchedToManual"));
@@ -3264,6 +3394,92 @@ export function AppSidebar() {
     clearThreadsUnread,
     rowIdByThreadId,
   ]);
+
+  const sleepingRows = chatRowLists.sleeping?.rows ?? NO_SLEEPING_CHATS;
+  const [wakeCheck, setWakeCheck] = useState(0);
+  // Re-checks when a sleep is due, and on focus: a suspended computer fires no timers.
+  useEffect(() => {
+    const delay = wakeCheckDelay(sleepingRows, Date.now());
+    if (delay === null) return;
+    const due = Date.now() + delay;
+    const read = () => {
+      setWakeCheck((n) => n + 1);
+    };
+    const check = () => {
+      if (Date.now() >= due) read();
+    };
+    const timer = setTimeout(read, delay);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [sleepingRows, wakeCheck]);
+
+  const wakingRowIdsRef = useRef(new Set<string>());
+  const [runRecheck, setRunRecheck] = useState(0);
+  // A message sent in a sleeping chat is not news: the server clears that sleep as it stores it.
+  useEffect(() => {
+    const held = wakingRowIdsRef.current;
+    const pending = new Set<string>();
+    const arrived: SidebarItem[] = [];
+    const finishing: SidebarItem[] = [];
+    const now = Date.now();
+    for (const item of allChatItems) {
+      const over = sleepIsOver(item, now);
+      if (!over && !item.sleepEvent) continue;
+      pending.add(item.id);
+      if (held.has(item.id)) continue;
+      if (over) {
+        arrived.push(item);
+      } else if (!getSidebarItemThreadIds(item).some((id) => runningByThreadId[id])) {
+        finishing.push(item);
+      }
+    }
+    for (const id of held) if (!pending.has(id)) held.delete(id);
+    const wake = (items: SidebarItem[]) => {
+      if (items.length === 0) return;
+      for (const item of items) held.add(item.id);
+      const rows: Record<string, string> = {};
+      const unread: string[] = [];
+      for (const item of items) {
+        if (item.id === activeThreadId) continue;
+        for (const id of getSidebarItemThreadIds(item)) {
+          rows[id] = item.id;
+          unread.push(id);
+        }
+      }
+      markThreadsUnread(unread, rows);
+      void wakeChatItems(items, { arrivedAt: Date.now() }).catch(() =>
+        setTimeout(() => {
+          for (const item of items) held.delete(item.id);
+          setRunRecheck((n) => n + 1);
+        }, SLEEP_RUN_RECHECK_MS),
+      );
+    };
+    wake(arrived);
+    // Only the server knows every run: another window, or a reload, may have started one.
+    for (const item of finishing) {
+      held.add(item.id);
+      void anyRunGoesOn(getSidebarItemThreadIds(item), {
+        chatRuns: getActiveChatGenerationRuns,
+        research: getResearchThreadState,
+      })
+        .then((going) => {
+          if (going) throw new Error("still running");
+          held.delete(item.id);
+          wake([item]);
+        })
+        .catch(() =>
+          setTimeout(() => {
+            held.delete(item.id);
+            setRunRecheck((n) => n + 1);
+          }, SLEEP_RUN_RECHECK_MS),
+        );
+    }
+  }, [allChatItems, runningByThreadId, runRecheck, wakeCheck, activeThreadId, markThreadsUnread]);
 
   const activeJobId = useTrainingRuntimeStore((s) => s.jobId);
   const currentRunViewActive = useTrainingRuntimeStore((s) => s.currentRunViewActive);
@@ -3370,6 +3586,7 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      description: t("shell.navigation.imagesDescription"),
       active: pathname === "/images" || pathname.startsWith("/images/"),
       onClick: () => {
         navigateFromRow({ to: "/images" });
@@ -3413,6 +3630,7 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
       disabled: videoDisabled,
       tooltip: videoDisabledHint,
@@ -3429,6 +3647,7 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      description: t("shell.navigation.audioDescription"),
       active: pathname === "/audio" || pathname.startsWith("/audio/"),
       onClick: () => {
         navigateFromRow({ to: "/audio" });
@@ -3458,6 +3677,7 @@ export function AppSidebar() {
     export: {
       icon: Download01Icon,
       label: t("shell.navigation.export"),
+      description: t("shell.navigation.exportDescription"),
       active: pathname === "/export" || pathname.startsWith("/export/"),
       spinner: exportInProgress,
       onClick: () => {
@@ -3516,6 +3736,69 @@ export function AppSidebar() {
             closeMobileIfOpen();
           }}
           className="sidebar-row-action group-hover/tasks-item:opacity-100 group-hover/tasks-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
+        >
+          <span className="sidebar-row-action-glyph">
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
+          </span>
+        </button>
+      ),
+    },
+    translate: {
+      icon: AiTranslateIcon,
+      label: t("shell.navigation.translate"),
+      active: pathname === "/translate",
+      onClick: () => {
+        navigateFromRow({ to: "/translate" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/translate" }));
+      },
+    },
+    monitor: {
+      icon: ActivityIcon,
+      label: t("shell.navigation.monitor"),
+      badge: t("shell.navigation.newBadge"),
+      active: pathname === "/monitor",
+      onClick: () => {
+        navigateFromRow({ to: "/monitor" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/monitor" }));
+      },
+    },
+    characters: {
+      icon: MaskTheater02Icon,
+      label: t("shell.navigation.characters"),
+      badge: t("shell.navigation.newBadge"),
+      active: pathname === "/characters" || pathname.startsWith("/characters/"),
+      onClick: () => {
+        navigateFromRow({ to: "/characters" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/characters" }));
+      },
+      className: "group/characters-item relative",
+      newAction: {
+        label: t("characters.newCharacter"),
+        run: () => {
+          setMoreOpen(false);
+          navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" } });
+          closeMobileIfOpen();
+        },
+      },
+      children: (
+        <button
+          type="button"
+          aria-label={t("characters.newCharacter")}
+          onClick={(e) => {
+            e.stopPropagation();
+            navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" } });
+            closeMobileIfOpen();
+          }}
+          className="sidebar-row-action group-hover/characters-item:opacity-100 group-hover/characters-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
         >
           <span className="sidebar-row-action-glyph">
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
@@ -3656,6 +3939,97 @@ export function AppSidebar() {
     }
   }
 
+  async function wakeChats(items: SidebarItem[]) {
+    try {
+      await wakeChatItems(items);
+    } catch (err) {
+      toast.error(translate("shell.sleep.failedToWake"), {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  async function sleepChats(items: SidebarItem[], target: ChatSleepTarget) {
+    const active = items.find((item) => item.id === activeThreadId);
+    try {
+      await sleepChatItems(items, target, activeThreadId, (view) => {
+        navigate({
+          to: "/chat",
+          search: active?.projectId
+            ? { project: active.projectId }
+            : { new: view.newThreadNonce },
+        });
+      });
+      clearSelection();
+      toast(
+        "until" in target
+          ? translate("shell.sleep.toastUntil", {
+              time: formatWakeTime(target.until, Date.now(), locale),
+            })
+          : translate("shell.sleep.toastUntilFinished"),
+        {
+          action: {
+            label: translate("shell.sleep.undo"),
+            onClick: () => void wakeChats(items),
+          },
+        },
+      );
+    } catch (err) {
+      toast.error(translate("shell.sleep.failedToSleep"), {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  function renderSleepSubmenu(P: RowMenuParts, items: SidebarItem[]) {
+    if (!sleepSupported || items.length === 0) return null;
+    const now = Date.now();
+    // Not for a compare: its models run one after the other, and the gap would read as finished.
+    const generating =
+      items.length === 1 &&
+      items[0].type === "single" &&
+      getSidebarItemThreadIds(items[0]).some((id) => Boolean(runningByThreadId[id]));
+    return (
+      <P.Sub>
+        <P.SubTrigger>
+          <HugeiconsIcon icon={Moon02Icon} strokeWidth={1.75} className="size-icon" />
+          <span>{t("shell.sleep.sleep")}</span>
+        </P.SubTrigger>
+        <P.SubContent
+          {...sidebarSubmenuOffsets}
+          className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-64"
+        >
+          {sleepPresets(new Date(now)).map((preset) => (
+            <P.Item
+              key={preset.id}
+              onSelect={() => void sleepChats(items, { until: preset.at })}
+            >
+              <span className="truncate tabular-nums">
+                {t(`shell.sleep.${preset.id}` as TranslationKey)}
+                <span className="text-muted-foreground">
+                  {" · "}
+                  {formatWakeTime(preset.at, now, locale)}
+                </span>
+              </span>
+            </P.Item>
+          ))}
+          {generating && (
+            <>
+              <P.Separator />
+              <P.Item onSelect={() => void sleepChats(items, { event: "run" })}>
+                <span>{t("shell.sleep.whenFinished")}</span>
+              </P.Item>
+            </>
+          )}
+          <P.Separator />
+          <P.Item onSelect={() => setSleepDialogItems(items)}>
+            <span>{t("shell.sleep.custom")}</span>
+          </P.Item>
+        </P.SubContent>
+      </P.Sub>
+    );
+  }
+
   async function forkChatFromRow(item: SidebarItem) {
     // Read the store, not the render: a second Fork pick before the first lands would post twice.
     const inFlight = useForkInFlight.getState();
@@ -3727,6 +4101,11 @@ export function AppSidebar() {
     const current = getTrainingRunDisplayTitle(run);
     setRenameDraft(current);
     setRenamingTarget({ kind: "run", run, current });
+  }
+  // Closes first: the handler writes the title itself, which would leave the draft stale.
+  function regenerateRenamingChatTitle(item: SidebarItem) {
+    setRenamingTarget(null);
+    void regenerateChatTitleWithToast(item);
   }
   async function commitRename() {
     const target = renamingTarget;
@@ -4256,6 +4635,14 @@ export function AppSidebar() {
         copyMarkdown: () => void copyChatItemAsMarkdown(item),
         copySessionId: () => void copyChatSessionId(item),
         archive: () => void handleArchiveThread(item),
+        sleep: sleepSupported
+          ? {
+              generating: item.type === "single" && generating,
+              until: (at) => void sleepChats([item], { until: at }),
+              whenFinished: () => void sleepChats([item], { event: "run" }),
+              custom: () => setSleepDialogItems([item]),
+            }
+          : null,
         remove: () =>
           confirmDeleteChats
             ? openDeleteDialog({ kind: "chat", item })
@@ -4367,10 +4754,9 @@ export function AppSidebar() {
     if (chatIds.length === 0) return;
     setChatsSection(chatIds, sectionId);
     if (!sectionId) return;
-    setPinnedChats(
-      chatIds.filter((id) => pinnedIdSet.has(id)),
-      false,
-    );
+    const unpinned = chatIds.filter((id) => pinnedIdSet.has(id));
+    setPinnedChats(unpinned, false);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -4379,9 +4765,9 @@ export function AppSidebar() {
     if (projectIds.length === 0) return;
     setProjectsSection(projectIds, sectionId);
     if (!sectionId) return;
-    for (const id of projectIds) {
-      if (pinnedProjectIdSet.has(id)) toggleProjectPin(id);
-    }
+    const unpinned = projectIds.filter((id) => pinnedProjectIdSet.has(id));
+    for (const id of unpinned) toggleProjectPin(id);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("project", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -4557,8 +4943,9 @@ export function AppSidebar() {
       const sectionPages = chatRowLists[`section:${section.id}`];
       const sectionQuery = chatRowSlots[`section:${section.id}`]?.query;
       const archiveSection = async () => {
-        const all =
+        const awake =
           sectionPages?.hasMore && sectionQuery ? await readAllSidebarRows(sectionQuery) : chats;
+        const all = sectionQuery ? [...awake, ...(await readSleepingRows(sectionQuery))] : awake;
         await archiveChatItems(all);
       };
       body = (
@@ -5193,6 +5580,7 @@ export function AppSidebar() {
           "chat",
           selectedChatItems.map((selected) => selected.id),
         )}
+        {renderSleepSubmenu(CONTEXT_ROW_MENU, selectedChatItems)}
         <ContextMenuItem onSelect={() => void archiveSelected()}>
           <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
           <span>{t("shell.selection.archiveChats")}</span>
@@ -5332,6 +5720,7 @@ export function AppSidebar() {
                 })}
               </P.SubContent>
             </P.Sub>
+            {renderSleepSubmenu(P, [item])}
             <P.Separator />
             <P.Item onSelect={() => void handleArchiveThread(item)}>
               <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
@@ -5510,6 +5899,11 @@ export function AppSidebar() {
               {isPinned && variant !== "project" && (
                 <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-icon! shrink-0" />
               )}
+              {item.type !== "compare" && !(isPinned && variant !== "project") ? (
+                <Suspense fallback={null}>
+                  <CharacterChatMark threadId={item.id} />
+                </Suspense>
+              ) : null}
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
               </span>
@@ -5671,6 +6065,7 @@ export function AppSidebar() {
       let all: SidebarItem[];
       try {
         all = await readAllSidebarRows(sidebarRowQuery({ projectId: project.id }));
+        all.push(...(await readSleepingRows(sidebarRowQuery({ projectId: project.id }))));
       } catch (err) {
         toast.error(translate("settings.data.failedToArchiveChats"), {
           description: err instanceof Error ? err.message : undefined,
@@ -6024,9 +6419,9 @@ export function AppSidebar() {
                   >
                     {t("shell.navigation.search")}
                     {searchShortcutLabel && (
-                      <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+                      <ShortcutKbd>
                         {searchShortcutLabel}
-                      </kbd>
+                      </ShortcutKbd>
                     )}
                   </TooltipContent>
                 </Tooltip>
@@ -6197,9 +6592,16 @@ export function AppSidebar() {
                         : row.active
                     }
                     disabled={rowState.disabled}
-                    tooltip={rowState.tooltip}
+                    tooltip={
+                      rowState.tooltip ??
+                      (sidebarRowsLabelled ? row.description : undefined)
+                    }
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
-                    alwaysTooltip={rowState.pending || Boolean(row.dimmed)}
+                    alwaysTooltip={
+                      rowState.pending ||
+                      Boolean(row.dimmed) ||
+                      (sidebarRowsLabelled && Boolean(row.description))
+                    }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
@@ -6358,6 +6760,7 @@ export function AppSidebar() {
                             active: row.active,
                             disabled: rowState.disabled,
                             tooltip: rowState.tooltip,
+                            description: row.description,
                             spinner: rowState.spinner,
                             onIntent: row.onIntent,
                             onOpen: () => {
@@ -6399,6 +6802,7 @@ export function AppSidebar() {
                                 ? `${rowState.tooltip} Click to install it.`
                                 : rowState.tooltip
                             }
+                            description={row.description}
                             spinner={rowState.spinner}
                             newAction={row.newAction}
                             onSelect={row.onClick}
@@ -6538,6 +6942,75 @@ export function AppSidebar() {
             </SidebarGroup>
           </Collapsible>
         )}
+
+        {!isStudioRoute && !showTrainingRecents && sleepingRows.length > 0 && (
+          <Collapsible open={sleepingOpen} onOpenChange={setSleepingOpen} asChild>
+            <SidebarGroup className="group/sb-section group-data-[collapsible=icon]:hidden px-0 py-0">
+              <SidebarGroupLabel className={cn("sidebar-sticky-label sidebar-sticky-label-following", headerInset, scrolled && "is-scrolled")} asChild>
+                <CollapsibleTrigger
+                  data-testid="sleeping-chats-toggle"
+                  aria-label={t("shell.sleep.sleepingCount", { count: sleepingRows.length })}
+                  className="cursor-pointer flex w-full items-center gap-1 group/sb-collap"
+                >
+                  {t("shell.sleep.sleeping")}
+                  <span aria-hidden className="tabular-nums opacity-70">
+                    {sleepingRows.length}
+                  </span>
+                  <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 opacity-0 transition-[transform,opacity] duration-200 group-hover/sb-section:opacity-100 group-hover/sb-collap:opacity-100 group-focus-visible/sb-collap:opacity-100 data-[state=open]:rotate-0 [[data-state=closed]_&]:rotate-[-90deg] [[data-state=closed]_&]:opacity-100" />
+                </CollapsibleTrigger>
+              </SidebarGroupLabel>
+              <CollapsibleContent>
+                <SidebarGroupContent className={unrailedRowPadding}>
+                  <SidebarMenu>
+                    {sleepingRows.map((item) => (
+                      <SidebarMenuItem key={item.id} className="group/recent-item relative">
+                        <SidebarMenuButton
+                          data-testid="sleeping-thread"
+                          data-thread-id={item.id}
+                          isActive={activeThreadId === item.id}
+                          // pr-9 holds the Wake button's room, hovered or not, so the time never sits under it.
+                          className="sidebar-nav-btn h-[calc(30px*var(--ui-space-scale,1))] cursor-pointer rounded-full py-0 pl-3 pr-9 text-ui-14p5 leading-ui-19 tracking-nav font-medium"
+                          onClick={() => openChatItem(item)}
+                        >
+                          <span className="truncate">{item.title}</span>
+                          <span className="ms-auto shrink-0 ps-2 text-xs font-normal tabular-nums text-muted-foreground">
+                            {item.sleepUntil
+                              ? formatWakeTime(item.sleepUntil, Date.now(), locale)
+                              : t("shell.sleep.untilFinished")}
+                          </span>
+                        </SidebarMenuButton>
+                        <button
+                          type="button"
+                          data-testid="wake-thread"
+                          title={t("shell.sleep.wake")}
+                          aria-label={t("shell.sleep.wakeChat", { title: item.title })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void wakeChats([item]);
+                          }}
+                          className="sidebar-row-action sidebar-touch-reveal group-hover/recent-item:opacity-100 group-hover/recent-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                        >
+                          <span className="sidebar-row-action-glyph">
+                            <HugeiconsIcon icon={Sun03Icon} strokeWidth={1.75} className="size-icon" />
+                          </span>
+                        </button>
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </CollapsibleContent>
+            </SidebarGroup>
+          </Collapsible>
+        )}
+        <SleepUntilDialog
+          open={sleepDialogItems !== null}
+          onOpenChange={(open) => {
+            if (!open) setSleepDialogItems(null);
+          }}
+          onConfirm={(until) => {
+            if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+          }}
+        />
 
         {showTrainingRecents && (
           <Collapsible open={runsOpen} onOpenChange={setRunsOpen} asChild>
@@ -6838,11 +7311,6 @@ export function AppSidebar() {
                     >
                       <HugeiconsIcon icon={tab.icon} strokeWidth={1.75} className="size-icon" />
                       <span>{t(tab.labelKey)}</span>
-                      {settingsTabId === "appearance" && (
-                        <Badge variant="accent" className="-my-0.5 ml-auto">
-                          {t("shell.navigation.newBadge")}
-                        </Badge>
-                      )}
                     </DropdownMenuItem>
                   );
                 })}
@@ -7097,6 +7565,20 @@ export function AppSidebar() {
           className="focus-visible:border-input focus-visible:ring-0"
         />
         <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+          {renamingTarget?.kind === "chat" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="sm:mr-auto"
+              onClick={() => regenerateRenamingChatTitle(renamingTarget.item)}
+              disabled={getSidebarItemThreadIds(renamingTarget.item).some((id) =>
+                Boolean(runningByThreadId[id]),
+              )}
+            >
+              <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-icon" />
+              {t("library.menu.regenerateTitle")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

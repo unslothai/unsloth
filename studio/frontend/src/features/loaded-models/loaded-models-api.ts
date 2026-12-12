@@ -9,9 +9,12 @@ import { confirmStopRunningChatsIfNeeded } from "@/features/chat/utils/confirm-s
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
-import { resolveInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
+import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { disposableTimeoutSignal } from "@/features/hub/lib/abort-signals";
+import {
+  disposableTimeoutSignal,
+  pollSignal,
+} from "@/features/hub/lib/abort-signals";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import {
   getDiffusionStatus,
@@ -82,8 +85,11 @@ const READ_TIMEOUT_MS = 10_000;
 
 async function settled<T>(
   read: (signal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T | null> {
-  const timeout = disposableTimeoutSignal(READ_TIMEOUT_MS);
+  const timeout = signal
+    ? pollSignal(signal, READ_TIMEOUT_MS)
+    : disposableTimeoutSignal(READ_TIMEOUT_MS);
   try {
     return await read(timeout.signal);
   } catch {
@@ -91,6 +97,13 @@ async function settled<T>(
   } finally {
     timeout.dispose();
   }
+}
+
+/** Null when the account-scoped STT residency could not be read. */
+export function readSttResidency(
+  signal?: AbortSignal,
+): Promise<SttStatusResponse | null> {
+  return settled(readSttStatus, signal);
 }
 
 /**
@@ -126,7 +139,7 @@ export async function readLoadedModels(
     settled((signal) => readInferenceStatus(signal)),
     settled(getDiffusionStatus),
     settled(getVideoStatus),
-    settled(readSttStatus),
+    readSttResidency(),
     owner ? settled(readEmbeddingStatus) : Promise.resolve(null),
   ]);
   const kept = (source: LoadedModelSource) =>
@@ -174,7 +187,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   const decision = await confirmStopRunningChatsIfNeeded(
     "Unloading this model",
     "unloadOne",
-    entry.name,
+    entry.label ?? entry.name,
   );
   if (!decision.proceed) return { status: "declined" };
   const { unloadedAliases, stillResident, replacedBy } = await ejectChatModel(
@@ -182,7 +195,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     {
       readResident: async () => {
         const status = await bounded(getInferenceStatus);
-        const checkpoint = resolveInferenceCheckpointId(status);
+        const checkpoint = servedInferenceCheckpointId(status);
         if (!checkpoint) return null;
         return {
           checkpoint,
@@ -220,8 +233,14 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     checkpoint,
   );
   if (!decision.proceed) return { status: "declined" };
-  const servedCheckpoints = async () =>
-    (await bounded(getInferenceStatus)).serving_checkpoints ?? [];
+  // Unloading a twin drops the quant from the survivor's name, so list both forms.
+  const servedCheckpoints = async () => {
+    const status = await bounded(getInferenceStatus);
+    return (status.serving_checkpoints ?? []).flatMap((name, i) => {
+      const quant = status.serving_quants?.[i];
+      return quant ? [name, `${name}:${quant}`] : [name];
+    });
+  };
   const { unloadedAliases, stillResident } = await ejectChatModel(checkpoint, {
     // Never the active model: that row has no servingCheckpoint.
     readResident: async () => null,
@@ -351,12 +370,10 @@ export async function ejectLoadedModel(
         entry,
         resident?.loaded_model ?? null,
         async () => {
-          const query = new URLSearchParams({ engine }).toString();
-          const response = await authFetch(
-            `/api/inference/audio/stt/unload?${query}`,
-            { method: "POST" },
+          const { unloadSttModel } = await import(
+            "@/features/chat/adapters/studio-model-dictation-adapter"
           );
-          if (!response.ok) throw new Error(await readErrorDetail(response));
+          await unloadSttModel(engine, resident?.loaded_model ?? entry.name);
           // The unload body is fixed and the backend may serve `gguf` from transformers, so re-read.
           const after = await bounded(readSttStatus);
           // A failed read is null too; treating it as empty would hide a model still holding memory.
@@ -366,14 +383,4 @@ export async function ejectLoadedModel(
       );
     }
   }
-}
-
-async function readErrorDetail(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: unknown };
-    if (typeof body.detail === "string") return body.detail;
-  } catch {
-    // non-JSON error body
-  }
-  return `Request failed (${response.status})`;
 }

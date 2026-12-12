@@ -17,7 +17,6 @@ from utils.client_ip import (
 
 
 def uvicorn_forwarded_kwargs(*, is_colab: bool) -> dict[str, Any]:
-    """The ``proxy_headers`` / ``forwarded_allow_ips`` arguments for ``uvicorn.Config``."""
     if trust_forwarded_headers() and not is_colab:
         # uvicorn's own behaviour, including FORWARDED_ALLOW_IPS
         return {"proxy_headers": True}
@@ -41,6 +40,7 @@ class ManagedTunnelProxyHeaders:
             peer = client[0] if client else None
             if _is_loopback_ip(peer) and request_from_managed_tunnel(scope, self.app_state):
                 scope = _rewrite_client_and_scheme(scope, b"cf-connecting-ip")
+                scope["unsloth_managed_tunnel"] = True
             elif self.is_colab:
                 # Colab's proxy appends the peer it saw; earlier entries are caller-supplied.
                 scope = _rewrite_client_and_scheme(scope, b"x-forwarded-for")

@@ -168,9 +168,11 @@ def saving(monkeypatch, tmp_path):
             cuda = SimpleNamespace(is_bf16_supported = lambda: False),
         ),
         get_token = lambda: "cached-fixture",
+        _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         _determine_username = lambda repo, old, token: (repo, repo.split("/")[0]),
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: None,
         get_model_name = lambda name: name,
+        _merge_base_model_name = lambda name, load_in_4bit = True: name,
         _normalize_compressed_method = lambda method: None,
         _normalize_torchao_method = lambda method: None,
         _is_qwen3_5_vlm = lambda model: False,
@@ -180,10 +182,15 @@ def saving(monkeypatch, tmp_path):
         _internal_mtp_save = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
+        # Separately trained lm_head: these fixtures train no vocab layers.
+        _untied_trained_vocab = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
+        raise_if_merging_inkling2 = lambda model, save_method: None,
+        is_inkling2_config = lambda config: False,
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
+        ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
         # save_method="lora" hands off to the adapter save; record the handover.
         unsloth_save_model = lambda *args, **kwargs: (
@@ -201,6 +208,7 @@ def saving(monkeypatch, tmp_path):
         "_honours_safe_serialization",
         "_assert_export_target_is_not_base_with_lora_layers",
         "_refuse_unsaveable_text_core",
+        "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
         "_requests_float32",
         "_collect_garbage",
@@ -211,6 +219,15 @@ def saving(monkeypatch, tmp_path):
         "_push_lfm3_audio_release_config",
         # Real code: a private push into an existing public repo is refused before any upload.
         "_refuse_private_push_to_public_repo",
+        "_left_padding_side",
+        # Real code: a non-Gemma model leaves the merged config.json alone.
+        "_gemma_live_linear_rope",
+        "_gemma_rope_the_zoo_export_drops",
+        "_write_trained_gemma_rope",
+        "_is_main_rank",
+        "_merge_base_resolver",
+        "_merge_reads_live_4bit_base",
+        "_inkling2_writer_saves",
     }
     nodes = []
     for node in tree.body:
@@ -231,6 +248,11 @@ def saving(monkeypatch, tmp_path):
     )
     code = compile(ast.fix_missing_locations(module), str(source), "exec")
     exec(code, env)
+    env["_left_padding_side"] = contextlib.contextmanager(env["_left_padding_side"])
+    # Standard-library modules save.py imports at module level are the real ones there too, so they are bound
+    # as is (a helper starting to use `re` is not a new dependency to stub).
+    for name, module in _stdlib_imports(tree).items():
+        env.setdefault(name, module)
     # A save.py helper these functions start calling would otherwise fail as a bare NameError deep in
     # some test. Names only reached on branches the tests never take stay unstubbed on purpose.
     for name in _loaded_globals(code):
@@ -254,6 +276,44 @@ class _NotExtracted:
 
     def __getattr__(self, attribute):
         self._fail()
+
+
+# `sys.stdlib_module_names` is 3.10+; the fallback names the standard-library modules save.py imports.
+_STDLIB_MODULES = getattr(
+    sys,
+    "stdlib_module_names",
+    frozenset(
+        "collections contextlib contextvars functools gc json math os pathlib pickle re shutil "
+        "subprocess sys threading time traceback typing".split()
+    ),
+)
+
+
+def _stdlib_imports(tree):
+    """`import X` / `import X as Y` at save.py's top level whose X is a standard-library module."""
+    import importlib
+
+    bound = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Import):
+            continue
+        for alias in node.names:
+            if alias.name.split(".")[0] in _STDLIB_MODULES:
+                name = alias.asname or alias.name.split(".")[0]
+                bound[name] = importlib.import_module(alias.name if alias.asname else name)
+    return bound
+
+
+def test_the_fixture_binds_save_py_stdlib_imports_but_not_third_party_ones(saving):
+    env, _, _ = saving
+    import re
+
+    # A stdlib module save.py imports is the real module, so a helper may start using it.
+    assert env["re"] is re
+    # A third-party import is never bound for free: torch stays the fixture's stub.
+    assert isinstance(env["torch"], SimpleNamespace)
+    assert "torch" not in _stdlib_imports(ast.parse("import torch\nimport re as regex\n"))
+    assert _stdlib_imports(ast.parse("import torch\nimport re as regex\n")) == {"regex": re}
 
 
 def _loaded_globals(code):

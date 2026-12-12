@@ -2,7 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import type { ChatPresetSource } from "../presets/preset-policy";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { reserveKeepaliveBody } from "@/lib/keepalive-budget";
+import type {
+  ChatPresetSource,
+  RecommendedSamplingKey,
+} from "../presets/preset-policy";
 import type {
   PermissionMode,
   SandboxLevel,
@@ -20,7 +25,6 @@ import {
   ChatSettingsRequestError,
   asBodyTransportFailure,
   isAbortOrTimeout,
-  isUnderKeepaliveBudget,
 } from "../utils/settings-retry";
 
 export type { PersistedInferenceParams };
@@ -40,8 +44,12 @@ export interface PersistedChatSettings {
   forgetInferenceParamsByModel?: Record<string, string[]>;
   rememberParamsPerModel?: boolean;
   customPresets?: PersistedChatPreset[];
+  /** Outgoing only: per preset name, the preset to save in its place, or null to delete it. */
+  editCustomPresets?: Record<string, PersistedChatPreset | null>;
   activePreset?: string;
   activePresetSource?: ChatPresetSource;
+  /** Per key, so edits from two tabs merge; `false` clears a key. */
+  presetEditedKeys?: Partial<Record<RecommendedSamplingKey, boolean>>;
   autoTitle?: boolean;
   reasoningEffort?: ReasoningEffort;
   preserveThinking?: boolean;
@@ -96,34 +104,6 @@ interface ConditionalChatSettingsResponse extends ChatSettingsResponse {
 
 export type ChatSettingsPath = [keyof PersistedChatSettings, ...string[]];
 
-function parseErrorText(status: number, body: unknown): string {
-  if (
-    body &&
-    typeof body === "object" &&
-    "detail" in body &&
-    typeof body.detail === "string"
-  ) {
-    return body.detail;
-  }
-  if (
-    body &&
-    typeof body === "object" &&
-    "detail" in body &&
-    body.detail != null
-  ) {
-    return `Request failed (${status}): ${JSON.stringify(body.detail)}`;
-  }
-  if (
-    body &&
-    typeof body === "object" &&
-    "message" in body &&
-    typeof body.message === "string"
-  ) {
-    return body.message;
-  }
-  return `Request failed (${status})`;
-}
-
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   const body = await response.json().catch((error: unknown) => {
     // A 200 cut off or aborted mid-body has no answer; invalid JSON (SyntaxError) still returns null.
@@ -135,7 +115,7 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   if (!response.ok) {
     // Typed so the settings queue can tell server-down (keep patch) from rejection (drop fields).
     throw new ChatSettingsRequestError(
-      parseErrorText(response.status, body),
+      formatApiErrorBody(body) ?? `Request failed (${response.status})`,
       response.status,
       body && typeof body === "object" && "detail" in body
         ? (body as { detail: unknown }).detail
@@ -158,15 +138,21 @@ export async function saveChatSettingsPatch(
   options: { keepalive?: boolean } = {},
 ): Promise<PersistedChatSettings> {
   const body = JSON.stringify(patch);
-  const response = await authFetch("/api/chat/settings", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body,
-    // keepalive only under the Fetch standard's 64 KiB in-flight budget; over it every engine fails.
-    keepalive: options.keepalive ? isUnderKeepaliveBudget(body) : undefined,
-  });
-  const data = await parseJsonOrThrow<ChatSettingsResponse>(response);
-  return data.settings;
+  // keepalive only under the Fetch standard's 64 KiB in-flight budget; over it every engine fails.
+  const release = options.keepalive ? reserveKeepaliveBody(body) : null;
+  try {
+    const response = await authFetch("/api/chat/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: options.keepalive ? release !== null : undefined,
+    });
+    // The browser counts the body until the response has been read to the end.
+    const data = await parseJsonOrThrow<ChatSettingsResponse>(response);
+    return data.settings;
+  } finally {
+    release?.();
+  }
 }
 
 export async function saveChatSettingsPatchIfCurrent(

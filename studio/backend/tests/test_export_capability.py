@@ -49,9 +49,12 @@ def test_cpu_with_torch_unsupported_no_accelerator(monkeypatch):
     _patch(monkeypatch, torch = True, device = hw.DeviceType.CPU, apple = False)
     # pin the verdict: it is cached module state an earlier test may have faked
     monkeypatch.setattr(hw, "current_chat_only_verdict", lambda: ("no_gpu", None))
+    # Not a CPU-training host (test_export_cpu_adapter.py covers that); real detection may have set it.
+    monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", None)
     cap = hw.export_capability()
     assert cap["export_supported"] is False
     assert cap["export_unsupported_reason"] == "no_accelerator"
+    assert cap["adapter_export_supported"] is False
     assert "accelerator" in cap["export_unsupported_message"].lower()
     assert "PyTorch is not installed" not in cap["export_unsupported_message"]
 
@@ -147,8 +150,10 @@ def test_main_endpoints_expose_export_capability():
 
 def test_routes_guard_mutating_endpoints():
     r = _src("routes/export.py")
-    assert "async def _ensure_export_supported()" in r
-    assert r.count("await _ensure_export_supported()") >= 5
+    assert "async def _ensure_export_supported(adapter: bool = False)" in r
+    assert r.count("await _ensure_export_supported(") >= 5
+    # Only the checkpoint load and the LoRA adapter export run on an adapter-only (CPU training) host.
+    assert r.count("await _ensure_export_supported(adapter = True)") == 2
 
 
 def test_export_methods_check_runtime():

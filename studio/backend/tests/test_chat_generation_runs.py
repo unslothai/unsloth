@@ -685,7 +685,8 @@ def test_an_explicit_delete_still_removes_a_detached_generated_assistant(chat_ho
 @pytest.mark.parametrize(
     "override,detail",
     [
-        ({"provider_id": "external"}, "only for local"),
+        # No caller to check the saved-key gate against, so it stays on the live stream.
+        ({"provider_id": "external"}, "legacy streaming path"),
         ({"rag_scope": {"access_token": "secret"}}, "Credentials"),
         ({"rag_scope": {"signing_key": "secret"}}, "Credentials"),
         ({"rag_scope": {"ssh_key": "secret"}}, "Credentials"),
@@ -930,20 +931,129 @@ def _image_thread(*follow_up):
 
 
 def test_a_text_follow_up_to_an_inline_image_is_admitted_without_storing_the_blob():
-    from core.inference.chat_generation_runs import detach_embedded_images
+    from core.inference.chat_generation_runs import detach_embedded_media
 
     messages = _image_thread(
         {"role": "user", "content": [{"type": "text", "text": "and what colour was it again?"}]}
     )
     sanitized = _sanitize_request(_model(messages = messages))
-    images = detach_embedded_images(sanitized)
+    images = detach_embedded_media(sanitized)
     url = _INLINE_PNG_PART["image_url"]["url"]
     assert url not in json.dumps(sanitized)
     assert list(images.values()) == [url]
 
 
+def test_a_recording_on_an_earlier_turn_is_rehydrated_in_place():
+    from core.inference.chat_generation_runs import _attach_embedded_media, detach_embedded_media
+    from core.inference.context_window import (
+        estimate_message_tokens_with_priced_images,
+        messages_with_priced_images,
+    )
+    from models.inference import ChatCompletionRequest
+    from routes.inference import (
+        _normalise_chat_content_parts,
+        _openai_llama_admission_media_tokens,
+        _openai_messages_for_gguf_chat,
+    )
+
+    audio = "c2F2ZWQtcmVjb3JkaW5n"
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Listen"},
+                {"type": "input_audio", "input_audio": {"data": audio}, "studio_replay": True},
+            ],
+        },
+        {"role": "assistant", "content": "I heard it."},
+        {"role": "user", "content": "What was said?"},
+    ]
+    sanitized = _sanitize_request(_model(messages = messages))
+    media = detach_embedded_media(sanitized)
+    assert list(media.values()) == [audio]
+    assert audio not in json.dumps(sanitized)
+
+    _attach_embedded_media(sanitized, media)
+    payload = ChatCompletionRequest.model_validate(sanitized)
+    _normalise_chat_content_parts(payload)
+    rendered, _ = _openai_messages_for_gguf_chat(payload, True)
+    part = rendered[0]["content"][-1]
+    assert part["input_audio"]["data"] == audio
+    assert "studio_replay" not in part
+    assert payload.audio_base64 is None
+    assert rendered[-1]["content"] == messages[-1]["content"]
+    tokens = part["studio_audio_tokens"]
+    assert tokens > 0
+    assert _openai_llama_admission_media_tokens(payload, fitted_messages = rendered) == tokens
+    assert _openai_llama_admission_media_tokens(payload, fitted_messages = rendered[1:]) == 0
+    priced = messages_with_priced_images(rendered, lambda _: 0)
+    assert priced[0]["content"][-1] == {"type": "text", "text": " the" * tokens}
+    assert estimate_message_tokens_with_priced_images(rendered[0], lambda _: 0) == (
+        estimate_message_tokens_with_priced_images(
+            {"role": "user", "content": rendered[0]["content"][:-1]}, lambda _: 0
+        )
+        + tokens
+    )
+
+
+@pytest.mark.parametrize(
+    "clip",
+    [
+        "data:video/mp4;base64,AAAAIGZ0eXBpc29t",
+        "DATA:video/mp4;base64,AAAAIGZ0eXBpc29t",
+        "AAAAIGZ0eXBpc29t",
+    ],
+)
+def test_a_clip_on_an_earlier_turn_is_admitted_without_storing_it(clip):
+    from core.inference.chat_generation_runs import _attach_embedded_media, detach_embedded_media
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Watch this"},
+                {"type": "video_url", "video_url": {"url": clip}},
+            ],
+        },
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": "What color was it?"},
+    ]
+    sanitized = _sanitize_request(_model(messages = messages))
+    media = detach_embedded_media(sanitized)
+    assert list(media.values()) == [clip]
+    assert clip not in json.dumps(sanitized)
+    _attach_embedded_media(sanitized, media)
+    assert sanitized["messages"][0]["content"][1]["video_url"] == {"url": clip}
+
+
+def test_a_clip_on_the_latest_turn_stays_legacy():
+    messages = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+        {
+            "role": "user",
+            "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}],
+        },
+    ]
+    with pytest.raises(Exception, match = "legacy streaming path"):
+        _sanitize_request(_model(messages = messages))
+
+
+def test_durable_audio_replay_cannot_mark_a_new_recording_as_history():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": "YQ=="}, "studio_replay": True},
+            ],
+        },
+    ]
+    with pytest.raises(Exception, match = "one earlier user message"):
+        _sanitize_request(_model(messages = messages))
+
+
 def test_a_different_image_is_a_different_stored_request():
-    from core.inference.chat_generation_runs import detach_embedded_images
+    from core.inference.chat_generation_runs import detach_embedded_media
 
     follow_up = {"role": "user", "content": "again"}
     first = _sanitize_request(_model(messages = _image_thread(follow_up)))
@@ -953,8 +1063,8 @@ def test_a_different_image_is_a_different_stored_request():
         "image_url": {"url": "data:image/png;base64,AAAA"},
     }
     second = _sanitize_request(_model(messages = other))
-    detach_embedded_images(first)
-    detach_embedded_images(second)
+    detach_embedded_media(first)
+    detach_embedded_media(second)
     assert first != second
 
 
@@ -988,3 +1098,159 @@ def test_an_ordinary_text_thread_is_still_admitted():
     legacy stream and the whole feature would quietly stop working while these tests stayed green."""
     messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
     assert _sanitize_request(_model(messages = messages))["stream"] is True
+
+
+def test_a_character_reply_keeps_its_speaker_through_a_cancel(chat_home):
+    speaker = {
+        "roleplay": {
+            "kind": "reply",
+            "speakerId": "mira",
+            "speakerName": "Mira",
+            "plan": ["mira", "bo"],
+        }
+    }
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+        roleplay = speaker["roleplay"],
+    )
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["roleplay"] == speaker["roleplay"]
+    assert stored["metadata"]["generationRunId"] == "run-1"
+    runs_db.request_cancel("run-1", "alice")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["roleplay"] == speaker["roleplay"]
+
+
+def test_a_speaker_record_is_validated():
+    fields = dict(
+        runId = "run-1",
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        assistantMessageId = "assistant-1",
+        requestPayload = _request(),
+    )
+    with pytest.raises(ValueError):
+        CreateChatGenerationRun(
+            **fields, assistantRoleplay = {"kind": "reply", "speakerId": "", "speakerName": "x"}
+        )
+    model = CreateChatGenerationRun(
+        **fields, assistantRoleplay = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira"}
+    )
+    assert model.assistantRoleplay.speakerId == "mira"
+
+
+def _speaker_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+    from routes.chat_generation_runs import router
+
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/chat-generation-runs")
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    return TestClient(app)
+
+
+def _run_body(**overrides):
+    body = {
+        "runId": "run-1",
+        "threadId": "thread-1",
+        "userMessageId": "user-1",
+        "assistantMessageId": "assistant-1",
+        "requestPayload": _request(),
+    }
+    body.update(overrides)
+    return body
+
+
+def test_the_route_stores_the_speaker_on_the_reply(chat_home):
+    speaker = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira", "plan": ["mira", "bo"]}
+    with _speaker_client() as client:
+        response = client.post(
+            "/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker)
+        )
+        assert response.status_code == 202, response.text
+        stored = studio_db.get_chat_message("thread-1", "assistant-1")
+        assert stored["metadata"]["roleplay"] == speaker
+        assert stored["metadata"]["generationRunId"] == "run-1"
+        # The same run id with another speaker is a different request, not a silent replay.
+        other = {**speaker, "speakerId": "bo", "speakerName": "Bo"}
+        retry = client.post("/api/chat-generation-runs", json = _run_body(assistantRoleplay = other))
+        assert retry.status_code == 409
+        same = client.post("/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker))
+        assert same.status_code == 202 and same.json()["created"] is False
+
+
+@pytest.mark.parametrize(
+    "speaker",
+    [
+        {"kind": "reply", "speakerId": "mira", "extra": 1},
+        {"kind": "reply", "speakerId": "mira", "plan": ["x"] * 17},
+        {"kind": "reply", "speakerId": "m" * 65},
+        {"kind": "opening", "speakerId": "mira"},
+    ],
+)
+def test_the_route_refuses_a_malformed_speaker(chat_home, speaker):
+    with _speaker_client() as client:
+        response = client.post(
+            "/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker)
+        )
+    assert response.status_code == 422
+
+
+def test_a_run_without_a_speaker_hashes_as_before():
+    args = dict(
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+    )
+    assert runs_db.canonical_request(**args) == runs_db.canonical_request(**args, roleplay = None)
+    assert (
+        runs_db.canonical_request(**args)[1]
+        != runs_db.canonical_request(**args, roleplay = {"speakerId": "m"})[1]
+    )
+
+
+def test_a_plain_run_drops_a_speaker_left_on_its_reply(chat_home):
+    studio_db.upsert_chat_message(
+        {
+            "id": "assistant-1",
+            "threadId": "thread-1",
+            "parentId": "user-1",
+            "role": "assistant",
+            "content": [],
+            "metadata": {"roleplay": {"kind": "reply", "speakerId": "old"}, "keep": 1},
+            "createdAt": 3,
+        }
+    )
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+    )
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert "roleplay" not in metadata and metadata["keep"] == 1
+
+
+def test_a_speaker_cannot_overwrite_the_run_fields(chat_home):
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+        roleplay = {"speakerId": "m", "generationRunId": "forged"},
+    )
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationRunId"] == "run-1"

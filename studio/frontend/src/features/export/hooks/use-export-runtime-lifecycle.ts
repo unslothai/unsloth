@@ -8,9 +8,13 @@ import {
   getExportStatus,
   streamExportLogs,
 } from "../api/export-api";
-import { useExportRuntimeStore } from "../stores/export-runtime-store";
+import {
+  type ExportLogStreamItem,
+  useExportRuntimeStore,
+} from "../stores/export-runtime-store";
 
 const STATUS_POLL_INTERVAL_MS = 5000;
+const LOADING_STATUS_POLL_INTERVAL_MS = 1000;
 // Idle: only catches a run started in another tab, so slow and skipped while hidden.
 const IDLE_STATUS_POLL_INTERVAL_MS = 30_000;
 const STREAM_RECONNECT_DELAY_MS = 600;
@@ -18,7 +22,7 @@ const LOG_POLL_INTERVAL_MS = 750;
 
 /**
  * Global export driver mounted at the app root: hydrates status, streams logs, and keeps
- * the stream alive across the load -> export boundary. The sequence itself is runExport.
+ * the stream alive across the load -> export boundary. The sequence itself runs on the server.
  */
 export function useExportRuntimeLifecycle(): void {
   useEffect(() => {
@@ -32,6 +36,18 @@ export function useExportRuntimeLifecycle(): void {
     let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
     const store = useExportRuntimeStore;
+
+    // Batch a chunk's SSE events into one store update per microtask.
+    let pendingLogs: ExportLogStreamItem[] = [];
+    const flushLogs = () => {
+      const items = pendingLogs;
+      pendingLogs = [];
+      if (items.length > 0) store.getState().appendLogBatch(items);
+    };
+    const queueLog = (item: ExportLogStreamItem) => {
+      if (pendingLogs.length === 0) queueMicrotask(flushLogs);
+      pendingLogs.push(item);
+    };
 
     const clearReconnect = () => {
       if (reconnectTimer) {
@@ -112,7 +128,7 @@ export function useExportRuntimeLifecycle(): void {
           onOpen: () => store.getState().setConnected(true),
           onEvent: (event) => {
             if (event.event === "log" && event.entry) {
-              store.getState().appendLog(event.entry, event.id ?? undefined);
+              queueLog({ entry: event.entry, seq: event.id ?? undefined });
             }
           },
         });
@@ -140,7 +156,7 @@ export function useExportRuntimeLifecycle(): void {
     const scheduleStatusPoll = () => {
       if (disposed) return;
       if (statusTimer) clearTimeout(statusTimer);
-      const { isExporting, backendActive } = store.getState();
+      const { isExporting, backendActive, phase } = store.getState();
       const active = isExporting || backendActive;
       statusTimer = setTimeout(
         () => {
@@ -148,7 +164,11 @@ export function useExportRuntimeLifecycle(): void {
           if (!active && document.hidden) return;
           void pollStatus();
         },
-        active ? STATUS_POLL_INTERVAL_MS : IDLE_STATUS_POLL_INTERVAL_MS,
+        phase === "loading"
+          ? LOADING_STATUS_POLL_INTERVAL_MS
+          : active
+            ? STATUS_POLL_INTERVAL_MS
+            : IDLE_STATUS_POLL_INTERVAL_MS,
       );
     };
 
@@ -160,7 +180,11 @@ export function useExportRuntimeLifecycle(): void {
       }
       statusPolling = true;
       try {
-        const status = await getExportStatus();
+        // Ask for the followed run by id: a newer run may already be the latest.
+        const { isExporting, opId } = store.getState();
+        const status = await getExportStatus(
+          isExporting && opId ? opId : undefined,
+        );
         if (disposed) return;
         store.getState().applyBackendStatus(status);
         if (store.getState().isExporting) {

@@ -360,3 +360,30 @@ def test_request_gate_keeps_the_eager_key_once_the_profile_rewrites_the_load_key
     _learned.clear()
     assert _request(state)[2] == 2560
     assert _learned[-1] == (*RECORDED, "pre_decode")
+
+
+def test_low_vram_never_runs_the_denoiser_whole_for_a_request(_learned, monkeypatch):
+    monkeypatch.delenv(dm.LOW_VRAM_PROMOTE_ENV, raising = False)
+    balanced = _state(memory_mode = dm.MEMORY_MODE_BALANCED)
+    balanced.pipe._unsloth_peak_identity = LOADED
+    assert _request(balanced) is not None
+    low = _state(memory_mode = dm.MEMORY_MODE_LOW_VRAM)
+    low.pipe._unsloth_peak_identity = LOADED
+    assert _request(low) is None
+    monkeypatch.setenv(dm.LOW_VRAM_PROMOTE_ENV, "1")
+    assert _request(low) is not None
+
+
+def test_whole_module_offload_clears_a_graph_free_placement(monkeypatch):
+    """A graph-free group placement replaced by whole-module offload no longer keeps CUDA graphs off."""
+    flat = _klein_above_floor(monkeypatch)
+    refined, _ = _priced(monkeypatch, 12544, flat, steps = 4, card = "rtx_pro_6000")
+    import torch
+
+    pipe = types.SimpleNamespace(transformer = types.SimpleNamespace(dtype = torch.bfloat16))
+    setattr(pipe, dm.PLANNED_GRAPHS_OFF_ATTR, True)
+    pipe._unsloth_peak_identity = ("flux.2-klein", "bf16|graphs:off", "default")
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: _card_probe("b200"))
+    assert dm.prefer_whole_module_offload(pipe, refined, steps = 4).offload_policy == dm.OFFLOAD_MODEL
+    assert not dm.planned_graphs_off(pipe)
+    assert pipe._unsloth_peak_identity[1] == "bf16|graphs:on"

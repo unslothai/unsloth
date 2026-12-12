@@ -26,8 +26,7 @@ export function nearestPresetCanvas(
   return best ? [best[0], best[1]] : null;
 }
 
-/** Preview the backend-owned canvas rule from status defaults. Returns null when the family lacks a
- *  rule or the aspect ratio is unsupported. */
+/** Null when the family has no canvas rule in its defaults, or the aspect is unsupported. */
 export function matchedCanvas(
   aspectWidth: number,
   aspectHeight: number,
@@ -101,26 +100,31 @@ export function defaultVideoResolution(
 }
 
 /** The size a family declares for its first render (MiniMax-H3: the reference templates' 864x480), when it is
- *  one of its presets; null for a family that declares none, which keeps the size the page already holds. */
+ *  one of its presets. A family that declares none keeps the size the page already holds (`held`) when that is one
+ *  of its trained sizes (null), else starts at its first preset: the page's 768x512 fallback or the previous
+ *  family's size would otherwise be fitted to an untrained size. */
 export function familyFirstRenderResolution(
   defaults: Pick<VideoGenerationDefaults, "default_resolution"> | null | undefined,
   presets: ReadonlyArray<readonly [number, number]>,
+  held?: readonly [number, number] | null,
 ): [number, number] | null {
+  const isPreset = (size: readonly [number, number]) =>
+    presets.some(([w, h]) => w === size[0] && h === size[1]);
   const wanted = defaults?.default_resolution;
-  if (!wanted || !presets.some(([w, h]) => w === wanted[0] && h === wanted[1])) return null;
-  return [wanted[0], wanted[1]];
+  if (wanted && isPreset(wanted)) return [wanted[0], wanted[1]];
+  const first = presets[0];
+  if (held && first && !isPreset(held)) return [first[0], first[1]];
+  return null;
 }
 
-/** Whether staging a keyframe switches the size to "Match source". A family whose keyframes keep the chosen
- *  canvas (MiniMax-H3, like the reference workflow) leaves the size alone. */
+/** True unless keyframes keep the chosen canvas (MiniMax-H3, like the reference workflow). */
 export function keyframeSelectsMatchSource(
   defaults: Pick<VideoGenerationDefaults, "keyframe_keeps_canvas"> | null | undefined,
 ): boolean {
   return defaults?.keyframe_keeps_canvas !== true;
 }
 
-/** The width and height a request sends: the chosen size, or for "Match source" nothing (the backend derives it),
- *  except where an omitted size means the family default canvas, which then needs the matched size itself. */
+/** Chosen size; none for "Match source", unless an omitted size needs the matched one. */
 export function requestCanvas(
   sourceSized: boolean,
   matched: readonly [number, number] | null,
@@ -132,8 +136,7 @@ export function requestCanvas(
   return { width: undefined, height: undefined };
 }
 
-/** Which keyframes the loaded checkpoint takes. Newer backends report each one; an older backend
- *  only has supports_keyframes, which meant MiniMax-H3's first-and/or-last pair. */
+/** Newer backends report each; older ones read supports_keyframes, meaning MiniMax-H3's pair. */
 export function keyframeSupport(
   status: Pick<VideoStatus, "supports_keyframes" | "supports_first_frame" | "supports_last_frame">
     | null

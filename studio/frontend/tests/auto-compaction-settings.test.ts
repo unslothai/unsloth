@@ -6,7 +6,13 @@ import test from "node:test";
 import ts from "@typescript/typescript6";
 import {
   apiCompactionRequestFields,
+  autoCompactPercentForModel,
+  cloudCompactionTrigger,
   ggufCompactionRequestFields,
+  normalizeAutoCompactPercentByModel,
+  normalizeAutoCompactTokens,
+  parseAutoCompactPercent,
+  parseAutoCompactPercentByModel,
 } from "../src/features/chat/utils/auto-compaction.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -17,6 +23,28 @@ test("auto-compact on sends truncate_oldest and no policy of its own", () => {
     ggufCompactionRequestFields({ isGguf: true, autoCompactEnabled: true }),
     { context_overflow: "truncate_oldest" },
   );
+});
+
+test("a character chat compacts by dropping its oldest turns, without a checkpoint", () => {
+  assert.deepEqual(
+    ggufCompactionRequestFields({ isGguf: true, autoCompactEnabled: true, rolling: true }),
+    { context_overflow: "truncate_oldest", context_policy: "rolling" },
+  );
+  // Off stays off, and /compact is still the user's own checkpoint.
+  assert.deepEqual(
+    ggufCompactionRequestFields({ isGguf: true, autoCompactEnabled: false, rolling: true }),
+    { context_overflow: "error" },
+  );
+  assert.deepEqual(
+    ggufCompactionRequestFields({ isGguf: true, autoCompactEnabled: true, rolling: true, compactNow: true }),
+    { context_overflow: "truncate_oldest", compact_context: true },
+  );
+  // The reply and the context meter's count both send it, so the meter prices the same prompt.
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /rolling: characterRun != null/);
+  // The meter's history reports whether it was built from a character run, and its extras pass that on.
+  assert.match(adapter, /rolling: characterRun != null,\n  \};/);
+  assert.match(adapter, /localCompactionFields\(state, rolling\)/);
 });
 
 test("auto-compact off sends an explicit error overflow policy", () => {
@@ -52,7 +80,7 @@ test("a managed vLLM or SGLang model compacts like a local GGUF", () => {
   );
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /runtime\.loadedEngine !== "auto"/);
-  assert.match(adapter, /isManagedEngine: state\.loadedEngine !== "auto"/);
+  assert.match(readSrc("features/chat/utils/local-request-fields.ts"), /isManagedEngine: state\.loadedEngine !== "auto"/);
   // A queued turn keeps the engine it was queued against, like loadedIsGguf / loadedIsMlx.
   assert.match(readSrc("features/chat/utils/queued-chat-run-settings.ts"), /"loadedEngine",/);
   assert.match(adapter, /isManagedEngine: isManagedEngineForCompaction/);
@@ -72,7 +100,7 @@ test("an NPU model compacts like a local GGUF, and /compact reaches it", () => {
     { context_overflow: "truncate_oldest", compact_context: true },
   );
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /isNpu: isNpuModelId\(state\.params\.checkpoint\)/);
+  assert.match(readSrc("features/chat/utils/local-request-fields.ts"), /isNpu: isNpuModelId\(state\.params\.checkpoint\)/);
   assert.match(adapter, /isNpuForCompaction = isNpuModelId\(params\.checkpoint\)/);
   assert.match(adapter, /isNpu: isNpuForCompaction/);
   assert.match(adapter, /isGgufForCompaction \|\| isMlxForCompaction \|\| isNpuForCompaction/);
@@ -396,4 +424,74 @@ test("provider compaction replay stays on the tool-loop subturn that produced it
     adapter,
     /providerCompactionAfterToolCalls = toolCallParts\.filter\([\s\S]*toolCallPartSurvivesOpenAIReplay\(part\)[\s\S]*\)\.length/,
   );
+});
+
+test("Auto-compact at is a whole percent of the window, typed with or without %", () => {
+  assert.equal(parseAutoCompactPercent(""), null);
+  assert.equal(parseAutoCompactPercent("60"), 60);
+  assert.equal(parseAutoCompactPercent(" 85 % "), 85);
+  for (const bad of ["5", "101", "50.5", "lots", "-20"]) {
+    assert.throws(() => parseAutoCompactPercent(bad), /Auto-compact at/);
+  }
+  assert.equal(normalizeAutoCompactTokens(2_000_000), 1_200_000);
+});
+
+test("a percent becomes that share of whichever window the model has", () => {
+  for (const window of [128_000, 1_000_000]) {
+    assert.deepEqual(
+      apiCompactionRequestFields({
+        autoCompactEnabled: true,
+        contextLength: window,
+        autoCompactPercent: 50,
+      }),
+      {
+        context_overflow: "truncate_oldest",
+        compaction_percent: 50,
+        compaction_threshold: window / 2,
+        compaction_uncapped: true,
+        context_window: window,
+      },
+    );
+  }
+  assert.deepEqual(
+    apiCompactionRequestFields({
+      autoCompactEnabled: true,
+      contextLength: null,
+      autoCompactPercent: 60,
+    }),
+    { context_overflow: "truncate_oldest", compaction_percent: 60 },
+  );
+  assert.equal(
+    cloudCompactionTrigger({
+      contextLength: 200_000,
+      autoCompactTokens: 30_000,
+      autoCompactPercent: 90,
+    }),
+    180_000,
+  );
+});
+
+test("a model's own percent wins over the connection's", () => {
+  const provider = {
+    autoCompactPercent: 80,
+    autoCompactPercentByModel: { "qwen3:32b": 50 },
+  };
+  assert.equal(autoCompactPercentForModel(provider, "qwen3:32b"), 50);
+  assert.equal(autoCompactPercentForModel(provider, "gpt-oss:20b"), 80);
+  assert.equal(autoCompactPercentForModel({}, "qwen3:32b"), undefined);
+});
+
+test("per-model percent drafts save only listed models and skip blanks", () => {
+  assert.deepEqual(
+    parseAutoCompactPercentByModel({ a: "50%", b: "", gone: "60" }, ["a", "b"]),
+    { a: 50 },
+  );
+  assert.throws(
+    () => parseAutoCompactPercentByModel({ a: "5" }, ["a"]),
+    /^Error: a: Auto-compact at must be/,
+  );
+  assert.deepEqual(normalizeAutoCompactPercentByModel({ a: 50, b: 5, c: "x" }), {
+    a: 50,
+  });
+  assert.equal(normalizeAutoCompactPercentByModel({ b: 5 }), undefined);
 });

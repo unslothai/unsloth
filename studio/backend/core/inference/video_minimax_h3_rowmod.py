@@ -3,9 +3,10 @@
 
 """Per-row AdaLN modulation and gated residual for MiniMax-H3 blocks via Triton, reading AdaLN rows through
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
-with explicit-rounding PTX (no FMA contraction). Engages per (device, dtype, hidden) only after a bit-exact check and
+with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
+product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
 a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it.
+disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
 """
 
 from __future__ import annotations
@@ -19,17 +20,41 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
+ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
 _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 STATS = {"fused": 0, "stock": 0}
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
+_CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
+_ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
 
 
 def row_mod_enabled() -> bool:
     return (os.environ.get(ROW_MOD_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _env_on(name: str) -> bool:
+    return (os.environ.get(name) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def rocm_refused(torch: Any) -> bool:
+    """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
+    return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def _launch_opts() -> dict:
+    """ROCm launches: the PTX-free form, no FP fusion. CUDA launches are unchanged (inline PTX pins the rounding)."""
+    import torch
+    return {"HIP": True, "enable_fp_fusion": False} if is_rocm_torch(torch) else {}
 
 
 def reference_modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
@@ -41,25 +66,43 @@ def reference_gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> An
 
 
 @lru_cache(maxsize = None)
+@publishes_closure_globals
 def _kernels() -> Any:
     import triton
     import triton.language as tl
 
+    # HIP (constexpr, ROCm launches only): no PTX on AMD, so plain IEEE fp32 ops (round to nearest even) built with
+    # enable_fp_fusion=False; the PTX branch is never compiled there. CUDA launches leave HIP at False.
     @triton.jit
-    def _mul_rn(a, b):
-        return tl.inline_asm_elementwise(
-            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-        )
+    def _mul_rn(a, b, HIP: tl.constexpr):
+        if HIP:
+            return a * b
+        else:
+            return tl.inline_asm_elementwise(
+                "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+            )
 
     @triton.jit
-    def _add_rn(a, b):
-        return tl.inline_asm_elementwise(
-            "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-        )
+    def _add_rn(a, b, HIP: tl.constexpr):
+        if HIP:
+            return a + b
+        else:
+            return tl.inline_asm_elementwise(
+                "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+            )
 
     @triton.jit(do_not_specialize = ["n_cols", "x_stride", "t_stride"])
     def _modulate_kernel(
-        x_ptr, scale_ptr, shift_ptr, idx_ptr, y_ptr, n_cols, x_stride, t_stride, BLOCK: tl.constexpr
+        x_ptr,
+        scale_ptr,
+        shift_ptr,
+        idx_ptr,
+        y_ptr,
+        n_cols,
+        x_stride,
+        t_stride,
+        BLOCK: tl.constexpr,
+        HIP: tl.constexpr = False,
     ):
         row = tl.program_id(0).to(tl.int64)
         cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -70,9 +113,9 @@ def _kernels() -> Any:
         s = tl.load(scale_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         sh = tl.load(shift_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         one = tl.full([BLOCK], 1.0, tl.float32)
-        s1 = _add_rn(s, one).to(dt).to(tl.float32)
-        p = _mul_rn(x, s1).to(dt).to(tl.float32)
-        tl.store(y_ptr + row * n_cols + cols, _add_rn(p, sh).to(dt), mask = mask)
+        s1 = _add_rn(s, one, HIP).to(dt).to(tl.float32)
+        p = _mul_rn(x, s1, HIP).to(dt).to(tl.float32)
+        tl.store(y_ptr + row * n_cols + cols, _add_rn(p, sh, HIP).to(dt), mask = mask)
 
     @triton.jit(do_not_specialize = ["n_cols", "r_stride", "o_stride", "t_stride"])
     def _gated_residual_kernel(
@@ -86,6 +129,7 @@ def _kernels() -> Any:
         o_stride,
         t_stride,
         BLOCK: tl.constexpr,
+        HIP: tl.constexpr = False,
     ):
         row = tl.program_id(0).to(tl.int64)
         cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -95,8 +139,8 @@ def _kernels() -> Any:
         r = tl.load(r_ptr + row * r_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         g = tl.load(gate_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         o = tl.load(o_ptr + row * o_stride + cols, mask = mask, other = 0.0).to(tl.float32)
-        p = _mul_rn(g, o).to(dt).to(tl.float32)
-        tl.store(y_ptr + row * n_cols + cols, _add_rn(r, p).to(dt), mask = mask)
+        p = _mul_rn(g, o, HIP).to(dt).to(tl.float32)
+        tl.store(y_ptr + row * n_cols + cols, _add_rn(r, p, HIP).to(dt), mask = mask)
 
     return _modulate_kernel, _gated_residual_kernel
 
@@ -130,7 +174,10 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
-    if is_rocm_torch(torch) or _rows(x) is None:
+    if rocm_refused(torch) or _rows(x) is None:
+        return False
+    # ROCm: bf16 only (what H3 runs there; fp16 was not proven bit-exact on gfx1151)
+    if x.dtype != torch.bfloat16 and is_rocm_torch(torch):
         return False
     if not (idx.dim() == 1 and idx.device == x.device and idx.dtype in (torch.int32, torch.int64)):
         return False
@@ -160,7 +207,17 @@ def _launch_modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     if n_rows:
         with _on_card(x):
             _kernels()[0][(n_rows, triton.cdiv(n_cols, _BLOCK))](
-                x, scale, shift, idx, y, n_cols, stride, scale.stride(0), BLOCK = _BLOCK, num_warps = 4
+                x,
+                scale,
+                shift,
+                idx,
+                y,
+                n_cols,
+                stride,
+                scale.stride(0),
+                BLOCK = _BLOCK,
+                num_warps = 4,
+                **_launch_opts(),
             )
     return y
 
@@ -187,6 +244,7 @@ def _launch_gated(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
                 gate.stride(0),
                 BLOCK = _BLOCK,
                 num_warps = 4,
+                **_launch_opts(),
             )
     return y
 
@@ -234,9 +292,12 @@ def _race_ms(fn: Any, reps: int = 7) -> float:
 
 
 def _check(device: Any, dtype: Any, dim: int) -> dict:
+    """Bit-exact check, then the timed race. Optional: any failure in either (an OOM from the probe's own tensors
+    on a tightly placed card, a JIT / launch / timing error) keeps the stock math and is never stored."""
     import torch
 
     exact = True
+    ms: dict = {}
     try:
         for seed in (21, 22, 23):
             x, (s0, s1, s2, s3, s4, s5), idx, out = _probe(device, dtype, dim, seed)
@@ -250,21 +311,70 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
                 exact = False
             if not exact:
                 break
-    except torch.OutOfMemoryError:
-        raise
-    except Exception:  # noqa: BLE001 - a JIT / launch failure keeps the stock math
+        if exact:
+            x, (s0, s1, s2, *_rest), idx, out = _probe(
+                device, dtype, dim, 29, rows = 4096, table_rows = 3
+            )
+            ms["stock"] = _race_ms(
+                lambda: (
+                    reference_modulate(x, s1, s0, idx),
+                    reference_gated_residual(x, s2, out, idx),
+                )
+            )
+            ms["fused"] = _race_ms(
+                lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
+            )
+    except Exception:  # noqa: BLE001 - incl. OutOfMemoryError: the render keeps the stock math, as without the probe
         exact = False
-    ms: dict = {}
-    if exact:
-        x, (s0, s1, s2, *_rest), idx, out = _probe(device, dtype, dim, 29, rows = 4096, table_rows = 3)
-        ms["stock"] = _race_ms(
-            lambda: (reference_modulate(x, s1, s0, idx), reference_gated_residual(x, s2, out, idx))
-        )
-        ms["fused"] = _race_ms(
-            lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
-        )
+        ms = {}
+        _CHECK_ERRORS[0] += 1
     use = bool(exact and ms.get("fused", float("inf")) < 0.98 * ms.get("stock", 0.0))
     return {"exact": exact, "use": use, "ms": {k: round(v, 5) for k, v in ms.items()}}
+
+
+def _persist_extra() -> dict:
+    return {
+        "version": _PERSIST_VERSION,
+        "env": {k: os.environ.get(k) for k in (ROW_MOD_ENV, ROW_MOD_ROCM_ENV, *TRITON_KERNEL_ENVS)},
+    }
+
+
+_STORE = CardStore("h3_rowmod", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict):
+        return None
+    exact, use, ms = got.get("exact"), got.get("use"), got.get("ms")
+    if not (isinstance(exact, bool) and isinstance(use, bool) and isinstance(ms, dict)):
+        return None
+    if exact and not race_clear(ms.get("fused"), ms.get("stock")):
+        return None
+    if use != bool(exact and ms["fused"] < 0.98 * ms["stock"]):
+        return None
+    return {"exact": exact, "use": use, "ms": dict(ms)}
+
+
+def _storable(found: Any) -> bool:
+    if not isinstance(found, dict) or not isinstance(found.get("exact"), bool):
+        return False
+    ms = found.get("ms") or {}
+    return not found["exact"] or race_clear(ms.get("fused"), ms.get("stock"))
+
+
+def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
+    slot = f"{dtype}|{int(dim)}"
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, dim)
+        if _CHECK_ERRORS[0] == errors and _storable(found):
+            _STORE.put(index, slot, found)
+    return found
 
 
 def verdict(x: Any) -> Optional[dict]:
@@ -276,13 +386,33 @@ def verdict(x: Any) -> Optional[dict]:
     found = _VERDICTS.get(key)
     if found is not None:
         return found
-    if torch.cuda.is_current_stream_capturing():
-        return None
+    # capture query reads the current device: ask on the operand's card
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        with _LOCK:
+            found = _VERDICTS.get(key)
+            if found is None:
+                errors = _CHECK_ERRORS[0]
+                found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                _VERDICTS[key] = found
+                if _CHECK_ERRORS[0] != errors:
+                    _ERRORED.add(key)
+    return found
+
+
+def _launch_failed(x: Any, exc: BaseException) -> None:
+    """A fused launch raised (e.g. a JIT on a cold Triton cache behind a stored winner): stock for this key until
+    the next install(). OOM propagates as from the stock math."""
+    import torch
+
+    if isinstance(exc, torch.OutOfMemoryError):
+        raise exc
+    index = x.device.index if x.device.index is not None else torch.cuda.current_device()
     with _LOCK:
-        if key not in _VERDICTS:
-            with torch.cuda.device(x.device):
-                _VERDICTS[key] = _check(x.device, x.dtype, int(x.shape[-1]))
-    return _VERDICTS[key]
+        key = (index, x.dtype, int(x.shape[-1]))
+        _VERDICTS[key] = {"exact": False, "use": False, "ms": {}}
+        _ERRORED.add(key)
 
 
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
@@ -296,8 +426,7 @@ def _tracing() -> bool:
     """Under torch.compile the stock math is traced as is: no ``STATS`` counters (a changing Python int is a
     recompile guard) and no cold ``verdict`` probe (its lock and timing cannot be traced)."""
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -306,8 +435,13 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     if _tracing():
         return reference_modulate(x, scale, shift, idx)
     if _use(x, idx, scale, shift):
-        STATS["fused"] += 1
-        return _launch_modulate(x, scale, shift, idx)
+        try:
+            y = _launch_modulate(x, scale, shift, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(x, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_modulate(x, scale, shift, idx)
 
@@ -321,8 +455,13 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         and _rows(out) is not None
         and _use(residual, idx, gate)
     ):
-        STATS["fused"] += 1
-        return _launch_gated(residual, gate, out, idx)
+        try:
+            y = _launch_gated(residual, gate, out, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(residual, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_gated_residual(residual, gate, out, idx)
 
@@ -411,14 +550,21 @@ def matches_stock_block(block: Any) -> bool:
 
 def install(transformer: Any, logger: Any = None) -> int:
     """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
+    with _LOCK:
+        for key in _ERRORED:
+            _VERDICTS.pop(key, None)
+        _ERRORED.clear()
     if not row_mod_enabled():
         return 0
     try:
         import torch
-        if is_rocm_torch(torch) or not torch.cuda.is_available():
+        if rocm_refused(torch) or not torch.cuda.is_available():
             return 0
-        import triton  # noqa: F401
+        import triton
     except Exception:  # noqa: BLE001
+        return 0
+    # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
+    if not callable(getattr(triton, "jit", None)):
         return 0
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():

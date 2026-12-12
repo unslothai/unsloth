@@ -133,23 +133,29 @@ export function buildStepTicks(
   return Array.from(new Set(ticks));
 }
 
-export function buildYDomain(values: number[]): [number, number] {
+/** floor: a bound the series never crosses (a learning rate is never negative), so the padding stops there. */
+export function buildYDomain(
+  values: number[],
+  floor?: number,
+): [number, number] {
   const finiteValues = values.filter((value) => Number.isFinite(value));
   if (finiteValues.length === 0) {
-    return [0, 1];
+    return [floor ?? 0, (floor ?? 0) + 1];
   }
 
   const min = Math.min(...finiteValues);
   const max = Math.max(...finiteValues);
+  const atFloor = (low: number): number =>
+    floor !== undefined && min >= floor ? Math.max(floor, low) : low;
 
   if (min === max) {
     const base = Math.abs(min);
     const pad = base > 0 ? base * 0.08 : 0.1;
-    return [min - pad, max + pad];
+    return [atFloor(min - pad), max + pad];
   }
 
   const pad = (max - min) * 0.12;
-  return [min - pad, max + pad];
+  return [atFloor(min - pad), max + pad];
 }
 
 function getUpperPercentile(

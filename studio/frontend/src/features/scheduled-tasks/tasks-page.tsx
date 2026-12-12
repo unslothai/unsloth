@@ -14,7 +14,7 @@ import {
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -46,6 +46,7 @@ import {
   useLocale,
   useT,
 } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { ScheduledTask } from "./api";
@@ -348,14 +349,12 @@ export function TasksPage() {
   const [query, setQuery] = useState("");
   const [listed, setListed] = useState(false);
   const visibleTasks = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return tasks
       .filter(
         (task) =>
           shown.includes(task.status) &&
-          (needle === "" ||
-            task.title.toLocaleLowerCase().includes(needle) ||
-            task.prompt.toLocaleLowerCase().includes(needle)),
+          matchesSearch(terms, task.title, task.prompt),
       )
       .sort(compareTasks);
   }, [tasks, shown, query]);

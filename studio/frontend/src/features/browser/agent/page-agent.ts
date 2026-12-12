@@ -159,13 +159,40 @@ export function installPageAgent(): PageAgent {
   };
   const quoted = (value: string) => JSON.stringify(value);
 
+  // Form libraries draw their own box over a transparent native checkbox or radio.
+  const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+  const CONTROL = "a, button, input, select, textarea, summary, [role], [tabindex], [contenteditable]";
+  const clipped = (el: Element, rect: DOMRect): boolean => {
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      const box = up.getBoundingClientRect();
+      if (rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom) return true;
+    }
+    return false;
+  };
+  // Pages aria-hide whole regions, and everything behind a modal; a short drawn label (a price, a count) is still what the user sees.
+  const ariaHidden = (el: Element): boolean => {
+    if (el.getAttribute("aria-hidden") !== "true") return false;
+    if ((el.textContent ?? "").trim().length > 40 || el.matches(CONTROL) || el.querySelector(CONTROL)) return true;
+    if ([el, ...Array.from(el.querySelectorAll("*"))].some((node) => node.shadowRoot)) return true;
+    const rect = el.getBoundingClientRect();
+    if (!sized(rect) || clipped(el, rect)) return true;
+    const modals = Array.from(document.querySelectorAll("[aria-modal=true]"));
+    try {
+      modals.push(...Array.from(document.querySelectorAll("dialog:modal")));
+    } catch {
+      // Unknown selector.
+    }
+    return modals.some((modal) => sized(modal.getBoundingClientRect()));
+  };
   const hidden = (el: Element, style: CSSStyleDeclaration): boolean =>
-    el.getAttribute("aria-hidden") === "true" ||
+    ariaHidden(el) ||
     (el as HTMLElement).hidden === true ||
     style.display === "none" ||
     style.visibility === "hidden" ||
     style.visibility === "collapse" ||
-    style.opacity === "0";
+    (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
@@ -317,7 +344,7 @@ export function installPageAgent(): PageAgent {
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
       const field = el as HTMLInputElement;
-      if (role === "checkbox" || role === "radio") parts.push(field.checked ? "checked" : "unchecked");
+      if (toggle(el)) parts.push(field.checked ? "checked" : "unchecked");
       // The same fields the panel never types into: what the user filled in stays theirs.
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
@@ -341,7 +368,7 @@ export function installPageAgent(): PageAgent {
       if (href && !href.startsWith("javascript:")) parts.push(`-> ${shortHref(href)}`);
     }
     const checked = el.getAttribute("aria-checked");
-    if (checked && tag !== "input") parts.push(checked === "true" ? "checked" : "unchecked");
+    if (checked && !toggle(el)) parts.push(checked === "true" ? "checked" : "unchecked");
     const expanded = el.getAttribute("aria-expanded");
     if (expanded) parts.push(expanded === "true" ? "expanded" : "collapsed");
     if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current")) parts.push("current");
@@ -358,6 +385,28 @@ export function installPageAgent(): PageAgent {
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
 
+  // A view snapshot of a block taller than the screen starts at its first line on screen, so scrolling moves on.
+  const onScreenPart = (node: Text, keepsLines: boolean): string => {
+    const value = node.nodeValue ?? "";
+    const range = document.createRange();
+    const lineBottom = (from: number) => {
+      range.setStart(node, from);
+      range.setEnd(node, Math.min(value.length, from + 64));
+      return range.getClientRects()[0]?.bottom ?? Infinity;
+    };
+    if (lineBottom(0) > 0) return value;
+    let lo = 0;
+    let hi = value.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineBottom(mid) > 0) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo >= value.length) return "";
+    const start = keepsLines ? value.lastIndexOf("\n", lo - 1) + 1 : lo;
+    return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
+  };
+
   const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
     const lines: string[] = [];
     const links: string[] = [];
@@ -365,6 +414,22 @@ export function installPageAgent(): PageAgent {
     let cut = false;
     let buffer = "";
     let bufferShown = false;
+    let bufferKeepsLines = false;
+    let bufferCode = false;
+    let overflow = false;
+    // Tracked apart: endsWith on a long concatenated buffer flattens it every line (quadratic).
+    let lineOpen = false;
+    // Length after flush collapses whitespace, so the stop below never cuts text that fits.
+    let bufferChars = 0;
+    let spaceEnd = true;
+    const add = (text: string) => {
+      if (!text) return;
+      buffer += text;
+      lineOpen = !text.endsWith("\n");
+      bufferChars += text.length - (spaceEnd && /^\s/.test(text) ? 1 : 0);
+      spaceEnd = /\s$/.test(text);
+    };
+    let inPre = 0;
     const push = (line: string) => {
       if (cut) return;
       if (used + line.length + 1 > budget) {
@@ -375,11 +440,27 @@ export function installPageAgent(): PageAgent {
       used += line.length + 1;
     };
     const flush = () => {
-      const text = clean(buffer, 400);
+      const code = bufferCode;
+      const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
-      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) push(text);
+      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
+        // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
+        let longest = 2;
+        if (code) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+        const fence = code ? "`".repeat(longest + 1) : "";
+        const room = budget - used - 1 - (code ? 2 * fence.length + 2 : 0);
+        const fits = text.length <= room || room <= 1;
+        const body = fits ? text : `${text.slice(0, room - 1)}…`;
+        push(code ? `${fence}\n${body}\n${fence}` : body);
+        if (!fits) cut = true;
+      }
       buffer = "";
       bufferShown = false;
+      bufferKeepsLines = false;
+      bufferCode = code && inPre > 0;
+      lineOpen = false;
+      bufferChars = 0;
+      spaceEnd = true;
     };
     const walk = (el: Element) => {
       if (cut) return;
@@ -424,30 +505,51 @@ export function installPageAgent(): PageAgent {
         return;
       }
       const block = BLOCK.test(style.display);
-      if (block) flush();
+      // A block inside a code block is one of its lines (highlighters wrap each line), not a paragraph.
+      const codeLine = block && inPre > 0;
+      // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
+      if (codeLine && !(shown && sized(rect))) return;
+      if (block && !codeLine) flush();
+      if (codeLine && lineOpen) add("\n");
+      if (tag === "pre") {
+        inPre++;
+        if (block) bufferCode = true;
+      }
       // A label's words are already its field's name.
       const labelled = tag === "label" && Boolean((el as HTMLLabelElement).control);
       // Text too small to read is there for the model, not the user. Only this element's own text:
       // a font-size:0 parent whose children reset it is a common inline-block layout trick.
       const unreadable = Number.parseFloat(style.fontSize) < 2;
+      const keepsLines = /^(pre|break-spaces)/.test(style.whiteSpace);
       const children = el.shadowRoot ? [...Array.from(el.shadowRoot.childNodes), ...Array.from(el.childNodes)] : Array.from(el.childNodes);
       for (const node of children) {
-        if (cut) return;
+        if (cut || overflow) return;
+        if (bufferShown && bufferChars > budget - used) {
+          overflow = true;
+          return;
+        }
         if (node.nodeType === Node.TEXT_NODE) {
-          const value = node.nodeValue ?? "";
-          if (unreadable) buffer += " ";
+          const raw = node.nodeValue ?? "";
+          const value = wholePage || rect.top >= 0 || !shown || !raw.trim() ? raw : onScreenPart(node as Text, keepsLines);
+          if (unreadable) add(" ");
           else if (!labelled) {
-            buffer += value;
+            add(keepsLines ? value : value.replace(/\s+/g, " "));
+            if (keepsLines && value.includes("\n")) bufferKeepsLines = true;
             if (value.trim() && shown && sized(rect)) bufferShown = true;
           }
         } else if (node.nodeType === Node.ELEMENT_NODE) {
           walk(node as Element);
         }
       }
-      if (block) flush();
+      if (tag === "pre") inPre--;
+      if (codeLine) {
+        if (lineOpen) add("\n");
+        bufferKeepsLines = true;
+      } else if (block) flush();
     };
     walk(root);
     flush();
+    if (overflow) cut = true;
     return { text: lines.join("\n"), links, cut };
   };
 
@@ -478,9 +580,11 @@ export function installPageAgent(): PageAgent {
     const links: string[] = [];
     // The snapshot's rules too, so hidden text can't reach the model through a search instead.
     const visible = (el: Element) => {
-      if (el.closest("[aria-hidden=true], [hidden]") || !sized(el.getBoundingClientRect())) return false;
+      if (el.closest("[hidden]") || !sized(el.getBoundingClientRect())) return false;
+      for (let node: Element | null = el; node; node = node.parentElement) if (ariaHidden(node)) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
-      if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !check.call(el, { checkVisibilityCSS: true })) return false;
       for (let node: Element | null = el; node; node = node.parentElement) {
         if (hidden(node, getComputedStyle(node))) return false;
       }
@@ -1271,7 +1375,7 @@ export function installPageAgent(): PageAgent {
           return { ok: false, error: `${ref} is a ${role}; value must be "true", "false" or its own label. Pick the ref of the option to choose.` };
         }
       }
-      const current = el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true";
+      const current = toggle(el) ? (el as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true";
       if (current && !on && role === "radio") {
         return { ok: false, error: `${ref} is a radio button; select another option in its group instead.` };
       }

@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 from collections import deque
 from typing import Optional
 
@@ -155,6 +156,29 @@ def match_rank(rel_path: str, query: str) -> Optional[int]:
     return None
 
 
+def fold_search_text(text: str) -> str:
+    if text.isascii():
+        return text.lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if not "\u0300" <= ch <= "\u036f")
+    return unicodedata.normalize("NFC", stripped).casefold()
+
+
+def match_terms_rank(rel_path: str, terms: list) -> Optional[int]:
+    if len(terms) == 1:
+        return match_rank(rel_path, terms[0])
+    whole = match_rank(rel_path, " ".join(terms))
+    if whole is not None and whole <= 3:
+        return whole
+    worst = 0
+    for term in terms:
+        rank = match_rank(rel_path, term)
+        if rank is None or rank > 3:
+            return None
+        worst = max(worst, rank)
+    return worst
+
+
 def _skips_dir(base: str, name: str) -> bool:
     return name in _SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
@@ -166,9 +190,9 @@ def search_files(
     *,
     clock = time.monotonic,
 ) -> dict:
-    query = (query or "").strip().replace("\\", "/").lower()
+    terms = fold_search_text((query or "").replace("\\", "/")).split()
     limit = max(1, min(int(limit), SEARCH_MAX_LIMIT))
-    if not query or not os.path.isdir(root):
+    if not terms or not os.path.isdir(root):
         return {"results": [], "truncated": False}
     root = os.path.realpath(root)
     deadline = clock() + SEARCH_BUDGET_SECONDS
@@ -177,6 +201,7 @@ def search_files(
     entries_seen = 0
     files_seen = 0
     truncated = False
+    directory_limit_reached = False
     scored = []
     while pending and not truncated:
         if dirs_seen >= SEARCH_MAX_DIRS or clock() > deadline:
@@ -205,9 +230,11 @@ def search_files(
                         if not _within(root, real) or not os.path.isfile(real):
                             continue
                     elif entry.is_dir(follow_symlinks = False):
+                        if _skips_dir(abs_dir, name):
+                            continue
                         if dirs_seen + len(pending) >= SEARCH_MAX_DIRS:
-                            truncated = True
-                        elif not _skips_dir(abs_dir, name):
+                            directory_limit_reached = True
+                        else:
                             pending.append((rel, entry.path))
                         continue
                     elif not entry.is_file(follow_symlinks = False):
@@ -218,13 +245,13 @@ def search_files(
                 if files_seen > SEARCH_MAX_FILES:
                     truncated = True
                     break
-                rank = match_rank(rel.lower(), query)
+                rank = match_terms_rank(fold_search_text(rel), terms)
                 if rank is not None:
                     scored.append((rank, len(rel), rel.casefold(), rel, name))
     best = heapq.nsmallest(limit, scored)
     return {
         "results": [{"path": rel, "name": name} for _, _, _, rel, name in best],
-        "truncated": truncated,
+        "truncated": truncated or directory_limit_reached,
     }
 
 
@@ -241,6 +268,20 @@ def _git_env(root: str) -> dict:
     return env
 
 
+def _account_confinement():
+    """A managed account's tools write this folder, so its git runs under their confinement too;
+    None for the owner (unchanged) and where the account's tools cannot run anyway."""
+    if os.name == "nt":
+        return None
+    try:
+        from core.inference.tool_confinement import account_confinement
+        from core.inference.tools import _SANDBOX_SITE_DIR
+        confinement = account_confinement(_SANDBOX_SITE_DIR)
+    except Exception:
+        return None
+    return confinement if confinement is not None and confinement.confines else None
+
+
 def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: float) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -252,10 +293,27 @@ def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: 
         *config,
     ]:
         flags += ["-c", item]
+    argv = [git, *flags, *args]
+    env = _git_env(root)
+    confinement = _account_confinement()
+    preexec = None
+    if confinement is not None:
+        argv = confinement.wrap(argv)
+        preexec = confinement.preexec
+        # The confined child cannot read the service user's git config or ignore file; unreadable is fatal.
+        env.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "HOME": os.devnull,
+                "XDG_CONFIG_HOME": os.devnull,
+            }
+        )
     result = subprocess.run(
-        [git, *flags, *args],
+        argv,
         cwd = root,
-        env = _git_env(root),
+        env = env,
+        preexec_fn = preexec,
         stdin = subprocess.DEVNULL,
         stdout = subprocess.PIPE,
         stderr = subprocess.DEVNULL,
@@ -281,7 +339,11 @@ def _disabled_filters(git: str, root: str, deadline: float) -> list[str]:
     for record in out.split(b"\0"):
         key = record.split(b"\n", 1)[0].decode("utf-8", "surrogateescape")
         if key.startswith("filter.") and key.count(".") >= 2:
-            names.add(key[len("filter.") :].rsplit(".", 1)[0])
+            name = key[len("filter.") :].rsplit(".", 1)[0]
+            if "=" in name:
+                # `-c` splits at the first '=', so this driver could not be switched off.
+                raise ValueError(f"unsupported git filter name {name!r}")
+            names.add(name)
     config = []
     for name in sorted(names):
         for var, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
@@ -352,7 +414,7 @@ def git_changes(root: str) -> dict:
             filters,
             deadline,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return none
     changes = [
         c

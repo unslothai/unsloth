@@ -192,6 +192,9 @@ def parse_component_file(
             f"{what} '{spec}' is neither a local file nor owner/repo/path/to/file.safetensors"
         )
     repo_id, filename = "/".join(parts[:2]), "/".join(parts[2:])
+    # The cache joins the file name onto the snapshot folder as is, so it must stay inside it.
+    if any(part.strip() in (".", "..") or re.match(r"^[A-Za-z]:", part) for part in parts[2:]):
+        raise ComponentFileError(f"{what} '{spec}' names a file outside its Hub repo")
     if trusted_repo is not None and not trusted_repo(repo_id):
         raise ComponentFileError(
             f"{what} from the Hub is restricted to the same repos as a single-file transformer "
@@ -1048,9 +1051,11 @@ def plan_component_overrides(
     trusted_repo: Optional[Callable[[str], bool]] = None,
     hf_token: Optional[str] = None,
     resolve_hub: Optional[Callable[[ComponentFileRef], str]] = None,
+    resolve_hub_all: Optional[Callable[[Sequence[ComponentFileRef]], list[str]]] = None,
 ) -> Optional[ComponentOverrides]:
     """Parse, classify and assign. ``resolve_hub`` turns a Hub ref into a local path (the load's download);
-    None plans from the Hub header alone (the download plan)."""
+    None plans from the Hub header alone (the download plan). ``resolve_hub_all`` fetches every Hub ref in one call
+    (paths in order), so the files can download together."""
     te_specs = list(text_encoder_files or ())
     if not te_specs and not vae_file:
         return None
@@ -1066,10 +1071,19 @@ def plan_component_overrides(
         else None
     )
     paths: dict[int, str] = {}
+    if resolve_hub_all is not None:
+        hub_refs = [r for r in [*refs, vae_ref] if r is not None and not r.local_path]
+        # One download per Hub file, even when two specs name it.
+        unique = list({(r.repo_id, r.filename): r for r in hub_refs}.values())
+        fetched = dict(zip(((r.repo_id, r.filename) for r in unique), resolve_hub_all(unique)))
+        for ref in hub_refs:
+            paths[id(ref)] = fetched[(ref.repo_id, ref.filename)]
 
     def header_of(ref: ComponentFileRef) -> dict:
         if ref.local_path:
             return read_safetensors_header(ref.local_path)[0]
+        if id(ref) in paths:
+            return read_safetensors_header(paths[id(ref)])[0]
         if resolve_hub is not None:
             local = resolve_hub(ref)
             paths[id(ref)] = local
