@@ -3,6 +3,7 @@
 
 """Ulysses sequence parallelism: all-to-all from sequence shards to head shards around attention."""
 
+import os
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -13,6 +14,7 @@ __all__ = [
     "UlyssesHeadPlan",
     "ulysses_head_plan",
     "ulysses_padded_head_plan",
+    "ulysses_uneven_kv_counts",
     "seq_to_head",
     "head_to_seq",
     "ulysses_attention",
@@ -45,6 +47,59 @@ class _AllToAll(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         return _all_to_all(grad, ctx.gather_dim, ctx.scatter_dim, ctx.group), None, None, None
+
+
+class _UnevenAllToAll(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, send_counts, recv_counts, group):
+        ctx.send_counts, ctx.recv_counts, ctx.group = send_counts, recv_counts, group
+        return _uneven_all_to_all(x, send_counts, recv_counts, group)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return (
+            _uneven_all_to_all(grad, ctx.recv_counts, ctx.send_counts, ctx.group),
+            None,
+            None,
+            None,
+        )
+
+
+def _uneven_all_to_all(x, send_counts, recv_counts, group):
+    x = x.contiguous()
+    recv = x.new_empty((sum(recv_counts),) + tuple(x.shape[1:]))
+    dist.all_to_all_single(
+        recv, x, output_split_sizes = recv_counts, input_split_sizes = send_counts, group = group
+    )
+    return recv
+
+
+def _uneven_seq_to_head(x, counts, rank, group):
+    B, _, S, D = x.shape
+    world, mine = len(counts), counts[rank]
+    recv = _UnevenAllToAll.apply(x.transpose(0, 1), counts, [mine] * world, group)
+    return recv.view(world, mine, B, S, D).permute(2, 1, 0, 3, 4).reshape(B, mine, world * S, D)
+
+
+def _uneven_head_to_seq(x, counts, rank, group):
+    B, T, mine, D = x.shape
+    world = len(counts)
+    S = T // world
+    send = x.view(B, world, S, mine, D).permute(1, 3, 0, 2, 4).reshape(world * mine, B, S, D)
+    recv = _UnevenAllToAll.apply(send, [mine] * world, counts, group)
+    return recv.permute(1, 2, 0, 3).contiguous()
+
+
+def ulysses_uneven_kv_counts(n_heads, n_kv_heads, cp_size):
+    if (
+        cp_size <= 1
+        or n_kv_heads <= cp_size
+        or n_kv_heads % cp_size == 0
+        or n_heads % n_kv_heads != 0
+    ):
+        return None
+    base, extra = divmod(n_kv_heads, cp_size)
+    return [base + (r < extra) for r in range(cp_size)]
 
 
 def seq_to_head(x, group):
@@ -130,6 +185,13 @@ def ulysses_padded_head_plan(n_heads, n_kv_heads, cp_size):
 
 # Calls that ran on zero-padded heads (tests read it to prove the padded path engaged).
 PADDED_HEAD_CALLS = [0]
+UNEVEN_HEAD_CALLS = [0]
+UNEVEN_HEADS = os.environ.get("UNSLOTH_CP_UNEVEN_HEADS", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 
 def _pad_heads(Q, K, V, n_kv_heads, n_groups, padded):
@@ -160,6 +222,9 @@ def ulysses_attention(run_attention_fn, config, context, Q, K, V, group):
 
     size = dist.get_world_size(group)
     n_heads, n_kv_heads = context.n_heads, config.n_kv_heads
+    counts = ulysses_uneven_kv_counts(n_heads, n_kv_heads, size) if UNEVEN_HEADS else None
+    if counts is not None:
+        return _uneven_ulysses_attention(run_attention_fn, config, context, Q, K, V, group, counts)
     padded = ulysses_padded_head_plan(n_heads, n_kv_heads, size)
     plan = padded.plan
     pad = padded.n_heads != n_heads
@@ -192,6 +257,27 @@ def ulysses_attention(run_attention_fn, config, context, Q, K, V, group):
             B, local_len, n_heads, context.head_dim
         )
     return A
+
+
+def _uneven_ulysses_attention(run_attention_fn, config, context, Q, K, V, group, kv_counts):
+    UNEVEN_HEAD_CALLS[0] += 1
+    size, rank = len(kv_counts), dist.get_rank(group)
+    n_groups = context.n_heads // config.n_kv_heads
+    q_counts = [c * n_groups for c in kv_counts]
+    Q = _uneven_seq_to_head(Q, q_counts, rank, group)
+    K = _uneven_seq_to_head(K, kv_counts, rank, group)
+    V = _uneven_seq_to_head(V, kv_counts, rank, group)
+    local_heads = q_counts[rank]
+    config = replace(config, n_kv_heads = kv_counts[rank], n_groups = n_groups)
+    context = replace(
+        context,
+        q_len = context.q_len * size,
+        kv_seq_len = context.kv_seq_len * size,
+        n_heads = local_heads,
+    )
+    A = run_attention_fn(config = config, context = context, Q = Q, K = K, V = V)
+    A = A.reshape(context.bsz, context.q_len, local_heads, context.head_dim)
+    return _uneven_head_to_seq(A, q_counts, rank, group)
 
 
 def _document_positions(packed_seq_lengths, total, device):
