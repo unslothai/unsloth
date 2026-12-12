@@ -7090,7 +7090,8 @@ def _fill_from_checkpoint(
     reader._conversion_cache = _ConversionCache(reader, model)
     try:
         for old, where, key, quantized_module in slots:
-            if key is None:
+            new = read_local(old, reader, key)
+            if new is None and key is None:
                 target = torch.device("cpu") if id(old) in host else device
                 new = nn.Parameter(
                     torch.zeros(old.shape, dtype = old.dtype, device = target),
@@ -7112,7 +7113,6 @@ def _fill_from_checkpoint(
                         module._parameters[k].data.copy_(orig_data)
                 full_numel += old.numel()
                 continue
-            new = read_local(old, reader, key)
             if new is None and quantized_module is not None:
                 new = reader.quant.whole(key, quantized_module, device)
                 full_numel += old.numel()
