@@ -204,8 +204,7 @@ def expert_stack_weight_fake_quantizer(base_config):
 
 def _int4_export_values(w, group_size):
     # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
-    # This value path runs without gradients. Own the scratch even for FP32
-    # masters so the quantizer never writes through a view of the model.
+    # No-grad path, in place on one scratch: copy = True so an FP32 master is never written.
     grouped = w.to(torch.float32, copy = True).view(w.shape[0], -1, group_size)
     max_val = torch.amax(grouped, dim = -1, keepdim = True)
     min_val = torch.amin(grouped, dim = -1, keepdim = True)
