@@ -1374,8 +1374,7 @@ class _CheckpointedMessageInput:
         self.__dict__.update(state)
 
     def _fused(self, mi, args, kwargs):
-        """The fused residual kernel (it keeps only its inputs for backward, like the checkpoint) when it applies to
-        the stock forward of ``mi``: no instance forward (accelerate hook) inside, plain loop index."""
+        """Kernel result for ``mi``'s stock forward, else None; never bypasses an instance forward (accelerate hook)."""
         import torch
 
         if (
@@ -1509,9 +1508,7 @@ _NORM_PROBED = {}
 
 
 def _stock_norm_eps(norm):
-    """The eps of a parameter-free, hook-free unweighted RMSNorm (5.24 names it eps, later variance_epsilon) whose
-    forward computes x * rsqrt(mean(x^2) + eps) in fp32: transformers' class, or the copy Unsloth's compiler writes
-    out (checked once per class on a small CPU probe)."""
+    """eps of a hook-free unweighted RMSNorm (5.24 names it eps, later variance_epsilon); probed once per class."""
     import torch
     from torch.nn.modules import module as torch_module
 
@@ -1551,7 +1548,6 @@ def _stock_norm_eps(norm):
 
 
 def _fused_residual_eps(module, block_states, partial_block_states, query):
-    """eps when the fused residual kernel computes what ``module`` would for these inputs, else None."""
     fused_residual_supported = _residual_kernels().fused_residual_supported
     config = getattr(module, "config", None)
     if (
@@ -1566,15 +1562,13 @@ def _fused_residual_eps(module, block_states, partial_block_states, query):
 
 
 def _fused_block_residual_forward(original):
-    """Class forward for the block attention residuals: the fused kernel (kernels/inkling2_residual.py) when it
-    applies, else the original forward."""
     import functools
 
     import torch
 
     @functools.wraps(original)
     def forward(self, *args, **kwargs):
-        # Under torch.compile the stock forward is traced as is (the probe and kernel lookup would break the graph).
+        # torch.compile traces the stock forward: the probe and kernel lookup would break the graph.
         if len(args) == 2 and not kwargs and not torch.compiler.is_compiling():
             query = getattr(self, "query", None)
             eps = _fused_residual_eps(self, args[0], args[1], query)
@@ -1592,7 +1586,6 @@ def _fused_block_residual_forward(original):
 
 
 def fuse_inkling2_block_residuals(model) -> int:
-    """Route every block attention residual class in ``model`` through the fused kernel. Returns the class count."""
     n = 0
     for cls in {type(m) for m in model.modules()}:
         if not cls.__name__.endswith("BlockAttentionResidual"):

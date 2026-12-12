@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Fused Inkling 2 block / message attention residual (forward and input gradients).
-
-transformers computes each residual as cat(block_states, partial) -> fp32 -> unweighted RMSNorm -> a few learned
-queries attend over the stacked blocks -> weighted sum, in about 20 eager kernels plus batched [T, Q, N] matmuls, and
-autograd keeps the fp32 stacked and normalized copies for backward. Inkling-2-Mini calls it about 90 times per
-forward (2 per layer, 12 loop layers run 3 times, plus the message inputs of the later passes); on an A100 Mini
-QLoRA step at 2048 tokens it was about 14% of the step (forward, checkpoint replay and backward). Fused, with every
-layer recomputed: step 2.24 -> 2.07 s and peak 26.5 -> 24.5 GB (NF4), 2.11 -> 1.86 s and 27.4 -> 25.4 GB (experts-only
-NF4), eval loss within 0.001.
-
-Here one program per token reads its N block rows twice in the forward (sums of squares and query dots, then the
-weighted sum) and three times in the backward, all in fp32. Only the inputs plus N + Q * N floats per token are
-kept for backward. The queries are frozen under LoRA, so their gradient is not computed: a query that requires grad,
-autocast, a CPU tensor, more than _MAX_BLOCKS blocks or a missing Triton take the stock path.
-UNSLOTH_INKLING2_FUSED_RESIDUAL=0 turns it off.
-"""
+"""Fused Inkling 2 block / message attention residual; queries are frozen under LoRA: no query gradient is computed."""
 
 import os
 
@@ -56,10 +41,9 @@ def _interpreting() -> bool:
 
 
 def fused_residual_supported(block_states, partial_block_states, query) -> bool:
-    """True when the fused kernel computes what the stock residual would for these inputs."""
     if not fused_residual_enabled():
         return False
-    # Plain tensors only: a DTensor (tensor parallel) or another subclass keeps the stock path.
+    # Exact types only: DTensor and other subclasses keep the stock path.
     if not all(
         type(t) in (torch.Tensor, torch.nn.Parameter)
         for t in (block_states, partial_block_states, query)
@@ -255,8 +239,7 @@ def _launch_shape(nb, qn):
 
 
 def _rows_view(block_states, partial_block_states, hidden, nb):
-    """[rows, nb, hidden] / [rows, hidden] views with unit hidden stride (a copy only when no such view exists): the
-    message residual's block slice is strided over the full block stack, so no copy is made or kept for it."""
+    """Unit-hidden-stride row views, copied only if none exists (the strided message block slice is read in place)."""
     p = partial_block_states.reshape(-1, hidden)
     if p.stride(-1) != 1:
         p = p.contiguous()
@@ -308,7 +291,7 @@ class _FusedResidual(torch.autograd.Function):
                     num_warps = 4,
                 )
         FUSED_RESIDUAL_STATS["forward"] += 1
-        # The inputs as given (views of tensors the model keeps anyway), not copies; r and qx are N + Q * N floats a row.
+        # Save the inputs as given, not copies; r and qx add N + Q * N floats a row.
         ctx.save_for_backward(block_states, partial_block_states, qw, r, qx)
         ctx.meta = (lead, nb, hidden, scale)
         return out.view(*lead, qn, hidden)
@@ -360,7 +343,5 @@ class _null:
 
 
 def inkling2_fused_residual(block_states, partial_block_states, query, eps):
-    """[..., Q, hidden] fp32: softmax_i(q . n(s_i) / sqrt(hidden)) weighted sum of n(s_i) over the N stacked rows
-    s = cat(block_states, partial_block_states), n = unweighted RMSNorm(eps), for each of the Q query rows. The caller
-    checks fused_residual_supported first."""
+    """fp32 softmax-weighted sum of RMSNorm'd rows cat(block_states, partial); callers check fused_residual_supported."""
     return _FusedResidual.apply(block_states, partial_block_states, query, eps)
