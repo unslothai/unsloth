@@ -618,3 +618,33 @@ def test_a_stripped_mlock_is_not_priced_when_sizing_for_the_rocm_copy(
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
     cache = int(_flag(cmd, "--cache-ram"))
     assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--mlock"]], ids = ["plain", "mlock"])
+@pytest.mark.parametrize("settings", [(False, False), (True, False), (False, True), (True, True)])
+def test_the_launch_never_refuses_a_rocm_copy_the_sizer_kept(
+    tmp_path, _rocm_cache_env, monkeypatch, settings, extra_args
+):
+    # The sizer reads the page lock from the Model Memory policy; the launch check reads the final
+    # argv. If they disagree, the sizer shrinks the prompt cache for a copy the launch then skips.
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: settings)
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy", extra_args = list(extra_args))
+    if not placement._has_moe_cache(cmd):
+        pytest.skip("no mapped expert cache for this argv")
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_room = (backend._host_peak_estimate_bytes + 2 * GIB) // 1024**2
+    shrunk = 0
+    for short_mib in (512, 2048, full_cache // 2, full_cache - 256, 20 * 1024):
+        (tmp_path / str(short_mib)).mkdir()
+        _rocm_cache_env.clear()
+        _avail_when_judging_copy(monkeypatch, full_room - short_mib)
+        _backend, cmd = _spilled_qwen4(tmp_path / str(short_mib), extra_args = list(extra_args))
+        if int(_flag(cmd, "--cache-ram")) < full_cache:
+            shrunk += 1
+            assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, (short_mib, cmd)
+    # The sweep must reach the sizer's shrink, or it pins nothing.
+    assert shrunk, settings
