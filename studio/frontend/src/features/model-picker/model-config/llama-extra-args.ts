@@ -742,6 +742,8 @@ const REQUEST_SCOPED_FLAGS = new Set([
   "--predict",
   "--n-predict",
 ]);
+// The only request-scoped flags the server doesn't read back as the API default (inference_config.py).
+const TOKEN_LIMIT_FLAGS = new Set(["-n", "--predict", "--n-predict"]);
 
 export type ExtraArgsContext = {
   gpuSelectionActive?: boolean;
@@ -1005,7 +1007,9 @@ export function diagnoseExtraArgs(
     if (REQUEST_SCOPED_FLAGS.has(flag)) {
       out.push({
         level: "note",
-        message: `${flag} only sets a default here. Sampling for a conversation lives in its chat settings.`,
+        message: TOKEN_LIMIT_FLAGS.has(flag)
+          ? `${flag} only sets a default here. Sampling for a conversation lives in its chat settings.`
+          : `${flag} is this model's default for API requests that leave it out. Chats use their chat settings.`,
       });
       continue;
     }

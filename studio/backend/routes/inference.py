@@ -25123,9 +25123,10 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 async def get_sampling_defaults(model: str, current_subject: str = Depends(get_current_subject)):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
 
-    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, then the
-    model's recommendation, then the schema default), so the API page's example request shows the
-    values a client would actually get. Off-loop: the first read of a model loads its YAML.
+    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, saved
+    sampling, the loaded model's Extra Arguments, its recommendation, then the schema default), so
+    the API page's example request shows the values a client would actually get.
+    Off-loop: the first read of a model loads its YAML.
     """
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
@@ -25155,7 +25156,10 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-            variant_kwargs = _loaded_variant_kwargs(llama_backend)
+            variant_kwargs = {
+                **_loaded_variant_kwargs(llama_backend),
+                "extra_sampling": _loaded_extra_args_sampling(model_id),
+            }
     return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
 
 
@@ -35108,6 +35112,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         upstream.sampling_model or upstream.model,
         thinking = payload.enable_thinking if upstream.supports_reasoning else None,
+        use_extra_args = False,
     )
 
     wants_stream = bool(payload.stream)
@@ -35551,6 +35556,20 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_extra_args_sampling(model_id) -> dict:
+    """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
+    from utils.inference.inference_config import sampling_from_extra_args
+
+    backend = get_llama_cpp_backend()
+    if (
+        model_id
+        and getattr(backend, "is_loaded", False)
+        and getattr(backend, "model_identifier", None) == model_id
+    ):
+        return sampling_from_extra_args(getattr(backend, "extra_args", None))
+    return {}
+
+
 def _loaded_variant_kwargs(llama_backend) -> dict:
     """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
     variant = getattr(llama_backend, "hf_variant", None)
@@ -35571,15 +35590,27 @@ def _fill_recommended_sampling_openai(
     thinking = None,
     explicit = None,
     variant = None,
+    use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
+    extra_sampling = _loaded_extra_args_sampling(model_id) if use_extra_args else {}
+    effective = resolve_effective_sampling(
+        model_id, explicit, thinking = thinking, variant = variant, extra_sampling = extra_sampling
+    )
     for field, value in effective.items():
         setattr(payload, field, value)
+    # frequency_penalty is outside the shared resolution and always forwarded (default 0).
+    frequency = extra_sampling.get("frequency_penalty")
+    if (
+        hasattr(payload, "frequency_penalty")
+        and frequency is not None
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
+        payload.frequency_penalty = frequency
 
 
 # llama-server names it repeat_penalty; mirrors _build_passthrough_payload.
@@ -35595,7 +35626,13 @@ def _fill_recommended_sampling_completions(
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
+    effective = resolve_effective_sampling(
+        model_id,
+        explicit,
+        fill_defaults = False,
+        variant = variant,
+        extra_sampling = _loaded_extra_args_sampling(model_id),
+    )
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -50649,6 +50686,7 @@ async def anthropic_messages(
     from utils.inference.inference_config import resolve_effective_sampling
 
     _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
         {
@@ -50660,6 +50698,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        extra_sampling = _anthropic_extra_sampling,
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
@@ -50668,6 +50707,8 @@ async def anthropic_messages(
     min_p = _anthropic_sampling["min_p"]
     repetition_penalty = _anthropic_sampling["repetition_penalty"]
     presence_penalty = _anthropic_sampling["presence_penalty"]
+    # Anthropic has no frequency_penalty, and the generate paths would send their 0.0 default.
+    frequency_penalty = _anthropic_extra_sampling.get("frequency_penalty", 0.0)
     stop = _normalize_stop_sequences(payload.stop_sequences)
 
     # Unset or unrecognized tool_choice falls back to "auto" after translation to OpenAI format.
@@ -51156,6 +51197,7 @@ async def anthropic_messages(
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
                 max_tokens = payload.max_tokens,
                 stop = stop,
                 seed = payload.seed,
@@ -51233,6 +51275,7 @@ async def anthropic_messages(
             min_p = min_p,
             repetition_penalty = repetition_penalty,
             presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
             max_tokens = payload.max_tokens,
             stop = stop,
             seed = payload.seed,
