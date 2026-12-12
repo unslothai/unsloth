@@ -157,6 +157,16 @@ def _wrap_save_checkpoint(original):
     return _save_checkpoint
 
 
+def _trl_restores_cursor(trainer, checkpoint):
+    # TRL's own resume conditions: it repositions the worker only from its rollout_state.json and only for a map-style
+    # Dataset. Otherwise it restarts at prompt 0 as a fresh pass, and a saved cursor of 0 matching that restart does not
+    # make our record apply (a streaming IterableDataset also has no len() for the skip loop).
+    from datasets import Dataset
+    return os.path.isfile(os.path.join(checkpoint, "rollout_state.json")) and isinstance(
+        getattr(trainer, "train_dataset", None), Dataset
+    )
+
+
 def _wrap_inner_training_loop(original):
     @functools.wraps(original)
     def _inner_training_loop(self, *args, **kwargs):
@@ -170,7 +180,7 @@ def _wrap_inner_training_loop(original):
         if checkpoint is not None and self.accelerator.is_main_process:
             path = os.path.join(checkpoint, STATE_FILE)
             try:
-                if os.path.isfile(path):
+                if os.path.isfile(path) and _trl_restores_cursor(self, checkpoint):
                     with open(path, encoding = "utf-8") as f:
                         state = json.load(f)
                     self._unsloth_resume_cursor = int(state["prompt_index"])
