@@ -21,6 +21,8 @@ import {
   tied,
   vsBaselineText,
   completionTokens,
+  spilled,
+  repRate,
   generationStop,
   lanePromptIndex,
   heldFromChat,
@@ -1087,4 +1089,19 @@ test("off and ngram rows drop chat's draft model, so llama.cpp can't infer a dra
   // Rows that draft with a model keep it: it may be the drafter they measure.
   assert.deepEqual(sent(MTP2), chatArgs);
   assert.deepEqual(sent(PAIR2), chatArgs);
+});
+
+test("a parallel row's spill check reads its throughput across streams, not one lane", () => {
+  // Earlier single-stream row ran 100 tok/s; four lanes at 18 tok/s each are each under a fifth of it.
+  const lanes = [0, 1, 2, 3].map((k) =>
+    result("4 parallel slots", 0, 18, { streams: 4, stream: k, genTokens: 256, wallMs: 2000 }),
+  );
+  assert.equal(spilled(18, false, 100), true);
+  const total = repRate(lanes, true);
+  assert.equal(total, 512);
+  assert.equal(spilled(total ?? 0, false, 100), false);
+  // The absolute floor and the warm-up exemption still hold.
+  assert.equal(spilled(1.5, true, 0), true);
+  assert.equal(spilled(15, true, 100), false);
+  assert.equal(spilled(0, false, 100), false);
 });

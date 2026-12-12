@@ -1336,6 +1336,16 @@ export function completionTokens(timings: Record<string, unknown>, usageTokens: 
   return typeof usageTokens === "number" && Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : null;
 }
 
+/** Below this, or below a fifth of the fastest row so far, a row is spilling, not running. */
+const FLOOR_TPS = 2;
+const FLOOR_FRACTION = 0.2;
+
+/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor. */
+export function spilled(rate: number, warmup: boolean, fastest: number): boolean {
+  if (!(rate > 0)) return false;
+  return rate < FLOOR_TPS || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
+}
+
 /** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall
  *  (its turns summed) when the run is concurrent, else tokens over decode time. */
 export function repRate(list: RunResult[], concurrent: boolean): number | null {

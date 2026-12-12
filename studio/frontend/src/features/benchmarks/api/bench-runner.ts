@@ -42,6 +42,8 @@ import {
   offloadDemand,
   canonicalSpec,
   completionTokens,
+  repRate,
+  spilled,
   heldFromChat,
   pinFromServed,
   promptsFor,
@@ -189,9 +191,6 @@ class RowLimitError extends Error {}
 // Windows that spill takes the desktop with it. These limits turn that into a skipped row.
 const LOAD_LIMIT_MS = 8 * 60_000;
 const MIN_GEN_LIMIT_MS = 90_000;
-/** Below this, or below a fifth of the fastest row so far, a row is spilling, not running. */
-const FLOOR_TPS = 2;
-const FLOOR_FRACTION = 0.2;
 
 async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
   try {
@@ -694,6 +693,7 @@ export async function runBenchmark(
           break;
         }
         batch = settled.map((x) => (x as PromiseFulfilledResult<Turn[]>).value);
+        const repResults: RunResult[] = [];
         for (const [k, turns] of batch.entries()) {
           for (const { c, promptIndex: pi, turn } of turns) {
             const t = c.timings;
@@ -726,22 +726,21 @@ export async function runBenchmark(
             };
             run.results.push(result);
             events.onResult(result);
-            const rate = result.tps ?? result.clientTps ?? 0;
-            if (
-              !rowFailure &&
-              rate > 0 &&
-              (rate < FLOOR_TPS ||
-                (!warmup &&
-                  relativeFloor &&
-                  fastest > 0 &&
-                  rate < fastest * FLOOR_FRACTION))
-            ) {
-              rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
-              rowFailureLimited = true;
-              rowFloorStop = true;
-            }
-            if (!warmup) fastest = Math.max(fastest, rate);
+            repResults.push(result);
           }
+        }
+        // A concurrent row is judged on its throughput across streams: one lane runs slower by design.
+        const rates =
+          streams > 1
+            ? [repRate(repResults, true) ?? 0]
+            : repResults.map((r) => r.tps ?? r.clientTps ?? 0);
+        for (const rate of rates) {
+          if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0)) {
+            rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+            rowFailureLimited = true;
+            rowFloorStop = true;
+          }
+          if (!warmup) fastest = Math.max(fastest, rate);
         }
         if (rowFloorStop) break;
       }
