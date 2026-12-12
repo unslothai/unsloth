@@ -10,7 +10,6 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = "1"
 
-import socket  # noqa: E402
 import sys  # noqa: E402
 
 import pytest  # noqa: E402
@@ -81,9 +80,9 @@ def _worker(rank, port, queue):
 def test_half_top1_matches_dense_argmax_with_one_max_all_reduce():
     if not torch.distributed.is_available() or not torch.distributed.is_gloo_available():
         pytest.skip("gloo unavailable")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    from _rendezvous_port import free_port
+
+    port = free_port()
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     procs = [ctx.Process(target = _worker, args = (r, port, queue)) for r in range(2)]

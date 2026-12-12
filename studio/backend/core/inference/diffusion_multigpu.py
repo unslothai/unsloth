@@ -4788,6 +4788,15 @@ def _background_compile_call() -> bool:
     return bool(eager_forced() or capture_suppressed())
 
 
+def _eager_forced_render() -> bool:
+    """A foreground render running eager while its compile is in flight (not the compile thread's own replay)."""
+    try:
+        from .diffusion_bg_compile import capture_suppressed, eager_forced
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(eager_forced() and not capture_suppressed())
+
+
 class CfgParallelRouter:
     """Installed as the denoiser's ``forward``: routes odd branches of a step to the replica.
 
@@ -5020,8 +5029,12 @@ class CfgParallelRouter:
             # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
             # background compile thread itself replaying recorded inputs: both branches stay on the source, which
             # keeps that render bit-identical to an eager one and leaves the router's per-render state untouched.
-            if self.rows_paired and self.disabled_reason is not None:
+            # Disabled or forced-eager, a FLUX.3 pair runs one row at a time: a batch of two is not its solo render.
+            if self.rows_paired and (self.disabled_reason is not None or _eager_forced_render()):
+                kept = (self.prev_latent, self.branch)
                 out = self._rows_one_by_one(_latent_arg(args, kwargs), args, kwargs)
+                if self.disabled_reason is None:
+                    self.prev_latent, self.branch = kept
                 if out is not None:
                     return out
             self.stats["primary_calls"] += 1

@@ -534,3 +534,55 @@ def test_module_type_cast_restores_dense(monkeypatch):
     emb.type(torch.FloatTensor)
     assert not nf4.is_nf4_embedding(emb) and emb.weight.dtype == torch.float32
     assert emb(torch.tensor([[1, 2]])).dtype == torch.float32
+
+
+def test_decode_every_byte_matches_the_two_nibble_reference():
+    # High nibble first, scaled in float32, then cast: the pair lookup must keep every bit of that.
+    code = torch.tensor(nf4._NF4_CODE, dtype = torch.float32)
+    packed = torch.arange(256, dtype = torch.uint8).repeat(3, 1)  # [3, 256] -> 512 values, 8 blocks
+    absmax = torch.tensor([0.0, 1.0, 0.37, 1e-30, 3.5e4, 7.0, 2.0**-20, 123.456] * 3).view(3, 8)
+    ref = torch.stack((code[(packed >> 4).long()], code[(packed & 15).long()]), -1)
+    ref = (ref.view(3, 8, 64) * absmax.unsqueeze(-1)).view(3, 512)
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):
+        out = nf4.dequantize_rows_nf4(packed, absmax, dtype)
+        assert out.dtype == dtype and out.shape == (3, 512)
+        assert torch.equal(out, ref.to(dtype))
+    lead = nf4.dequantize_rows_nf4(packed.view(3, 1, 256), absmax.view(3, 1, 8), torch.bfloat16)
+    assert torch.equal(lead.view(3, 512), ref.to(torch.bfloat16))
+    empty = nf4.dequantize_rows_nf4(packed[:0], absmax[:0], torch.bfloat16)
+    assert empty.shape == (0, 512)
+
+
+def test_decode_scratch_stays_small():
+    # One int32 index and one float32 pair per byte; the old path held two nibble arrays, their stack
+    # and the scaled copy (24 bytes per packed byte) before the cast.
+    import weakref
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Live(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.live, self.peak = {}, 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor):
+                    s = t.untyped_storage()
+                    self.live.setdefault(s.data_ptr(), [s.nbytes(), []])[1].append(weakref.ref(t))
+            self.live = {k: v for k, v in self.live.items() if any(r() is not None for r in v[1])}
+            self.peak = max(self.peak, sum(v[0] for v in self.live.values()))
+            return out
+
+    packed = torch.randint(0, 256, (64, 512), dtype = torch.uint8)
+    absmax = torch.rand(64, 16)
+    with Live() as live:
+        out = nf4.dequantize_rows_nf4(packed, absmax, torch.bfloat16)
+    del out
+    assert live.peak <= 12 * packed.numel() + 4096, live.peak / packed.numel()

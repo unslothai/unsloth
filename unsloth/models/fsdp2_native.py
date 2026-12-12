@@ -4955,6 +4955,49 @@ def _wait_packed_state(state):
     return rebuilt
 
 
+def _uneven_dtensor(value):
+    sizes = list(value.shape)
+    for axis, placement in enumerate(value.placements):
+        if placement.is_shard():
+            ways = value.device_mesh.size(axis)
+            if sizes[placement.dim] % ways:
+                return True
+            sizes[placement.dim] //= ways
+    return False
+
+
+def _float32_uneven_torchao_moments(optimizer, state_dict):
+    """Packing depends on local element count, so unevenly split torchao moments reach the gather as float32."""
+    from torch.distributed.tensor import DTensor
+    from .portable_resume import _TORCHAO_MOMENTS, _dense
+
+    changed = {}
+    for index, entry in (state_dict.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+            value = entry[key]
+            if (
+                isinstance(value, DTensor)
+                and type(value._local_tensor) is not torch.Tensor
+                and _uneven_dtensor(value)
+            ):
+                changed.setdefault(index, dict(entry))[key] = _dense(value)
+    if changed:
+        return {**state_dict, "state": {**state_dict["state"], **changed}}
+    return None
+
+
+@contextlib.contextmanager
+def _torchao_full_export(optimizer):
+    from .portable_resume import _torchao_low_bit
+    if not _torchao_low_bit(optimizer):
+        yield
+        return
+    with optimizer.register_state_dict_post_hook(_float32_uneven_torchao_moments):
+        yield
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -4975,7 +5018,7 @@ def native_save_optimizer(
     from .fsdp2_bnb_optim import full_cpu_state_export
 
     export = full_cpu_state_export(optimizer, writer_rank)
-    with export, _host_state_gatherable(optimizer):
+    with export, _host_state_gatherable(optimizer), _torchao_full_export(optimizer):
         state = get_optimizer_state_dict(
             model,
             optimizer,
@@ -5267,7 +5310,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
-    state = as_named_state(root, inner, state)
+    positional_packed = {}
+    state = as_named_state(root, inner, state, packed_out = positional_packed)
     if any(
         isinstance(e, dict) and "momentum_absmax" in e for e in (state.get("state") or {}).values()
     ):
@@ -5278,6 +5322,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
+    packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
@@ -5664,11 +5709,12 @@ def native_save_optimizer_sharded(
         raise RuntimeError(
             "Unsloth: the sharded optimizer checkpoint needs a process group spanning the model's mesh."
         )
-    state = get_optimizer_state_dict(
-        root,
-        _inner_optimizer(optimizer),
-        options = StateDictOptions(full_state_dict = False),
-    )
+    with _dcp_export(_inner_optimizer(optimizer)):
+        state = get_optimizer_state_dict(
+            root,
+            _inner_optimizer(optimizer),
+            options = StateDictOptions(full_state_dict = False),
+        )
     directory = os.fspath(directory).rstrip("/\\") or os.fspath(directory)
     distributed = dist.is_available() and dist.is_initialized()
     if step is None:
@@ -5810,7 +5856,7 @@ def _q8_local_dequantize(codes, absmax, dtype):
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
     except ImportError:
         from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
-    from ..optimizers.muon_8bit import _LEVELS, BLOCK
+    from ..optimizers.muon_8bit import _LEVELS, BLOCK, q8_blocks, q8_dequantize
 
     local = codes.to_local()
     shape = tuple(codes.shape)
@@ -5824,8 +5870,18 @@ def _q8_local_dequantize(codes, absmax, dtype):
         )
     if not local.numel():
         return torch.zeros(local.shape, dtype = dtype, device = local.device)
-    absmax = absmax.to(local.device)
     per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
+    if len(shape) in (2, 3) and tuple(local.shape[1:]) == shape[1:]:
+        # Whole rows / experts cover a contiguous run of scale blocks: block decode, no per-code index gather.
+        row_numel = math.prod(shape[1:])
+        if per_row:
+            scales = absmax.narrow(0, offset[0], local.shape[0])[:, : q8_blocks(row_numel)]
+            return q8_dequantize(local, scales.to(local.device), dtype)
+        start = offset[0] * row_numel
+        if start % BLOCK == 0:
+            scales = absmax.narrow(1, start // BLOCK, q8_blocks(local.numel()))
+            return q8_dequantize(local, scales.to(local.device), dtype)
+    absmax = absmax.to(local.device)
     first = 1 if per_row else 0
     inner = torch.zeros((), dtype = torch.long, device = local.device)
     stride = 1
@@ -5858,6 +5914,29 @@ def _q8_sharded_decode(state, decode):
         )
 
 
+@contextlib.contextmanager
+def _dcp_export(optimizer):
+    optimizer._unsloth_dcp_export = True
+    try:
+        yield
+    finally:
+        optimizer._unsloth_dcp_export = False
+
+
+def _per_shard_load_targets(optimizer, state, directory):
+    keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
+    if not keys:
+        return
+    metadata = _read_dcp_metadata(directory)
+    for fqn, entry in (state.get("state") or {}).items():
+        for key in keys:
+            value, md = entry.get(key), metadata.get(f"state.{fqn}.{key}")
+            size = getattr(md, "size", None)
+            dtype = getattr(getattr(md, "properties", None), "dtype", None)
+            if torch.is_tensor(value) and size is not None and tuple(value.shape) != tuple(size):
+                entry[key] = torch.empty(tuple(size), dtype = dtype or value.dtype)
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -5878,8 +5957,10 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     options = StateDictOptions(full_state_dict = False)
     error = None
     try:
-        state = get_optimizer_state_dict(root, optimizer, options = options)
+        with _dcp_export(optimizer):
+            state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
+        _per_shard_load_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
