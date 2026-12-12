@@ -461,7 +461,7 @@ def _load_q4(st, state, shape, eps):
     from .adamw_4bit import _quantize_4bit, _table
 
     # eps 0 would divide 0 by 0 where v is 0 (a weight never stepped), a NaN scale for its whole block
-    _quantize_4bit(m.detach().to("cpu").float(), v.detach().to("cpu").float(), st, _table(), eps, 0)
+    _quantize_4bit(m.detach().to("cpu"), v.detach().to("cpu"), st, _table(), eps, 0)
 
 
 def _native():
