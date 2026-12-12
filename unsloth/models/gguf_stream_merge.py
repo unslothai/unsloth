@@ -945,15 +945,20 @@ def _lora_delta(
     adapters,
     device,
     rows = None,
+    cols = None,
 ):
-    """Float32 LoRA delta for `rows` of the weight. A float32 matmul picks its kernel (and so its summation order) by
-    shape: one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2
-    path). Float32 products are exact in float64, so the tile only moves the last float64 bit; after one rounding to
-    float32 about 1 element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
+    """Float32 LoRA delta for `rows` (and `cols`) of the weight. A float32 matmul picks its kernel (and so its
+    summation order) by shape: one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of
+    elements on MKL's AVX2 path). Float32 products are exact in float64, so the block only moves the last float64 bit;
+    after one rounding to float32 about 1 element in 1e8 still differs by 1 ulp, which practically never flips a
+    requantized byte."""
     dtype = torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
     delta = None
     for adapter in adapters:
-        A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = dtype)
+        A = layer.lora_A[adapter].weight.detach()
+        if cols is not None:
+            A = A[:, cols]
+        A = A.to(device = device, dtype = dtype)
         B = layer.lora_B[adapter].weight.detach()
         if rows is not None:
             B = B[rows]
@@ -965,15 +970,21 @@ def _lora_delta(
 
 
 def _add_lora_delta(weight, layer, adapters, device, rows):
-    """`weight += delta` for `rows`, built in row blocks of at most an eighth of a tile: the float64 delta and its
-    float32 copy then stay well under the float32 path's whole-tile delta, beside the dequantized base tile."""
-    cols = weight.shape[1]
-    block = max(1, (_MERGE_CHUNK_ELEMENTS // 8) // cols)
-    for start in range(0, weight.shape[0], block):
-        stop = min(start + block, weight.shape[0])
-        weight[start:stop] += _lora_delta(
-            layer, adapters, device, slice(rows.start + start, rows.start + stop)
-        )
+    """`weight += delta` for `rows`, built in blocks of at most an eighth of this tile, each from a column slice of
+    LoRA A small next to the tile. The float64 buffers then stay under the float32 path's whole-tile delta and its
+    scaled copy, whatever the tile's shape or the adapter's rank."""
+    n, cols = weight.shape
+    rank = max((int(layer.lora_A[adapter].weight.shape[0]) for adapter in adapters), default = 1)
+    row_block = max(1, -(-n // 8))
+    col_block = min(cols, max(256, n * cols // (16 * max(rank, 1))))
+    for col in range(0, cols, col_block):
+        col_part = slice(col, min(col + col_block, cols))
+        for start in range(0, n, row_block):
+            stop = min(start + row_block, n)
+            row_part = slice(rows.start + start, rows.start + stop)
+            weight[start:stop, col_part] += _lora_delta(
+                layer, adapters, device, row_part, None if col_block == cols else col_part
+            )
 
 
 def _float32_math(device):
