@@ -3648,6 +3648,8 @@ export const sv = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Svar" },
         thinkingTools: { title: "Tänkande och verktyg" },
@@ -4637,6 +4639,9 @@ export const sv = {
       overrideHint: "Automatiskt väljer det snabbaste läget som får plats. Avmarkera en GPU för att lämna den ledig för chatt eller en annan körning.",
       modeLabel: "Läge",
       specLabel: "Layout",
+      rowShardedEmbedding: "Radvis delad embedding",
+      rowShardedEmbeddingHint:
+        "Fullständig finjustering med FSDP2: varje GPU slår bara upp sina egna rader i en träningsbar indata-embedding, så hela tabellen samlas aldrig. Hjälper stora vokabulär. Ignoreras när embeddingen är avlastad till CPU.",
       unavailable: "Inte tillgängligt här",
       runChip: "{mode} · {count} GPU:er",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5189,6 +5194,8 @@ export const sv = {
       offloadWholeCard: "hela kortet",
       prefetchDepth: "Förhämtningsdjup",
       prefetchDepthTooltip: "Hur många avlastade lager som kopieras i förväg före det som körs. Auto börjar på 1 och behåller en djupare pool bara så länge den mätbart minskar väntan på kopior.",
+      offloadExpertLoraLowerRank: "Lägre LoRA-rang för experter",
+      offloadExpertLoraLowerRankTooltip: "MoE-modeller med automatisk avlastning: när inget antal avlastade lager lämnar plats för denna LoRA-rang på expertlagren tränas de med rang 8 eller 4 i stället för att hoppas över. Samma uppdateringsskala, fler träningsbara parametrar, långsammare steg.",
       offloadPanelTitle: "Avlastade lager",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Okänt kort",

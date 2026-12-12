@@ -1456,6 +1456,7 @@ def _check_parity(
     results,
     world,
     saved_atol = 1e-5,
+    drift_rel = 1e-5,
 ):
     for rank, res in enumerate(results):
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
@@ -1464,8 +1465,26 @@ def _check_parity(
         assert set(grads) == set(ref_grads), sorted(set(grads) ^ set(ref_grads))[:6]
         for name in ref_grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
-        assert losses == pytest.approx(ref_losses, rel = 1e-5, abs = 1e-6), (rank, losses, ref_losses)
-        assert norms == pytest.approx(ref_norms, rel = 1e-5), (rank, norms, ref_norms)
+        # Step 0 runs on identical weights, so its loss and grad norm match tightly. Later steps run on weights the
+        # optimizer already moved; where Adam amplifies fp32 summation-order noise (see _KV_SPREAD_SAVED_ATOL) the
+        # caller passes the matching drift_rel for them.
+        assert losses[:1] == pytest.approx(ref_losses[:1], rel = 1e-5, abs = 1e-6), (
+            rank,
+            losses,
+            ref_losses,
+        )
+        assert norms[:1] == pytest.approx(ref_norms[:1], rel = 1e-5), (rank, norms, ref_norms)
+        assert len(losses) == len(ref_losses) and len(norms) == len(ref_norms) > 1, (
+            rank,
+            losses,
+            norms,
+        )
+        assert losses[1:] == pytest.approx(ref_losses[1:], rel = drift_rel, abs = 1e-6), (
+            rank,
+            losses,
+            ref_losses,
+        )
+        assert norms[1:] == pytest.approx(ref_norms[1:], rel = drift_rel), (rank, norms, ref_norms)
         assert "does not compose with Unsloth tensor parallelism" in (res["fsdp2_refused"] or "")
         local, full, dim = res["local_q"]
         assert local[dim] * world == full[dim] and local[1 - dim] == full[1 - dim]
@@ -1546,6 +1565,9 @@ _KV_SPREAD = {"hidden_size": 96, "head_dim": 8, "intermediate_size": 64}
 # Step 0 grads match to ~1e-7; Adam normalizes a few near-zero (~1e-7) grad entries whose fp32 sums run in another
 # order, so after 3 steps those adapter entries differ by up to ~5e-5.
 _KV_SPREAD_SAVED_ATOL = 1e-4
+# The same drift reaches the grad norms of steps 1 and 2: a 12 / 3 llama run measured a relative gap of 1.02e-5 on
+# its last norm. Step 0 stays at 1e-5.
+_KV_SPREAD_DRIFT_REL = 1e-4
 
 
 @pytest.mark.parametrize("arch", ["llama", "qwen3"])
@@ -1553,13 +1575,18 @@ _KV_SPREAD_SAVED_ATOL = 1e-4
 def test_tp4_kv_heads_not_split_by_tp_match_one_process(arch, heads, kv_heads):
     skip_unsupported(arch)
     overrides = {**_KV_SPREAD, "num_attention_heads": heads, "num_key_value_heads": kv_heads}
-    _check_parity(_spawn("parity", 4, arch = arch, overrides = overrides), 4, _KV_SPREAD_SAVED_ATOL)
+    _check_parity(
+        _spawn("parity", 4, arch = arch, overrides = overrides),
+        4,
+        _KV_SPREAD_SAVED_ATOL,
+        _KV_SPREAD_DRIFT_REL,
+    )
 
 
 def test_tp4_kv_spread_adapter_reloads_into_one_process_and_tp():
     overrides = {**_KV_SPREAD, "num_attention_heads": 12, "num_key_value_heads": 6}
     results = _spawn("kv_spread_reload", 4, arch = "llama", overrides = overrides)
-    _check_parity(results, 4, _KV_SPREAD_SAVED_ATOL)
+    _check_parity(results, 4, _KV_SPREAD_SAVED_ATOL, _KV_SPREAD_DRIFT_REL)
     for rank, res in enumerate(results):
         assert res["local_heads"] == (3, 1), (rank, res["local_heads"])
         logits = res["reload"]

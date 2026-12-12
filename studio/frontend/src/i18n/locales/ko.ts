@@ -3479,6 +3479,8 @@ export const ko = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "응답" },
         thinkingTools: { title: "생각과 도구" },
@@ -4422,6 +4424,9 @@ export const ko = {
       overrideHint: "자동은 맞는 모드 중 가장 빠른 모드를 고릅니다. 채팅이나 다른 실행에 남겨 둘 GPU는 선택을 해제하세요.",
       modeLabel: "모드",
       specLabel: "구성",
+      rowShardedEmbedding: "행 분할 임베딩",
+      rowShardedEmbeddingHint:
+        "FSDP2 전체 파인튜닝: 각 GPU가 학습 가능한 입력 임베딩의 자기 행만 조회하므로 전체 테이블을 모으지 않습니다. 큰 어휘에 도움이 됩니다. 임베딩이 CPU로 오프로드되면 무시됩니다.",
       unavailable: "여기서는 사용할 수 없음",
       runChip: "{mode} · GPU {count}개",
       rankGpu: "랭크 {rank} · GPU {index}",
@@ -4966,6 +4971,8 @@ export const ko = {
       offloadVramBudgetGpu: "GPU {index} VRAM 예산 (GiB)",
       prefetchDepth: "프리페치 깊이",
       prefetchDepthTooltip: "실행 중인 레이어보다 먼저 복사할 오프로드 레이어 수입니다. 자동은 1에서 시작해 복사 대기가 실제로 줄 때만 깊게 유지합니다.",
+      offloadExpertLoraLowerRank: "전문가 LoRA 랭크 낮추기",
+      offloadExpertLoraLowerRankTooltip: "자동 오프로드를 쓰는 MoE 모델: 어떤 오프로드 레이어 수로도 전문가 레이어에 이 LoRA 랭크를 둘 공간이 없으면, 건너뛰는 대신 랭크 8 또는 4로 학습합니다. 업데이트 스케일은 같고, 학습 파라미터는 늘며, 스텝은 느려집니다.",
       offloadPanelTitle: "오프로드된 레이어",
       offloadPanelGpu: "GPU에 있음",
       offloadPanelHost: "시스템 RAM에 있음",

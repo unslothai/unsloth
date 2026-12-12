@@ -3384,6 +3384,8 @@ export const it = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Risposte" },
         thinkingTools: { title: "Ragionamento e strumenti" },
@@ -4498,6 +4500,9 @@ export const it = {
       overrideHint: "Automatico sceglie la modalità più veloce che ci sta. Deseleziona una GPU per lasciarla libera per la chat o un'altra esecuzione.",
       modeLabel: "Modalità",
       specLabel: "Layout",
+      rowShardedEmbedding: "Embedding suddiviso per righe",
+      rowShardedEmbeddingHint:
+        "Finetuning completo FSDP2: ogni GPU legge solo le proprie righe di un embedding di input addestrabile, quindi la tabella intera non viene mai raccolta. Utile con vocabolari grandi. Ignorato quando l'embedding è scaricato sulla CPU.",
       unavailable: "Non disponibile qui",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5053,6 +5058,8 @@ export const it = {
       offloadVramBudgetGpu: "Budget VRAM GPU {index} (GiB)",
       prefetchDepth: "Profondità di prefetch",
       prefetchDepthTooltip: "Quanti livelli scaricati vengono copiati prima di quello in esecuzione. Auto parte da 1 e tiene una riserva più profonda solo se riduce in modo misurabile l'attesa delle copie.",
+      offloadExpertLoraLowerRank: "Rango LoRA ridotto per gli esperti",
+      offloadExpertLoraLowerRankTooltip: "Modelli MoE con offload automatico: quando nessun numero di livelli scaricati lascia spazio per questo rango LoRA sui livelli degli esperti, vengono addestrati al rango 8 o 4 invece di essere saltati. Stessa scala di aggiornamento, più parametri addestrabili, passi più lenti.",
       offloadPanelTitle: "Livelli scaricati",
       offloadPanelGpu: "Sulla GPU",
       offloadPanelHost: "Nella RAM di sistema",

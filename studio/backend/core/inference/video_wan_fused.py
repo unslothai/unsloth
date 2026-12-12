@@ -3,8 +3,7 @@
 
 """Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
 pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
-(T4) or bf16 (eager loads) CUDA or ROCm gfx1151, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all),
-_BF16=0 (bf16 loads only), _ROPE=0 (rotary only), UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0 (ROCm only)."""
+(T4) or bf16 (eager loads) CUDA or ROCm, no grad, not compiling."""
 
 from __future__ import annotations
 
@@ -59,8 +58,7 @@ def _dtypes() -> tuple:
 
 
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """An fp16 or bf16 CUDA load with Triton available (ROCm: gfx1151 + Triton 3.6 / 3.8+, _rocm_wanted); fp32 loads keep
-    stock. A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, eager)."""
+    """A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks."""
     if disabled():
         return False
     try:
@@ -343,8 +341,8 @@ def _kernels() -> Optional[dict]:
 
 # ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
 WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
-# ROCm archs where the fused block was measured faster than stock with the self-check passing; others keep stock.
-_ROCM_ARCHS = frozenset({"gfx1151"})
+# Measured faster than stock. Not gfx1200 (16 GB render: no gain), not gfx1030 (fp16 fused norm != HIP layer norm).
+_ROCM_ARCHS = frozenset({"gfx1151", "gfx1201"})
 # Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
 # (triton#11378, fixed in 3.8), so it keeps stock.
 _ROCM_TRITON_MEASURED = ((3, 6), (3, 8))

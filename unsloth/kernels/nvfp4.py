@@ -1116,6 +1116,25 @@ def _flashinfer_operands(packed, scale, global_scale):
     return operands
 
 
+def _capturing_on(X):
+    if not X.is_cuda:
+        return False
+    with torch.cuda.device(X.device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _flashinfer_capture_refusal(error, X):
+    # Matches FlashInfer's refusal for a cold shape captured in a CUDA graph; an eager call warms it.
+    if type(error) is not RuntimeError:
+        return False
+    message = str(error)
+    return (
+        message.startswith("Warm ")
+        and message.endswith(("before capture", "before graph capture"))
+        and _capturing_on(X)
+    )
+
+
 def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     global _FLASHINFER
     mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
@@ -1139,6 +1158,8 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
         # A fake or traced operand is not a route fault: raise, do not disable the route.
         if _raw_launch_declined(X, packed, sf, alpha):
             raise
+        if _flashinfer_capture_refusal(error, X):
+            return None
         # Refusals raise before any launch, so falling back is safe; any other error disables the route.
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")

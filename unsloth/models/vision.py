@@ -311,6 +311,8 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .inkling2_default_load import inkling2_nf4_experts_only
+from .inkling2_packed import convert_inkling2_packed_experts_to_nf4
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
     _remember_gguf_load,
@@ -321,7 +323,12 @@ from .gguf_packed import (
     gguf_offload_placement_message,
     keep_gguf_int8_codes,
 )
-from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
+from ._utils import (
+    EXPERT_LORA_NOTE_ATTR,
+    EXPERT_LORA_RANK_ATTR,
+    cap_expert_lora_rank,
+    raise_if_expert_lora_shortfall,
+)
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -357,6 +364,7 @@ from .loader_utils import (
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
+    auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     resolve_unsloth_device_map,
@@ -5539,6 +5547,7 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         _expert_lora_note = None
+        _expert_lora_rank = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5600,6 +5609,7 @@ class FastBaseModel:
                 device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
+            _expert_lora_rank = auto_plan_expert_lora_rank() or 0
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -5994,6 +6004,8 @@ class FastBaseModel:
                 quantize_moe_experts_if_requested(
                     model, full_finetuning = full_finetuning, load_in_fp8 = load_in_fp8
                 )
+                if inkling2_nf4_experts_only():
+                    convert_inkling2_packed_experts_to_nf4(model, dtype = torch_dtype)
                 if full_finetuning:
                     _dequantize_bitsandbytes_for_full_finetuning(model, torch_dtype, model_name)
                 elif fsdp2_requested():
@@ -6725,6 +6737,8 @@ class FastBaseModel:
         )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if _expert_lora_rank is not None:
+            setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         if (
             _offload_layers_auto
             and _embedding_needed is not None
@@ -7225,6 +7239,19 @@ class FastBaseModel:
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
+        _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
+            model,
+            r,
+            lora_alpha,
+            target_parameters,
+            kwargs.get("rank_pattern"),
+            kwargs.get("alpha_pattern"),
+            use_rslora,
+        )
+        if _rank_pattern:
+            kwargs["rank_pattern"] = _rank_pattern
+        if _alpha_pattern:
+            kwargs["alpha_pattern"] = _alpha_pattern
 
         local_variables = {
             **locals(),
