@@ -157,7 +157,8 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
 interface Completion {
   ttftMs: number | null;
   wallMs: number;
-  clientTokens: number;
+  /** The terminal usage chunk's completion_tokens; null when the server sent none. */
+  usageTokens: number | null;
   timings: Record<string, unknown>;
   /** The reply, which a chat session sends back as history the way chat replays it. */
   text: string;
@@ -285,9 +286,7 @@ async function streamOnce(
   const decoder = new TextDecoder();
   let buffer = "";
   let ttftMs: number | null = null;
-  let clientTokens = 0;
-  // The exact server-side count from the terminal include_usage chunk; a delta counter
-  // undercounts because one SSE chunk can carry more than one token.
+  // Only the server's counts are tokens: one SSE delta can carry several.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
   let text = "";
@@ -374,10 +373,7 @@ async function streamOnce(
           if (typeof fn.arguments === "string") calls[i].function.arguments += fn.arguments;
         }
         if (callDeltas.length && ttftMs === null) ttftMs = performance.now() - started;
-        if (piece) {
-          clientTokens += 1;
-          if (ttftMs === null) ttftMs = performance.now() - started;
-        }
+        if (piece && ttftMs === null) ttftMs = performance.now() - started;
       }
     }
   }
@@ -385,7 +381,7 @@ async function streamOnce(
   return {
     ttftMs,
     wallMs: performance.now() - started,
-    clientTokens: usageTokens ?? clientTokens,
+    usageTokens,
     timings,
     text,
     reasoning,
@@ -701,7 +697,7 @@ export async function runBenchmark(
         for (const [k, turns] of batch.entries()) {
           for (const { c, promptIndex: pi, turn } of turns) {
             const t = c.timings;
-            const genTokens = completionTokens(t, c.clientTokens);
+            const genTokens = completionTokens(t, c.usageTokens);
             const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
             const result: RunResult = {
               variant: variant.label,
@@ -715,8 +711,8 @@ export async function runBenchmark(
               ttftMs: c.ttftMs,
               wallMs: c.wallMs,
               clientTps:
-                decodeMs && decodeMs > 0
-                  ? ((genTokens ?? 0) / decodeMs) * 1000
+                genTokens !== null && decodeMs && decodeMs > 0
+                  ? (genTokens / decodeMs) * 1000
                   : null,
               draftN: num(t.draft_n),
               draftAccepted: num(t.draft_n_accepted),

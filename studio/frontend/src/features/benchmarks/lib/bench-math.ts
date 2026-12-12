@@ -1324,12 +1324,12 @@ export interface RunSeries {
   points: RunPoint[];
 }
 
-/** Tokens a completion generated: llama-server's count, else the client's (the usage chunk or the
- *  streamed deltas), so a reply without timings still counts toward throughput. */
-export function completionTokens(timings: Record<string, unknown>, clientTokens: number): number | null {
+/** Tokens a completion generated: llama-server's timings, else the usage chunk, so a reply without
+ *  timings still counts toward throughput. Neither means unknown: a streamed-delta count is chunks. */
+export function completionTokens(timings: Record<string, unknown>, usageTokens: number | null): number | null {
   const n = timings.predicted_n;
   if (typeof n === "number" && Number.isFinite(n)) return n;
-  return clientTokens > 0 ? clientTokens : null;
+  return typeof usageTokens === "number" && Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : null;
 }
 
 /** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall

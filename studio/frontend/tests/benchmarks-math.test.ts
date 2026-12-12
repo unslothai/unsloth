@@ -807,6 +807,8 @@ test("a reply without server timings still counts its tokens toward throughput",
   assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
   assert.equal(completionTokens({}, 250), 250);
   assert.equal(completionTokens({}, 0), null);
+  // No timings and no usage chunk: the count is unknown, never the number of streamed deltas.
+  assert.equal(completionTokens({}, null), null);
   // Two streams, one without timings: both count, not 256 tokens over the slowest stream's wall.
   const [row] = aggregate(
     [0, 1].map((k) =>
