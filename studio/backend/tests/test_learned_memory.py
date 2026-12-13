@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import sqlite3
 import pytest
 from core import chat_memory as memory
@@ -81,12 +82,81 @@ def test_tool_writes_follow_the_snapshot_it_was_offered(db):
     assert memory.read()["entries"] == {}
 
 
+def test_forgetting_a_key_that_is_not_saved_is_not_reported_as_forgotten(db):
+    key = "note_0f1e2d3c4b5a6978"
+    memory.update(None, key, "I am vegetarian.", 0)
+    assert f"personal.{key}" in memory.context("chat")["text"]
+    tool = memory.offer("chat")[0]["function"]
+    assert (
+        "To forget, use the exact scope and key shown in remembered_facts and never guess."
+        in (tool["parameters"]["properties"]["key"]["description"])
+    )
+    result = _write("dietary_preference", None)
+    assert result.startswith("Memory unchanged: no personal memory has the key dietary_preference")
+    assert "nothing was forgotten" in result
+    assert "Settings > Personalization > Memory" in result
+    assert "without calling update_memory again" in result
+    assert memory.read()["entries"][key]["value"] == "I am vegetarian."
+
+
+def test_repeating_a_forget_keeps_the_loop_breaker(db):
+    memory.update(None, "editor", "Neovim", 0)
+
+    def start_reply():
+        memory.apply_to_request(
+            ChatCompletionRequest(
+                model = "test",
+                thread_id = "project-chat",
+                messages = [ChatMessage(role = "user", content = "Forget my preferred editor")],
+            )
+        )
+        memory.offer("project-chat")
+
+    async def check():
+        start_reply()
+        assert await asyncio.to_thread(_write, "editor", None, "project-chat") == (
+            "Memory updated: personal.editor"
+        )
+        project_miss = await asyncio.to_thread(
+            memory.execute, {"scope": "project", "key": "editor", "value": None}, "project-chat"
+        )
+        assert project_miss.startswith("Memory unchanged: no project memory")
+        memory.offer("project-chat")
+        assert await asyncio.to_thread(_write, "editor", None, "project-chat") == (
+            "Memory unchanged: personal.editor. Requested state already holds; "
+            "answer the user without repeating this call."
+        )
+        start_reply()
+        next_reply = await asyncio.to_thread(_write, "editor", None, "project-chat")
+        assert next_reply.startswith("Memory unchanged: no personal memory")
+
+    asyncio.run(check())
+
+
+def test_forget_miss_reveals_no_saved_facts(db):
+    revision = 0
+    for index in range(30):
+        value = f"secret {index:02d} " + "x" * 40
+        revision = memory.update(None, f"fact_{index:02d}", value, revision)
+    budget = memory.context("chat", 4096)
+    assert budget["omitted"]
+    key = "x" * 64
+    result = _write(key, None)
+    assert result.startswith(f"Memory unchanged: no personal memory has the key {key},")
+    assert "secret" not in result and "fact_" not in result
+    assert len(result.encode()) < 512
+    for invalid_key in (key + "x", "invalid\nkey"):
+        assert _write(invalid_key, None) == "Error: Use a short lowercase key with underscores."
+
+
 def test_opted_out_chats_get_no_memory(db):
     memory.update(None, "language", "Python", 0)
-    assert memory.context("incognito")["text"] == ""
+    assert memory.context("incognito")["status"] == "missing_thread"
     memory.offer("chat")
     db[0]["memory_disabled:chat"] = True
-    assert memory.context("chat")["text"] == ""
+    assert memory.context("chat") == dict(
+        text = "", omitted = 0, status = "thread_disabled", facts = [], saved_here = []
+    )
     assert _write("language", "Rust").startswith("Error:")
     payload = ChatCompletionRequest(
         model = "test",
@@ -100,6 +170,7 @@ def test_opted_out_chats_get_no_memory(db):
     memory.apply_to_request(payload)
     assert "Persistent memory is disabled" in payload.messages[0].content
     db[0]["learned_memory_enabled"] = False
+    assert memory.context("project-chat")["status"] == "settings_disabled"
     assert memory.offer("project-chat") == []
 
 
@@ -116,6 +187,38 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
     )
     memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
+
+
+def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
+    personal = dict(scope = "personal", key = "style", value = 'Use "short" examples.\nUse metric units.')
+    project = dict(scope = "project", key = "stack", value = "Rust")
+    memory.update(None, personal["key"], personal["value"], 0, thread_id = "chat")
+    memory.update("p", project["key"], project["value"], 0, thread_id = "project-chat")
+
+    full = memory.context("project-chat", 16384)
+    assert full["facts"] == [personal, project]
+    assert full["saved_here"] == [project]
+    assert full["omitted"] == 0
+    assert 'project.stack: "Rust"' in full["text"]
+
+    bounded = memory.context("project-chat", 16)
+    assert bounded["text"] == ""
+    assert bounded["facts"] == []
+    assert bounded["omitted"] == 2
+    assert bounded["saved_here"] == [project]
+    assert memory.context("chat", 16384)["facts"] == [personal]
+
+
+def test_full_personal_and_project_memory_reach_a_large_window(db):
+    for project in (None, "p"):
+        revision = 0
+        for i in range(10):
+            revision = memory.update(project, "fact_" + str(i), "x" * 190, revision)
+        assert memory.read(project)["used_bytes"] > 1900
+    result = memory.context("project-chat", 131072)
+    assert result["omitted"] == 0
+    assert result["text"].count("personal.fact_") == result["text"].count("project.fact_") == 10
+    assert memory.context("project-chat", 16384)["omitted"] > 0
 
 
 def _routed(**fields):
@@ -280,6 +383,65 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
         )
 
 
+@pytest.mark.parametrize(
+    "provider_type, catalogued, expected_window",
+    [
+        ("openrouter", None, 131072),
+        ("openai", 8192, 8192),
+        ("vllm", None, 4096),
+        ("ollama", 131072, 4096),
+        ("lemonade", None, 4096),
+        ("unsloth_studio", 131072, 4096),
+    ],
+)
+def test_connection_memory_is_sized_without_a_request_window(
+    db, monkeypatch, provider_type, catalogued, expected_window
+):
+    from types import SimpleNamespace
+    from routes import inference as inf
+    from routes import providers
+    from auth import authentication
+
+    revision = 0
+    for i in range(10):
+        revision = memory.update(None, "fact_" + str(i), "x" * 190, revision)
+    monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda _: False)
+    monkeypatch.setattr(
+        providers, "cached_catalog_model_context", lambda namespace, model: catalogued
+    )
+
+    class Captured(Exception):
+        pass
+
+    async def proxy(payload, *args):
+        first = payload.messages[0]
+        raise Captured(first.content if first.role == "system" else "")
+
+    monkeypatch.setattr(inf, "_proxy_to_external_provider", proxy)
+    payload = ChatCompletionRequest(
+        model = "vendor/new-model",
+        thread_id = "chat",
+        stream = True,
+        provider_type = provider_type,
+        messages = [{"role": "user", "content": "What do you remember?"}],
+    )
+    request = SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace())
+    with pytest.raises(Captured) as sent:
+        asyncio.run(
+            inf.produce_openai_chat_completions(payload, request, "t", cancel_on_disconnect = False)
+        )
+    expected = memory.context("chat", expected_window)
+    assert str(sent.value) == expected["text"]
+    from routes.chat_history import get_memory_context
+
+    preview = get_memory_context("chat", None, provider_type, None, "vendor/new-model", "t")
+    assert preview["text"] == expected["text"] and preview["omitted"] == expected["omitted"]
+    if provider_type == "openrouter":
+        assert expected["omitted"] == 0 and str(sent.value).count("personal.fact_") == 10
+    else:
+        assert expected["omitted"] > 0
+
+
 def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db):
     personal = memory.offer("chat")[0]["function"]
     project = memory.offer("project-chat")[0]["function"]
@@ -413,3 +575,9 @@ def test_memory_does_not_restore_unsafe_launcher_tools(db, monkeypatch, ui_event
             assert inf._confirm_gate_has_no_channel(payload, False, ["terminal"])
     finally:
         reset_tool_policy()
+
+
+def test_explicit_memory_scope_takes_priority(db):
+    description = memory.offer("project-chat")[0]["function"]["description"]
+    assert "If the user names a scope" in description
+    assert "are personal, even in a project chat" in description

@@ -29,6 +29,19 @@ class _FakeTokenizer:
         self.saved_to.append(path)
 
 
+def _tiny_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+    return LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 32,
+            hidden_size = 16,
+            intermediate_size = 16,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+        )
+    )
+
+
 def test_merged_fp8_routes_to_compressed(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(save_mod, "_unsloth_save_compressed_tensors", lambda **kw: seen.update(kw))
@@ -79,6 +92,41 @@ def test_merged_16bit_does_not_route_compressed(monkeypatch, tmp_path):
     )
     assert calls["compressed"] == 0, "merged_16bit must not hit the compressed export"
     assert calls["generic"] == 1, "merged_16bit must go through the normal merge path"
+
+
+@pytest.mark.parametrize("unload", ["merge_and_unload", "unload"])
+def test_merge_refuses_a_peft_wrapper_whose_adapter_was_unloaded(monkeypatch, tmp_path, unload):
+    from peft import LoraConfig, get_peft_model
+    from unsloth_zoo import saving_utils
+
+    merges = []
+    monkeypatch.setattr(
+        saving_utils, "merge_and_overwrite_lora", lambda *_a, **kw: merges.append(kw)
+    )
+    model = get_peft_model(
+        _tiny_llama(), LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+    )
+
+    def save(save_method):
+        save_mod.unsloth_generic_save(
+            model, None, str(tmp_path / save_method), save_method = save_method
+        )
+
+    save("merged_16bit")
+    getattr(model, unload)()
+    with pytest.raises(RuntimeError, match = "no adapter layers left"):
+        save("merged_16bit")
+    assert len(merges) == 1
+    save("merged_4bit_forced")
+    assert [m["save_method"] for m in merges] == ["merged_16bit", "merged_4bit"]
+
+
+def test_merge_check_ignores_prompt_learning():
+    from peft import PromptTuningConfig, get_peft_model
+    model = get_peft_model(
+        _tiny_llama(), PromptTuningConfig(task_type = "CAUSAL_LM", num_virtual_tokens = 4)
+    )
+    save_mod._assert_merge_has_adapter_layers(model)
 
 
 def test_gguf_lora_passes_valid_outtype(monkeypatch, tmp_path):
@@ -199,6 +247,130 @@ def test_non_peft_gguf_uses_checkpoint_as_input_not_output(
     assert result["gguf_directory"] == f"{requested}_gguf"
     assert tokenizer.saved_to == [staged]
     assert not os.path.exists(staged)
+
+
+class GemmaFixedRotaryEmbedding:
+    """Named as unsloth's Gemma rotary: `scaling_factor` is set only when it applied linear RoPE."""
+
+
+@pytest.mark.parametrize("scaling_factor", [2.0, None], ids = ["scaled", "native"])
+def test_reused_gemma_checkpoint_hands_the_live_rope_to_the_converter(
+    monkeypatch, tmp_path, scaling_factor
+):
+    """Reusing the loaded folder stages its config.json, the base's unscaled one, so the scaling the
+    live rotary applied past the native window has to reach the GGUF step from the model."""
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    base_config = '{"model_type": "gemma", "max_position_embeddings": 8192, "rope_scaling": null}'
+    (checkpoint / "config.json").write_text(base_config)
+    (checkpoint / "model.safetensors").write_bytes(b"WEIGHTS")
+    model = _FakeModel()
+    model.config = type(
+        "cfg",
+        (),
+        {
+            "_name_or_path": str(checkpoint),
+            "architectures": ["GemmaForCausalLM"],
+            "model_type": "gemma",
+            "rope_scaling": {"type": "linear", "factor": 2.0},
+            "max_position_embeddings": 16384,
+        },
+    )()
+    rotary = GemmaFixedRotaryEmbedding()
+    if scaling_factor is not None:
+        rotary.scaling_factor = scaling_factor
+    model.modules = lambda: iter([model, rotary])
+    seen = {}
+
+    monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)
+    monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _model: False)
+    monkeypatch.setattr(save_mod, "fix_tokenizer_bos_token", lambda _tokenizer: (False, None))
+    monkeypatch.setattr(save_mod, "_resolve_imatrix_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(save_mod, "dtype_from_config", lambda _config: save_mod.torch.float16)
+    monkeypatch.setattr(save_mod, "create_ollama_modelfile", lambda *_args, **_kwargs: None)
+
+    def _save_to_gguf(**kwargs):
+        seen.update(kwargs)
+        seen["staged_config"] = open(os.path.join(kwargs["model_directory"], "config.json")).read()
+        output = tmp_path / "export" / "model_gguf" / "model.Q8_0.gguf"
+        output.parent.mkdir(exist_ok = True)
+        output.write_bytes(b"GGUF")
+        return [str(output)], True, False
+
+    monkeypatch.setattr(save_mod, "save_to_gguf", _save_to_gguf)
+    (tmp_path / "export").mkdir()
+    save_mod.unsloth_save_pretrained_gguf(
+        model,
+        str(tmp_path / "export" / "model"),
+        tokenizer = _FakeTokenizer(),
+        quantization_method = "q8_0",
+    )
+
+    assert seen["staged_config"] == base_config
+    assert seen["gemma_linear_rope"] == (scaling_factor or 1.0)
+
+
+@pytest.mark.parametrize("unload", ["merge_and_unload", "merge_adapter_then_unload"])
+def test_gguf_converts_a_merged_model_not_its_source_checkpoint(monkeypatch, tmp_path, unload):
+    from peft import LoraConfig, get_peft_model
+    from safetensors.torch import load_file
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    def q_proj(folder):
+        return load_file(os.path.join(folder, "model.safetensors"))[
+            "model.layers.0.self_attn.q_proj.weight"
+        ]
+
+    checkpoint = str(tmp_path / "checkpoint")
+    config = LlamaConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+    )
+    LlamaForCausalLM(config).save_pretrained(checkpoint)
+    base = LlamaForCausalLM.from_pretrained(checkpoint)
+    base._unsloth_full_finetuning = False
+    assert save_mod._gguf_reuses_loaded_checkpoint(base)
+
+    peft_model = get_peft_model(
+        base, LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+    )
+    if unload == "merge_and_unload":
+        merged = peft_model.merge_and_unload()
+    else:
+        peft_model.merge_adapter()
+        merged = peft_model.unload()
+    trained = merged.state_dict()["model.layers.0.self_attn.q_proj.weight"].clone()
+    assert not save_mod.torch.equal(trained, q_proj(checkpoint))
+
+    monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)
+    monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _model: False)
+    monkeypatch.setattr(save_mod, "fix_tokenizer_bos_token", lambda _tokenizer: (False, None))
+    monkeypatch.setattr(save_mod, "_resolve_imatrix_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(save_mod, "dtype_from_config", lambda _config: save_mod.torch.float16)
+    monkeypatch.setattr(save_mod, "create_ollama_modelfile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        save_mod,
+        "_preflight_gguf_disk",
+        lambda **kwargs: (kwargs["save_directory"], True),
+    )
+    converted = []
+
+    def _save_to_gguf(**kwargs):
+        converted.append(q_proj(kwargs["model_directory"]))
+        return [str(tmp_path / "model.F16.gguf")], True, False
+
+    monkeypatch.setattr(save_mod, "save_to_gguf", _save_to_gguf)
+    save_mod.unsloth_save_pretrained_gguf(
+        merged,
+        str(tmp_path / "export"),
+        tokenizer = _FakeTokenizer(),
+        quantization_method = "f16",
+    )
+
+    assert save_mod.torch.equal(converted[0], trained)
 
 
 @pytest.mark.parametrize(

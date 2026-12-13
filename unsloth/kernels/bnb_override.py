@@ -11,6 +11,9 @@ import torch
 import torch.nn.functional as F
 
 from . import utils as _U
+from ..rocm_build import is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
 
 __all__ = ["install_bnb_nf4_override", "uninstall_bnb_nf4_override"]
 
@@ -32,7 +35,7 @@ except Exception:
 def _bf16_traceable():
     # bf16 user Triton cannot be re-emitted on sm75 (T4); any visible GPU may hold a layer.
     try:
-        if torch.version.hip:
+        if is_rocm_torch(torch):
             return True
         n = torch.cuda.device_count()
         return n > 0 and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(n))
@@ -65,8 +68,7 @@ class _NF4Linear(torch.autograd.Function):
 
 
 def _traced_linear(x, weight, quant_state, bias):
-    """A traced autograd.Function makes AOTAutogradCache bypass the graph; checkpoint only the
-    dequantize (F.linear inside the region would redo the matmul in backward)."""
+    """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
     dtype = x.dtype
 
     def dequantize(weight):
@@ -89,6 +91,11 @@ def _linear(x, weight, quant_state, bias):
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
+    if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
+        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
 
@@ -147,7 +154,7 @@ def _wanted():
         ]
     except Exception:
         return False
-    return _default_on(caps, _bnb_has_fused_gemm(), torch.version.hip is not None)
+    return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
 def _eligible(self, x, weight, quant_state):
@@ -156,7 +163,7 @@ def _eligible(self, x, weight, quant_state):
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or torch.version.hip is not None
+        or _ROCM
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -289,8 +296,7 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def install_bnb_nf4_override():
-    """Route NF4 bitsandbytes Linear4bit forwards through Unsloth's NF4 kernels. Idempotent; the
-    forward installed before (bitsandbytes' or zoo's patched one) handles everything else."""
+    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     if not _ENABLED:
         return False
     try:
@@ -309,6 +315,8 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    if _U._SHIM_ROWS:
+        _U.shim_rows_prepare()
     return True
 
 

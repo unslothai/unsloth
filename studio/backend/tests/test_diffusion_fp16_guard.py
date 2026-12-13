@@ -55,12 +55,40 @@ def test_video_families_declare_only_native():
         assert fam.fp16_guard in (None, "native"), fam.name
 
 
+_VIDEO_NATIVE_FP16 = (
+    "wan2.2-ti2v-5b",
+    "wan2.1-t2v-1.3b",
+    "wan2.2-t2v-a14b",
+    "wan2.1-t2v-14b",
+    "hunyuanvideo-1.5",
+    "hunyuanvideo-1.5-720p",
+)
+
+
 def test_video_capability_flags():
-    for name in ("wan2.2-ti2v-5b", "wan2.1-t2v-1.3b", "hunyuanvideo-1.5", "hunyuanvideo-1.5-720p"):
+    for name in _VIDEO_NATIVE_FP16:
         assert guard.fp16_promotes_to_fp32(_video(name)) is False, name
-    # unmeasured families, and A14B (fp16 drifts from fp32 as far as bf16 does), keep the blanket promotion
-    for name in ("ltx-2", "minimax-h3", "wan2.2-t2v-a14b"):
+    # unmeasured families keep the blanket promotion
+    for name in ("ltx-2", "minimax-h3"):
         assert guard.fp16_promotes_to_fp32(_video(name)) is True, name
+
+
+def test_only_the_measured_video_families_keep_fp16():
+    # Exactly these stay fp16 on an fp16-only card; every other fp16-incompatible video family still promotes.
+    kept = {
+        f.name
+        for f in _VIDEO_FAMILIES
+        if f.fp16_incompatible and not guard.fp16_promotes_to_fp32(f)
+    }
+    assert kept == set(_VIDEO_NATIVE_FP16)
+
+
+@pytest.mark.parametrize("name", ("wan2.2-t2v-a14b", "wan2.1-t2v-14b"))
+def test_wan_14b_kill_switch_restores_promotion(monkeypatch, name):
+    fam = _video(name)
+    assert fam.fp16_guard == "native"
+    monkeypatch.setenv(guard.FP16_GUARD_ENV, "0")
+    assert guard.fp16_promotes_to_fp32(fam) is True
 
 
 def test_kill_switch_restores_promotion(monkeypatch):

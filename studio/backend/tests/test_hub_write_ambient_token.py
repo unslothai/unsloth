@@ -21,7 +21,7 @@ from routes.data_recipe import jobs as data_recipe_jobs_routes
 OFFICIAL_HF = "https://huggingface.co"
 
 
-async def _fake_ensure_export_supported():
+async def _fake_ensure_export_supported(*_args, **_kwargs):
     pass
 
 
@@ -641,6 +641,7 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
     the server's own Hugging Face token."""
     import json
 
+    pytest.importorskip("fastmcp")
     from studio_mcp import export_jobs
 
     from .mcp_harness import bodies, fake_studio, run_export_job

@@ -3,6 +3,7 @@
 
 import base64
 import io
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -117,7 +118,7 @@ def test_narrow_chats_keep_their_font_size():
         sizes = {
             span["size"]
             for block in document[0].get_text("dict")["blocks"]
-            for line in block["lines"]
+            for line in block.get("lines", [])
             for span in line["spans"]
             if "plain words" in span["text"]
         }
@@ -187,11 +188,52 @@ def test_only_data_images_embed(tmp_path):
         )
         assert response.status_code == 200
         with pymupdf.open("pdf", response.content) as document:
-            return len(document[0].get_images())
+            return sum(1 for image in document[0].get_images() if image[2:4] == (4, 4))
 
     assert image_count(f"data:image/png;base64,{encoded}") == 1
     assert image_count(str(local)) == 0
     assert image_count(local.as_uri()) == 0
+
+
+@pytest.mark.parametrize(
+    "mode, options, embedded",
+    [("RGBA", {"lossless": True}, "png"), ("RGB", {"quality": 80}, "jpeg")],
+)
+def test_webp_attachment_embeds_in_pdf(mode, options, embedded):
+    from PIL import Image, ImageCms
+
+    size = (43, 29)
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB", 5000)).tobytes()
+    webp = io.BytesIO()
+    Image.new(mode, size, (50, 100, 200, 180)[: len(mode)]).save(
+        webp, "WEBP", icc_profile = profile, **options
+    )
+    encoded = base64.b64encode(webp.getvalue()).decode("ascii")
+    body = (
+        '<section class="message user"><h3 class="role">User</h3>'
+        f'<div class="content"><p><img src="data:image/webp;base64,{encoded}" alt=""></p>'
+        "Can you read the route map?</div></section>"
+    )
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Route map", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        xrefs = [image[0] for page in document for image in page.get_images()]
+        embedded_images = []
+        for xref in xrefs:
+            image = document.extract_image(xref)
+            kind, space = document.xref_get_key(xref, "ColorSpace")
+            if kind == "xref":
+                space = document.xref_object(int(space.split()[0]))
+            icc = re.search(r"/ICCBased (\d+) 0 R", space)
+            embedded_images.append(
+                (
+                    image["width"],
+                    image["height"],
+                    image["ext"],
+                    icc is not None and document.xref_stream(int(icc[1])) == profile,
+                )
+            )
+        assert (*size, embedded, True) in embedded_images
 
 
 def test_page_cap_returns_413(monkeypatch):
@@ -257,3 +299,36 @@ def test_requires_authentication():
 def test_registered_under_api_chat_export():
     import routes
     assert routes.chat_export_router is chat_export.router
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "<pre><code>const x = 1;</code></pre>",
+        "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+    ],
+)
+def test_backgrounds_do_not_repeat_on_later_pages(block):
+    from core.chat_pdf import render_chat_pdf
+    body = block + "".join(
+        '<section class="message"><h3 class="role">Assistant</h3>' "<p>Answer text.</p></section>"
+        for _ in range(25)
+    )
+    with pymupdf.open("pdf", render_chat_pdf("Chat", body)) as document:
+        assert len(document) > 1
+        assert any(drawing["fill"] for drawing in document[0].get_drawings())
+        for page in list(document)[1:]:
+            assert not page.get_drawings()
+
+
+def test_code_background_continues_with_code_across_pages():
+    from core.chat_pdf import render_chat_pdf
+    body = "<pre><code>" + "".join(f"line {index}\n" for index in range(150)) + "</code></pre>"
+    with pymupdf.open("pdf", render_chat_pdf("Long code", body)) as document:
+        assert len(document) >= 3
+        assert "line 149" in document[-1].get_text()
+        for page in document:
+            assert any(
+                drawing["fill"] and drawing["rect"].width > 400 and drawing["rect"].height > 20
+                for drawing in page.get_drawings()
+            )

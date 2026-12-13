@@ -16,7 +16,6 @@ import numpy as np
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
-# Modules that need patching but may already be imported
 critical_modules = ["trl", "transformers", "peft"]
 already_imported = [mod for mod in critical_modules if mod in sys.modules]
 
@@ -195,10 +194,127 @@ def _nvidia_smi_gpu_name():
     return smi.stdout.strip().splitlines()[0].strip()
 
 
+def _nvidia_smi_driver_cuda():
+    """(newest CUDA the driver supports or None, [compute capability per GPU] or [] if any row is unreadable)."""
+
+    def read(argv):
+        try:
+            smi = subprocess.run(argv, capture_output = True, text = True, errors = "replace", timeout = 5)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return (smi.stdout or "") if smi.returncode == 0 else ""
+
+    # Drivers from r610 print "CUDA UMD Version".
+    found = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", read(["nvidia-smi"]))
+    driver = (int(found.group(1)), int(found.group(2))) if found else None
+    capabilities = []
+    for row in read(
+        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+    ).splitlines():
+        found = re.fullmatch(r"(\d+)\.(\d+)", row.strip())
+        if found is None:
+            return driver, []
+        capabilities.append((int(found.group(1)), int(found.group(2))))
+    return driver, capabilities
+
+
+# CUDA indexes each torch minor is published on for both Linux x86_64 and Windows x64, newest first
+# (download.pytorch.org/whl, checked 2026-12). A minor not listed gets no guessed command.
+_TORCH_CUDA_INDEXES = {
+    (2, 6): ((12, 6), (12, 4), (11, 8)),
+    (2, 7): ((12, 8), (12, 6), (11, 8)),
+    (2, 8): ((12, 9), (12, 8), (12, 6)),
+    (2, 9): ((13, 0), (12, 8), (12, 6)),
+    (2, 10): ((13, 0), (12, 8), (12, 6)),
+    (2, 11): ((13, 0), (12, 8), (12, 6)),
+    (2, 12): ((13, 2), (13, 0), (12, 6)),
+    (2, 13): ((13, 2), (13, 0), (12, 6)),
+    (2, 14): ((13, 2), (13, 0), (12, 6)),
+    (2, 15): ((13, 4), (13, 2)),
+}
+
+
+def _cuda_torch_install_hint(torch_build):
+    """Reinstall advice for a CPU-only torch wheel, or "" when the build is not one.
+
+    Prints a command only when it is known to work: x86_64 / AMD64, every GPU Turing or newer
+    (older cards' coverage varies per release and OS), Blackwell on cu128+ (pytorch
+    .ci/manywheel/build_cuda.sh), and a driver of the same CUDA major (minor-version compatibility).
+    """
+    import platform
+
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)([^+]*)\+cpu(?:\..*)?", torch_build or "")
+    if match is None:
+        return ""
+    release = torch_build.split("+", 1)[0]
+    driver, capabilities = _nvidia_smi_driver_cuda()
+    driver_note = (
+        "" if driver is None else f" (the NVIDIA driver supports CUDA {driver[0]}.{driver[1]})"
+    )
+    link_only = (
+        f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall torch from a CUDA index "
+        f"listed at https://pytorch.org/get-started/locally/{driver_note}."
+    )
+    tags = _TORCH_CUDA_INDEXES.get((int(match.group(1)), int(match.group(2))))
+    if (
+        tags is None
+        or match.group(4)
+        or platform.machine().lower() not in ("x86_64", "amd64")
+        or not capabilities
+    ):
+        return link_only
+    if min(capabilities) < (7, 5):
+        sm = ", ".join(f"sm_{x}{y}" for x, y in sorted(set(capabilities)))
+        return link_only + f" Pre-Turing GPUs ({sm}) are only in some older CUDA builds."
+    if max(capabilities) >= (10, 0):
+        tags = [t for t in tags if t >= (12, 8)]
+    if not tags:
+        return (
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} supports Blackwell "
+            f"GPUs: install torch 2.7 or newer from https://pytorch.org/get-started/locally/."
+        )
+    usable = [t for t in tags if driver is None or t <= driver] or [
+        t for t in tags if driver is not None and t[0] == driver[0]
+    ]
+    if not usable:
+        return (
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} runs on this "
+            f"driver{driver_note}: update the NVIDIA driver, then reinstall torch from a CUDA index."
+        )
+    tag = "cu{}{}".format(*usable[0])
+    index = f"https://download.pytorch.org/whl/{tag}"
+    # Companions unpinned: a leftover version may not exist on this index; torch's pin picks theirs.
+    packages = [f"torch=={release}+{tag}"]
+    try:
+        from importlib.metadata import version as _dist_version
+        for name in ("torchvision", "torchaudio"):
+            try:
+                _dist_version(name)
+                packages.append(name)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    packages = " ".join(packages)
+    if sys.platform == "win32":
+        exe = sys.executable
+        # PowerShell parses a leading quoted string as a value, not a command: it needs the call operator.
+        pip_exe = f'& "{exe}"' if any(c.isspace() for c in exe) else exe
+        uv_exe = f'"{exe}"'
+    else:
+        import shlex
+        pip_exe = uv_exe = shlex.quote(sys.executable)
+    return (
+        f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall a CUDA build:\n"
+        f"    {pip_exe} -m pip install --force-reinstall {packages} --index-url {index}\n"
+        f"or, in a uv environment:\n"
+        f"    uv pip install --python {uv_exe} --reinstall {packages} --index {index}"
+    )
+
+
 def _reraise_device_type_error_with_gpu_hint(exception):
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-    # Zoo's generic error lists AMD, so only "ROCm" identifies its ROCm advice.
-    # An empty or "-1" mask hides every GPU on purpose.
+    # Zoo's error lists AMD, so match "ROCm" only; empty or "-1" mask hides GPUs on purpose.
     if "ROCm" in str(exception) or (mask is not None and "".join(mask.split()) in ("", "-1")):
         raise exception
     gpu_name = _nvidia_smi_gpu_name()
@@ -215,10 +331,13 @@ def _reraise_device_type_error_with_gpu_hint(exception):
         f"(torch {torch_build}{mask_note}). PyTorch likely does not match this "
         f"machine; reinstall it for {sys.executable} per "
         f"https://github.com/unslothai/unsloth#-install"
+        f"{_cuda_torch_install_hint(torch_build)}\n"
+        f"To train on the CPU on purpose, set UNSLOTH_FORCE_CPU=1 (or CUDA_VISIBLE_DEVICES=-1) before "
+        f"importing unsloth. In Windows PowerShell 5.1, $env:CUDA_VISIBLE_DEVICES = '' deletes the "
+        f"variable instead of hiding the GPU, so use '-1' there."
     ) from exception
 
 
-# Try importing PyTorch and check version
 try:
     unsloth_zoo_version = importlib_version("unsloth_zoo")
     if Version(unsloth_zoo_version) < Version("2026.8.15"):
@@ -239,8 +358,7 @@ try:
     )
 
     _allocator_env_before = {k: os.environ.get(k) for k in _ALLOCATOR_ENV}
-    # Zoo exports its allocator settings before its own import starts CUDA, so only a process whose CUDA was
-    # already running (a torchrun rank > 0 binds its device at import) missed them.
+    # Zoo sets allocator env before CUDA starts; torchrun ranks > 0 bind early and miss them.
     _cuda_started_before = cuda_started()
     import unsloth_zoo
 
@@ -309,8 +427,7 @@ if os.environ.get("UNSLOTH_FORCE_SINGLE_COMPILE_WORKER", "0") == "1":
             "determine_compile_threads",
             lambda: 1,
         )
-        # Zoo's options dicts were snapshotted at import and outrank the env var in Inductor; rewrite them
-        # in place, since they are shared by identity across modules and the torch_compile partial.
+        # Zoo's options dicts outrank the env var; rewrite in place (shared by identity).
         for module in list(sys.modules.values()):
             name = getattr(module, "__name__", "")
             if name != "unsloth_zoo" and not name.startswith("unsloth_zoo."):
@@ -353,7 +470,13 @@ try:
     )
 except NotImplementedError as device_type_error:
     _reraise_device_type_error_with_gpu_hint(device_type_error)
-del _reraise_device_type_error_with_gpu_hint, _nvidia_smi_gpu_name
+del (
+    _reraise_device_type_error_with_gpu_hint,
+    _nvidia_smi_gpu_name,
+    _nvidia_smi_driver_cuda,
+    _cuda_torch_install_hint,
+    _TORCH_CUDA_INDEXES,
+)
 
 from .import_fixes import (
     fix_transformers5_bare_annotation_configs,
@@ -368,6 +491,7 @@ from .import_fixes import (
     fix_transformers_untrusted_config_fields,
     fix_transformers_chat_template_path_traversal,
     fix_transformers_tokenizer_config_vocab_file_override,
+    fix_transformers_mistral_regex_hub_error,
     fix_transformers_chunked_mask_block_sequence_ids,
     fix_transformers_flex_mask_graph_breaks,
     fix_transformers_longcat_lsa_config,
@@ -385,6 +509,7 @@ from .import_fixes import (
     fix_flash_attn_4_namespace_shadow,
     fix_vllm_aimv2_issue,
     fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
     fix_torchao_safe_int_mm_repr_probe,
@@ -399,6 +524,7 @@ from .import_fixes import (
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
     fix_inductor_reduction_readback_race,
+    fix_inductor_triton_wrapper_eager_vals,
     fix_flex_attention_eager_saved_tensor_hooks,
     patch_trunc_normal_precision_issue,
     ignore_logger_messages,
@@ -408,6 +534,7 @@ from .import_fixes import (
     patch_psutil_cpu_freq,
     patch_enable_input_require_grads,
     patch_unsafe_trainer_rng_load,
+    patch_peft_bin_load_old_torch,
     patch_torch_export_pt2_unsafe_load,
     fix_openenv_no_vllm,
     patch_openspiel_env_async,
@@ -444,6 +571,7 @@ fix_transformers_flex_mask_graph_breaks()
 fix_transformers_untrusted_config_fields()
 fix_transformers_chat_template_path_traversal()
 fix_transformers_tokenizer_config_vocab_file_override()
+fix_transformers_mistral_regex_hub_error()
 # Probe-gated: no-ops unless this transformers merges a submodule's own prefix renaming into a
 # composite model's conversion mapping. Ordered here, before anything loads a checkpoint, so a
 # plain transformers.from_pretrained in the same process keeps its bitsandbytes quant_state too.
@@ -479,6 +607,7 @@ fix_xformers_performance_issue()
 fix_flash_attn_4_namespace_shadow()
 fix_vllm_aimv2_issue()
 fix_vllm_lora_tokenizer_module()
+fix_vllm_weight_transfer_module()
 # torchao 0.18.0 moved nf4tensor; torchtune (via xcodec2) imports the old path. Lazy alias.
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
@@ -501,6 +630,8 @@ fix_triton_compiled_kernel_missing_attrs()
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
 fix_inductor_reduction_readback_race()
+# torch < 2.13: dynamic-shape Triton kernel decomposition assertion (Gemma2 GEGLU under block compile).
+fix_inductor_triton_wrapper_eager_vals()
 # Eager flex_attention inside a non-reentrant checkpoint (DDP) restarted the layer's recompute mid forward.
 fix_flex_attention_eager_saved_tensor_hooks()
 patch_trunc_normal_precision_issue()
@@ -535,6 +666,8 @@ patch_peft_shared_active_adapter()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+# After the PEFT import shims above: on an import failure the guard would silently not install.
+patch_peft_bin_load_old_torch()
 patch_accelerate_recursively_apply()
 
 del fix_transformers5_bare_annotation_configs
@@ -543,6 +676,7 @@ del fix_transformers_config_commit_hash
 del fix_transformers_untrusted_config_fields
 del fix_transformers_chat_template_path_traversal
 del fix_transformers_tokenizer_config_vocab_file_override
+del fix_transformers_mistral_regex_hub_error
 del fix_transformers_rope_scaling_drops_theta
 del fix_transformers_bnb_prequantized_save
 del fix_transformers_fp8_modulelist_experts
@@ -557,6 +691,7 @@ del fix_xformers_performance_issue
 del fix_flash_attn_4_namespace_shadow
 del fix_vllm_aimv2_issue
 del fix_vllm_lora_tokenizer_module
+del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
 del fix_torchao_safe_int_mm_repr_probe
@@ -572,6 +707,7 @@ del fix_rocm_windows_wide_head_sdpa
 del fix_triton_compiled_kernel_missing_attrs
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
+del fix_inductor_triton_wrapper_eager_vals
 del patch_trunc_normal_precision_issue
 del ignore_logger_messages
 del patch_ipykernel_hf_xet
@@ -746,7 +882,6 @@ if DEVICE_TYPE == "cuda":
                 possible_cudas = [find_cuda.search(x) for x in possible_cudas]
                 possible_cudas = [x.group(1) for x in possible_cudas if x is not None]
 
-                # Try linking cuda folder, or everything in local
                 if len(possible_cudas) == 0:
                     os.system("ldconfig /usr/local/")
                 else:
@@ -796,7 +931,6 @@ if DEVICE_TYPE == "cuda":
             )
     del libcuda_dirs
 elif DEVICE_TYPE == "hip":
-    # NO-OP for rocm device
     pass
 elif DEVICE_TYPE == "xpu":
     # Same degradation as the cuda branch above: no bnb means no 4bit, not a failed `import unsloth`.
@@ -822,6 +956,15 @@ from .import_fixes import patch_bitsandbytes_optimizer_step_sync
 
 patch_bitsandbytes_optimizer_step_sync()
 del patch_bitsandbytes_optimizer_step_sync
+try:
+    from .optimizers.own_8bit import patch_bitsandbytes_optimizers
+    patch_bitsandbytes_optimizers()
+    del patch_bitsandbytes_optimizers
+except Exception as _own_8bit_error:
+    print(
+        f"Unsloth: could not route bitsandbytes optimizers to Unsloth's kernels ({_own_8bit_error})."
+    )
+    del _own_8bit_error
 
 
 def _define_kernels_against_triton_stub():

@@ -49,15 +49,16 @@ class GgufVariantPlan:
         return next((t for t in self.engram_tables if found and t.path == found.filename), None)
 
     def with_engram(self, precision: Optional[str]) -> "GgufVariantPlan":
-        """The files a load with the ``precision`` table fetches: the quant's own table shard
-        swapped for the standalone file. Unchanged when the table is the quant's own (same size),
-        the repo has no such table, or the quant's shard is unknown."""
+        """Swap the quant's table shard for the standalone file, or add the file to a single-file
+        quant, which carries its table; unchanged if same size, absent or unknown."""
         table = self.engram_table(precision)
         shard = self.engram_shard
-        if table is None or shard is None or table.size == shard.size:
+        if table is None or (shard is not None and table.size == shard.size):
+            return self
+        if shard is None and len(self.main_filenames) != 1:
             return self
         # Any standalone table already swapped in goes too, so a plan never fetches two.
-        dropped = {shard.path, *(t.path for t in self.engram_tables)}
+        dropped = {*(t.path for t in self.engram_tables), *((shard.path,) if shard else ())}
         expected = tuple(f for f in self.expected_files if f.path not in dropped) + (table,)
         return replace(
             self,
@@ -66,6 +67,19 @@ class GgufVariantPlan:
             # shards' before a transport resumes. The shard's hash stays: dropping it would let a
             # stale-copy reclaim treat a cached built-in table as foreign.
             main_hashes = self.main_hashes | ({table.sha256} if table.sha256 else set()),
+            required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
+            expected_files = expected,
+            download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),
+        )
+
+    def without_engram_tables(self) -> "GgufVariantPlan":
+        dropped = {t.path for t in self.engram_tables}
+        expected = tuple(f for f in self.expected_files if f.path not in dropped)
+        if len(expected) == len(self.expected_files):
+            return self
+        return replace(
+            self,
+            target_filenames = tuple(f.path for f in expected),
             required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
             expected_files = expected,
             download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),
@@ -270,22 +284,42 @@ def preferred_dflash_sibling(
     siblings: Sequence,
     weight_name: Optional[str] = None,
     other_weight_names: Sequence[str] = (),
+    model_names: Sequence[Optional[str]] = (),
 ) -> Optional[object]:
-    """The DFlash sidecar to fetch alongside ``weight_name``. Root level only, like preferred_mtp_sibling: detect_dflash_file never offers a nested ``quants/dflash-*.gguf``, and a listing cannot read a header, so matching the basename would plan a whole ordinary weight nothing could reject in time. Ordered by dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
-    from utils.models.drafters import dflash_repo_preference_key
+    """The DFlash sidecar to fetch alongside ``weight_name``. Root, or MTP/ for a Qwen4 target (``weight_name`` / ``model_names``), like detect_dflash_file: a nested ``quants/dflash-*.gguf`` is an ordinary weight, and a listing cannot read a header, so matching the basename would plan a whole weight nothing could reject in time. Root first, then dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
 
+    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
     candidates = [
         s
         for s in siblings
-        if (name := _gguf_rfilename(s)) and "/" not in name and name.lower().startswith("dflash-")
+        if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name, qwen4 = qwen4)
     ]
     if not candidates:
         return None
     return min(
         candidates,
-        key = lambda s: dflash_repo_preference_key(
-            getattr(s, "rfilename"), weight_name, other_weight_names
+        key = lambda s: _dflash_sidecar_rank(
+            getattr(s, "rfilename"), weight_name, other_weight_names, qwen4
         ),
+    )
+
+
+def _dflash_sidecar_rank(
+    name: str,
+    weight_name: Optional[str],
+    other_weight_names: Sequence[str],
+    qwen4: bool = False,
+) -> tuple:
+    """Root before MTP/, then the shared basename ranking."""
+    from utils.gguf_names import dflash_sidecar_depth
+    from utils.models.drafters import dflash_repo_preference_key
+
+    depth = dflash_sidecar_depth(name, qwen4 = qwen4)
+    return (
+        2 if depth is None else depth,
+        *dflash_repo_preference_key(name.rsplit("/", 1)[-1], weight_name, other_weight_names),
     )
 
 
@@ -295,14 +329,18 @@ def dflash_plan_files(
     other_weight_names: Sequence[str] = (),
     *,
     max_bytes: int = 0,
+    model_names: Sequence[Optional[str]] = (),
 ) -> tuple[ExpectedFile, ...]:
-    """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out."""
-    from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+    """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out. MTP/ copies only for a Qwen4 target."""
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
+    from utils.models.drafters import split_listing_is_complete
 
+    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
     families: dict[str, list[ExpectedFile]] = {}
     for sibling in siblings:
         name = _gguf_rfilename(sibling)
-        if not name or "/" in name or not name.lower().startswith("dflash-"):
+        if not name or not is_dflash_sidecar_path(name, qwen4 = qwen4):
             continue
         file = expected_file_from_sibling(sibling)
         if file is not None:
@@ -321,8 +359,8 @@ def dflash_plan_files(
         return ()
     best = min(
         eligible,
-        key = lambda family: dflash_repo_preference_key(
-            eligible[family][0].path, weight_name, other_weight_names
+        key = lambda family: _dflash_sidecar_rank(
+            eligible[family][0].path, weight_name, other_weight_names, qwen4
         ),
     )
     return eligible[best]
@@ -343,30 +381,54 @@ def _audio_cpp_package_plans(siblings: Sequence) -> Optional[dict[str, GgufVaria
     if not packages:
         return None
     shared = set.intersection(*(set(files) for files in packages.values()))
-    plans: dict[str, GgufVariantPlan] = {}
-    for key, files in packages.items():
-        expected = tuple(
-            file
-            for name in files
-            if (file := expected_file_from_sibling(by_name[name])) is not None
+    return {
+        key.lower(): _audio_cpp_package_plan(
+            tuple(
+                file
+                for name in files
+                if (file := expected_file_from_sibling(by_name[name])) is not None
+            ),
+            shared,
         )
-        main_files = tuple(
-            file for file in expected if is_gguf_filename(file.path) and file.path not in shared
-        )
-        companions = tuple(file for file in expected if file.path in shared)
-        plans[key.lower()] = GgufVariantPlan(
-            main_filenames = frozenset(file.path for file in main_files),
-            target_filenames = tuple(file.path for file in expected),
-            main_hashes = frozenset(file.sha256 for file in main_files if file.sha256),
-            required_hashes = frozenset(file.sha256 for file in expected if file.sha256),
-            companion_hashes = frozenset(file.sha256 for file in companions if file.sha256),
-            mmproj_filenames = frozenset(),
-            mmproj_hashes = frozenset(),
-            expected_files = expected,
-            main_size_bytes = sum(max(0, int(file.size or 0)) for file in main_files),
-            download_size_bytes = sum(max(0, int(file.size or 0)) for file in expected),
-        )
-    return plans
+        for key, files in packages.items()
+    }
+
+
+def _audio_cpp_package_plan(expected: tuple[ExpectedFile, ...], shared: set) -> GgufVariantPlan:
+    ggufs = tuple(file for file in expected if is_gguf_filename(file.path))
+    # A package inside another (Zonos3's base) keeps its GGUFs as weights, or resumes are refused.
+    main_files = tuple(file for file in ggufs if file.path not in shared) or ggufs
+    companions = tuple(file for file in expected if file.path in shared and file not in main_files)
+    return GgufVariantPlan(
+        main_filenames = frozenset(file.path for file in main_files),
+        target_filenames = tuple(file.path for file in expected),
+        main_hashes = frozenset(file.sha256 for file in main_files if file.sha256),
+        required_hashes = frozenset(file.sha256 for file in expected if file.sha256),
+        companion_hashes = frozenset(file.sha256 for file in companions if file.sha256),
+        mmproj_filenames = frozenset(),
+        mmproj_hashes = frozenset(),
+        expected_files = expected,
+        main_size_bytes = sum(max(0, int(file.size or 0)) for file in main_files),
+        download_size_bytes = sum(max(0, int(file.size or 0)) for file in expected),
+    )
+
+
+def _spec_package_plan(
+    variant: str, expected: tuple[ExpectedFile, ...]
+) -> Optional[GgufVariantPlan]:
+    """A recorded manifest holding one whole runtime-spec package, planned as that package: its
+    same-quant GGUFs (LFM2.5's vocoder, tokenizer) are members, not competing shard families."""
+    try:
+        from core.inference.audio_cpp_models import spec_package_files
+    except Exception:
+        return None
+    names = {file.path for file in expected}
+    packages = spec_package_files(names) or {}
+    wanted = (variant or "").strip().lower()
+    files = next((f for key, f in packages.items() if key.lower() == wanted), None)
+    if files is None or set(files) != names:
+        return None
+    return _audio_cpp_package_plan(expected, set())
 
 
 def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVariantPlan:
@@ -413,7 +475,10 @@ def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVar
     )
 
 
-def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
+def build_gguf_variant_plans(
+    siblings: Sequence, repo_id: Optional[str] = None
+) -> dict[str, GgufVariantPlan]:
+    """``repo_id`` joins the weight name in the Qwen4 test for MTP/ DFlash sidecars, as _download_dflash decides."""
     # Family grouping keeps the family holding the lexicographically first name, which is the "._" one, so the plan fetched the sidecar and marked the variant complete, leaving header-based local discovery no main GGUF to load.
     siblings = drop_shadowed_appledouble_siblings(list(siblings))
     package_plans = _audio_cpp_package_plans(siblings)
@@ -470,6 +535,7 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
             target_weight_name,
             [n for n in all_weight_names if n != target_weight_name],
             max_bytes = sum(max(0, int(file.size or 0)) for file in kept_main),
+            model_names = (repo_id,),
         )
         expected_files = (
             *main_expected,
@@ -535,10 +601,14 @@ def _precision_folder_plan(expected: tuple[ExpectedFile, ...]) -> GgufVariantPla
     )
 
 
-def resolve_variant_plan(siblings: Sequence, variant: str) -> Optional[GgufVariantPlan]:
+def resolve_variant_plan(
+    siblings: Sequence,
+    variant: str,
+    repo_id: Optional[str] = None,
+) -> Optional[GgufVariantPlan]:
     """A GGUF variant's plan, else the MLX precision folder of that name."""
     siblings = list(siblings)
-    plan = plan_for_variant(build_gguf_variant_plans(siblings), variant)
+    plan = plan_for_variant(build_gguf_variant_plans(siblings, repo_id), variant)
     if plan is not None:
         return plan
     return precision_folder_plans(siblings).get((variant or "").strip().lower())
@@ -565,6 +635,9 @@ def plan_from_expected_files(
     all_mmproj_hashes: frozenset[str] | None = None,
 ) -> GgufVariantPlan:
     expected = tuple(expected_files)
+    package = _spec_package_plan(variant, expected)
+    if package is not None:
+        return package
     all_main = tuple(file for file in expected if is_main_gguf_variant_path(file.path, variant))
     from hub.utils.snapshot_filters import PRECISION_FOLDER_RE
 

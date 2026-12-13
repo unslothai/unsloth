@@ -21,6 +21,11 @@ from core.inference.studio_tool_loop import (
 
 
 _DONE = "data: [DONE]"
+_OPENROUTER_ERROR = {
+    "code": 502,
+    "message": "Network connection lost.",
+    "metadata": {"error_type": "provider_unavailable"},
+}
 
 
 def _tool_call_delta(
@@ -158,6 +163,7 @@ def executed(monkeypatch):
 
     monkeypatch.setattr(loop_mod, "execute_tool", _execute)
     monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 0.0)
     monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", lambda name, args: name == "python")
     # raising = False: this helper has moved; do not depend on where it lives
     monkeypatch.setattr(
@@ -373,6 +379,179 @@ def test_call_without_finish_reason_is_still_executed(executed):
     _run(transport)
 
     assert [call["name"] for call in executed] == ["web_search"]
+
+
+@pytest.mark.parametrize("payload", [_OPENROUTER_ERROR, {}, 503])
+def test_provider_error_after_complete_call_ends_loop(executed, payload):
+    error = _raw({"error": payload})
+    healed = _sse(
+        {"content": '<tool_call>{"name":"web_search","arguments":{"query":"held"}}</tool_call>'}
+    )
+    complete = _tool_call_delta("web_search", '{"query":"x"}')
+    partial = _tool_call_delta("web_search", '{"query":"y', id = "c2", index = 1)
+    calls = _sse({"tool_calls": complete["tool_calls"] + partial["tool_calls"]})
+    transport = FakeTransport([[healed, calls, error], _answer_turn()])
+
+    lines = _run(transport)
+
+    assert executed == []
+    assert len(transport.requests) == transport.closed == 1
+    assert lines.count(error) == 1
+    starts = _events(lines, "tool_start")
+    ends = _events(lines, "tool_end")
+    assert [event["tool_call_id"] for event in starts] == ["c1", "c2"]
+    assert [event["tool_call_id"] for event in ends] == ["c1", "c2"]
+    assert all(event["arguments"] == {} for event in starts)
+    assert all(event["result"] == loop_mod._TOOL_PROVIDER_FAILED for event in ends)
+    assert _visible_text(lines) == ""
+    frames = list(_payloads(lines))
+    assert frames.index(ends[-1]) < frames.index({"type": "tool_status", "content": ""})
+    assert frames[-1] == {"error": payload}
+
+
+def test_provider_error_after_short_intent_prevents_nudge(executed):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport(
+        [[_sse({"content": "Let me check the file."}), error], _answer_turn()]
+    )
+
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 1
+    assert executed == []
+    assert lines.count(error) == 1
+
+
+@pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
+def test_provider_error_keeps_text_the_healer_held(executed, text):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport([[_sse({"content": text}), error], _answer_turn()])
+
+    lines = _run(transport)
+
+    assert _visible_text(lines) == text
+    assert executed == []
+    assert len(transport.requests) == 1
+    assert list(_payloads(lines))[-1] == {"error": _OPENROUTER_ERROR}
+
+
+@pytest.mark.parametrize("field", ["choices", "usage"])
+def test_provider_error_in_mixed_chunk_relays_only_error(executed, field, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
+    if field == "choices":
+        error = _OPENROUTER_ERROR
+        mixed = _sse(_tool_call_delta("web_search", '{"query":"x"}'), error = error)
+    else:
+        error = "Network connection lost."
+        mixed = _raw({"error": error, "usage": {"prompt_tokens": 2}, "model": "external"})
+    transport = FakeTransport([[mixed, _sse({"content": "after error"})], _answer_turn()])
+
+    lines = _run(transport)
+
+    payloads = list(_payloads(lines))
+    assert payloads[0] == {"error": error}
+    assert sum("error" in payload for payload in payloads) == 1
+    if field == "usage":
+        assert payloads[1]["usage"]["prompt_tokens"] == 2
+    assert _visible_text(lines) == ""
+    assert executed == []
+    assert len(transport.requests) == 1
+
+
+def _reasoning_then_error(error = _OPENROUTER_ERROR):
+    return [_sse({"reasoning": "thinking"}), _raw({"error": error})]
+
+
+def test_transient_provider_error_before_any_answer_retries_the_call(executed):
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == transport.closed == 2
+    assert transport.requests[0] == transport.requests[1]
+    assert not any("error" in payload for payload in _payloads(lines))
+    assert _visible_text(lines) == "final answer"
+    statuses = [event["content"] for event in _events(lines, "tool_status")]
+    assert statuses == [loop_mod._PROVIDER_RETRY_STATUS.format(attempt = 1, limit = 3), ""]
+
+
+def test_transient_provider_error_retries_stop_at_the_limit(executed):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport([_reasoning_then_error()], repeat_last = True)
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 4
+    assert lines.count(error) == 1
+    assert list(_payloads(lines))[-1] == {"error": _OPENROUTER_ERROR}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [{"code": 400, "message": "bad"}, {"code": 401}, {"code": 429}, "Network connection lost."],
+)
+def test_non_transient_provider_error_is_not_retried(executed, error):
+    transport = FakeTransport([_reasoning_then_error(error), _answer_turn()])
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 1
+    assert list(_payloads(lines))[-1] == {"error": error}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [{"code": "503"}, {"type": "overloaded_error"}, {"metadata": {"error_type": "timeout"}}],
+)
+def test_transient_provider_error_shapes_are_retried(executed, error):
+    transport = FakeTransport([_reasoning_then_error(error), _answer_turn()])
+
+    _run(transport)
+
+    assert len(transport.requests) == 2
+
+
+def test_provider_retry_budget_resets_after_a_good_round(executed, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "1")
+    transport = FakeTransport(
+        [_reasoning_then_error(), _call_turn(), _reasoning_then_error(), _answer_turn()]
+    )
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 4
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert _visible_text(lines) == "final answer"
+
+
+def test_provider_retry_can_be_turned_off(executed, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    _run(transport)
+
+    assert len(transport.requests) == 1
+
+
+def test_cancel_during_provider_retry_backoff_stops_without_asking_again(executed, monkeypatch):
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 20.0)
+    cancel_event = threading.Event()
+    threading.Timer(0.3, cancel_event.set).start()
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    started = time.monotonic()
+    _run(transport, cancel_event = cancel_event)
+
+    assert time.monotonic() - started < 5
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize("error", [None, ""], ids = ["null", "empty_string"])
+def test_empty_provider_error_does_not_end_loop(executed, error):
+    transport = FakeTransport([[_sse({"content": "First"}, error = error), *_answer_turn(" second")]])
+
+    assert _visible_text(_run(transport)) == "First second"
+    assert executed == []
 
 
 def test_structured_call_with_finish_reason_stop_is_executed(executed):

@@ -352,7 +352,7 @@ test("Research can be selected while model capabilities are still loading", asyn
   assert.equal(store.getState().deepResearchEnabled, true);
 });
 
-test("Research hydration keeps the global default separate from a held chat edit", async (t) => {
+test("Research hydration keeps the global default separate from a held chat edit, which only reaches new chats on its model", async (t) => {
   const runtime = await boot(t, false);
   const store = runtime.useChatRuntimeStore;
   settingsHttp.settings = { deepResearchEnabled: true };
@@ -368,7 +368,10 @@ test("Research hydration keeps the global default separate from a held chat edit
   store.getState().setActiveThreadId(null);
   store.getState().applyThreadScopedSettings(null, null);
   store.setState({ supportsTools: true, ...runtime.resolveToolsEnabledOnLoad(true) });
-  assert.equal(store.getState().deepResearchEnabled, true);
+  assert.equal(store.getState().deepResearchEnabled, false, "same model: the chat's pick");
+  store.getState().setCheckpoint("unsloth/another-model-GGUF", null);
+  store.setState({ supportsTools: true, ...runtime.resolveToolsEnabledOnLoad(true) });
+  assert.equal(store.getState().deepResearchEnabled, true, "another model: the installation's");
 });
 
 for (const scope of ["defaults", "chat"] as const) {

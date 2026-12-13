@@ -115,7 +115,7 @@ def _fake_x(**kw):
         is_cuda = True,
         dtype = torch.bfloat16,
         requires_grad = False,
-        device = types.SimpleNamespace(index = 0),
+        device = types.SimpleNamespace(index = 0, type = "cuda"),
     )
     base.update(kw)
     ns = types.SimpleNamespace(**base)
@@ -461,10 +461,7 @@ def _arm_all(cr):
 
 
 def test_folds_match_and_keep_the_maths(cr):
-    """All three folds match the decomposed graph (per-token modulation, batch 2): the GELU and the gated residual land
-    in the GEMMs' epilogues, the norm in front of the first quant, the replaced GEMMs and quant leave the graph, and
-    the output stays within int8 code-flip noise of the unfolded graph (the folds read the materialised bf16
-    modulation and gate, as eager does)."""
+    """Folds match the decomposed graph within int8 code-flip noise; they read bf16 modulation and gate."""
     _arm_all(cr)
     gm, args, ref = _fold_block(cr)
     assert cr.fold_gelus(gm.graph) == 1
@@ -614,9 +611,8 @@ def test_pass_uuid_names_the_alpha_aware_folds(cr):
     "fold, expected", [("fold_gelus", 1), ("fold_norms", 0), ("fold_residuals", 0)]
 )
 def test_folds_keep_a_dynamic_graph_dynamic(cr, fold, expected):
-    """A dynamic=True compile traces symbolic token counts: a fold that bakes the count in adds a shape guard, so the
-    graph recompiles per token count where the stock graph compiles once. The norm and residual folds keep the traced
-    maths there; the GELU fold needs no count and still folds."""
+    """dynamic=True: a fold that bakes the token count adds a shape guard and recompiles per count;
+    norm and residual folds keep the traced maths; GELU fold still folds."""
     _arm_all(cr)
     gm, _args, _ref = _fold_block(cr, tracing_mode = "symbolic")
     x = next(n for n in gm.graph.nodes if n.op == "placeholder").meta["val"]
@@ -729,3 +725,319 @@ def test_a_later_load_with_the_switch_off_does_not_inherit_the_route(cr, monkeyp
     monkeypatch.delenv(env)
     cr.install(t)  # a reload with the switch back on re-arms the same denoiser
     assert later._cuda_rotq_on(_fake_x()) and later._cuda_gemm_load
+
+
+@pytest.fixture
+def eager_cr(cr, monkeypatch):
+    import torch
+
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER", raising = False)
+    for key in ("eager_seen", "eager_declined", "eager_logged"):
+        cr._STATE.pop(key, None)
+    with torch.no_grad():  # Studio's pipelines; the test Linears keep a trainable bias
+        yield cr
+    for key in ("eager_seen", "eager_declined", "eager_logged"):
+        cr._STATE.pop(key, None)
+
+
+@pytest.mark.parametrize("bias", [True, False])
+@pytest.mark.parametrize("gemm", [True, False])
+def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, gemm):
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    m = _linear(bias = bias)
+    x = _x().reshape(2, 20, 512)
+    cr._STATE["gemm"] = {None: gemm}  # CPU tensors: device index None
+    seen = []
+    real = cr._gemm_launch
+    monkeypatch.setattr(cr, "_gemm_launch", lambda *a: seen.append(a[0].shape) or real(*a))
+    out = m._forward_cuda_eager(x)
+    stock = m._forward_int_mm(m._rotate(x))
+    assert out.dtype == x.dtype and out.shape == (2, 20, 96)
+    assert torch.equal(out, stock)
+    assert bool(seen) == gemm
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2)
+    assert torch.equal(m._forward_cuda_eager(x), stock)
+
+
+@pytest.mark.parametrize("bias", [True, False])
+def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch, bias):
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    m = _linear(bias = bias)
+    x = _x(240).reshape(4, 60, 512)  # 8 chunks
+    cr._STATE["gemm"] = {None: False}  # the cuBLAS _int_mm branch, the one that chunks
+    whole = m._forward_cuda_eager(x)
+    stock = m._forward_int_mm(m._rotate(x))
+    seen = []
+    real = m._int_mm_from_q
+    monkeypatch.setattr(
+        m, "_int_mm_from_q", lambda q, s, d: seen.append(q.shape[0]) or real(q, s, d)
+    )
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = m._forward_cuda_eager(x)
+    assert len(seen) > 1 and sum(seen) == 240
+    assert not cats
+    assert got.dtype == x.dtype and got.shape == (4, 60, 96)
+    assert torch.equal(got, whole) and torch.equal(got, stock)
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")
+    assert torch.equal(m._forward_cuda_eager(x), whole) and cats
+
+
+def test_eager_gate(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    ready = {0: True}
+    monkeypatch.setattr(cr, "eager_ready", lambda index: ready.get(index, False))
+    cr._STATE["gemm"] = {0: True}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    m = _linear()
+    assert m._cuda_eager_on(_fake_x())
+    assert not m._cuda_eager_on(_fake_x(device = types.SimpleNamespace(index = 1, type = "cuda")))
+    assert not m._cuda_eager_on(_fake_x(dtype = torch.float16))
+    assert not m._cuda_eager_on(_fake_x(is_cuda = False))
+    with torch.enable_grad():
+        assert not m._cuda_eager_on(_fake_x(requires_grad = True))
+    small = _fake_x()
+    small.numel = lambda: 8 * 512
+    assert not m._cuda_eager_on(small)
+    assert not _linear(rot_group = 0)._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: True)
+    assert not m._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: False)
+    trained = _linear()
+    trained.bias.requires_grad_(True)
+    with torch.enable_grad():
+        assert not trained._cuda_eager_on(_fake_x())
+    with torch.no_grad():
+        assert trained._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(cr, "eager_traced", lambda: True)
+    assert not m._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(cr, "eager_traced", lambda: False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert not m._cuda_eager_on(_fake_x())
+
+
+def test_eager_traced_sees_dispatch_and_function_modes():
+    import torch
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from core.inference import diffusion_native_w8a8_cuda as cr
+
+    assert not cr.eager_traced()
+    with TorchFunctionMode():
+        assert cr.eager_traced()
+    with TorchDispatchMode():
+        assert cr.eager_traced()
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        assert cr.eager_traced()
+
+
+def test_eager_gemm_waits_for_the_probe_verdict(eager_cr):
+    cr = eager_cr
+    m = _linear()
+    cr._STATE["gemm"] = {0: True}
+    assert m._eager_gemm_on(0)
+    cr._STATE["gemm_probing"] = {0}
+    assert not m._eager_gemm_on(0)
+    cr._STATE["gemm_probing"] = set()
+
+
+def _armed_gemm(cr, monkeypatch, launch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    monkeypatch.setattr(cr, "_gemm_tile", lambda *a: (128, 128, 64, 8, 4, 3))
+    monkeypatch.setattr(g8, "_aligned", lambda *a: True)
+    monkeypatch.setattr(g8, "_launch", launch)
+    cr._STATE["gemm"] = {None: True}
+
+
+def test_gemm_launch_reraises_oom_and_keeps_the_verdict(cr, monkeypatch):
+    import torch
+
+    def oom(*a, **kw):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    _armed_gemm(cr, monkeypatch, oom)
+    m = _linear()
+    xq, xs = cr.reference(_x(), 256)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        cr._gemm_launch(xq, m.weight_q, xs, m.weight_scale.view(torch.float32), m.bias)
+    assert cr._STATE["gemm"][None] is True
+
+
+def test_gemm_launch_keeps_a_strided_bias_off_the_kernel(cr, monkeypatch):
+    import torch
+
+    launched = []
+    _armed_gemm(cr, monkeypatch, lambda *a, **kw: launched.append(1))
+    m = _linear()
+    xq, xs = cr.reference(_x(), 256)
+    ws = m.weight_scale.view(torch.float32)
+    strided = torch.arange(192, dtype = torch.bfloat16)[::2]
+    out = cr._gemm_launch(xq, m.weight_q, xs, ws, strided)
+    assert not launched and torch.equal(out, cr.reference_gemm(xq, m.weight_q, xs, ws, strided))
+    cr._gemm_launch(xq, m.weight_q, xs, ws, strided.contiguous())
+    assert launched
+
+
+def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monkeypatch):
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    fused = [object()]
+    monkeypatch.setattr(nq, "_fused_w8a8", lambda device = None: fused[0])
+    m = _linear()
+    cr._STATE["gemm"] = {0: True}
+    assert m._cuda_eager_on(_fake_x())
+    cr._STATE["gemm"] = {0: False}
+    assert not m._cuda_eager_on(_fake_x())
+    fused[0] = None
+    assert m._cuda_eager_on(_fake_x())
+    fused[0] = object()
+    cr._STATE["gemm"] = {0: True}
+    m._cuda_gemm_load = False
+    assert not m._cuda_eager_on(_fake_x())
+    odd = _linear(o = 104)  # passes the int_mm % 8 gate, not the GEMM's % 16
+    odd._cuda_gemm_load = True
+    assert not odd._cuda_eager_on(_fake_x())
+
+
+@pytest.mark.parametrize(
+    "env",
+    ["UNSLOTH_NATIVE_INT8_EAGER", "UNSLOTH_NATIVE_INT8_ROTQ", "UNSLOTH_DIFFUSION_INT8_ROTQUANT"],
+)
+def test_eager_kill_switches_are_read_per_load(eager_cr, monkeypatch, env):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    cr._STATE["gemm"] = {0: True}
+    on = _linear()
+    monkeypatch.setenv(env, "0")
+    off = _linear()
+    assert cr.eager_disabled()
+    assert on._cuda_eager_on(_fake_x()) and not off._cuda_eager_on(_fake_x())
+
+
+def test_eager_shape_must_run_once_outside_a_capture(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    capturing = [True]
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing[0])
+    key = (0, 64, 512, 96)
+    assert not cr.eager_shape_warm(key)
+    capturing[0] = False
+    assert cr.eager_shape_warm(key)
+    capturing[0] = True
+    assert cr.eager_shape_warm(key) and not cr.eager_shape_warm((0, 65, 512, 96))
+
+
+def test_eager_warm_key_tells_bias_from_no_bias(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    cr._STATE["gemm"] = {0: True}
+    capturing = [False]
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing[0])
+    assert _linear(bias = False)._cuda_eager_on(_fake_x())
+    capturing[0] = True
+    assert not _linear(bias = True)._cuda_eager_on(_fake_x())
+    assert _linear(bias = False)._cuda_eager_on(_fake_x())
+
+
+def test_eager_ready_probes_once_and_remembers_a_decline(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    cr._STATE["devices"], cr._STATE["on"], cr._STATE["tiles"] = {}, {}, {}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    calls = []
+    monkeypatch.setattr(cr, "prepare", lambda device = None: calls.append(device) or False)
+    assert not cr.eager_ready(0) and not cr.eager_ready(0)
+    assert len(calls) == 1
+    assert not cr.eager_ready(None)
+
+    def good(device = None):
+        calls.append(device)
+        cr._STATE["devices"][device.index] = None
+        cr._STATE["on"][device.index] = True
+        cr._STATE["tiles"][device.index] = ((64, 256, 4, 2), ())
+        return True
+
+    monkeypatch.setattr(cr, "prepare", good)
+    assert cr.eager_ready(1) and cr.eager_ready(1) and len(calls) == 2
+    cr._STATE["devices"][2] = "codes differ"
+    assert not cr.eager_ready(2) and len(calls) == 2
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    assert not cr.eager_ready(3) and len(calls) == 2
+
+
+def test_uncompiled_forward_takes_the_eager_route_ahead_of_the_compiled_rows(eager_cr, monkeypatch):
+    import torch
+
+    m = _linear()
+    x = _x()
+    fused = []
+    monkeypatch.setattr(type(m), "_forward_fused", lambda self, x: fused.append(1))
+    monkeypatch.setattr(type(m), "_cuda_eager_on", lambda self, x: True)
+    stock = m._forward_int_mm(m._rotate(x))
+    assert torch.equal(m(x), stock) and not fused
+
+
+def test_eager_route_ready_needs_both_kernels_and_the_switch(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(cr, "_capturing", lambda index: False)
+    probed = {"rotq": True}
+
+    def fake_prepare(device = None):
+        if probed["rotq"]:
+            cr._STATE["tiles"][device.index] = ((64, 256, 4, 2), ())
+        return probed["rotq"]
+
+    monkeypatch.setattr(cr, "prepare", fake_prepare)
+    monkeypatch.setitem(cr._STATE, "gemm_op", object())
+    cr._STATE["tiles"], cr._STATE["gemm"] = {}, {0: True}
+    assert cr.eager_route_ready(0)
+    for env in ("UNSLOTH_NATIVE_INT8_GEMM", "UNSLOTH_NATIVE_INT8_ROTQ"):
+        monkeypatch.setenv(
+            env, "0"
+        )  # cached verdicts stay True; the switch set afterwards still wins
+        assert not cr.eager_route_ready(0)
+        monkeypatch.delenv(env)
+    assert cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: False}  # rotation + quant only: AUTO keeps bf16
+    assert not cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: True}
+    probed["rotq"] = False
+    cr._STATE["tiles"] = {}
+    assert not cr.eager_route_ready(0)
+    probed["rotq"] = True
+    monkeypatch.setenv("UNSLOTH_NATIVE_INT8_EAGER", "0")
+    assert not cr.eager_route_ready(0)
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert not cr.eager_route_ready(0)

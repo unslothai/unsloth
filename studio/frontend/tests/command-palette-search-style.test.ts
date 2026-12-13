@@ -17,7 +17,10 @@ function dialogClasses(source: string): string[] {
 
 test("the palette dialog uses the chat search surface", () => {
   assert.deepEqual(dialogClasses(PALETTE), dialogClasses(SEARCH));
-  assert.match(PALETTE, /<Command className="rounded-3xl p-0">/);
+  assert.match(
+    PALETTE,
+    /<Command className="rounded-3xl p-0" filter=\{paletteFilter\}>/,
+  );
 });
 
 test("the palette header is chat search's search, input and close row", () => {

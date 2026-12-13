@@ -1,7 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export type { RenderContextUsage } from "./components/context-usage-bar";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
+export {
+  BACKGROUND_TAIL_LINES,
+  backgroundHandoffOutput,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
+  backgroundTaskSummary,
+  formatTaskDuration,
+  formatTaskDurationLong,
+  stopBackgroundTask,
+  useBackgroundTask,
+  type BackgroundTask,
+  type BackgroundTaskLookup,
+} from "./background-tasks";
+export {
+  decodeMcpStdioCommand,
+  listMcpServers,
+  type McpServerConfig,
+} from "./api/mcp-servers-api";
+export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,
@@ -71,7 +91,8 @@ export {
 export { openFolderAsProject, useOpeningFolder } from "./utils/open-folder-as-project";
 export { requestReplyFinishedPermission } from "./utils/reply-finished-notification";
 export { forgetAgentsMd } from "./utils/agents-md";
-export { refreshContextUsage } from "./utils/refresh-context-usage";
+export { branchSignature, refreshContextUsage } from "./utils/refresh-context-usage";
+export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
   ChatComposerFocusableContext,
   pythonToolRunsInStudio,
@@ -114,7 +135,7 @@ export {
   toolOutputKey,
   toolResultText,
   toolThreadScope,
-  useToolOutputFor,
+  useToolOutput,
   useUnresolvedToolPaneScope,
   useToolPaneScope,
 } from "./tool-output-scope";
@@ -128,6 +149,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
+export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,
@@ -189,6 +211,7 @@ export {
   useCompactRequestStore,
 } from "./stores/compact-request-store";
 export { countContext } from "./api/context-breakdown";
+export { studioAnswerTokens } from "./api/generation-length";
 export {
   contextReportBranch,
   shownContextReport,
@@ -275,6 +298,11 @@ export type {
   SidebarOrganizeBy,
 } from "./stores/sidebar-organization-store";
 export { useChatPreferencesStore } from "./stores/chat-preferences-store";
+export { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
+export {
+  SystemPromptEditorDialog,
+  type SystemPromptEditorValue,
+} from "./components/system-prompt-editor-dialog";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -493,7 +521,7 @@ export {
   pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
-export { insertAtCaret, richPasteMarkdown } from "./utils/rich-paste";
+export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
 export {
   type DocumentAnnotation,
@@ -546,6 +574,7 @@ export {
   resolveOpen,
 } from "./utils/display-visibility";
 export { ArtifactCard } from "./artifacts/artifact-card";
+export { SandboxHtmlPreviews } from "./artifacts/sandbox-html-card";
 export { ReactPreview } from "./artifacts/react-preview/react-preview";
 export { ArtifactHtmlFrame } from "./artifacts/html-frame";
 export { ResearchMessage } from "./components/research-message";
@@ -664,6 +693,8 @@ export {
   startSttDownload,
   sttEngineFor,
   sttEngineStatusFor,
+  transcribeAudioBlob,
+  type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
   type SttDownloadStatus,

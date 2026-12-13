@@ -29,9 +29,12 @@ TABS = [
     "appearance",
     "resources",
     "chat",
+    "personalization",
     "voice",
     "connections",
     "library",
+    "knowledge",
+    "import-export",
     "data",
     "api-keys",
     "remote-lan",
@@ -39,6 +42,7 @@ TABS = [
     "keyboard-shortcuts",
     "browser",
     "computer-use",
+    "characters",
     "debugging",
     "sandbox",
     "about",
@@ -532,11 +536,13 @@ def run_keystroke_search(page) -> None:
 
 def run_shortcut_recorder(page) -> None:
     """Selecting a chord records the next one ahead of the shortcut it names and of the dialog's
-    own Escape; the row's switch and Backspace turn the action off without losing the dialog."""
+    own Escape; Cancel ends recording, the trash removes the chords and "+" records a new one."""
     open_dialog(page, "keyboard-shortcuts")
     settle_panel(page)
     row = page.locator(f'{PANEL} [data-settings-label="New chat"]')
-    chord = row.locator('button[aria-label^="Change shortcut"]').first
+    pencil = row.locator('button[aria-label^="Change shortcut"]').first
+    trash = row.locator('button[aria-label^="Remove shortcut"]')
+    plus = row.locator('button[aria-label^="Add shortcut"]')
     box = row.locator("input")
     stored_js = "() => localStorage.getItem('unsloth_keyboard_shortcuts')"
     # Same platform read as run_keystroke_search: Meta records nothing off macOS.
@@ -546,7 +552,7 @@ def run_shortcut_recorder(page) -> None:
     mod = "Meta" if mac else "Control"
     state: dict = {"mod": mod}
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     state["placeholder"] = box.get_attribute("placeholder")
     # A dialog gone here means the press reached Radix before the recorder.
@@ -557,38 +563,43 @@ def run_shortcut_recorder(page) -> None:
         "recording": box.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     page.keyboard.press(f"{mod}+Shift+KeyY")
     until(page, f"() => ({stored_js})()?.includes('Mod+Shift+KeyY')")
-    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": chord.inner_text()}
+    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": row.inner_text()}
 
-    switch = row.locator('button[role="switch"]')
-    click_forced(switch, timeout = 15000)
-    until(page, f"() => ({stored_js})()?.includes('\"disabled\":true')")
-    state["switched_off"] = {
-        "checked": switch.get_attribute("aria-checked"),
+    click_forced(pencil, timeout = 15000)
+    box.wait_for(state = "visible", timeout = 5000)
+    click_forced(row.get_by_role("button", name = "Cancel"), timeout = 15000)
+    box.wait_for(state = "detached", timeout = 5000)
+    state["cancelled"] = {"recording": box.count(), "stored": page.evaluate(stored_js)}
+
+    click_forced(trash, timeout = 15000)
+    plus.wait_for(state = "visible", timeout = 5000)
+    state["removed"] = {
         "stored": page.evaluate(stored_js),
+        "pencils": pencil.count(),
+        "trash": trash.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(plus, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     # Hold the box before the key: Backspace closes the recorder in the same render (#14896), so
     # resolving the locator afterwards waits 30 s for an input that is already gone.
     recorder = box.element_handle()
     page.keyboard.press("Backspace")
     until(page, "el => el && !el.isConnected", arg = recorder)
-    state["cleared"] = {"shown": chord.inner_text(), "stored": page.evaluate(stored_js)}
+    state["cleared"] = {"pencils": pencil.count(), "stored": page.evaluate(stored_js)}
 
-    click_forced(page.get_by_role("button", name = "Restore defaults"), timeout = 15000)
+    reset_all = page.get_by_role("button", name = "Reset all to defaults")
+    click_forced(reset_all, timeout = 15000)
     until(page, f"() => ({stored_js})() === null")
-    state["reset"] = {
-        "stored": page.evaluate(stored_js),
-        "checked": switch.get_attribute("aria-checked"),
-    }
+    reset_all.wait_for(state = "detached", timeout = 5000)
+    state["reset"] = {"stored": page.evaluate(stored_js), "pencils": pencil.count()}
     report["shortcut_recorder"] = state
 
-    if state["placeholder"] != "Press key sequence":
+    if state["placeholder"] != "Press shortcut":
         fail(f"shortcut recorder: no recorder box ({state['placeholder']})")
     if state["after_escape"]["dialog"] != 1:
         fail("shortcut recorder: Escape closed the dialog instead of cancelling")
@@ -598,11 +609,13 @@ def run_shortcut_recorder(page) -> None:
         fail(f"shortcut recorder: the chord was not stored ({state['recorded']})")
     if "Y" not in state["recorded"]["shown"]:
         fail(f"shortcut recorder: the row does not show the chord ({state['recorded']})")
-    if state["switched_off"]["checked"] != "false":
-        fail(f"shortcut recorder: the switch did not turn off ({state['switched_off']})")
-    if state["cleared"]["shown"].strip() != "none":
-        fail(f"shortcut recorder: Backspace did not clear the chord ({state['cleared']})")
-    if state["reset"]["stored"] is not None or state["reset"]["checked"] != "true":
+    if state["cancelled"]["recording"] != 0:
+        fail(f"shortcut recorder: Cancel left the recorder open ({state['cancelled']})")
+    if '"primary":null' not in (state["removed"]["stored"] or "") or state["removed"]["pencils"]:
+        fail(f"shortcut recorder: the trash did not remove the chords ({state['removed']})")
+    if state["cleared"]["pencils"]:
+        fail(f"shortcut recorder: Backspace on + recorded a chord ({state['cleared']})")
+    if state["reset"]["stored"] is not None or state["reset"]["pencils"] != 1:
         fail(f"shortcut recorder: Reset all left overrides ({state['reset']})")
     page.evaluate("() => window.__settingsSmoke.close()")
     report["steps"].append("shortcut-recorder")
@@ -844,15 +857,21 @@ def run(page) -> None:
     report["page_errors"] = page.evaluate("() => window.__settingsSmoke.errors()")
 
 
+# (label key, section title key) for each control moved out of Appearance into the Chat tab.
+# test_settings_tabs_composer_search_sections.py checks these against chat-tab.tsx, so a later
+# regrouping fails there in the unit tests instead of only in this browser run.
+COMPOSER_SEARCH_SECTIONS = (
+    ("settings.appearance.custom.chatWidth.label", "settings.chat.groups.customization.title"),
+    ("settings.chat.composerPosition", "settings.chat.groups.customization.title"),
+    ("chatBackground.outline", "settings.chat.groups.customization.title"),
+    ("settings.appearance.custom.sentAttachments.label", "settings.general.chatDefaults"),
+)
+
+
 def run_composer_search(page) -> None:
-    """The moved controls must be reachable through search in Chat's Composer section."""
+    """Composer controls moved from Appearance must stay searchable in the Chat tab (chat-tab.tsx)."""
     results = []
-    for key in (
-        "settings.appearance.custom.chatWidth.label",
-        "settings.chat.composerPosition",
-        "chatBackground.outline",
-        "settings.appearance.custom.sentAttachments.label",
-    ):
+    for key, section_key in COMPOSER_SEARCH_SECTIONS:
         label = en_string(key)
         close_dialog(page)
         open_dialog(page, "appearance")
@@ -882,7 +901,7 @@ def run_composer_search(page) -> None:
             }"""
         )
         results.append(state)
-        if state != {"tab": "chat", "label": label, "section": en_string("composerSettings.title")}:
+        if state != {"tab": "chat", "label": label, "section": en_string(section_key)}:
             fail(f"composer search: '{label}' reached {state}")
     report["composer_search"] = results
     report["steps"].append("composer-search")

@@ -21,6 +21,7 @@ from core._torchao_stub import is_stubbed, torch_is_rocm
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
 from .family_profile import profile_table as _profile_table
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TE_QUANT_FP8 = "fp8"
 TE_QUANT_NVFP4 = "nvfp4"
@@ -30,7 +31,6 @@ TE_QUANT_MODES = (TE_QUANT_FP8, TE_QUANT_NVFP4, TE_QUANT_INT8, TE_QUANT_FP8_DYNA
 # The modes that go through torchao; plain fp8 is a layerwise torch cast and needs none.
 _TE_TORCHAO_MODES = frozenset({TE_QUANT_INT8, TE_QUANT_FP8_DYNAMIC, TE_QUANT_NVFP4})
 
-# Pipeline attributes that hold a text encoder, in order.
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3")
 
 # int8 TE needs decoder blocks kept bf16; families without a te_int8_skip schedule fall back to fp8.
@@ -95,10 +95,7 @@ def resolve_te_quant_request(
     return (AutoTeQuant(scheme) if scheme is not None else None), True
 
 
-# Families whose automatic int8 encoder is the larger share of the default load's error AND whose bf16 encoder costs no
-# speed once resident. qwen-image (Qwen2.5-VL-7B, 2512, 16 prompts, G4, LPIPS vs the bf16 pipeline): int8 ConvRot
-# encoder 0.087 mean, bf16 encoder 0.059 at the same s/img, +6.1 GiB resident.
-TE_BF16_AUTO_FAMILIES = frozenset({"qwen-image"})
+# Where bf16 fits, a weight-only int8 text encoder costs time and accuracy (Qwen-Image LPIPS 0.0865).
 TE_BF16_AUTO_ENV = "UNSLOTH_DIFFUSION_TE_BF16_AUTO"
 TE_BF16_AUTO_REASON = (
     "bf16 text encoder kept automatically: the denoiser stays resident with room for it"
@@ -116,13 +113,17 @@ def te_bf16_auto_wanted(
     auto_scheme: Optional[str],
     kind: Optional[str],
 ) -> bool:
-    """Whether an unset / auto text-encoder request may be upgraded to the bf16 encoder (room still to be proven).
-    An explicit pick (none, off, fp8, int8, ...) always wins, as does the kill switch."""
     if not te_bf16_auto_enabled() or not te_quant_is_auto(raw_request):
         return False
-    if kind != "pipeline" or (family or "").lower() not in TE_BF16_AUTO_FAMILIES:
+    if kind != "pipeline":
         return False
     return normalize_te_quant(auto_scheme) == TE_QUANT_INT8
+
+
+def te_bf16_auto_can_fetch(local_files_only: bool) -> bool:
+    """The bf16 encoder may only be picked when it can be downloaded: a cache-only load keeps the cached default."""
+    from .diffusion_prequant import _LOCAL_FILES_ONLY, hub_offline
+    return not local_files_only and not hub_offline() and not _LOCAL_FILES_ONLY.get()
 
 
 def te_bf16_auto_margin_mib(required_mib: int) -> int:
@@ -399,8 +400,7 @@ def _quantize_text_encoders(
         and hosted_int8
         and _hosts_te_int8_for_all_but_small(family, hosted_int8, present)
     ):
-        # FLUX.1's CLIP-L, HunyuanImage's ByT5: the hosted file covers the big encoder, and casting a sub-GB pooled /
-        # glyph encoder in place would be a runtime-only conversion the file does not carry. Leave them bf16.
+        # Hosted file covers only the big encoder; FLUX.1 CLIP-L, HunyuanImage ByT5 stay bf16.
         dense = [a for a in present if a not in hosted_int8]
         return TEQuantOutcome(
             TE_QUANT_INT8,
@@ -410,8 +410,7 @@ def _quantize_text_encoders(
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):
-        # The automatic default is the measured hosted file and nothing else: a runtime cast (fp8, torchao int8) has a
-        # dense bf16 peak and is not what was measured, so without the file the released bf16 encoder stays.
+        # Auto is only the measured hosted file; runtime casts peak at dense bf16; bf16 stays.
         label = "int8 ConvRot" if mode == TE_QUANT_INT8 else mode
         why = "is not available (not published yet, offline, or refused, see the server log)"
         if mode == TE_QUANT_INT8 and _family_hosts_te_int8(family):
@@ -425,8 +424,7 @@ def _quantize_text_encoders(
             RESOLVED_FELL_BACK,
         )
     if picked_automatically:
-        # The automatic default is the hosted file and nothing more: a sibling it does not replace (Kontext's CLIP-L)
-        # stays bf16 rather than taking a runtime cast nobody measured. The hosted encoders arrive with their hooks.
+        # Auto is the hosted file; Kontext's CLIP-L stays bf16 as runtime casts are unmeasured.
         hosted = [a for a in present if _hosted_te_scheme(getattr(pipe, a)) == mode]
         dense = [a for a in present if a not in hosted]
         return TEQuantOutcome(
@@ -445,8 +443,7 @@ def _quantize_text_encoders(
             and _family_hosts_te_int8(family)
             and (pre_cast or not torchao_quantize_importable())
         ):
-            # The hosted int8 file did not engage. The on-the-fly torchao int8 (the path before the file existed) is
-            # the fallback only over a dense encoder and with torchao present; otherwise fp8.
+            # Hosted int8 miss: torchao int8 only for dense encoders with torchao; else fp8.
             skip = None
         if skip is None:
             _note(
@@ -546,8 +543,7 @@ def _hosted_te_scheme(encoder: Any) -> Optional[str]:
 
 
 def _hosts_te_int8_for_all_but_small(family: Optional[str], hosted: list, present: list) -> bool:
-    """Whether every encoder the family hosts an int8 ConvRot file for loaded from it, so the rest are the small
-    companions the family deliberately leaves dense."""
+    """Whether each int8 ConvRot encoder the family hosts loaded from it; the rest stay dense."""
     try:
         from .diffusion_te_prequant import TE_INT8_CONVROT_FILES
 
@@ -735,11 +731,7 @@ def _floating_slots(module: Any) -> list:
 
 
 def _is_compiling() -> bool:
-    import torch
-
-    compiler = getattr(torch, "compiler", None)
-    fn = getattr(compiler, "is_compiling", None) or getattr(torch._dynamo, "is_compiling", None)
-    return bool(fn()) if callable(fn) else False
+    return _thread_compiling()
 
 
 def _slot_version(value: Any) -> Any:
@@ -750,9 +742,8 @@ def _slot_version(value: Any) -> Any:
 
 
 def _restoring_hooks(hook: Any, stock_pre: Any, stock_post: Any) -> tuple:
-    """Put the kept fp8 tensors back after the forward instead of downcasting the compute copies (exact: every fp8
-    value is representable in bf16 / fp16 / fp32). A slot replaced or written in place during the forward takes the
-    stock downcast, and so does any traced forward: pointers and version counters are eager-only."""
+    """Restores kept fp8 tensors after the forward, not downcast (exact: fp8 fits bf16/fp16/fp32);
+    replaced or in-place slots and traced forwards get stock downcast (pointers eager-only)."""
     import torch
 
     kept: dict = {}
@@ -874,7 +865,6 @@ def _install_dtype_override(cls: type) -> None:
 
 
 def _has_layerwise_hooks(encoder: Any) -> bool:
-    """True when any submodule already carries the diffusers layerwise-casting hook."""
     modules = getattr(encoder, "modules", None)
     if not callable(modules):
         return False

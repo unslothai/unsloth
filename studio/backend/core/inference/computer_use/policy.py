@@ -21,12 +21,15 @@ COORDINATE_SETTINGS = ("auto", "pixels", "grid")
 MAX_ALLOWED_APPS = 100
 _MAX_APP_NAME_CHARS = 80
 
-# Families that answer on a 0-1000 grid whatever the picture's size; the others answer in pixels.
+# Families named here answer on a 0-1000 grid whatever the picture's size.
 _GRID_MODEL_RE = re.compile(
     r"qwen[-_ ]?3(?:\.\d+)?[-_ ]?vl|qwen3vl|qwen[-_ ]?3\.[5-9](?!\d)|gemma[-_ ]?4(?!\d)"
     r"|ui[-_ ]?tars(?![-_ ]?1\.5)|gemini",
     re.IGNORECASE,
 )
+
+# Image towers measured answering in picture pixels; every newer local family measured uses the grid.
+_PIXEL_ENCODERS = frozenset({"qwen2vl_merger", "qwen2.5vl_merger", "qwen2_vl", "qwen2_5_vl"})
 
 _TERMINALS = (
     "terminal", "iterm", "warp", "kitty", "alacritty", "wezterm", "ghostty", "konsole", "xterm",
@@ -215,16 +218,23 @@ def update_settings(*, enabled: Optional[bool] = None, coordinates: Optional[str
     return settings()
 
 
-def coordinate_mode(model: Any) -> str:
+def coordinate_mode(model: Any, encoder: Optional[str] = None) -> str:
+    """`encoder`: the local model's image tower ("" if unknown); None for a cloud model."""
     chosen = settings()["coordinates"]
     if chosen in ("pixels", "grid"):
         return chosen
-    return "grid" if isinstance(model, str) and _GRID_MODEL_RE.search(model) else "pixels"
+    if isinstance(model, str) and _GRID_MODEL_RE.search(model):
+        return "grid"
+    if encoder is None or encoder.strip().lower() in _PIXEL_ENCODERS:
+        return "pixels"
+    return "grid"
 
 
 def host_problem() -> Optional[str]:
     from auth.policy import full_access_permitted
-    from state.tool_policy import get_tool_policy
+
+    # The operator's flag alone: a tunnel's tool-call pause is explained by the reachability message below.
+    from state.tool_policy import get_cli_tool_policy
     from utils.account_context import via_api_key_context
     from utils.host_policy import serves_this_machine_only
 
@@ -232,7 +242,7 @@ def host_problem() -> Optional[str]:
         return "Only the installation owner can use computer use."
     if via_api_key_context():
         return "Computer use works only from the Unsloth app, not through an API key."
-    if get_tool_policy() is False:
+    if get_cli_tool_policy() is False:
         return "Tools are disabled on this server, so computer use is off."
     if not serves_this_machine_only():
         return (
@@ -300,23 +310,34 @@ def asks_every_time(name: str, app_id: str = "") -> bool:
     return _sensitive_kind(FrontWindow(app = name, app_id = app_id)) is not None
 
 
+def window_or_front(
+    found: Optional[FrontWindow], front: FrontWindow, x: float, y: float
+) -> FrontWindow:
+    if found:
+        return found
+    own = is_own_window(FrontWindow(app = front.app, app_id = front.app_id, title = "-"))
+    return FrontWindow() if own and not front.contains(x, y) else front
+
+
 def _window_at(
     action: dict,
     session: Any,
     backend: Backend,
+    current: FrontWindow,
     prefix: str = "",
-) -> Optional[FrontWindow]:
+) -> FrontWindow:
     from . import screen
 
     frame = session.frame
     if frame is None:
-        return None
+        return current
     try:
         point = (action[f"{prefix}x"], action[f"{prefix}y"])
-        x, y = screen.image_point(frame, session.coordinates, *point)
-        return backend.window_at(*frame.to_desktop(x, y))
+        x, y = frame.to_desktop(*screen.image_point(frame, session.coordinates, *point))
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the run itself reports a bad point
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _resolved_app(name: str, backend: Backend) -> str:
@@ -326,11 +347,13 @@ def _resolved_app(name: str, backend: Backend) -> str:
         return name
 
 
-def _window_under_pointer(backend: Backend) -> Optional[FrontWindow]:
+def _window_under_pointer(backend: Backend, current: FrontWindow) -> FrontWindow:
     try:
-        return backend.window_at(*backend.cursor())
+        x, y = backend.cursor()
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the app in front answers instead
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _targets(
@@ -344,19 +367,18 @@ def _targets(
             current = FrontWindow(app = _resolved_app(action["name"], backend))
             used.append(current)
         elif op in ("click", "drag"):
-            current = _window_at(action, session, backend) or current
+            current = _window_at(action, session, backend, current)
             used.append(current)
             if op == "drag":
                 # A drop is input to the app it lands in, which then also takes the keys.
-                current = _window_at(action, session, backend, "to_") or current
+                current = _window_at(action, session, backend, current, "to_")
                 used.append(current)
         elif op == "scroll":
-            at = (
-                _window_at(action, session, backend)
+            used.append(
+                _window_at(action, session, backend, current)
                 if "x" in action
-                else _window_under_pointer(backend)
+                else _window_under_pointer(backend, current)
             )
-            used.append(at or current)
         elif op in ("type", "key"):
             used.append(current)
     return used

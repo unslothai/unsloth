@@ -48,7 +48,7 @@ test("the floating monitor and Settings both read VRAM through vramCards", () =>
   assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /vramCards\(memoryDisplay\.usageDevices, memoryDisplay\.usageGpu\)/);
   // Each card is a full-size MeterRow, not a smaller sub-list.
   const monitor = readSrc("components/floating-monitor.tsx");
-  assert.match(monitor, /vram\.rows\.map\(\(row\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
+  assert.match(monitor, /vram\.rows\.map\(\(row, position\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
   assert.doesNotMatch(monitor, /CardRows/);
 });
 
@@ -157,7 +157,7 @@ test("every locale labels the NPU card", () => {
   assert.equal(locales.length, 25);
   for (const name of locales) {
     const source = readFileSync(new URL(name, dir), "utf8");
-    for (const key of ["npu", "npuDriver", "npuModelInRam"]) {
+    for (const key of ["npu", "npuDriver", "npuModelInRam", "swap"]) {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }
   }

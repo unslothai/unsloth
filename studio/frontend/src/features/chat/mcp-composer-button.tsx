@@ -41,7 +41,6 @@ import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutati
 import {
   type McpServerConfig,
   createMcpServer,
-  listMcpBuiltins,
   listMcpServers,
   updateMcpServer,
 } from "./api/mcp-servers-api";
@@ -67,8 +66,7 @@ type McpPreset = {
   disablesWebSearch?: boolean;
 };
 
-// Unsloth's own tools, then keyless remote presets (rate-limited free tiers). Hugging Face
-// runs anonymously; add a token via "Manage MCP servers".
+// Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PRESETS: readonly McpPreset[] = [
   {
     id: "unsloth-studio",
@@ -92,6 +90,9 @@ const MCP_PRESETS: readonly McpPreset[] = [
     url: "https://huggingface.co/mcp",
   },
 ] as const;
+
+// One toast per refusal, not one per reply or per composer.
+const warnedRefusals = new Map<string, string>();
 
 export function McpComposerButton({
   side = "bottom",
@@ -117,7 +118,6 @@ export function McpComposerButton({
   const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
   // Labels keep the last editor while the dialog fades out after editorOpen is cleared.
   const [editorShown, setEditorShown] = useState<EditorMcpId>("unity");
-  const [notInstalled, setNotInstalled] = useState<ReadonlySet<string>>(() => new Set());
   const [editorBusy, setEditorBusy] = useState(false);
   const [serversLoaded, setServersLoaded] = useState(false);
   const [pendingUrls, setPendingUrls] = useState<ReadonlySet<string>>(
@@ -151,13 +151,6 @@ export function McpComposerButton({
           setDecisionsUrl(null);
         },
       );
-      listMcpBuiltins(false).then(
-        (items) => {
-          if (listRefreshGenerationRef.current !== generation) return;
-          setNotInstalled(new Set(items.filter((item) => item.installed === false).map((item) => item.builtin_id)));
-        },
-        () => undefined,
-      );
       try {
         const rows = await listMcpServers({
           waitForPendingMutations,
@@ -167,6 +160,7 @@ export function McpComposerButton({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
+        return rows;
       } catch {
         if (
           listRefreshGenerationRef.current === generation &&
@@ -210,6 +204,32 @@ export function McpComposerButton({
       listRefreshGenerationRef.current += 1;
     };
   }, [refresh]);
+
+  const replying = useChatRuntimeStore((s) =>
+    Object.values(s.runningByThreadId).some(Boolean),
+  );
+  const repliedRef = useRef(false);
+  useEffect(() => {
+    if (replying) {
+      repliedRef.current = true;
+      return;
+    }
+    if (!repliedRef.current) return;
+    repliedRef.current = false;
+    void refresh().then((rows) => {
+      for (const server of rows ?? []) {
+        const refusal = server.is_enabled ? server.probe_error : null;
+        if (!refusal) {
+          warnedRefusals.delete(server.id);
+        } else if (warnedRefusals.get(server.id) !== refusal) {
+          warnedRefusals.set(server.id, refusal);
+          toast.warning(`"${server.display_name}" tools are not available`, {
+            description: refusal,
+          });
+        }
+      }
+    });
+  }, [replying, refresh]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
   // chord as well as from this menu.
@@ -269,8 +289,6 @@ export function McpComposerButton({
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
           <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-        ) : notInstalled.has(id) ? (
-          <span className="ml-auto text-xs text-muted-foreground">Not installed</span>
         ) : null}
       </DropdownMenuItem>
     );
@@ -359,7 +377,12 @@ export function McpComposerButton({
         <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
       ) : null}
       {opts.hint ? (
-        <Tooltip open={hintKey === opts.key}>
+        <Tooltip
+          open={hintKey === opts.key}
+          onOpenChange={(open) => {
+            if (!open) setHintKey(null);
+          }}
+        >
           <TooltipTrigger asChild={true}>
             <span
               aria-hidden={true}
@@ -457,8 +480,6 @@ export function McpComposerButton({
             <span className="truncate">Blender</span>
             {blenderEnabled ? (
               <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-            ) : notInstalled.has("blender") ? (
-              <span className="ml-auto text-xs text-muted-foreground">Not installed</span>
             ) : null}
           </DropdownMenuItem>
           {(Object.keys(EDITOR_MCP) as EditorMcpId[])
@@ -481,6 +502,7 @@ export function McpComposerButton({
               displayName: server.display_name,
               enabled: server.is_enabled,
               existing: server,
+              hint: server.probe_error ?? undefined,
             }),
           )}
           <DropdownMenuSeparator />
@@ -516,6 +538,7 @@ export function McpComposerButton({
               servers={servers}
               disabled={false}
               onBusyChange={setBlenderBusy}
+              onClose={() => setBlenderOpen(false)}
             />
           )}
         </DialogContent>
@@ -543,6 +566,7 @@ export function McpComposerButton({
               editorId={editorOpen}
               servers={servers}
               onBusyChange={setEditorBusy}
+              onClose={() => setEditorOpen(null)}
             />
           )}
         </DialogContent>

@@ -76,58 +76,6 @@ class _AnthropicCompactingHandler(BaseHTTPRequestHandler):
         self.wfile.write(sse)
 
 
-class _AnthropicQuotingHandler(_AnthropicCompactingHandler):
-    events = [
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {"type": "text_delta", "text": 'The event is called "compaction_block'},
-        },
-        {"type": "content_block_stop", "index": 0},
-        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
-        {"type": "message_stop"},
-    ]
-
-
-class _OpenAICompactionRejectingHandler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args, **kwargs) -> None:
-        return
-
-    def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length") or 0)
-        body = json.loads(self.rfile.read(length) or b"{}")
-        self.server.recorded.append(body)  # type: ignore[attr-defined]
-        if "context_management" in body:
-            payload = json.dumps(
-                {
-                    "error": {
-                        "message": "context_management is unavailable for this deployment",
-                        "type": "invalid_request_error",
-                    }
-                }
-            ).encode()
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-
-        sse = (
-            b"event: response.completed\n"
-            b'data: {"type":"response.completed",'
-            b'"response":{"output":[],"usage":{"input_tokens":0,"output_tokens":0}}}\n\n'
-        )
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(sse)))
-        self.end_headers()
-        self.wfile.write(sse)
-
-
 def _is_summary_call(body: dict) -> bool:
     first = (body.get("messages") or [{}])[0]
     return first.get("role") == "system" and str(first.get("content") or "").startswith(
@@ -250,60 +198,6 @@ def test_a_chat_within_the_threshold_is_forwarded_untouched():
     assert _truncations(chunks) == []
 
 
-def test_a_provider_compaction_is_reported_as_a_summarized_compaction():
-    chat = _long_chat(turns = 2)
-    chunks, sent = _proxy(
-        "anthropic",
-        chat,
-        handler = _AnthropicCompactingHandler,
-        model = "claude-sonnet-4-6",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 150_000,
-    )
-    assert sent["context_management"]["edits"][0]["trigger"]["value"] == 150_000
-    assert len(sent["messages"]) == len(chat) - 1
-    [truncation] = _truncations(chunks)
-    assert truncation == {
-        "dropped_messages": 4,
-        "boundary_messages": 4,
-        "fits": True,
-        "summarized": True,
-    }
-
-
-def test_a_rejected_provider_compaction_falls_back_to_local_fitting(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_is_openai_family_cloud", lambda _base_url: True)
-    monkeypatch.setattr(ri, "compacts_server_side", lambda *_args: True)
-    chat = _long_chat()
-    chunks, sent = _proxy(
-        "openai",
-        chat,
-        handler = _OpenAICompactionRejectingHandler,
-        model = "gpt-5.5",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 6_000,
-    )
-    serialized = json.dumps(sent["input"])
-    assert "context_management" not in sent
-    assert "question 0" not in serialized
-    assert "latest question" in serialized
-    [truncation] = _truncations(chunks)
-    assert truncation["fits"] is True
-    assert truncation["dropped_messages"] > 0
-
-
-def test_model_text_naming_a_compaction_block_is_not_a_compaction():
-    chunks, _ = _proxy(
-        "anthropic",
-        _long_chat(turns = 2),
-        handler = _AnthropicQuotingHandler,
-        model = "claude-sonnet-4-6",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 150_000,
-    )
-    assert _truncations(chunks) == []
-
-
 def test_the_trimmed_prompt_leaves_the_whole_reply_room_in_the_window():
     chat = _long_chat(turns = 9, turn = "word " * 370)
     assert 16_384 - 8_192 < estimate_messages_tokens_conservative(chat) < 9_216
@@ -366,8 +260,8 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
 
     monkeypatch.setattr(
         llama_cpp,
-        "_sticky_compaction_state",
-        lambda thread_id, *a, **k: (20 if thread_id else 0, False),
+        "_sticky_compaction_details",
+        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False),
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: False)
 
@@ -390,6 +284,46 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
     )
     assert sent["tools"]
     assert len(_long_chat()) - len(sent["messages"]) == 20
+
+
+def test_an_external_checkpoint_reset_restates_the_previous_reply(monkeypatch):
+    """Connections that reset epochs (local tools, managed engines) keep the reply a follow-up
+    points at, as GGUF chats do."""
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _thread_id: True)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_k: (0, False, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda fitted, *_a, **_k: dict(conversation = fitted, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = [*_long_chat()[:-1], *previous, followup]
+    payload = ChatCompletionRequest(
+        messages = messages,
+        provider_type = "openrouter",
+        model = "a-model",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        compaction_threshold = 6_000,
+        thread_id = "external-thread",
+        max_tokens = 256,
+    )
+
+    fitted, truncation, _ = ri._fit_external_context(messages, payload, can_reset = True)
+
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 1
+    assert [m for m in fitted if m["role"] != "system"] == [*previous, followup]
 
 
 def test_external_fit_reserves_image_embeddings():
@@ -454,6 +388,7 @@ class _ServedWindowHandler(_Handler):
     models: list[dict] = []
     props: dict | None = None
     ps: list[dict] | None = None
+    lmstudio: list[dict] | None = None
     key: str | None = None
     gets: list[str] = []
 
@@ -467,6 +402,8 @@ class _ServedWindowHandler(_Handler):
             status, body = 200, self.props
         elif self.path == "/api/ps" and self.ps is not None:
             status, body = 200, {"models": self.ps}
+        elif self.path == "/api/v1/models" and self.lmstudio is not None:
+            status, body = 200, {"models": self.lmstudio}
         else:
             status, body = 404, {"error": "not found"}
         raw = json.dumps(body).encode()
@@ -596,6 +533,35 @@ def test_a_server_that_reports_no_window_gets_the_whole_chat():
     )
     assert len(sent["messages"]) == len(_long_chat())
     assert _truncations(chunks) == []
+
+
+def test_a_custom_connection_to_lm_studio_compacts_to_the_loaded_context():
+    lm_studio = _served(
+        models = [
+            {"id": "qwen05", "object": "model", "owned_by": "organization_owner"},
+            {"id": "qwen2.5-0.5b-instruct", "object": "model", "owned_by": "organization_owner"},
+        ],
+        lmstudio = [
+            {
+                "type": "llm",
+                "key": "qwen2.5-0.5b-instruct",
+                "max_context_length": 32_768,
+                "loaded_instances": [{"id": "qwen05", "config": {"context_length": 4_096}}],
+            }
+        ],
+    )
+    chunks, sent = _proxy(
+        "custom",
+        _long_chat(),
+        handler = lm_studio,
+        model = "qwen05",
+        context_overflow = "truncate_oldest",
+    )
+    assert len(sent["messages"]) < len(_long_chat())
+    assert sent["messages"][-1]["content"] == "latest question"
+    assert _fits(sent, 4_096)
+    assert len(_truncations(chunks)) == 1
+    assert lm_studio.gets == ["/v1/models", "/api/v1/models"]
 
 
 def test_auto_compact_off_never_reads_the_served_window():

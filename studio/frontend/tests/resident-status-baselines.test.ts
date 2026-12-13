@@ -38,6 +38,8 @@ const loaded = {
   modelLoading: false,
   kvCacheDtype: "f16",
   loadedKvCacheDtype: "f16",
+  loadedEffectiveKvCacheDtype: "f16",
+  loadedEngramPrecision: null,
   speculativeType: "off",
   loadedSpeculativeType: "off",
   specDraftNMax: 3,
@@ -54,6 +56,7 @@ const loaded = {
   loadedGpuLayers: 12,
   loadedNCpuMoe: 0,
   loadedGpuIds: [0],
+  loadedSplitRatio: null,
   loadedLlamaExtraArgs: [],
   loadedCpuFallback: false,
   specFallbackReason: null,
@@ -61,6 +64,7 @@ const loaded = {
 };
 const status = {
   cache_type_kv: "q4_0",
+  effective_cache_type_kv: "q8_0",
   speculative_type: "mtp",
   spec_draft_n_max: 8,
   tensor_parallel: true,
@@ -68,7 +72,7 @@ const status = {
 
 function checkBaselines(state: typeof loaded) {
   const settings = selectResidentEstimateSettings(state);
-  assert.equal(settings?.cacheTypeKv, "q4_0");
+  assert.equal(settings?.cacheTypeKv, "q8_0");
   assert.equal(settings?.speculativeType, "mtp");
   assert.equal(settings?.specDraftNMax, 8);
   assert.equal(settings?.tensorParallel, true);
