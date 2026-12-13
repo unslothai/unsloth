@@ -10167,9 +10167,7 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
-# Its embedded MTP draft context runs at a 128-row ubatch: --fit then charges 32.5 instead of 130 MiB of draft
-# compute, one more target layer on the GPU. Qwen3.8-27B UD-Q4_K_XL 32K q8_0: RTX 4080 53 -> 54 layers, d16k
-# +9.9%, chat +6.2%; RTX 3060 37 -> 38, d16k +3.5%, chat +3.1%; prefill +1-3%. Set to 0 to keep 512.
+# Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
 _DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
@@ -40217,7 +40215,6 @@ class LlamaCppBackend:
                         n_batch, n_ubatch = _pre_raise[:2]
                         self._moe_spill_batch_tokens = None
                         self._moe_spill_batch_restore = None
-                # The embedded dense head mirrors the prompt: 128 rows (_DENSE_MTP_SMALL_UBATCH_ENV).
                 if (
                     _moe_switch(_DENSE_MTP_SMALL_UBATCH_ENV) != "off"
                     and _dense_spill_kv_stepped
