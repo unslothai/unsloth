@@ -70,7 +70,7 @@ INT8_LORA_STATS = {
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
-    "fwd_fused_lora": 0,  # forward GEMMs that computed the LoRA term in their epilogue
+    "fwd_fused_lora": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
     "nf4_tile_decode": 0,
@@ -566,17 +566,14 @@ if triton is not None:
         stride_la,
         stride_lbr,
         stride_lbn,
-        ALPHA: tl.constexpr,  # LoRA scale
-        BLOCK_R: tl.constexpr,  # rank step (>= 16, the smallest tl.dot)
+        ALPHA: tl.constexpr,
+        BLOCK_R: tl.constexpr,  # >= 16 (smallest tl.dot)
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
         GROUP_M: tl.constexpr,
         PREFETCH_OFF: tl.constexpr,
     ):
-        # _int8_mm_kernel with the LoRA term computed in the epilogue: c[m, n] = as[m] * bs[n] * sum_k a[m, k] b[n, k]
-        # + ALPHA * sum_r la[m, r] lb[r, n], la = X @ A.T [M, R], lb = B.T [R, N] (16-bit). Accumulated in fp32 on
-        # the tile in registers, so the [M, N] 16-bit LoRA term is never written and read back.
         pid = tl.program_id(0)
         num_pid_m = tl.cdiv(M, BLOCK_M)
         num_pid_n = tl.cdiv(N, BLOCK_N)
@@ -600,8 +597,7 @@ if triton is not None:
             b_ptrs += BLOCK_K
         xs = tl.load(as_ptr + rm)
         ws = tl.load(bs_ptr + rn)
-        # The LoRA dot accumulates onto the dequantized tile itself (fp32, no second accumulator), divided by ALPHA
-        # first and multiplied back after, so the 16-bit operands are used as they are.
+        # Scale the tile by 1/ALPHA before the LoRA dot and by ALPHA after, so la/lb enter tl.dot unscaled.
         y = acc.to(tl.float32) * xs[:, None] * ws[None, :]
         if ALPHA != 1.0:
             y = y * (1.0 / ALPHA)
@@ -1064,7 +1060,6 @@ def _mm(xq, xs, wq, ws, delta, out_dtype):
     return out
 
 
-# Fused LoRA epilogue (lora_first): ranks up to this run the LoRA term inside the forward GEMM; 0 turns it off.
 _FUSED_LORA_MAX_RANK = int(os.environ.get("UNSLOTH_INT8_LORA_FUSED_LORA_MAX_RANK", "128"))
 
 
@@ -1084,12 +1079,11 @@ def _fused_lora_ok(xq, XA, Bt) -> bool:
 
 
 def _fused_lora_alpha_ok(alpha) -> bool:
-    # The epilogue divides the dequantized tile by alpha: 0 or a non-finite scale keeps the separate term.
+    # The epilogue divides by alpha: 0 or non-finite alpha must keep the separate term.
     return math.isfinite(alpha) and 1e-6 <= abs(alpha) <= 1e6
 
 
 def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
-    """xs * ws * (xq @ wq.T) + alpha * XA @ Bt in one kernel (XA [M, R], Bt [R, N])."""
     M, K = xq.shape
     N = wq.shape[0]
     R = XA.shape[1]
@@ -1248,7 +1242,6 @@ def int8_lora_mm_lora(
     alpha: float,
     out_dtype_of: torch.Tensor,
 ) -> torch.Tensor:
-    """Forward GEMM with the LoRA term in its epilogue: xs * ws * (xq @ wq.T) + alpha * XA @ Bt."""
     _count("fwd")
     _count("fwd_fused_lora")
     return _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype_of.dtype)
@@ -1482,7 +1475,6 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             and XA.dtype == X.dtype
             and _fused_lora_ok(X, XA, Bt)
         ):
-            # The LoRA term inside the int8 GEMM's epilogue: no [M, N] 16-bit term written and read back.
             xq, xs = quantize_x(X)
             result = int8_lora_mm_lora(xq, xs, self.wq, self.ws, XA, Bt, float(alpha), X)
             return result if out is None else out.copy_(result)

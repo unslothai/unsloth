@@ -482,7 +482,6 @@ def _lora_inputs(
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("r, alpha", [(8, 2.0), (16, 1.0), (48, 0.75), (64, 2.0), (128, 0.5)])
 def test_fused_lora_epilogue_matches_fp64(monkeypatch, dtype, r, alpha):
-    """lora_first computes the LoRA term inside the int8 GEMM: no less accurate than the separate 16-bit term."""
     M, N, K = 2048, 1152, 1024
     x, w, XA, Bt = _lora_inputs(M, N, K, r, dtype)
     lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = dtype).requires_grad_(False)
@@ -501,7 +500,7 @@ def test_fused_lora_epilogue_matches_fp64(monkeypatch, dtype, r, alpha):
     assert fused.dtype == split.dtype == dtype and fused.shape == split.shape == (M, N)
     err_fused = (fused.double() - ref).abs()
     err_split = (split.double() - ref).abs()
-    # Only the final 16-bit rounding is left: within half an ulp of the output, and never worse than the split path.
+    # Only the final 16-bit rounding is left: within half an ulp of the output.
     ulp = torch.finfo(dtype).eps * ref.abs().clamp_min(torch.finfo(dtype).tiny)
     assert bool((err_fused <= ulp * 0.5 + 1e-6).all()), (err_fused / ulp).max()
     assert err_fused.mean() <= err_split.mean() * 1.001
@@ -517,12 +516,10 @@ def test_fused_lora_epilogue_gates(monkeypatch):
     lin.weight.copy_(w)
     state = IL.attach_int8_lora_base(lin, offload = False)
     IL.reset_int8_lora_stats()
-    # A rank above the cap keeps the separate LoRA term; fp32 or mixed-dtype operands and a strided XA are refused.
     monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 8)
     state.lora_first(x, lin.weight, XA, Bt, 2.0)
     assert IL.INT8_LORA_STATS["fwd"] == 1 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
     monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 128)
-    # alpha 0 or non-finite would divide the tile by it: the separate term runs and matches a zero LoRA term.
     out0 = state.lora_first(x, lin.weight, XA, Bt, 0.0)
     assert IL.INT8_LORA_STATS["fwd"] == 2 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
     assert torch.isfinite(out0).all()
@@ -533,7 +530,6 @@ def test_fused_lora_epilogue_gates(monkeypatch):
     assert not IL._fused_lora_ok(x, XA, Bt.half())
     assert not IL._fused_lora_ok(x, XA.t().contiguous().t(), Bt)
     assert not IL._fused_lora_ok(x[:1024], XA, Bt)
-    # sm_75 (cuBLAS int8) keeps the separate term.
     monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for((7, 5)))
     assert not IL._fused_lora_ok(x, XA, Bt)
     IL.clear_int8_lora_cache()
