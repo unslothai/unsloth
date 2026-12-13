@@ -790,8 +790,7 @@ def _deq_f8_e4m3(b):
 
 
 def _iq_signs(idx7, device):
-    # 7-bit index -> 8 signs (+1 / -1) through ksigns_iq2xs.
-    # Expand the 128 parity masks once, then gather eight signs per code.
+    # 7-bit index -> 8 signs (+1 / -1): a row of the pre-expanded ksigns_iq2xs table.
     return _table("ksigns", device)[idx7]
 
 
