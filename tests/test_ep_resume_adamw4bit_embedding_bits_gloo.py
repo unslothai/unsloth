@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel Trainer resume on two gloo CPU ranks across an AdamW4bit embedding_bits change: the Trainer
-hook re-groups each rank's state, and the LR scheduler follows the new groups (a short base_lrs list would leave
-the split embedding group's lr frozen)."""
+"""base_lrs must cover every regrouped group, or the split embedding group's lr stays frozen."""
 
 import multiprocessing
 import os
@@ -36,7 +34,6 @@ def _build(bits, rank):
     torch.manual_seed(0)
     model = torch.nn.Module()
     model.embed_tokens = torch.nn.Embedding(96, 32)
-    # Rank-local expert stack: each rank holds different experts.
     model.experts = torch.nn.Parameter(torch.randn(2, 32, 64) * 0.02 + rank)
     model.proj = torch.nn.Linear(32, 32)
     model.lm_head = torch.nn.Linear(32, 96, bias = False)
@@ -109,7 +106,6 @@ def _case(rank, world, tmp, saved_bits, bits):
             torch.equal(p, q) for p, q in zip(model.parameters(), model2.parameters())
         ),
     }
-    # Two more steps: every group's lr follows the schedule (step 3 and 4 of 10).
     _train(model2, opt2, scheduler2, 2, rank)
     out["lrs"] = [g["lr"] for g in opt2.param_groups]
     out["finite"] = all(torch.isfinite(p).all().item() for p in model2.parameters())
@@ -129,7 +125,7 @@ def _worker(rank, world, tmp, saved_bits, bits):
     from test_fsdp2_native_adamw_4bit_gloo import _load_adamw_4bit
     from unsloth_models_loader import load_models_module
 
-    # Imported before the rendezvous; the optimizer without the unsloth package (which needs a GPU).
+    # Import before the rendezvous; load the optimizer without the unsloth package (it needs a GPU).
     load_models_module("ep_native")
     load_models_module("tp_native")
     _load_adamw_4bit()
