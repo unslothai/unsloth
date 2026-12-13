@@ -523,7 +523,8 @@ export function TranscribeFooter({
         : stopping
           ? "Stopping…"
           : "Transcribing…";
-  const progressPercent = transcriptProgressPercent(progress);
+  // Progress from the previous run survives until a reload finishes.
+  const progressPercent = running ? transcriptProgressPercent(progress) : null;
   return (
     <div className="flex w-full flex-col gap-2.5">
       {working ? (

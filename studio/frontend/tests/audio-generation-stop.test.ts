@@ -70,6 +70,10 @@ test("generation renders one accessible indeterminate task indicator", () => {
 test("transcription fills its bar only from measured audio progress", () => {
   assert.match(
     source,
+    /const progressPercent = running \? transcriptProgressPercent\(progress\) : null;/,
+  );
+  assert.match(
+    source,
     /<Progress\s+value=\{progressPercent \?\? undefined\}\s+indeterminate=\{progressPercent === null\}\s+aria-label="Transcription in progress"/,
   );
 });
