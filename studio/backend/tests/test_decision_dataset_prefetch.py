@@ -150,6 +150,7 @@ def fake_decision_runtime(monkeypatch):
     worker._create_embedding_progress_callback = lambda *_a, **_kw: None
     worker._download_decision_checkpoint = lambda *_a: None
     worker._emit_output_dir = lambda *_a: None
+    worker._emit_resource_provenance = lambda *_a, **_kw: True
     worker._send_status = lambda events, message: events.put({"type": "status", "message": message})
     worker._start_worker_stop_poller = lambda *_a: None
     worker._worker_hf_token = lambda config: config.get("hf_token")
@@ -232,6 +233,198 @@ def _decision_config(**overrides):
         "gradient_checkpointing": "none",
         **overrides,
     }
+
+
+def _checkpoint_training_config(base, **overrides):
+    return _decision_config(
+        model_name = str(base),
+        batch_size = 1,
+        gradient_accumulation_steps = 1,
+        num_epochs = 1,
+        max_steps = 8,
+        learning_rate = 0.01,
+        weight_decay = 0.0,
+        lr_scheduler_type = "cosine",
+        optim = "adamw_torch",
+        warmup_steps = 0,
+        warmup_ratio = 0.0,
+        max_grad_norm = None,
+        eval_steps = 0,
+        enable_wandb = False,
+        **overrides,
+    )
+
+
+@pytest.mark.parametrize(
+    ("layout", "mlx", "interval", "expected_strategy", "repo"),
+    [
+        ("clef", False, 4, "steps", None),
+        ("clef", False, 4, "steps", "example/clef"),
+        ("clef", False, 0, "no", None),
+        ("clef", True, 4, "no", None),
+        ("laya", False, 4, "no", None),
+    ],
+)
+def test_worker_uses_clef_checkpoint_settings(
+    fake_decision_runtime, monkeypatch, tmp_path, layout, mlx, interval, expected_strategy, repo
+):
+    from core.training import provenance, resume
+
+    model_api, worker = fake_decision_runtime
+    captured = {}
+
+    class ReachedTrain(Exception):
+        pass
+
+    class Trainer:
+        def __init__(self, *, args, **_kwargs):
+            captured.update(vars(args))
+
+        def train(self, **kwargs):
+            captured["train_kwargs"] = kwargs
+            raise ReachedTrain
+
+    def load_model(path, **_kwargs):
+        captured["load_path"] = path
+        return object(), object()
+
+    monkeypatch.setattr(decision, "_is_mlx", lambda: mlx)
+    monkeypatch.setattr(decision, "_load_rows", lambda *_args: ([{"state": "fixture"}], None))
+    monkeypatch.setattr(resume, "checked_resume_checkpoint", lambda path: path)
+    sys.modules["torch"].cuda = SimpleNamespace(is_available = lambda: False)
+    sys.modules["transformers"].TrainingArguments = SimpleNamespace
+    sys.modules["unsloth"].DecisionTrainer = Trainer
+    model_api.from_pretrained = load_model
+    model_api.build_dataset = lambda *_a: (
+        [{"state": "fixture"}],
+        {"json_text_states": 0, "skipped": 0},
+    )
+    model_api.split_holdout = lambda items, _seed: (items, [])
+    checkpoint = str(tmp_path / "checkpoint-4") if expected_strategy == "steps" else None
+    config = _checkpoint_training_config(
+        tmp_path,
+        decision_layout = layout,
+        save_steps = interval,
+        save_total_limit = 3,
+        resume_from_checkpoint = checkpoint,
+    )
+    if repo:
+        snapshot = str(tmp_path / "pinned-snapshot")
+        config.update(model_name = repo, model_snapshot_path = snapshot)
+        monkeypatch.setattr(
+            provenance,
+            "exact_model_snapshot_path",
+            lambda path, name: path if name == repo else None,
+        )
+        worker._download_decision_checkpoint = lambda *_args: pytest.fail(
+            "resume must use the pinned snapshot"
+        )
+
+    with pytest.raises(ReachedTrain):
+        decision._run(Queue(), Queue(), config, str(tmp_path))
+
+    assert captured["save_strategy"] == expected_strategy
+    assert captured["train_kwargs"].get("resume_from_checkpoint") == checkpoint
+    if expected_strategy == "steps":
+        assert (captured["save_steps"], captured["save_total_limit"]) == (interval, 3)
+    if repo:
+        assert captured["load_path"] == snapshot
+
+
+def test_decision_worker_restores_optimizer_schedule_and_rng(request, monkeypatch, tmp_path):
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    model_api, worker = request.getfixturevalue("fake_decision_runtime")
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+
+    class TinyTrainer(transformers.Trainer):
+        def __init__(self, *, head_learning_rate, **kwargs):
+            assert head_learning_rate is None
+            super().__init__(**kwargs)
+
+    sys.modules["unsloth"].DecisionTrainer = TinyTrainer
+    sys.modules["unsloth.optimizers.muon"].build_training_args = (
+        lambda args_cls, **options: args_cls(use_cpu = True, **options)
+    )
+
+    class ToyDecisionModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.decision_config = {}
+            self.head = torch.nn.Sequential(torch.nn.Dropout(0.25), torch.nn.Linear(2, 1))
+
+        def forward(self, features, labels):
+            logits = self.head(features).squeeze(-1)
+            return {"loss": (logits - labels).square().mean()}
+
+        def save_pretrained_merged(self, *_args):
+            pass
+
+    class Interrupted(Exception):
+        pass
+
+    rows = [{"features": [i / 10, 1.0], "labels": i / 10} for i in range(16)]
+    monkeypatch.setattr(decision, "_is_mlx", lambda: False)
+    monkeypatch.setattr(decision, "_load_rows", lambda *_args: (rows, None))
+    model_api.build_dataset = lambda data, *_args: (
+        list(data),
+        {"json_text_states": 0, "skipped": 0},
+    )
+    model_api.split_holdout = lambda items, _seed: (items, [])
+
+    def run(
+        output,
+        *,
+        interrupt = False,
+        resume = None,
+    ):
+        torch.manual_seed(19)
+        model = ToyDecisionModel()
+        trace = []
+
+        class RecordTraining(transformers.TrainerCallback):
+            def on_log(
+                self,
+                args,
+                state,
+                control,
+                logs = None,
+                **kwargs,
+            ):
+                if logs and "learning_rate" in logs:
+                    trace.append((state.global_step, logs["learning_rate"]))
+
+            def on_save(self, args, state, control, **kwargs):
+                if interrupt and state.global_step == 4:
+                    raise Interrupted
+
+        model_api.from_pretrained = lambda *_a, **_kw: (model, None)
+        worker._create_embedding_progress_callback = lambda *_a, **_kw: RecordTraining()
+        config = _checkpoint_training_config(
+            tmp_path, save_steps = 4, save_total_limit = 2, resume_from_checkpoint = resume
+        )
+        if interrupt:
+            with pytest.raises(Interrupted):
+                decision._run(Queue(), Queue(), config, str(output))
+        else:
+            decision._run(Queue(), Queue(), config, str(output))
+        return trace, model.state_dict()
+
+    uninterrupted, reference = run(tmp_path / "reference")
+    output = tmp_path / "resumed"
+    before, _ = run(output, interrupt = True)
+    checkpoint = output / "checkpoint-4"
+    assert all(
+        (checkpoint / name).is_file() for name in ("optimizer.pt", "scheduler.pt", "rng_state.pth")
+    )
+    after, resumed = run(output, resume = str(checkpoint))
+
+    assert [step for step, _ in after] == [5, 6, 7, 8]
+    assert before + after == uninterrupted
+    for name in reference:
+        torch.testing.assert_close(resumed[name], reference[name], atol = 0, rtol = 0)
 
 
 def test_unusable_local_rows_fail_before_the_model_is_touched(fake_decision_runtime, tmp_path):

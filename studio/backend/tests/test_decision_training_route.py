@@ -142,7 +142,7 @@ def test_other_sources_take_a_plain_folder_name_only(route, tmp_path):
     ("request_overrides", "expected"),
     [
         ({"training_type": "Continued Pretraining"}, "continued pretraining is not available"),
-        ({"resume_from_checkpoint": "outputs/run"}, "cannot be resumed"),
+        ({"resume_from_checkpoint": "outputs/run"}, "Only PyTorch Clef runs can be resumed"),
         ({"dataset_streaming": True, "max_steps": 10}, "dataset_streaming"),
         ({"load_in_4bit": True}, "QLoRA is not available"),
         ({"use_dora": True}, "DoRA and LoftQ are not available"),
@@ -608,6 +608,42 @@ def test_api_clef_full_finetuning_gets_the_full_finetuning_rate(route, device, t
     config = _started_config(route, _request(model_name = clef, training_type = "Full Finetuning"))
 
     assert float(config["learning_rate"]) == 2.5e-5
+
+
+@pytest.mark.parametrize("source_layout", ["clef", "laya"])
+def test_clef_resume_checks_the_source_and_uses_its_budget(
+    route, device, tmp_path, monkeypatch, source_layout
+):
+    clef = str(_clef_folder(tmp_path / "clef"))
+    output = str(tmp_path / "run")
+    checkpoint = str(tmp_path / "run" / "checkpoint-4")
+    stored = {
+        "model_name": clef,
+        "is_decision": True,
+        "decision_layout": source_layout,
+        "training_type": "LoRA/QLoRA",
+        "max_steps": 8,
+        "warmup_steps": 2,
+        "batch_size": 2,
+        "hf_dataset": "org/decisions",
+    }
+    run = {"id": "clef-source", "model_name": clef, "config_json": json.dumps(stored)}
+    monkeypatch.setattr(route, "normalize_resume_output_dir", lambda _path: output)
+    monkeypatch.setattr(route, "get_resumable_run_by_output_dir", lambda _path: run)
+    monkeypatch.setattr(route, "can_resume_run", lambda _run: True)
+    monkeypatch.setattr(route, "get_resume_checkpoint_path", lambda _path: checkpoint)
+
+    request = _request(model_name = clef, resume_from_checkpoint = output, max_steps = 20, batch_size = 1)
+    if source_layout != "clef":
+        with pytest.raises(HTTPException, match = "requires a checkpoint from a Clef run"):
+            _started_config(route, request)
+        return
+
+    config = _started_config(route, request)
+
+    assert config["resume_from_checkpoint"] == checkpoint
+    assert config["output_dir"] == output
+    assert (config["max_steps"], config["batch_size"], config["warmup_steps"]) == (8, 2, 2)
 
 
 def test_a_caller_cannot_claim_a_layout_or_a_clef_subfolder(route, device, tmp_path):
