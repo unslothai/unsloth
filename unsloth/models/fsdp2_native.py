@@ -5350,7 +5350,8 @@ def _embedding_load_state(root, optimizer, state):
     params = _model_tensors_by_fqn(root)
     names, source, index_of = {}, {}, {}
     for index, group in enumerate(saved):
-        options = {k: v for k, v in group.items() if k != "optim_bits"}
+        # param_names describe the saved group, not the merged one.
+        options = {k: v for k, v in group.items() if k not in ("optim_bits", "param_names")}
         for name in group["params"]:
             if name not in params:
                 return state
@@ -5368,7 +5369,9 @@ def _embedding_load_state(root, optimizer, state):
         # counterpart: follow saved group 0's schedule, keep its own weight decay.
         index = index_of[keys[0]] if keys else 0
         first = (
-            source[keys[0]] if keys else {k: v for k, v in saved[0].items() if k != "optim_bits"}
+            source[keys[0]]
+            if keys
+            else {k: v for k, v in saved[0].items() if k not in ("optim_bits", "param_names")}
         )
         if any(source[k].get("initial_lr") != first.get("initial_lr") for k in keys):
             raise RuntimeError(
@@ -5378,6 +5381,8 @@ def _embedding_load_state(root, optimizer, state):
         group = dict(first, params = keys)
         if not keys:
             group["weight_decay"] = live.get("weight_decay", group.get("weight_decay"))
+        if "param_names" in live:
+            group["param_names"] = live["param_names"]
         if "optim_bits" in live:
             group["optim_bits"] = live["optim_bits"]
         groups.append(group)
@@ -5491,7 +5496,9 @@ def native_load_optimizer(
             state, positional_origins = _regroup_positional_embeddings(
                 trainer, inner, state, numels
             )
-        if _marks_32(state.get("param_groups")) != _marks_32(inner.param_groups):
+        saved = state.get("param_groups") or []
+        named = saved and all(isinstance(g.get("param_names"), list) for g in saved)
+        if not named and _marks_32(saved) != _marks_32(inner.param_groups):
             # Positions would name the wrong parameters: the groups no longer line up one to one.
             raise RuntimeError(
                 "Unsloth: this one-GPU optimizer.pt splits the embeddings into their own group "
