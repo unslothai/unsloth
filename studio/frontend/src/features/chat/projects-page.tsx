@@ -110,6 +110,10 @@ import {
 } from "./utils/composer-preferences";
 import { useFileProjectInSection } from "./hooks/use-file-project-in-section";
 import {
+  initialOpenIds,
+  writeProjectTreeState,
+} from "./utils/project-tree-state";
+import {
   normalizeSectionName,
   useSidebarOrganizationStore,
 } from "./stores/sidebar-organization-store";
@@ -265,7 +269,11 @@ export function ProjectsPage({
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const folderImeRef = useRef(newInputImeState());
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () =>
+      initialOpenIds(
+        typeof window === "undefined" ? null : window.localStorage,
+        "openFolderIds",
+      ),
   );
   const projectFolders = useProjectFoldersStore((s) => s.folders);
   const folderByChatId = useProjectFoldersStore((s) => s.folderByChatId);
@@ -283,8 +291,54 @@ export function ProjectsPage({
   // null = Recents
   const [importTargetId, setImportTargetId] = useState<string | null>(null);
   const [openProjectIds, setOpenProjectIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () =>
+      initialOpenIds(
+        typeof window === "undefined" ? null : window.localStorage,
+        "openProjectIds",
+      ),
   );
+  // Remember expanded projects/folders across reloads (#22213).
+  useEffect(() => {
+    writeProjectTreeState(
+      typeof window === "undefined" ? null : window.localStorage,
+      {
+        openProjectIds: [...openProjectIds],
+        openFolderIds: [...openFolderIds],
+      },
+    );
+  }, [openProjectIds, openFolderIds]);
+  // Prune remembered ids for deleted projects/folders once lists have loaded,
+  // so stale entries neither accumulate nor resurrect rows that are gone.
+  // Render-time adjustment (React's prev-props pattern) rather than an effect:
+  // the pruned sets feed the very next render and the persistence effect above.
+  const [prevValidProjects, setPrevValidProjects] = useState<ReadonlySet<string> | null>(null);
+  const [prevValidFolders, setPrevValidFolders] = useState<ReadonlySet<string> | null>(null);
+  if (hasLoaded) {
+    const validProjects = new Set(projects.map((project) => project.id));
+    const projectsKey = [...validProjects].sort().join("\u0000");
+    const prevProjectsKey = prevValidProjects
+      ? [...prevValidProjects].sort().join("\u0000")
+      : null;
+    if (projectsKey !== prevProjectsKey) {
+      setPrevValidProjects(validProjects);
+      setOpenProjectIds((prev) => {
+        const kept = [...prev].filter((id) => validProjects.has(id));
+        return kept.length === prev.size ? prev : new Set(kept);
+      });
+    }
+    const validFolders = new Set(projectFolders.map((folder) => folder.id));
+    const foldersKey = [...validFolders].sort().join("\u0000");
+    const prevFoldersKey = prevValidFolders
+      ? [...prevValidFolders].sort().join("\u0000")
+      : null;
+    if (foldersKey !== prevFoldersKey) {
+      setPrevValidFolders(validFolders);
+      setOpenFolderIds((prev) => {
+        const kept = [...prev].filter((id) => validFolders.has(id));
+        return kept.length === prev.size ? prev : new Set(kept);
+      });
+    }
+  }
   // "error" is a failed first load; reopening retries rather than trusting it.
   const [projectChats, setProjectChats] = useState<
     Record<string, SidebarItem[] | "loading" | "error">
