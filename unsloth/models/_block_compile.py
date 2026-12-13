@@ -2022,6 +2022,8 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
             budget = max(getattr(config, name, 8), 4 * n)
         group = [layer for layer in compiled_layers if type(layer) is cls]
         mixes, shared = gguf.choose_shared_graph(group, budget, _layer_kind)
+        if hasattr(gguf, "_mark_int8_layer_dims"):
+            gguf._mark_int8_layer_dims(group)
         if shared and mixes:
             n_shared = sum(
                 bool(layer.__dict__.get("_unsloth_gguf_shared_graph")) for layer in group

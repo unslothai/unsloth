@@ -121,3 +121,38 @@ def test_shared_graph_layers_are_not_marked():
         layer.__dict__["_unsloth_gguf_shared_graph"] = True
     gp._mark_int8_layer_dims(layers)
     assert not any("_unsloth_gguf_int8_linears" in layer.__dict__ for layer in layers)
+
+
+def test_replaced_linears_are_released():
+    # Densify replaces each packed Linear: the layer's record must not keep the old ones (blocks, int8 codes) alive.
+    import gc
+    import weakref
+
+    layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
+    gp._mark_int8_layer_dims(layers)
+    old = [weakref.ref(layer.mlp.down) for layer in layers]
+    for layer in layers:
+        layer.mlp.down = nn.Linear(512, 256)
+    gc.collect()
+    assert all(ref() is None for ref in old)
+    assert not any(gp.int8_layer_dynamic(layer) for layer in layers)
+
+
+def test_block_compile_marks_layers_int8_prepared_first():
+    # Adapter loads prepare int8 before the block compile decides shared graphs: it marks them then.
+    layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
+    for layer in layers:
+        layer.__dict__.pop("_unsloth_gguf_shared_graph")
+    gp._mark_int8_layer_dims(layers)
+    assert not any(gp.int8_layer_dynamic(layer) for layer in layers)
+    bc._choose_gguf_shared_graph(list(layers), {_Layer: {bc._layer_kind(layers[0])}})
+    assert all(layer.__dict__.get("_unsloth_gguf_shared_graph") is False for layer in layers)
+    assert all(gp.int8_layer_dynamic(layer) for layer in layers)
+    assert _frames(layers) == 1
+
+
+def test_missing_packed_weight_leaves_class_alone():
+    layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
+    layers[1].mlp.up._parameters["weight_packed"] = None
+    gp._mark_int8_layer_dims(layers)
+    assert not any(gp.int8_layer_dynamic(layer) for layer in layers)
