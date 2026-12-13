@@ -9823,6 +9823,31 @@ _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 # Opt-in only (#22937): on PCIe 3 a full share cut decode 15-30%; CPU-computed misses are never cached.
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
+# 0.75 measured on RTX 3070 / PCIe 4 x8: decode 1.3-1.8x vs no share; 0.5 and 1 won less.
+_MOE_CACHE_THIN_CPU_SHARE = "0.75"
+_MOE_CACHE_THIN_MAX_GBPS = 16.0
+_MOE_CACHE_THIN_MIN_DECODE_THREADS = 6
+# I-quants lost 12% decode with the share (Qwen4 UD-IQ3_XXS), so they keep uploading every miss.
+_MOE_CACHE_THIN_IQUANT_RE = re.compile(r"(?<![a-z0-9])iq[1-4]", re.IGNORECASE)
+
+
+def _thin_cache_takes_cpu_share(
+    resident_share: Optional[float],
+    link_gbps: Optional[float],
+    decode_threads: Optional[int],
+    max_share: Optional[float],
+) -> bool:
+    return (
+        resident_share is not None
+        and max_share is not None
+        and 0 < resident_share < max_share
+        and link_gbps is not None
+        and 0 < link_gbps <= _MOE_CACHE_THIN_MAX_GBPS
+        and decode_threads is not None
+        and decode_threads >= _MOE_CACHE_THIN_MIN_DECODE_THREADS
+    )
+
+
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -32243,6 +32268,7 @@ class LlamaCppBackend:
                 _gemma_pair = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
+                _moe_share: Optional[float] = None
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
@@ -40826,6 +40852,50 @@ class LlamaCppBackend:
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
                         _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
+                        if (
+                            not _cpu_share
+                            and (os.environ.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+                            in ("", "auto")
+                            and _moe_cache_cpu_share_tokens(
+                                cmd,
+                                server_caps,
+                                env = {
+                                    **os.environ,
+                                    _MOE_CACHE_CPU_SHARE_ENV: _MOE_CACHE_THIN_CPU_SHARE,
+                                },
+                            )
+                            and not extra_args
+                            and sys.platform.startswith("linux")
+                            and len(_detected_gpus or ()) == 1
+                            and not _MOE_CACHE_THIN_IQUANT_RE.search(
+                                os.path.basename(model_path or "")
+                            )
+                            and _moe_share is not None
+                            and (
+                                _thin_max := self._moe_cache_weak_link_max_share(
+                                    model_path, drafter = _mtp_will_engage
+                                )
+                            )
+                            is not None
+                            and _moe_share < _thin_max
+                            # The link query last: only a priced thin cache pays for nvidia-smi.
+                            and _thin_cache_takes_cpu_share(
+                                _moe_share,
+                                (self._nvidia_host_link() or (None, None))[0],
+                                _spilled_decode_threads(n_threads, extra_args),
+                                _thin_max,
+                            )
+                        ):
+                            _cpu_share = ["--moe-cache-cpu-share", _MOE_CACHE_THIN_CPU_SHARE]
+                            logger.info(
+                                "MoE cache: about %.0f%% of the routed experts fit the cache behind a "
+                                "PCIe link of %.0f GB/s or less, so the CPU computes %.0f%% of the misses "
+                                "instead of uploading them (%s=off uploads them all).",
+                                100 * _moe_share,
+                                _MOE_CACHE_THIN_MAX_GBPS,
+                                100 * float(_MOE_CACHE_THIN_CPU_SHARE),
+                                _MOE_CACHE_CPU_SHARE_ENV,
+                            )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
