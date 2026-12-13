@@ -3298,7 +3298,10 @@ def _compiling():
 def _vetoing_hooks(hooks):
     """Any step hook not marked as an observer (it must not touch weights, grads or optimizer state on any rank).
     Unsloth's cache epoch counters are marked, so importing Unsloth no longer turns distributed_ns off."""
-    return any(not getattr(h, "_unsloth_step_observer", False) for h in (hooks or {}).values())
+    # `is True`: a Mock hook answers any attribute with a truthy child mock.
+    return any(
+        getattr(h, "_unsloth_step_observer", False) is not True for h in (hooks or {}).values()
+    )
 
 
 def _global_step_hooks():
@@ -3339,10 +3342,22 @@ def _ddp_group_of(params):
     for ref in getattr(scope, "_ACTIVE_TRAINERS", ()):
         trainer = ref()
         for obj in (getattr(trainer, "model_wrapped", None), getattr(trainer, "model", None)):
+            # Accelerate compiles the DDP wrapper itself: model_wrapped is then an OptimizedModule.
+            obj = getattr(obj, "_orig_mod", obj)
             if issubclass(type(obj), DistributedDataParallel):
                 found[id(obj)] = obj
-    owners = [obj for obj in found.values() if ids <= {id(p) for p in obj.module.parameters()}]
+    owners = [obj for obj in found.values() if ids <= _ddp_synced_param_ids(obj)]
     return owners[0].process_group if len(owners) == 1 else None
+
+
+def _ddp_synced_param_ids(ddp):
+    """Parameters whose gradients are averaged across the replicas. DDP-ignored weights keep rank-local gradients
+    (their contents can diverge after the first replication check passed), except the towers Unsloth averages itself."""
+    ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
+    module = ddp.module
+    synced = {id(p) for name, p in module.named_parameters() if name not in ignored}
+    synced.update(id(p) for p in getattr(module, "_unsloth_ddp_tower_params", None) or ())
+    return synced
 
 
 _CHECKSUM_SLICE = 1 << 22

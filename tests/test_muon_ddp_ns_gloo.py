@@ -90,6 +90,11 @@ def _run(
     elif hook == "global":
         from torch.optim.optimizer import register_optimizer_step_post_hook
         register_optimizer_step_post_hook(lambda *args: None)
+    elif hook == "mock":
+        from unittest import mock
+
+        from torch.optim.optimizer import register_optimizer_step_pre_hook
+        register_optimizer_step_pre_hook(mock.Mock(return_value = None))
     elif hook:
         opt.register_step_pre_hook(lambda *args: None)
     if sr is not None:
@@ -164,7 +169,7 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         if mode == "subsets":
             run["drop"] = {0: {2 - rank}, 1: {2}}
         hook = mode == "hooks" or (mode == "hook_rank0" and rank == 0)
-        if mode in ("observer", "global"):
+        if mode in ("observer", "global", "mock"):
             hook = mode
         kwargs = dict(distributed_ns = True, hook = hook)
         dtype = torch.bfloat16 if mode == "sr" else torch.float32
@@ -181,21 +186,30 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             )
             if mode == "subgroups_world":
                 kwargs["process_group"] = dist.group.WORLD
-        elif mode == "frozen_ddp":
+        elif mode in ("frozen_ddp", "frozen_compiled", "ddp_ignored", "ddp_ignored_tower"):
             # Trainer.train builds DDP, then gc.freeze()s the heap after step 1 (models/_gc_train_scope.py).
             import gc
             import types
 
             module = torch.nn.Module()
             module.weights = torch.nn.ParameterList(params)
+            if mode.startswith("ddp_ignored"):
+                # A DDP-ignored weight keeps a rank-local gradient unless Unsloth averages it as a tower weight.
+                torch.nn.parallel.DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(
+                    module, ["weights.1"]
+                )
+                if mode == "ddp_ignored_tower":
+                    module._unsloth_ddp_tower_params = [params[1]]
             ddp = torch.nn.parallel.DistributedDataParallel(module)
-            trainer = types.SimpleNamespace(model_wrapped = ddp, model = module)
+            wrapped = torch.compile(ddp, backend = "eager") if mode == "frozen_compiled" else ddp
+            trainer = types.SimpleNamespace(model_wrapped = wrapped, model = module)
             scope = types.ModuleType("unsloth.models._gc_train_scope")
             scope._ACTIVE_TRAINERS = [lambda: trainer]
             sys.modules[scope.__name__] = scope
             keep = (ddp, trainer)
-            gc.collect()
-            gc.freeze()
+            if not mode.startswith("ddp_ignored"):
+                gc.collect()
+                gc.freeze()
         elif mode != "ddp_absent":
             kwargs["process_group"] = dist.group.WORLD
         compiling = torch.compiler.is_compiling
@@ -366,8 +380,27 @@ def test_ddp_found_after_the_trainer_freezes_the_heap():
     assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
 
 
-def test_unmarked_global_step_hook_steps_locally():
-    rows = _spawn(2, torch.float32, 48 * 48 * 4, "global")
+def test_ddp_found_through_a_compiled_trainer_wrapper():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "frozen_compiled")
+    _assert_local(rows)
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+def test_ddp_ignored_weight_steps_locally():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "ddp_ignored")
+    _assert_local(rows)
+    assert all(r["owned_calls"] == r["local_calls"] for r in rows)
+
+
+def test_ddp_ignored_tower_weight_averaged_by_unsloth_keeps_the_split():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "ddp_ignored_tower")
+    _assert_local(rows)
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+@pytest.mark.parametrize("mode", ["global", "mock"])
+def test_unmarked_global_step_hook_steps_locally(mode):
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, mode)
     _assert_local(rows)
     assert all(r["owned_calls"] == r["local_calls"] for r in rows)
 
