@@ -73,6 +73,11 @@ from .import_fixes import fix_peft_stale_torchao_import_error
 fix_peft_stale_torchao_import_error()
 del fix_peft_stale_torchao_import_error
 
+from .import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+fix_peft_torchao_missing_tensor_subclass()
+del fix_peft_torchao_missing_tensor_subclass
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
