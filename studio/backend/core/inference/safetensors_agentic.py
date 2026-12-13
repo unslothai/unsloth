@@ -782,7 +782,7 @@ def run_safetensors_tool_loop(
     next_call_id = 0
     reprompt_count = 0
     # Multistep browser tasks nudge once per tool turn; other requests never nudge after tools.
-    browser_turns = any(name in STEPWISE for name in _active_tool_names(studio_tools))
+    browser_turns = any(name in STEPWISE for name in _active_tool_names(studio_tools or []))
     post_tool_reprompts = 0
     # Text that triggered the last nudge; if the retry restates it, stop (GGUF parity).
     last_reprompt_text = ""

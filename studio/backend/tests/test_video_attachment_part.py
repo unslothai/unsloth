@@ -182,7 +182,8 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     block = source[client_tools : source.index("\n    )", client_tools)]
     # Strip comments and narrow to the ONE escape-hatch line, or other occurrences match.
     block = "\n".join(line.split("#")[0] for line in block.splitlines())
-    escape = next(line for line in block.splitlines() if "not _sf_tools_on" in line)
+    assert "not _sf_tools_on" in block
+    escape = next(line for line in block.splitlines() if "bool(_video_clips)" in line)
     assert "and not _sf_use_tools" in escape, escape
     # Image and clip must be ALTERNATIVES, each read positively, in either order.
     image = r"(?:\bimage is not None\b|\b_sf_has_(?:any_)?image\b)"
