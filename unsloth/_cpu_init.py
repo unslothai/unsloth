@@ -854,13 +854,16 @@ def _install_cpu_parallel_resume_guard():
             and not self.__dict__.get("_unsloth_portable_resume")
             and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
         ):
-            # The GPU Trainer installs the layout-portable loader in __init__ (models/_utils.py); the CPU Trainer
-            # did not, so a tensor parallel checkpoint's name-keyed optimizer.pt (its groups split by tensor type)
-            # failed torch's positional group check, and AdamW4bit's packed 4-bit moments reached torch Adam /
-            # AdamW as codes (KeyError: 'exp_avg' on the first step). Install it here, lazily, and dispatch again.
-            # Expert parallel checkpoints keep the stock positional load.
-            portable = _import_without_triton("models.portable_resume")
-            if portable.install_portable_resume(self):
+            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
+            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            try:
+                installed = _import_without_triton(
+                    "models.portable_resume"
+                ).install_portable_resume(self)
+            except Exception as e:
+                print(f"Unsloth: layout-portable resume not installed ({e}).")
+                installed = False
+            if installed:
                 return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
         return original(self, checkpoint, *args, **kwargs)
 
