@@ -8,8 +8,9 @@ import logging
 import os
 import re
 import uuid
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Not "local": "local-" ids are the AMD Q4NX exports in npu_backend.
 EXPORT_OWNER = "studio-export"
@@ -29,9 +30,56 @@ HEXAGON_NATIVE_QUANTS = (
     "MXFP4",
 )
 _QUANT_TAG_RE = re.compile(
-    r"(?:^|[-_.])(BF16|F16|F32|Q8_0|Q6_K|Q5_K_[SML]|Q4_K_[SML]|Q4_1|Q4_0|Q3_K_[SML]|Q2_K_S|Q2_K|IQ4_XS|IQ4_NL|IQ3_XXS|IQ3_XS|IQ3_[SM]|IQ2_XXS|IQ2_XS|IQ2_[SM]|IQ1_XXS|IQ1_XS|IQ1_[SM]|MXFP4)(?=[-_.]|$)",
+    r"(?:^|[-_.])(BF16|F16|F32|Q8_0|Q6_K|Q5_K_[SML]|Q4_K_XL|Q4_K_[SML]|Q4_1|Q4_0|Q3_K_[SML]|Q2_K_S|Q2_K|IQ4_XS|IQ4_NL|IQ3_XXS|IQ3_XS|IQ3_[SM]|IQ2_XXS|IQ2_XS|IQ2_[SM]|IQ1_XXS|IQ1_XS|IQ1_[SM]|MXFP4)(?=[-_.]|$)",
     re.IGNORECASE,
 )
+
+
+def is_text_gguf(path: Path) -> bool:
+    """Reject known companion files, split shards and two-pass exports by name."""
+    name = path.name.lower()
+    return (
+        name.endswith(".gguf")
+        and not name.startswith((".", "eagle3-", "mtp-"))
+        and "mmproj" not in name
+        and not re.search(r"-\d{5}-of-\d{5}\.gguf$", name)
+        and not ("moon-beam-" in name and re.search(r"[-_.](mtp|loop)[-_.]", name))
+    )
+
+
+@lru_cache(maxsize = 32)
+def _single_pass_index(path: Path, size: int, modified: int) -> bool:
+    # A changed size or timestamp invalidates the result. Keep no open memory maps.
+    import gguf
+    tensors = gguf.GGUFReader(str(path)).tensors
+    return bool(tensors) and all(
+        not t.name.startswith("loop.")
+        and ".loop_" not in t.name
+        and t.data_offset + t.n_bytes <= size
+        for t in tensors
+    )
+
+
+def valid_text_export(path: Path) -> bool:
+    if not is_text_gguf(path):
+        return False
+    if "moon-beam-" not in path.name.lower():
+        return True
+    try:
+        stat = path.stat()
+        return _single_pass_index(path, stat.st_size, stat.st_mtime_ns)
+    except Exception:
+        # Truncated files and unsupported formats must never become cached models.
+        logging.getLogger(__name__).debug("Cannot validate GGUF %s", path, exc_info = True)
+        return False
+
+
+def can_register_quant(path: Path, quant: Optional[str]) -> bool:
+    # These mixed MoE files may use host kernels for some tensors. They
+    # should not be advertised as native Hexagon quantization formats.
+    return quant in HEXAGON_NATIVE_QUANTS or (
+        "moon-beam-" in path.name.lower() and quant in ("IQ4_XS", "IQ1_S", "IQ2_M", "Q4_K_XL")
+    )
 
 
 def resolve_studio_exports() -> Path:
@@ -163,6 +211,46 @@ def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_c
     return manifest_path
 
 
+def pull_text_gguf(cache: Path, row: dict[str, Any], progress: Callable[[int], None]) -> None:
+    """Pin both revision and file. GenieX's precision filter can match multiple weights."""
+    from huggingface_hub import hf_hub_download
+    from tqdm import tqdm
+
+    repo, _, quant = row["checkpoint"].partition(":")
+    filename = row["text_gguf"]
+    revision = row["revision"]
+    if (
+        not re.fullmatch(r"[\w-]+/[\w-][\w.-]*", repo)
+        or not re.fullmatch(r"[\w-][\w.-]*\.gguf", filename)
+        or not re.fullmatch("[a-f0-9]{40}", revision)
+        or not is_text_gguf(Path(filename))
+        or detect_quant_from_filename(Path(filename)) != quant
+    ):
+        raise ValueError("Invalid single-file GGUF preset.")
+
+    class DownloadProgress(tqdm):
+        def update(self, n = 1):
+            result = super().update(n)
+            if self.total:
+                progress(min(99, int(100 * self.n / self.total)))
+            return result
+
+    # local_dir keeps the weights in the target cache, without a second Hub copy.
+    destination = cache / "models" / repo
+    path = Path(
+        hf_hub_download(
+            repo_id = repo,
+            filename = filename,
+            revision = revision,
+            local_dir = destination,
+            tqdm_class = DownloadProgress,
+        )
+    )
+    if path.name != filename or path.stat().st_size != row["weight_bytes"]:
+        raise ValueError(f"Incomplete or unexpected GGUF for {repo}.")
+    register_in_geniex(path, repo, quant, cache)
+
+
 def _removed_path(geniex_cache: Path) -> Path:
     return geniex_cache / "models" / EXPORT_OWNER / "removed.json"
 
@@ -204,16 +292,11 @@ def scan_studio_exports(geniex_cache: Path) -> int:
         if len(Path(root).relative_to(exports_dir).parts) >= 4:
             dirs[:] = []
         for fname in sorted(files):
-            low = fname.lower()
-            if (
-                not low.endswith(".gguf")
-                or low.startswith((".", "eagle3-", "mtp-"))
-                or "mmproj" in low
-            ):
-                continue
             src = Path(root) / fname
+            if not valid_text_export(src):
+                continue
             quant = detect_quant_from_gguf(src)
-            if quant not in HEXAGON_NATIVE_QUANTS:
+            if not quant or not can_register_quant(src, quant):
                 continue
             repo = _export_repo(geniex_cache, src, quant)
             try:

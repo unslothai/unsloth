@@ -144,10 +144,10 @@ def _json_rows(output: str) -> Optional[list[dict[str, Any]]]:
 
 
 def _exports():
-    try:
+    if __package__:
+        from . import geniex_exports
+    else:
         import geniex_exports
-    except ImportError:
-        from core.inference import geniex_exports  # type: ignore[no-redef]
     return geniex_exports
 
 
@@ -236,6 +236,35 @@ class GenieX:
     def _geniex_data_dir(self) -> Path:
         env_dir = os.environ.get("GENIEX_DATADIR", "").strip()
         return Path(os.path.expanduser(env_dir)) if env_dir else (Path.home() / ".cache" / "geniex")
+
+    def runtime_error(self, row: dict[str, Any]) -> Optional[str]:
+        if not row["checkpoint"].lower().startswith("tablinum/moon-beam-3-"):
+            return None
+        _, output, _ = self.version_info()
+        if re.search(r"LlamaCPP Runtime Hash:\s*93cf736", output):
+            return "Moon-Beam 3 requires a Qwen4 tokenizer. GenieX runtime 93cf736 cannot load it."
+        return None
+
+    def check_pull_space(self, row: dict[str, Any]) -> None:
+        """Check the cache volume before starting a known single-file download."""
+        filename = row.get("text_gguf")
+        needed = row.get("weight_bytes")
+        if not filename or not isinstance(needed, int) or row.get("downloaded"):
+            return
+        directory = self._geniex_data_dir() / "models" / row["checkpoint"].split(":", 1)[0]
+        try:
+            # A sparse or preallocated file can report the full logical length
+            # before the downloader has written any weights.
+            while not directory.exists() and directory.parent != directory:
+                directory = directory.parent
+            free = shutil.disk_usage(directory).free
+        except OSError:
+            return
+        if needed > free:
+            raise ValueError(
+                f"{filename} requires {needed / 1e9:.2f} GB of free space in the GenieX cache. "
+                f"Only {free / 1e9:.2f} GB is free."
+            )
 
     def _precision_meta(
         self, name: str, precision: Optional[str], fallback_bytes: Any
@@ -357,6 +386,9 @@ class GenieX:
                 "size": size_gb,
                 "n_layers": int(preset.get("n_layers") or 40),
                 "min_ram_gb": int(preset.get("min_ram_gb") or 8),
+                "text_gguf": preset.get("text_gguf"),
+                "weight_bytes": preset.get("weight_bytes"),
+                "revision": preset.get("revision"),
                 "mtp_file": preset.get("mtp_file"),
                 "mtp_path": mtp_path,
                 "downloaded": downloaded,
@@ -806,17 +838,59 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             else:
                 self._json(200, {"status": "success"})
 
+        def _pull_text(self, row: dict[str, Any]) -> None:
+            last = -1
+
+            def emit(event: str, **data: Any) -> None:
+                payload = json.dumps({"model": row["id"], **data})
+                self.wfile.write(f"event: {event}\ndata: {payload}\n\n".encode("utf-8"))
+                self.wfile.flush()
+
+            def progress(percent: int) -> None:
+                nonlocal last
+                if percent > last:
+                    last = percent
+                    emit("progress", status = "downloading", percent = percent)
+
+            self.close_connection = True
+            progress(0)
+            try:
+                if not row.get("downloaded"):
+                    _exports().pull_text_gguf(geniex._geniex_data_dir(), row, progress)
+                geniex.invalidate_cache()
+                if not find(row["id"]).get("downloaded"):
+                    raise RuntimeError(
+                        "GenieX did not list the downloaded model. Check the cache for an unfinished GenieX pull."
+                    )
+            except Exception as exc:
+                emit("error", error = str(exc))
+                return
+            emit("complete", status = "success", percent = 100)
+
         def _pull(self, body: dict[str, Any]) -> None:
             try:
                 row = find(str(body.get("model_name") or ""))
             except Exception as exc:  # noqa: BLE001
                 self._error(404, str(exc))
                 return
+            try:
+                geniex.check_pull_space(row)
+            except ValueError as exc:
+                self._error(507, str(exc))
+                return
+            error = geniex.runtime_error(row)
+            if error:
+                self._error(409, error)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
+
+            if row.get("text_gguf"):
+                self._pull_text(row)
+                return
 
             cmd = [str(geniex.binary), "pull", row["checkpoint"], "--skip-update"]
             log(f"Pulling model: {' '.join(cmd)}")
@@ -1102,6 +1176,10 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     self._error(404, str(exc))
                     return
 
+                error = geniex.runtime_error(row)
+                if error:
+                    self._error(409, error)
+                    return
                 requested_ctx = (
                     body.get("ctx_size")
                     if isinstance(body.get("ctx_size"), int) and body.get("ctx_size") > 0

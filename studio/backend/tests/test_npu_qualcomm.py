@@ -508,6 +508,136 @@ def test_a_model_geniex_refuses_fails_with_its_reason(host, monkeypatch):
     assert not serving.alive()
 
 
+def test_moon_beam_catalog_selects_single_pass_and_plans_large_models(host, monkeypatch):
+    client, _, logged = host
+    rows = {
+        r["checkpoint"]: r
+        for r in client.get("/v1/models?show_all=true").json()["data"]
+        if "Moon-Beam-" in r["checkpoint"]
+    }
+    assert len(rows) == len({r["id"] for r in rows.values()}) == 6
+    assert rows["tablinum/Moon-Beam-8B-A1B-NPU:Q4_0"]["n_layers"] == 24
+    assert rows["tablinum/Moon-Beam-16B-A3B-GGUF:IQ4_XS"]["n_layers"] == 27
+    assert rows["tablinum/Moon-Beam-2-8B-A1B-NPU-Research-Preview:Q4_0"]["n_layers"] == 24
+    second = rows["tablinum/Moon-Beam-2-8B-A1B-GGUF:IQ4_XS"]
+    third = rows["tablinum/Moon-Beam-3-35B-A3B-GGUF:IQ1_S"]
+    assert third["n_layers"] == 40 and third["size"] == 21.27
+    plan = gh.plan_model_execution(third, {"total_ram_gb": 16, "avail_ram_gb": 8})
+    assert (plan["tier"], plan["ctx"]) == ("hybrid_npu_ssd", 4096)
+    for row in rows.values():
+        assert gx.is_text_gguf(Path(row["text_gguf"]))
+        assert (
+            gx.detect_quant_from_filename(Path(row["text_gguf"])) == row["checkpoint"].split(":")[1]
+        )
+        assert round(row["weight_bytes"] / 1e9, 2) == row["size"]
+    monkeypatch.setattr(
+        gh.shutil, "disk_usage", lambda _: types.SimpleNamespace(free = 20_000_000_000)
+    )
+    response = client.post("/v1/pull", json = {"model_name": third["id"]})
+    assert response.status_code == 507 and "21.27 GB" in response.text
+    assert not any(args[0] == "pull" for args in logged())
+    monkeypatch.setattr(
+        gh.shutil, "disk_usage", lambda _: types.SimpleNamespace(free = 30_000_000_000)
+    )
+    monkeypatch.setattr(
+        gh.GenieX, "version_info", lambda _: (0, "LlamaCPP Runtime Hash:  93cf736", "0.12.0")
+    )
+    for route in ("/v1/pull", "/v1/load"):
+        response = client.post(route, json = {"model_name": third["id"]})
+        assert response.status_code == 409 and "Qwen4" in response.text
+    monkeypatch.setattr(gh.GenieX, "version_info", lambda _: (0, "new runtime", None))
+    pulls = []
+
+    def download(cache, row, progress):
+        pulls.append((row["text_gguf"], row["revision"]))
+        progress(50)
+
+    monkeypatch.setattr(gh._exports(), "pull_text_gguf", download)
+    failed = client.post("/v1/pull", json = {"model_name": second["id"]})
+    assert "event: error" in failed.text and "event: complete" not in failed.text
+    cached = []
+    monkeypatch.setattr(gh.GenieX, "cached_models", lambda self: cached)
+
+    def register(cache, row, progress):
+        download(cache, row, progress)
+        repo, _, precision = row["checkpoint"].partition(":")
+        cached.append({"name": repo, "precisions": [precision]})
+
+    monkeypatch.setattr(gh._exports(), "pull_text_gguf", register)
+    for row in (second, third):
+        response = client.post("/v1/pull", json = {"model_name": row["id"]})
+        assert "event: complete" in response.text and '"percent": 50' in response.text
+        assert pulls[-1] == (row["text_gguf"], row["revision"])
+    assert not any(args[0] in ("pull", "serve") for args in logged())
+
+
+def test_a_pinned_weight_is_registered_only_after_a_complete_download(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    repo = "tablinum/Moon-Beam-2-8B-A1B-GGUF"
+    filename = "Moon-Beam-2-8B-A1B-IQ4_XS.gguf"
+    row = {
+        "checkpoint": repo + ":IQ4_XS",
+        "revision": "a" * 40,
+        "text_gguf": filename,
+        "weight_bytes": 8,
+    }
+    directory = tmp_path / "models" / repo
+    directory.mkdir(parents = True)
+    path = directory / filename
+
+    def download(**kwargs):
+        assert kwargs["filename"] == filename and kwargs["repo_id"] == repo
+        assert kwargs["revision"] == row["revision"] and kwargs["local_dir"] == directory
+        return path
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    path.write_bytes(b"GGUF")
+    with pytest.raises(ValueError, match = "Incomplete"):
+        gx.pull_text_gguf(tmp_path, row, lambda _: None)
+    manifest = directory / "geniex.json"
+    assert not manifest.exists()
+    path.write_bytes(b"GGUF" * 2)
+    gx.pull_text_gguf(tmp_path, row, lambda _: None)
+    assert json.loads(manifest.read_text())["ModelFile"]["IQ4_XS"]["Name"] == filename
+
+
+def test_moon_beam_export_inspects_the_tensor_index_before_linking(tmp_path, monkeypatch):
+    path = tmp_path / "Moon-Beam-2-8B-A1B-Q4_K_M.gguf"
+    path.write_bytes(b"GGUF" * 4)
+    tensor = types.SimpleNamespace(name = "loop.pass_emb.weight", data_offset = 8, n_bytes = 8)
+    reader = types.SimpleNamespace(tensors = [tensor])
+    monkeypatch.setitem(sys.modules, "gguf", types.SimpleNamespace(GGUFReader = lambda _: reader))
+    assert not gx.valid_text_export(path)
+    tensor.name = "output.weight"
+    path.write_bytes(b"GGUF" * 3)
+    assert not gx.valid_text_export(path)
+    path.write_bytes(b"GGUF" * 5)
+    assert gx.valid_text_export(path)
+
+
+def test_moon_beam_mixed_exports_exclude_drafters_loops_and_shards(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    for name in (
+        "Moon-Beam-3-35B-A3B-LB-IQ1_S",
+        "Moon-Beam-3-35B-A3B-LB-IQ2_M",
+        "Moon-Beam-3-35B-A3B-LB-Q4_K_XL",
+        "Moon-Beam-2-8B-A1B-IQ4_XS",
+        "Moon-Beam-8B-A1B-MTP-Q4_K_M",
+        "Moon-Beam-2-8B-A1B-Q4_K_M-LOOP",
+        "Moon-Beam-3-35B-A3B-Q8_0-00001-of-00002",
+        "other-IQ1_S",
+    ):
+        (exports / f"{name}.gguf").write_bytes(b"gguf")
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(gx, "_single_pass_index", lambda *args: True)
+    assert gx.scan_studio_exports(cache) == 4
+    quants = {q for m in cache.rglob("geniex.json") for q in json.loads(m.read_text())["ModelFile"]}
+    assert quants == {"IQ1_S", "IQ2_M", "Q4_K_XL", "IQ4_XS"}
+
+
 def test_pull_streams_progress_then_complete(host):
     client, _, logged = host
     r = client.post("/v1/pull", json = {"model_name": "unsloth--Qwen3-4B-GGUF-Q4_0-NPU"})
