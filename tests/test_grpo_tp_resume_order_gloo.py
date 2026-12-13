@@ -75,7 +75,7 @@ def _torchrun(tmp_path, *extra):
 def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_path):
     for name in ("trl", "datasets"):
         if importlib.util.find_spec(name) is None:
-            pytest.skip(f"{name} is not installed")
+            pytest.skip(reason = f"{name} is not installed: the GRPO worker needs it")
     _torchrun(tmp_path)
     _torchrun(tmp_path, str(tmp_path / "full" / "checkpoint-10"))
     for rank in range(2):

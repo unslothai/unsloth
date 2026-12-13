@@ -54,6 +54,7 @@ if rank == 0 and not os.path.exists(os.path.join(fixture, "config.json")):
         bos_token = "<s>",
         eos_token = "</s>",
         unk_token = "<unk>",
+        model_input_names = ["input_ids", "attention_mask"],
     ).save_pretrained(fixture)
 dist.barrier()
 model, tok = FastLanguageModel.from_pretrained(
