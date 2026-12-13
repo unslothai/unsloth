@@ -1887,7 +1887,9 @@ def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, m
     assert engine_install.support_reason("strata") is None
 
 
-def test_strata_keeps_the_kernel_target_under_a_rejected_per_node_override(strata_on_rocm, monkeypatch):
+def test_strata_keeps_the_kernel_target_under_a_rejected_per_node_override(
+    strata_on_rocm, monkeypatch
+):
     from utils.hardware import amd
 
     monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: [(1, "gfx90c")])
@@ -1908,4 +1910,3 @@ def test_strata_reads_the_windows_inventory_under_an_unnamed_override(strata_on_
     )
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.10.0")
     assert "found gfx90c" in engine_install.support_reason("strata")
-
