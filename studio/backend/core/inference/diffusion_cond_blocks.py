@@ -634,15 +634,12 @@ def _conditioning_blocks(module: Any, has_cond: bool) -> list:
 
 
 def resident_last_test(module: Any, device: Any) -> Optional[Any]:
-    """Place Base's cached conditioning last, or just Klein's edit-only stack on a fenced flow-map load."""
     if not _switch(COND_RESIDENT_LAST_ENV):
         return None
     flow = type(module).__name__ == "Flux3Transformer2DModel" and bool(
         getattr(getattr(module, "config", None), "flow_map", False)
     )
     if flow:
-        # Target time modulates conditioning. Only the reference stack skips text-only
-        # calls. Require per-group fences, so switching to an edit can onload the newly used groups.
         from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
         if module_prefetcher(module) is None or not seed_group_order_enabled():
             return None
@@ -675,7 +672,6 @@ def resident_last_test(module: Any, device: Any) -> Optional[Any]:
 
 
 def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
-    """A text render after an edit must not reissue the edit uploads, even if no other group streams."""
     if getattr(module, "_unsloth_resident_last", None) is None:
         return
     try:
@@ -684,7 +680,6 @@ def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
         pf = module_prefetcher(module)
         if pf is None or pf.active or pf.ready or not seed_group_order_enabled():
             return
-        # One group per block. Unknown layouts keep learning the order from actual onloads.
         live = {}
         for group in pf.groups:
             if not pf.owns(group):
@@ -710,7 +705,7 @@ def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
             # Empty is significant: end() cannot learn an order from a fully resident text path.
             pf.order = order
             pf.seeded = True
-    except Exception:  # noqa: BLE001 - a speed hint, retain the recorded order on an unfamiliar layout
+    except Exception:  # noqa: BLE001
         return
 
 

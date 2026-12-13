@@ -6491,7 +6491,6 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
 
 
 def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
-    """Place FLUX.3 Base cached blocks or Klein reference-only blocks after per-step blocks."""
     try:
         from .diffusion_cond_blocks import resident_last_test
         return resident_last_test(module, device)
