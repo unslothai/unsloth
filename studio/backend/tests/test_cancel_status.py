@@ -20,6 +20,7 @@ from state import active_generations
 def registry(monkeypatch):
     monkeypatch.setattr(inference, "_CANCEL_REGISTRY", {})
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
+    monkeypatch.setattr(inference, "_RECENT_EXITS", {})
     active_generations.reset_for_tests()
     yield
     active_generations.reset_for_tests()
@@ -89,3 +90,108 @@ def test_status_does_not_cancel_or_stash(client):
         assert not event.is_set()
     _state(client, "fresh")
     assert inference._PENDING_CANCELS == {}
+
+
+class _Backend:
+    is_loaded = True
+    _auth_headers = {"Authorization": "Bearer llama-key"}
+
+    def __init__(self, port):
+        self._port = port
+
+
+def _cancel_and_leave(client, cancel_id):
+    event = threading.Event()
+    with inference._TrackedCancel(event, cancel_id, model = "m", kind = "completions"):
+        client.post("/api/inference/cancel", json = {"cancel_id": cancel_id})
+
+
+def test_cancelled_request_waits_for_llama_server_to_free_the_slot(client, monkeypatch):
+    busy = [1]
+
+    async def fake_busy(_backend):
+        return busy[0]
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", fake_busy)
+    _cancel_and_leave(client, "draining")
+    assert _state(client, "draining")["state"] == "cancelling"
+    busy[0] = 0
+    assert _state(client, "draining")["state"] == "stopped"
+    busy[0] = 1
+    assert _state(client, "draining")["state"] == "stopped"
+
+
+def test_busy_slots_of_other_live_requests_do_not_block_stopped(client, monkeypatch):
+    async def fake_busy(_backend):
+        return 1
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", fake_busy)
+    _cancel_and_leave(client, "mine")
+    with inference._TrackedCancel(threading.Event(), "other", model = "m", kind = "completions"):
+        assert _state(client, "mine")["state"] == "stopped"
+
+
+def test_unreadable_slots_and_expired_settling_report_stopped(client, monkeypatch):
+    async def no_slots(_backend):
+        return None
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", no_slots)
+    _cancel_and_leave(client, "unreadable")
+    assert _state(client, "unreadable")["state"] == "stopped"
+
+    async def always_busy(_backend):
+        return 4
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", always_busy)
+    _cancel_and_leave(client, "expired")
+    monkeypatch.setattr(inference, "_RECENT_EXIT_TTL_S", -1.0)
+    assert _state(client, "expired")["state"] == "stopped"
+
+
+def test_llama_busy_slots_reads_the_loopback_server():
+    import asyncio
+    import json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["path"], seen["auth"] = self.path, self.headers.get("Authorization")
+            body = json.dumps(
+                [{"id": 0, "is_processing": True}, {"id": 1, "is_processing": False}]
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    try:
+        backend = _Backend(server.server_address[1])
+        assert asyncio.run(inference._llama_busy_slots(backend)) == 1
+        assert seen == {"path": "/slots", "auth": "Bearer llama-key"}
+        backend.is_loaded = False
+        assert asyncio.run(inference._llama_busy_slots(backend)) is None
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asyncio.run(inference._llama_busy_slots(_Backend(server.server_address[1]))) is None
+
+
+def test_cancel_after_the_request_finished_is_stopped(client, monkeypatch):
+    async def must_not_read(_backend):
+        raise AssertionError("a finished request needs no slot check")
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", must_not_read)
+    with inference._TrackedCancel(threading.Event(), "done", model = "m", kind = "completions"):
+        pass
+    assert client.post("/api/inference/cancel", json = {"cancel_id": "done"}).json() == {
+        "cancelled": 0
+    }
+    assert _state(client, "done")["state"] == "stopped"

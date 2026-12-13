@@ -5636,6 +5636,10 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
+# Keyed requests that left Studio -> (time, llama backend, cancelled); a cancelled one's slot frees up to seconds later.
+_RECENT_EXITS: dict = {}
+_RECENT_EXIT_TTL_S = 30.0
+
 
 def _account_cancel_key(key):
     # Tuples cannot collide with the legacy string ids of one-account installs.
@@ -5647,6 +5651,8 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
+    for k in [k for k, v in _RECENT_EXITS.items() if now - v[0] > _RECENT_EXIT_TTL_S]:
+        _RECENT_EXITS.pop(k, None)
 
 
 class _TrackedCancel:
@@ -5721,6 +5727,14 @@ class _TrackedCancel:
 
     def __exit__(self, *exc):
         with _CANCEL_LOCK:
+            if self.keys:
+                exited = (
+                    time.monotonic(),
+                    self._slot.llama if self._slot is not None else _llama_cpp_backend,
+                    self.event.is_set(),
+                )
+                for k in self.keys:
+                    _RECENT_EXITS[k] = exited
             for k in self.keys:
                 bucket = _CANCEL_REGISTRY.get(k)
                 if bucket is None:
@@ -24970,18 +24984,45 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
-def _cancel_id_state(cancel_id: str) -> dict:
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    port = getattr(llama_backend, "_port", None)
+    if not getattr(llama_backend, "is_loaded", False) or not port:
+        return None
+    try:
+        async with httpx.AsyncClient(trust_env = False, timeout = 2.0) as client:
+            response = await client.get(
+                f"http://127.0.0.1:{port}/slots",
+                headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
+            )
+        response.raise_for_status()
+        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+    except Exception as exc:
+        logger.debug("llama-server /slots read failed: %s", exc)
+        return None
+
+
+async def _cancel_id_state(cancel_id: str) -> dict:
     key = _account_cancel_key(cancel_id)
     with _CANCEL_LOCK:
         _prune_pending(time.monotonic())
         events = list(_CANCEL_REGISTRY.get(key, ()))
         pending = key in _PENDING_CANCELS
+        exited = _RECENT_EXITS.get(key)
     if events:
         state = "cancelling" if all(ev.is_set() for ev in events) else "running"
-    elif pending:
+    elif pending and exited is None:
         state = "cancel_pending"
     else:
         state = "stopped"
+        if exited is not None and exited[2]:
+            # Slots are unlabeled, so more busy slots than live Studio requests means a dropped one still decodes.
+            busy = await _llama_busy_slots(exited[1])
+            if busy is not None and busy > active_generations.count(include_external = False):
+                state = "cancelling"
+            else:
+                with _CANCEL_LOCK:
+                    if _RECENT_EXITS.get(key) is exited:
+                        _RECENT_EXITS[key] = exited[:2] + (False,)
     return {"cancel_id": cancel_id, "state": state, "requests": len(events)}
 
 
@@ -24990,12 +25031,12 @@ async def cancel_status(cancel_id: str, current_subject: str = Depends(get_curre
     """State of the requests registered under a cancel_id.
 
     running        - registered and not cancelled.
-    cancelling     - cancel signalled; Studio still holds the request or its llama-server connection.
+    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
+                     decoding it after Studio closed the connection.
     cancel_pending - cancel stashed before the request registered; applied when it does.
-    stopped        - nothing registered: the request finished and its upstream connection is closed,
-                     or the id was never seen.
+    stopped        - not running in Studio or llama-server, or the id was never seen.
     """
-    return _cancel_id_state(cancel_id)
+    return await _cancel_id_state(cancel_id)
 
 
 @studio_router.post("/tool-confirm")
