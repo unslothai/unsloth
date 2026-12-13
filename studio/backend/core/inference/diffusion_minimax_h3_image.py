@@ -6817,7 +6817,6 @@ def race_checkpoint_attention(
             _weights_on(attn, device) if stage is not None else contextlib.nullcontext(),
         ):
             if kernel_pair:
-                # Only the 2K bucket, no SageAttention. Do not time native twice or compile a short case.
                 if not kernel:
                     return None
                 times = timed(_RACE_ROWS[0], (variants[0], variants[2]))
@@ -6857,8 +6856,6 @@ GFX1151_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1151_RACE"
 
 
 def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -> bool:
-    """Linux Strix Halo (gfx1151) W8A8 checkpoint with its strided processors: Auto races Studio's INT8 attention
-    kernel on a resident block. ``UNSLOTH_H3_IMAGE_GFX1151_RACE=0`` turns the race off."""
     if sys.platform != "linux" or os.environ.get(GFX1151_RACE_ENV, "").strip() == "0":
         return False
     import torch
@@ -6880,7 +6877,7 @@ def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -
                 for m in modules
             )
         )
-    except Exception:  # noqa: BLE001 - keep the checkpoint route
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -6941,7 +6938,6 @@ def _race_int8_kernel(
                 race = race_checkpoint_attention(
                     transformer, saved, dtype, kernel = True, kernel_pair = True
                 )
-            # Require a resident block and a substantial win. No synthetic attention-only fallback.
             if race is None:
                 record["blocks"] = 0
                 return 0, None

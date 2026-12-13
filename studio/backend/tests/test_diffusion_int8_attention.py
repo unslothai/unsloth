@@ -2935,7 +2935,6 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
         return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
 
     monkeypatch.setattr(I, "install_int8_attention", check)
-    # default on for Linux gfx1151; the kill switch, Windows, another arch or SageAttention never reach the check
     monkeypatch.setenv(H.GFX1151_RACE_ENV, "0")
     assert not run()
     monkeypatch.delenv(H.GFX1151_RACE_ENV)
