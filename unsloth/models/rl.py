@@ -432,8 +432,7 @@ def PatchRL(FastLanguageModel):
                     model,
                     use_gradient_checkpointing = use_gradient_checkpointing,
                 )
-                # for_training() also set train mode: hand an evaluating caller back eval mode, as TRL's RLOO
-                # picks its training rollout buffer from model.training (evaluation batches would enter it).
+                # for_training() sets train mode; TRL's RLOO keys its rollout buffer on model.training, so restore eval.
                 if was_training is False:
                     model.eval()
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RLOO evaluation scores held-out prompts in eval mode and leaves the training rollout buffer alone
-(gloo CPU ranks: single process and tensor parallel 2)."""
-
 import json
 import os
 import socket
@@ -71,12 +68,10 @@ def test_rloo_evaluation_stays_out_of_training_buffer(tmp_path, nproc):
         result = json.loads((tmp_path / f"result_{rank}.json").read_text())
         train_pids = sorted({p for in_eval, pids in result["scored"] if not in_eval for p in pids})
         eval_calls = [pids for in_eval, pids in result["scored"] if in_eval]
-        # Held-out prompts never reach a training rollout.
         assert not set(train_pids) & set(EVAL_PIDS), result["scored"]
-        # Two evaluations, each scoring every held-out prompt group once (two generations each).
         scored = sorted(p for pids in eval_calls for p in pids)
         assert scored == sorted(EVAL_PIDS * 2 * 2), result["scored"]
-        # Evaluation neither advances the training microstep nor replaces the rollout buffer.
+        # Eval leaves trainer._step and the rollout buffer unchanged.
         marks = result["marks"]
         for prev, cur in zip(marks, marks[1:]):
             if cur[0] == "eval":

@@ -87,7 +87,7 @@ def rows(start, n):
 
 
 phase = {"eval": False}
-scored = []  # (in evaluate, pids)
+scored = []
 
 
 def reward(prompts, completions, completion_ids, pid, **kwargs):
