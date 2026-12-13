@@ -1032,6 +1032,17 @@ export const en = {
     shutdown: "Shutdown",
     technicalDetails: "Technical details",
   },
+  thinkingLevels: {
+    off: "No thinking",
+    think: "Think",
+    usesLevel: "{level} (uses {closest} here)",
+    notLoaded:
+      "Every level is listed until the model is loaded. A model without the chosen level uses the closest one it has. No thinking works only with models that can turn thinking off.",
+    levels: "Showing the levels {model} has. Another model uses the closest level it has.",
+    onOff: "{model} only turns thinking on or off, so any level just turns it on.",
+    alwaysOn: "{model} always thinks, so No thinking isn't available with it.",
+    noThinking: "{model} doesn't think, so this is ignored until you load a model that does.",
+  },
   shell: {
     helpMenu: {
       documentation: "Documentation",
@@ -5599,17 +5610,7 @@ export const en = {
       mcpTools: "MCP tools",
       mcpToolsHint: "Turn on your MCP servers' tools in new chats.",
       thinking: "Thinking",
-      thinkingHint: "Only for models that can think. Others ignore it, and models that always think keep thinking.",
       chatDefault: "Chat default",
-      thinkingOn: "Think first",
-      thinkingOff: "Answer directly",
-      thinkingEffort: "Thinking effort",
-      effortDefault: "Default effort",
-      effort: {
-        low: "Low effort",
-        medium: "Medium effort",
-        high: "High effort",
-      },
       preferredModel: "Preferred model",
       preferredModelHint: "Suggested in new chats when a different model is loaded. It is never loaded on its own.",
       useLoadedModel: "Use loaded model",
@@ -6046,7 +6047,6 @@ export const en = {
         "When this task is due and you haven't used Unsloth for 5 minutes, it loads this model without asking, runs the task, then switches back to the model you had. If you're using Unsloth or training at that time, the run is skipped and your model is left alone. Off, Unsloth asks before loading.",
       reasoning: "Thinking effort",
       reasoningDefault: "Default",
-      reasoningOff: "Off",
       reasoningLowest: "Lowest",
       reasoningHighest: "Highest",
       create: "Create",

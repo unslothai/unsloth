@@ -80,7 +80,7 @@ class AssistantConfig(BaseModel):
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
     thinking: Optional[bool] = None
-    thinkingEffort: Optional[Literal["low", "medium", "high"]] = None
+    thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
     # Only suggested in the chat: loading a model on open would be slow and surprising.
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
 
@@ -522,6 +522,23 @@ def delete_persona_avatar(persona_id: str):
     return updated
 
 
+def _loaded_reasoning_levels() -> Optional[list[str]]:
+    """The loaded model's thinking levels, so an assistant chat starts at one it has; None when unknown."""
+    try:
+        from routes.inference import _serving_reasoning_flags
+        flags = _serving_reasoning_flags()
+    except Exception:
+        return None
+    if (
+        not flags
+        or not flags.get("supports_reasoning")
+        or flags.get("reasoning_style") == "enable_thinking"
+    ):
+        return None
+    # The composer's fallback when a template names no levels.
+    return list(flags.get("reasoning_effort_levels") or ("low", "medium", "high"))
+
+
 @chats_router.post("", status_code = 201)
 def create_character_chat(payload: CharacterChatCreate):
     if payload.projectId and studio_db.get_chat_project(payload.projectId) is None:
@@ -534,6 +551,7 @@ def create_character_chat(payload: CharacterChatCreate):
             project_id = payload.projectId,
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
+            reasoning_levels = _loaded_reasoning_levels(),
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None

@@ -50,7 +50,7 @@ MAX_ASSISTANT_STARTERS = 8
 MAX_STARTER_CHARS = 500
 MAX_EMOJI_CHARS = 16
 MAX_CONTEXT_MESSAGES = 200
-REASONING_EFFORTS = ("low", "medium", "high")
+REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {

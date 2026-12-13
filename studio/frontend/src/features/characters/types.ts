@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ThinkingLevel } from "@/features/chat/thinking-levels";
+
 export type LorebookPosition = "before_char" | "after_char" | "at_depth";
 export type LorebookLogic = "and_any" | "not_all" | "not_any" | "and_all";
 
@@ -74,7 +76,7 @@ export interface AssistantSettings {
   mcpTools?: boolean;
   /** Unset leaves thinking as the chat has it. */
   thinking?: boolean;
-  thinkingEffort?: "low" | "medium" | "high";
+  thinkingEffort?: ThinkingLevel;
   /** A model id the chat suggests switching to; never loaded on its own. */
   preferredModel?: string;
 }

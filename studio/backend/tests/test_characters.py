@@ -957,7 +957,7 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     bad = client.patch(f"/api/characters/{advisor['id']}", json = {"assistant": {"temperature": 3}})
     assert bad.status_code == 422
     bad = client.patch(
-        f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "max"}}
+        f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "ultra"}}
     )
     assert bad.status_code == 422
     # Thinking turned off sends no effort with it.
@@ -972,6 +972,38 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
     quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
     assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
+
+
+def test_assistant_chat_starts_at_the_closest_level_the_loaded_model_has(client, monkeypatch):
+    from routes import characters as characters_route
+
+    deep = client.post(
+        "/api/characters",
+        json = {
+            "name": "Deep",
+            "description": "Thinks hard.",
+            "assistant": {"thinkingEffort": "xhigh"},
+        },
+    ).json()
+
+    def start(levels):
+        monkeypatch.setattr(characters_route, "_loaded_reasoning_levels", lambda: levels)
+        chat = client.post("/api/characters/chats", json = {"characterIds": [deep["id"]]}).json()
+        return studio_db.get_chat_thread(chat["threadId"])["settings"]["reasoningEffort"]
+
+    assert start(None) == "xhigh"
+    assert start(["low", "medium", "high"]) == "high"
+    assert start(["low", "high", "max"]) == "max"
+    assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
+
+
+def test_closest_effort_rounds_down_then_up():
+    from utils.reasoning_levels import closest_effort
+
+    assert closest_effort("medium", ["low", "high"]) == "low"
+    assert closest_effort("minimal", ["low", "high"]) == "low"
+    assert closest_effort("max", ["none", "low"]) == "low"
+    assert closest_effort("high", []) == "high"
 
 
 def test_malformed_assistant_extension_reads_as_clean_settings(client):
@@ -1002,7 +1034,7 @@ def test_assistant_template_cards_are_clean(client):
     from core.characters.assistants import TEMPLATE_DIR, TEMPLATES
     assert sorted(p.stem for p in TEMPLATE_DIR.glob("*.json")) == sorted(TEMPLATES)
     for template in TEMPLATES:
-        card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text())
+        card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text(encoding = "utf-8"))
         data = card["data"]
         assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
         assert data["first_mes"] and data["description"] and len(data["tags"]) == 1

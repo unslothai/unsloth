@@ -15,10 +15,17 @@ import { useLoadedModel } from "../../hooks/use-loaded-model";
 import type { AssistantSettings } from "../../types";
 import { NumericValueInput, snapSliderToStep } from "@/features/model-picker/components/numeric-value-input";
 import { ClampedNumberInput } from "../clamped-number-input";
+import { ThinkingNote } from "@/features/chat/components/thinking-note";
+import { useLoadedThinking } from "@/features/chat/hooks/use-loaded-thinking";
+import {
+  closestThinkingLevel,
+  isThinkingLevel,
+  THINKING_LEVELS,
+  thinkingLevelLabel,
+} from "@/features/chat/thinking-levels";
 
 const NO_KNOWLEDGE = "__none__";
 const CHAT_DEFAULT = "__default__";
-const EFFORTS = ["low", "medium", "high"] as const;
 // Where a switched-on value starts; the chat's own setting applies while it is off.
 const START = { temperature: 0.7, topP: 0.95, contextMessages: 20 } as const;
 
@@ -61,53 +68,7 @@ export function AssistantDefaultsEditor({
         on={Boolean(assistant.codeTools)} onToggle={(codeTools) => set({ codeTools })} />
       <Row label={t("characters.assistants.mcpTools")} hint={t("characters.assistants.mcpToolsHint")}
         on={Boolean(assistant.mcpTools)} onToggle={(mcpTools) => set({ mcpTools })} />
-      <div className="flex flex-col gap-1.5">
-        <span className="text-ui-14 font-semibold text-foreground">{t("characters.assistants.thinking")}</span>
-        <span className="-mt-0.5 text-ui-13 text-muted-foreground">{t("characters.assistants.thinkingHint")}</span>
-        <div className="flex flex-wrap gap-2">
-          <Select
-            value={assistant.thinking === undefined ? CHAT_DEFAULT : assistant.thinking ? "on" : "off"}
-            onValueChange={(value) => {
-              const next = { ...assistant };
-              if (value === CHAT_DEFAULT) delete next.thinking;
-              else next.thinking = value === "on";
-              onChange(next);
-            }}
-          >
-            <SelectTrigger className="w-44" aria-label={t("characters.assistants.thinking")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={CHAT_DEFAULT}>{t("characters.assistants.chatDefault")}</SelectItem>
-              <SelectItem value="on">{t("characters.assistants.thinkingOn")}</SelectItem>
-              <SelectItem value="off">{t("characters.assistants.thinkingOff")}</SelectItem>
-            </SelectContent>
-          </Select>
-          {assistant.thinking === false ? null : (
-            <Select
-              value={assistant.thinkingEffort ?? CHAT_DEFAULT}
-              onValueChange={(value) => {
-                const next = { ...assistant };
-                if (value === CHAT_DEFAULT) delete next.thinkingEffort;
-                else next.thinkingEffort = value as (typeof EFFORTS)[number];
-                onChange(next);
-              }}
-            >
-              <SelectTrigger className="w-44" aria-label={t("characters.assistants.thinkingEffort")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={CHAT_DEFAULT}>{t("characters.assistants.effortDefault")}</SelectItem>
-                {EFFORTS.map((effort) => (
-                  <SelectItem key={effort} value={effort}>
-                    {t(`characters.assistants.effort.${effort}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-      </div>
+      <ThinkingPicker assistant={assistant} onChange={onChange} />
       <Row label={t("characters.assistants.contextMessages")} hint={t("characters.assistants.contextMessagesHint")}
         on={assistant.contextMessages !== undefined} onToggle={(on) => optional("contextMessages", on)}>
         {assistant.contextMessages === undefined ? null : (
@@ -193,6 +154,63 @@ export function AssistantDefaultsEditor({
         onToggle={(on) => optional("topP", on)}
         onChange={(topP) => set({ topP })}
       />
+    </div>
+  );
+}
+
+/** One picker for thinking: off, on, or a level. Lists the loaded model's levels, or every level when none is loaded. */
+function ThinkingPicker({
+  assistant,
+  onChange,
+}: {
+  assistant: AssistantSettings;
+  onChange: (assistant: AssistantSettings) => void;
+}) {
+  const t = useT();
+  const loaded = useLoadedThinking();
+  const known = loaded?.thinks ? loaded : null;
+  const levels = known && known.levels.length > 0 ? known.levels : THINKING_LEVELS;
+  const saved = assistant.thinking === false ? null : assistant.thinkingEffort;
+  const value =
+    assistant.thinking === false ? "off" : (saved ?? (assistant.thinking ? "on" : CHAT_DEFAULT));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-ui-14 font-semibold text-foreground">{t("characters.assistants.thinking")}</span>
+      <ThinkingNote thinking={loaded} model={loaded?.model ?? ""}
+        className="-mt-0.5 text-ui-13 text-muted-foreground" />
+      <Select
+        value={value}
+        onValueChange={(choice) => {
+          const next = { ...assistant };
+          delete next.thinkingEffort;
+          if (choice === CHAT_DEFAULT) delete next.thinking;
+          else next.thinking = choice !== "off";
+          if (isThinkingLevel(choice)) next.thinkingEffort = choice;
+          onChange(next);
+        }}
+      >
+        <SelectTrigger className="w-60" aria-label={t("characters.assistants.thinking")}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={CHAT_DEFAULT}>{t("characters.assistants.chatDefault")}</SelectItem>
+          <SelectItem value="off" disabled={known !== null && !known.canTurnOff && value !== "off"}>
+            {t("thinkingLevels.off")}
+          </SelectItem>
+          <SelectItem value="on">{t("thinkingLevels.think")}</SelectItem>
+          {saved && !levels.includes(saved) && (
+            <SelectItem value={saved}>
+              {t("thinkingLevels.usesLevel", {
+                level: thinkingLevelLabel(saved),
+                closest: thinkingLevelLabel(closestThinkingLevel(saved, levels)),
+              })}
+            </SelectItem>
+          )}
+          {levels.map((level) => (
+            <SelectItem key={level} value={level}>{thinkingLevelLabel(level)}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

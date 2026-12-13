@@ -25,6 +25,7 @@ from core.training.account_jobs import job_accounts
 from loggers import get_logger
 from storage import scheduled_tasks_db as db
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
+from utils.reasoning_levels import closest_effort
 
 logger = get_logger(__name__)
 
@@ -655,7 +656,18 @@ def _reasoning_fields(
     if connection:
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
-        return {"enable_thinking": True, "reasoning_effort": effort}
+        if flags is None:
+            return {"enable_thinking": True, "reasoning_effort": effort}
+        if not flags.get("supports_reasoning"):
+            return {}
+        style = flags.get("reasoning_style")
+        if style == "enable_thinking":
+            return {"enable_thinking": True}
+        offered = flags.get("reasoning_effort_levels") or ["low", "medium", "high"]
+        fields = {"reasoning_effort": closest_effort(effort, offered)}
+        if style == "enable_thinking_effort":
+            fields["enable_thinking"] = True
+        return fields
     if flags is None:
         if effort == "off":
             return {"enable_thinking": False}

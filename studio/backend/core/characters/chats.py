@@ -12,6 +12,7 @@ from typing import Optional
 from core.characters.cards import MAX_FIELD_CHARS, MAX_GREETINGS, assistant_config, card_data
 from storage import characters_db as db
 from storage.studio_db import now_ms
+from utils.reasoning_levels import closest_effort
 
 # Tools stay off in a character chat unless the user turns them on there.
 CHARACTER_CHAT_SETTINGS = {
@@ -27,8 +28,9 @@ CHARACTER_CHAT_SETTINGS = {
 OPENING_TEXT = "[Start a new chat]"
 
 
-def assistant_chat_settings(assistant: dict) -> dict:
-    """A one-on-one assistant chat's defaults as stored chat settings, so the composer shows and can change them."""
+def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None) -> dict:
+    """A one-on-one assistant chat's defaults as stored chat settings, so the composer shows and can change them.
+    ``levels``: the loaded model's thinking levels; a level it lacks starts at the closest one it has."""
     settings: dict = {}
     for key in ("temperature", "topP"):
         if key in assistant:
@@ -43,7 +45,7 @@ def assistant_chat_settings(assistant: dict) -> dict:
     if "thinking" in assistant:
         settings["reasoningEnabled"] = assistant["thinking"]
     if assistant.get("thinking") is not False and "thinkingEffort" in assistant:
-        settings["reasoningEffort"] = assistant["thinkingEffort"]
+        settings["reasoningEffort"] = closest_effort(assistant["thinkingEffort"], levels)
     if assistant.get("knowledgeBaseId"):
         settings["ragEnabled"] = True
         settings["ragSource"] = {"type": "kb", "kbId": assistant["knowledgeBaseId"]}
@@ -193,6 +195,7 @@ def create_character_chat(
     project_id: Optional[str] = None,
     settings: Optional[dict] = None,
     greetings: Optional[dict[str, list[str]]] = None,
+    reasoning_levels: Optional[list[str]] = None,
 ) -> dict:
     """Thread, cast, scene and opening turn. Greetings hang under a hidden user turn so alternates are
     sibling replies and strict chat templates see a user turn first."""
@@ -222,7 +225,10 @@ def create_character_chat(
             "projectId": project_id,
             "createdAt": now,
             "updatedAt": now,
-            "settings": {**CHARACTER_CHAT_SETTINGS, **assistant_chat_settings(assistant or {})},
+            "settings": {
+                **CHARACTER_CHAT_SETTINGS,
+                **assistant_chat_settings(assistant or {}, reasoning_levels),
+            },
         },
         character_ids = [c["id"] for c in characters],
         persona_id = persona["id"] if persona else None,
