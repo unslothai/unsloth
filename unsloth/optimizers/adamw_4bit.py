@@ -1542,7 +1542,7 @@ class AdamW4bitFromTrainer(AdamW4bit):
         if bits == 8:
             self._numels_8bit = frozenset(self._embedding_numels)
         if token_row_ids and bits in (8, 32):
-            # Keep checkpoint groups unchanged. State initialization and reload see local shards.
+            # State initialization and reload see local shards.
             self._token_row_ids = {
                 id(_local(p)) for p, _ in self._slots() if id(p) in token_row_ids
             }

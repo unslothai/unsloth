@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA tensors with the same numel as the trainable-token rows must stay 4-bit."""
-
 import pytest
 import torch
 
@@ -65,7 +63,7 @@ def _state_bits(optimizer, p):
         ("embedding_bits=32", 32),
         ("embedding_32bit=True", 32),
         ("embedding_bits=4", 4),
-        (None, 4),  # unasked on CPU: embeddings keep 4-bit state
+        (None, 4),  # CPU default; CUDA defaults to 8-bit
     ],
 )
 def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, monkeypatch):
