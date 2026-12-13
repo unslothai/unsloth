@@ -7136,10 +7136,8 @@ def decode_need_mib(
 
 
 def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
-    """Default-pool cache one large allocation can use once the allocator's OOM retry releases it: whole free
-    fixed segments and every free block of an expandable one. Split blocks of a partly used fixed segment
-    (7900 XTX, Qwen-Image 1024^2: 5 GiB decode OOM on every queued request) and graph pools are excluded.
-    None if the snapshot is unreadable."""
+    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus free
+    expandable blocks; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
     try:
         from .diffusion_cuda_graph import _allocator_segments
 
