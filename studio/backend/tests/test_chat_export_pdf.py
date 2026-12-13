@@ -194,12 +194,16 @@ def test_only_data_images_embed(tmp_path):
     assert image_count(local.as_uri()) == 0
 
 
-def test_webp_attachment_embeds_in_pdf():
+@pytest.mark.parametrize(
+    "mode, options, embedded",
+    [("RGBA", {"lossless": True}, "png"), ("RGB", {"quality": 80}, "jpeg")],
+)
+def test_webp_attachment_embeds_in_pdf(mode, options, embedded):
     from PIL import Image
 
     size = (43, 29)
     webp = io.BytesIO()
-    Image.new("RGBA", size, (50, 100, 200, 180)).save(webp, "WEBP", lossless = True)
+    Image.new(mode, size, (50, 100, 200, 180)[: len(mode)]).save(webp, "WEBP", **options)
     encoded = base64.b64encode(webp.getvalue()).decode("ascii")
     body = (
         '<section class="message user"><h3 class="role">User</h3>'
@@ -209,10 +213,11 @@ def test_webp_attachment_embeds_in_pdf():
     response = _client().post("/api/chat-export/pdf", json = {"title": "Route map", "html": body})
     assert response.status_code == 200
     with pymupdf.open("pdf", response.content) as document:
-        assert size in [
-            (image["width"], image["height"])
-            for page in document
-            for image in page.get_image_info()
+        images = [
+            document.extract_image(image[0]) for page in document for image in page.get_images()
+        ]
+        assert (size[0], size[1], embedded) in [
+            (image["width"], image["height"], image["ext"]) for image in images
         ]
 
 
