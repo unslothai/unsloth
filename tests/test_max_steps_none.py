@@ -148,3 +148,53 @@ def test_cpu_backend_trainer_accepts_max_steps_none(tmp_path):
         "late_none_max_steps": -1,
         "positional_trainer_max_steps": -1,
     }
+
+
+_MLX_SCRIPT = r"""
+import json, sys
+import unsloth
+assert unsloth.__file__.startswith(sys.argv[1]), unsloth.__file__
+import trl
+from unsloth import UnslothTrainingArguments
+
+def lengths(cfg):
+    return [cfg.max_steps, cfg.num_train_epochs]
+
+out = sys.argv[2]
+result = {
+    "unsloth_none": lengths(UnslothTrainingArguments(output_dir = out, max_steps = None)),
+    "unsloth_none_epochs": lengths(
+        UnslothTrainingArguments(output_dir = out, max_steps = None, num_train_epochs = 1)
+    ),
+    "sft_none": lengths(trl.SFTConfig(output_dir = out, max_steps = None)),
+    "sft_none_epochs": lengths(trl.SFTConfig(output_dir = out, max_steps = None, num_train_epochs = 1)),
+    "sft_steps": lengths(trl.SFTConfig(output_dir = out, max_steps = 30))[0],
+}
+print("RESULT " + json.dumps(result))
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not __import__("importlib").util.find_spec("mlx"),
+    reason = "MLX backend: Apple Silicon only",
+)
+def test_mlx_configs_accept_max_steps_none(tmp_path):
+    env = dict(os.environ, PYTHONPATH = str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    process = subprocess.run(
+        [sys.executable, "-c", _MLX_SCRIPT, str(ROOT), str(tmp_path)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(tmp_path),
+        timeout = 900,
+    )
+    lines = [l for l in process.stdout.splitlines() if l.startswith("RESULT ")]
+    assert process.returncode == 0 and lines, (process.stdout[-2000:], process.stderr[-4000:])
+    result = json.loads(lines[-1][len("RESULT ") :])
+    assert result == {
+        "unsloth_none": [-1, 3],
+        "unsloth_none_epochs": [-1, 1],
+        "sft_none": [-1, 3],
+        "sft_none_epochs": [-1, 1],
+        "sft_steps": 30,
+    }
