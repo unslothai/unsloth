@@ -630,8 +630,6 @@ def test_every_cuda_group_offload_stream_asks_the_predicate():
 
 
 def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
-    # _pin_host_tensor has no gate of its own: _H3BlockPinner (built only by the deferral), the released-copy rebuild
-    # and the slab compaction reach it, and the last two ask host_pinning_allowed on the group's onload device.
     tree = ast.parse(
         (BACKEND / "core/inference/video_minimax_h3_residency.py").read_text(encoding = "utf-8")
     )

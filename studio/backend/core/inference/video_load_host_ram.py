@@ -163,8 +163,7 @@ def cap_compile_workers(
     device: Any = None,
 ) -> Optional[int]:
     """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
-    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). ``device``: the pipeline's
-    target card, whose pin gate decides the pin reserve. Never raises."""
+    set, or None when Inductor's count fits. Never raises."""
     global _capped_to, _original_threads
     try:
         if _env_off(COMPILE_POOL_HOST_RAM_ENV):

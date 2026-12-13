@@ -591,7 +591,6 @@ class HostSwap:
         self._add_done: list = [None, None]
         from .host_pinning import host_pinning_allowed
 
-        # an integrated card's VRAM is host RAM: pageable copies there, synchronous but the same sums
         self.pin = all(host_pinning_allowed(d) for d in self.devices)
 
     def _bufs(self, n: int, dtype: Any) -> tuple:

@@ -160,7 +160,6 @@ def _host_buffer(tensor: Any) -> Any:
 
     from .host_pinning import host_pinning_allowed
 
-    # an integrated GPU's VRAM is host RAM: a pin there only takes reclaimable RAM away
     if torch.cuda.is_available() and host_pinning_allowed(tensor.device):
         try:
             return torch.empty_strided(

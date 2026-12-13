@@ -299,8 +299,7 @@ def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided)
         D.install_dispatch_route
     )  # patched to a no-op by _fake_card; point the module at the wrapper ourselves
     monkeypatch.setattr(tq, "dispatch_attention_fn", D.routed_dispatch_attention_fn)
-    # diffusers' own function, not the module global: an earlier D.install routed it for the process (no undo by
-    # design), and pointing "original" at the wrapper itself recurses on the native reference call
+    # diffusers' own function, not the module global (an earlier D.install routed it; the wrapper would recurse)
     original = D.original_dispatch()
     assert original is not None and not getattr(original, "_unsloth_int8_dispatch", False)
     monkeypatch.setitem(D._STATE, "original", original)

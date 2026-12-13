@@ -238,8 +238,7 @@ def _pageable(t: Any) -> Any:
 
 
 def _host_pinner(modules: list) -> Callable[[Any], Any]:
-    """Pins via one packed arena: per-tensor ``pin_memory()`` rounds up to a power of two (6.05 -> 7.19 GiB).
-    Pageable on an integrated GPU (its VRAM is host RAM: a pin there only takes reclaimable RAM away)."""
+    """Pins via one packed arena: per-tensor ``pin_memory()`` rounds up to a power of two (6.05 -> 7.19 GiB)."""
     from .host_pinning import host_pinning_allowed
 
     device = next(

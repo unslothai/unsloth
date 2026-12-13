@@ -203,7 +203,6 @@ def release_host_copy(group: Any, logger: Any = None) -> int:
 
 
 def _host_copy_of(tensor: Any, pin: bool = True) -> Any:
-    """Host copy of a device ``tensor`` in the layout ``_pin_host_tensor`` gives (pinned where CUDA is up and ``pin``)."""
     import torch
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
@@ -262,7 +261,6 @@ def rebuild_host_copy(
         torch.cuda.current_stream().synchronize()
     from .host_pinning import host_pinning_allowed
 
-    # an integrated GPU's VRAM is host RAM: its rebuilt copy stays pageable
     pin = host_pinning_allowed(getattr(group, "onload_device", None))
     host = {}
     with torch.no_grad():
@@ -382,7 +380,6 @@ def compact_host_slabs(
     from .diffusion_pinned_arena import _repoint
     from .host_pinning import host_pinning_allowed
 
-    # the compaction re-pins: never on an integrated GPU (its VRAM is host RAM; its gated pin sites leave no slab)
     if not all(host_pinning_allowed(getattr(g, "onload_device", None)) for g in groups):
         if report is not None:
             report["deferred"] = 0
