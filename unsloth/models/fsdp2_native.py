@@ -8079,7 +8079,12 @@ def _sync_replicated_reference(model, target_model, alpha):
     layouts = _param_layouts(model)
     for name, target in reference.items():
         param = policy[name]
-        value = _full(param.detach(), param, layouts.get(id(param)))
+        value = param.detach()
+        mesh = getattr(value, "device_mesh", None)
+        if mesh is not None and value.device.type != mesh.device_type:
+            # CPUOffloadPolicy keeps shards on the host; a NCCL mesh has no CPU collectives.
+            value = value.to(mesh.device_type)
+        value = _full(value, param, layouts.get(id(param)))
         target.mul_(1.0 - alpha).add_(value.to(device = target.device), alpha = alpha)
         del value
 
