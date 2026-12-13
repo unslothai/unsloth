@@ -251,6 +251,7 @@ def _profile_lines(profile: tuple) -> tuple:
 
 
 def _profile_line(profile: tuple, weights_gb: float) -> tuple:
+    """The first line measured up to this size; past them all, the last."""
     lines = _profile_lines(profile)
     return next((line for line in lines if weights_gb <= line[2]), lines[-1])
 
