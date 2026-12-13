@@ -458,7 +458,6 @@ def _restart_remote_access(app_state) -> dict:
     )
 
     status = remote_access_status(app_state)
-    # can_stop ignores blocks so Stop always works; a restart would publish a new public URL
     if status["block_reason"] is not None:
         raise RuntimeError(status["block_reason"])
     if status["can_stop"] and status["state"] == "online" and status.get("url"):

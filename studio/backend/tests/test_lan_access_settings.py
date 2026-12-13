@@ -2045,7 +2045,6 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
 
 
 def test_automatic_refresh_keeps_the_port_the_listener_already_uses(monkeypatch):
-    # Wi-Fi fell back to 8889; restarting from 8888 would let the new VPN address alone take 8888.
     app = _app()
     listener = {"running": True, "addresses": ["10.0.0.7"], "port": 8889, "error": None}
     starts = []

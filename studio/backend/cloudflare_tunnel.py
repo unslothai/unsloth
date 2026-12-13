@@ -28,7 +28,6 @@ _REGISTERED_MARKER = "Registered tunnel connection"
 _RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
 _READY_TIMEOUT = 15.0
-# Keeps the old connector up while the tab reads the Restart response; an ack ends the wait early.
 _HANDOFF_CLOSE_GRACE = 20.0
 # No URL means the trycloudflare.com request failed; cloudflared exits at once or on its own 15s timeout.
 _NO_URL_RETRY_DELAYS = (2.0, 5.0)
@@ -1078,7 +1077,6 @@ def _restore_displaced_tunnel(tunnel) -> None:
         _detached_tunnels.remove(tunnel)
         url = getattr(tunnel, "url", None)
         failure = _tunnel_error
-        # "online" with its URL still published: the start refused before touching the state
         untouched = _tunnel_state == "online" and _tunnel_url == url
         if (
             _accepting_starts
@@ -1096,7 +1094,6 @@ def _restore_displaced_tunnel(tunnel) -> None:
                 _set_online_locked(url)
                 restored = True
             if restored and failure:
-                # keep why the replacement failed, else the card silently shows the old URL
                 _tunnel_error = failure
             if not restored:
                 _active_tunnel = None
@@ -1111,7 +1108,6 @@ def _restore_displaced_tunnel(tunnel) -> None:
     if not restored:
         _schedule_handoff_close(tunnel, from_detached = False)
         return
-    # it may have exited while detached, when its exit callback ignored it
     if hasattr(tunnel, "is_running") and not tunnel.is_running():
         _active_tunnel_exited(tunnel)
 
@@ -1135,7 +1131,6 @@ def _schedule_handoff_close(
 
     def _close() -> None:
         released.wait(grace)
-        # claimed under the lock: CloudflareTunnel.stop() is not safe against a concurrent Stop
         with _active_lock:
             if _retiring_releases.get(tunnel, (None, None))[1] is released:
                 del _retiring_releases[tunnel]
@@ -1157,7 +1152,6 @@ def studio_tunnel_handoff_pending() -> bool:
 
 def acknowledge_studio_tunnel_handoff(url: str) -> bool:
     with _active_lock:
-        # only the published URL counts, so a stale ack cannot close a later handoff's old connector
         if not url or _tunnel_state != "online" or url != _tunnel_url:
             return False
         released = [
@@ -1182,7 +1176,6 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
             _shutdown_requested = True
             _cancel_retry.set()
             _tunnel_generation += 1
-            # the stop in flight does not know about a connector a handoff set aside
             handoff = _handoff_tunnels_locked()
         else:
             handoff = None

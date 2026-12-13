@@ -318,7 +318,6 @@ export function RemoteAccessSection({
       applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
-        // Polling the old origin before it goes down would clear the expected disconnect.
         originRetired = operation === "restart" && next.url !== status?.url;
       }
     } catch {
