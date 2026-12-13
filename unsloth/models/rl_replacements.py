@@ -4214,6 +4214,58 @@ def _unsloth_rank_consistent_image_log(function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
 
 
+def _unsloth_rollout_copy(self, rows):
+    """One copy of world-gathered rollout rows. Tensor parallel peers of a data replica generate the same
+    completions, so the gather repeats them once per peer and a batch std over every row shrinks by
+    sqrt((n - 1) / (n - 1 / copies)). vLLM and custom rollouts keep their rows."""
+    copies = getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
+    world = self.accelerator.num_processes
+    if (
+        copies == 1
+        or getattr(self, "use_vllm", False)
+        or getattr(self, "rollout_func", None) is not None
+        or rows.dim() != 1
+        or rows.size(0) % world
+    ):
+        return rows
+    return rows.reshape(world // copies, copies, -1)[:, 0].reshape(-1)
+
+
+def _unsloth_rollout_copies(self):
+    if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
+        return 1
+    return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
+
+
+def grpo_trainer_tp_rollout_statistics(function_name, function):
+    if function_name not in ("_generate", "_generate_and_score_completions"):
+        return function
+    # The logged token counter only: the loss normalizer divides the gathered token sum by the world on purpose.
+    function = re.sub(
+        r"^([ \t]*self\.state\.num_input_tokens_seen \+= [^\n]*\.item\(\))[ \t]*$",
+        r"\1 // _unsloth_rollout_copies(self)",
+        function,
+        flags = re.MULTILINE,
+    )
+    if function_name != "_generate_and_score_completions":
+        return function
+    # Batch-level std (scale_rewards = "batch", RLOO normalize_advantages, logged stds) over one copy of each
+    # rollout. Group stats and the per-process slice keep every gathered row.
+    for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
+        one = f"_unsloth_rollout_copy(self, {rows})"
+        function = function.replace(f"nanstd({rows})", f"nanstd({one})")
+        function = re.sub(rf"(?<![\w.]){re.escape(rows)}\.std\(\)", f"{one}.std()", function)
+    return function.replace(
+        "if rewards.numel() > 1", "if _unsloth_rollout_copy(self, rewards).numel() > 1"
+    )
+
+
+for _trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copies))
+    RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
+
+
 def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
     spaces = function.find("def ")
     if spaces % 4 != 0:
