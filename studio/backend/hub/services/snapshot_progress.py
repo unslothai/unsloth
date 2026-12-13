@@ -359,6 +359,17 @@ def manifest_matches_download(
     )
 
 
+def manifest_names_other_hashes(
+    manifest: Optional[download_manifest.Manifest],
+    expected_hashes: "frozenset[str]",
+) -> bool:
+    """Whether ``manifest`` records a file content other than the ``expected_hashes`` this download resolves to, i.e. it was written for another revision. Unknown on either side is no evidence."""
+    if manifest is None or not expected_hashes:
+        return False
+    recorded = [file.sha256 for file in manifest.expected_files or () if file.sha256]
+    return any(sha not in expected_hashes for sha in recorded)
+
+
 def compute_snapshot_progress(
     *,
     repo_type: RepoType,
@@ -503,6 +514,12 @@ def compute_snapshot_progress(
         entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
             lambda raw_manifest = raw_manifest: raw_manifest.get()
             if manifest_matches_download(raw_manifest.get(), metadata)
+            # A running update reads the previous download's manifest until its worker writes one: that manifest names the old revision, so the old copy read as this download, finished.
+            and not (
+                force_active
+                and variant is not None
+                and manifest_names_other_hashes(raw_manifest.get(), expected_hashes)
+            )
             else None
         )
         manifest = entry_manifest.get() if variant is not None else None
