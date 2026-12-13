@@ -171,6 +171,11 @@ ROCM_KERNEL_CONFIGS: dict = {
         128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
 }
+# Qwen-Image-2.1 1024^2 joint length (4096 queries, 4160 keys, 32 heads), Triton 3.6, 49-config sweeps: RX 9060 XT
+# (gfx1200, RDNA4) ran gfx1201's config fastest, 5.19-5.85 ms per call vs 16.5 ms for AOTriton flash; RX 7900 XTX
+# (gfx1100, RDNA3) ran it at 3.88 ms (sweep best 3.77, bn 64) vs 11.38 ms for AOTriton flash. Rel L2 vs SDPA 0.0112.
+ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {
