@@ -11,6 +11,7 @@ import time
 import types
 
 import torch
+import torch.utils.checkpoint
 
 _MIN_ROWS = 64  # below this, compiled calls cost about what the eager ops do
 _LOCK = threading.Lock()
@@ -25,6 +26,16 @@ PLAN = {
 _SAVED_PER_FORWARD_SECOND = 1.5
 ENGAGED = [0]
 _FUSED_FORWARDS = {}
+
+
+class _NoCheckpointControlFlow(Exception):
+    pass
+
+
+# torch.utils.checkpoint raises this from the saved-tensor hook to end a recompute early; it must reach checkpoint.
+_CHECKPOINT_CONTROL_FLOW = getattr(
+    torch.utils.checkpoint, "_StopRecomputationError", _NoCheckpointControlFlow
+)
 
 _CANONICAL = (
     "input_dtype = hidden_states.dtype",
@@ -323,6 +334,9 @@ def _make_forward(original):
                 with torch.autocast("cpu", enabled = False):
                     out = kernels[0](*_plain(x2), self.weight, eps)[0]
                 out = out.view(*hidden_states.shape[:-1], out.shape[-1])
+        except _CHECKPOINT_CONTROL_FLOW:
+            # Non-reentrant checkpoint recompute stops here once its last tensor is saved: not a kernel failure.
+            raise
         except Exception:
             STATE[1] = False
             return original(self, hidden_states)
