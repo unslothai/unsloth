@@ -6826,7 +6826,6 @@ async def _select_request_tools(
         from core.inference.computer_use import COMPUTER_TOOL_NAME
         from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown, or in a scheduled run (Full access only).
             can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
                 _computer_use_tool, payload, can_show and supports_vision, engine, encoder

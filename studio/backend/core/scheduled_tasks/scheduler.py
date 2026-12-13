@@ -36,7 +36,6 @@ _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
 # Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
-# Tests shrink the minute.
 _SECONDS_PER_MINUTE = 60
 # Not `: keep-alive`: the routes also send it while generation is stalled.
 _PROGRESS_MARKERS = (
@@ -862,7 +861,6 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 
 def task_session_id(task: dict, run: dict) -> str:
-    """The folder Chat opens for the answer's chat: its project's, else the chat's own."""
     from core.inference.tools import project_session_id
 
     target = _target_chat(task)
@@ -910,12 +908,10 @@ def _tool_fields(task: dict, run: dict) -> dict:
         "nudge_tool_calls": False,
         "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
     }
-    # A stored Full access with Code and computer both off bypasses nothing.
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
     else:
-        # confirm_tool_calls is left unset, as Chat sends Off: an explicit False opts out of the gate that
-        # holds a risky call outside the OS sandbox, and that held call is refused, not run, when unattended.
+        # confirm_tool_calls stays unset, as Chat sends Off: an explicit False opts out of the risky-call gate.
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
@@ -932,7 +928,6 @@ def _computer_guard(since: Optional[float]) -> Any:
 
 
 def _check_computer(task: dict) -> Optional[float]:
-    """Returns when the idle reading was taken; input after it means the user is back."""
     if "computer" not in (task.get("tools") or ()):
         return None
     from core.inference.computer_use import policy
@@ -1280,7 +1275,6 @@ async def generate_answer(
         require_for_model_switch,
     )
 
-    # The task's time limit covers everything from here, restoring through generation.
     deadline = asyncio.get_running_loop().time() + _SECONDS_PER_MINUTE * int(
         task.get("maxRunMinutes") or 30
     )
@@ -1438,8 +1432,6 @@ async def generate_answer(
                 reply = None
                 if payload._scheduled_skill_names is not None:
                     from core.inference.skills import set_skill_scope
-
-                    # Not reset: this task's own context ends with it.
                     set_skill_scope(payload._scheduled_skill_names)
                 try:
                     reply = await produce_openai_chat_completions(
