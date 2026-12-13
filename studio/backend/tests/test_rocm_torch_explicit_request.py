@@ -2630,3 +2630,32 @@ def test_the_python_target_keeps_a_cuda_mask_without_nvidia(stack, monkeypatch):
         masks = {"CUDA_VISIBLE_DEVICES": "1"},
     )
     assert stack._runtime_gfx_target(None)[0] == "gfx1036"
+
+
+@pytest.mark.parametrize("cvd, visible", [("1", False), ("0", True)])
+def test_the_shell_count_falls_back_to_the_driver_libraries(stack, cvd, visible):
+    """No nvidia-smi and an empty /proc: the library inventory counts the cards, so
+    CUDA_VISIBLE_DEVICES=1 with one GPU is not taken as a visible NVIDIA mask."""
+    script = "\n".join(
+        [
+            "_nvsmi=''",
+            "_has_usable_nvidia_gpu() { return 0; }",
+            "_nvidia_library_inventory() { echo '13.0 8.9'; }",
+            "_run_bounded() { return 1; }",
+            _shell_function("_nvidia_gpu_count"),
+            _shell_function("_nvidia_gpu_visible"),
+            f"export CUDA_VISIBLE_DEVICES={cvd}",
+            "_nvidia_gpu_visible && echo visible || echo hidden",
+        ]
+    )
+    assert _bash(script) == ("visible" if visible else "hidden")
+
+
+@pytest.mark.parametrize("source, count", [("nvml", 2), ("cuda", None)])
+def test_the_python_count_falls_back_to_nvml_only(stack, monkeypatch, source, count):
+    """NVML rows are physical; CUDA driver rows honour the mask, so they cannot count it."""
+    monkeypatch.setattr(stack, "_nvidia_smi_usable_candidates", lambda: [])
+    monkeypatch.setattr(stack.os, "listdir", lambda p: [])
+    inv = types.SimpleNamespace(source = source, devices = [{"index": "0"}, {"index": "1"}])
+    monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: inv)
+    assert stack._nvidia_gpu_count() == count

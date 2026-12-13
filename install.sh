@@ -4625,6 +4625,9 @@ _nvidia_gpu_count() {
             | awk '/^GPU[[:space:]]+[0-9]+:/ { n++ } END { if (n) print n }' || true)
     fi
     [ -n "$_ngc" ] || _ngc=$(ls -A /proc/driver/nvidia/gpus 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')
+    # Both library readers list physical devices, one capability each.
+    [ -n "$_ngc" ] || _ngc=$(_nvidia_library_inventory 2>/dev/null \
+        | awk 'NF >= 2 { print split($2, c, ","); exit }')
     printf '%s' "$_ngc"
 }
 

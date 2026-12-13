@@ -3152,9 +3152,16 @@ def _nvidia_gpu_count() -> "int | None":
         if _n:
             return _n
     try:
-        return len(os.listdir("/proc/driver/nvidia/gpus")) or None
+        _n = len(os.listdir("/proc/driver/nvidia/gpus"))
     except OSError:
-        return None
+        _n = 0
+    if _n:
+        return _n
+    # NVML rows are physical; CUDA driver rows already honour the mask, so they can't count.
+    _inv = _nvidia_library_inventory()
+    if _inv is not None and _inv.source == "nvml" and _inv.devices:
+        return len(_inv.devices)
+    return None
 
 
 def _nvidia_gpu_visible() -> bool:
