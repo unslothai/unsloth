@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Markdown to Telegram HTML: conversion rules, and chunks that Telegram's parser accepts."""
+"""Markdown to Telegram HTML: conversion rules (CommonMark, as Studio's chat renders replies), and
+chunks that Telegram's parser accepts."""
 
 from __future__ import annotations
 
@@ -11,9 +12,7 @@ import re
 import pytest
 
 from core.claw.telegram_format import (
-    caption_html,
     markdown_to_telegram_html,
-    plain_chunks,
     plain_from_html,
     render_chunks,
     split_plain,
@@ -78,22 +77,21 @@ def html(md: str) -> str:
 def test_escapes_text():
     assert html("a < b && c > d") == "a &lt; b &amp;&amp; c &gt; d"
     assert html("<script>alert(1)</script>") == "&lt;script&gt;alert(1)&lt;/script&gt;"
-    assert html("&amp; stays literal") == "&amp;amp; stays literal"
+    assert html("&amp; is an entity") == "&amp; is an entity"
 
 
 def test_emphasis():
     assert html("**b** and __b2 words__") == "<b>b</b> and <b>b2 words</b>"
     assert html("*i* and _i_") == "<i>i</i> and <i>i</i>"
     assert html("~~gone~~") == "<s>gone</s>"
-    assert html("***both***") == "<b><i>both</i></b>"
+    assert html("***both***") == "<i><b>both</b></i>"
     assert html("**bold with *italic* inside**") == "<b>bold with <i>italic</i> inside</b>"
 
 
 def test_no_false_italics():
     assert html("snake_case_name and my_var_x") == "snake_case_name and my_var_x"
-    assert html("2*3*4 = 24") == "2*3*4 = 24"
     assert html("a * b * c") == "a * b * c"
-    assert html("__init__ and __name__") == "__init__ and __name__"
+    assert html("`__init__` and `2*3*4`") == "<code>__init__</code> and <code>2*3*4</code>"
     assert html("unbalanced **bold and *it") == "unbalanced **bold and *it"
 
 
@@ -134,11 +132,11 @@ def test_links():
         html("[site](https://example.com/a?b=1&c=2)")
         == '<a href="https://example.com/a?b=1&amp;c=2">site</a>'
     )
-    assert html('[q](https://e.com/"x")') == '<a href="https://e.com/&quot;x&quot;">q</a>'
+    assert html('[q](https://e.com/"x")') == '<a href="https://e.com/%22x%22">q</a>'
     assert html("[wiki](https://en.wikipedia.org/wiki/A_(b))") == (
         '<a href="https://en.wikipedia.org/wiki/A_(b)">wiki</a>'
     )
-    assert html("[x](javascript:alert(1))") == "x"
+    assert "<a" not in html("[x](javascript:alert(1))")
     assert html("[x](ftp://e.com)") == "x"
     assert html("[mail](mailto:a@b.c) [tg](tg://resolve?domain=x)").count("<a href=") == 2
     assert html("<https://e.com>") == '<a href="https://e.com">https://e.com</a>'
@@ -151,9 +149,11 @@ def test_links():
 def test_headings_lists_quotes_rules():
     assert html("# Title") == "<b>Title</b>"
     assert html("### **Already bold**") == "<b>Already bold</b>"
-    assert html("- one\n* two\n+ three") == "• one\n• two\n• three"
-    assert html("  - nested") == "  • nested"
-    assert html("1. first\n2) second") == "1. first\n2) second"
+    assert html("- one\n- two\n- three") == "• one\n• two\n• three"
+    assert html("* star\n\n+ plus") == "• star\n\n• plus"
+    assert html("- top\n  - nested") == "• top\n  • nested"
+    assert html("1. first\n2. second") == "1. first\n2. second"
+    assert html("3) third") == "3) third"
     assert html("- [ ] todo\n- [x] done") == "• ☐ todo\n• ☑ done"
     assert html("> quoted **b**\n> more") == "<blockquote>quoted <b>b</b>\nmore</blockquote>"
     assert html(">> nested quote") == "<blockquote>nested quote</blockquote>"
@@ -179,7 +179,6 @@ def test_blank_lines_collapse():
     assert html("a\n\n\n\nb") == "a\n\nb"
     assert render_chunks("") == []
     assert render_chunks("   \n\n  ") == []
-    assert plain_chunks("") == []
 
 
 # --- splitting --------------------------------------------------------------------------------
@@ -240,26 +239,9 @@ def test_small_limit_drops_formatting_that_cannot_fit():
     assert "link" in "".join(chunks)
 
 
-def test_plain_chunks():
-    md = "# Head\n**bold** [site](https://e.com) `code`\n\n```\nx < y\n```"
-    assert plain_chunks(md) == ["Head\nbold site (https://e.com) code\n\nx < y"]
-    long = plain_chunks("word " * 3000)
-    assert len(long) == 4
-    assert all(utf16_len(c) <= 4096 for c in long)
+def test_split_plain():
     assert split_plain("a" * 100, 40) == ["a" * 40, "a" * 40, "a" * 20]
-
-
-def test_caption_fits_or_overflows():
-    assert caption_html("short **caption**") == ("short <b>caption</b>", "")
-    md = "\n\n".join(f"Paragraph {n}: " + "text " * 60 for n in range(10))
-    caption, overflow = caption_html(md)
-    assert caption and utf16_len(caption) <= 1024
-    assert strict_error(caption) is None
-    assert overflow.startswith("Paragraph")
-    assert caption.count("Paragraph") + overflow.count("Paragraph") == 10
-    unbreakable = "y" * 3000
-    caption, overflow = caption_html(unbreakable)
-    assert caption == "" and overflow == unbreakable
+    assert split_plain("") == []
 
 
 # --- property-style ---------------------------------------------------------------------------
@@ -347,12 +329,6 @@ def test_random_markdown_always_valid(seed):
         md = _random_markdown(rng)
         for limit in (4096, 1000, 64):
             assert_chunks_ok(render_chunks(md, limit = limit), limit)
-        for chunk in plain_chunks(md):
-            assert utf16_len(chunk) <= 4096 and chunk.strip()
-        caption, _overflow = caption_html(md)
-        if caption:
-            assert utf16_len(caption) <= 1024
-            assert strict_error(caption) is None
 
 
 def test_adversarial_inputs():
