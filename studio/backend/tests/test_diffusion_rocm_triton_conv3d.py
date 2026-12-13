@@ -668,7 +668,11 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
 
 def _triton_int_class(v: int):
     jit = pytest.importorskip("triton.runtime.jit")
+    if not hasattr(jit, "native_specialize_impl"):
+        # Triton < 3.6; the conv3d kernels themselves require >= 3.6 too
+        pytest.skip("triton.runtime.jit.native_specialize_impl needs Triton >= 3.6")
     from triton.backends.compiler import BaseBackend
+
     return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
 
 
