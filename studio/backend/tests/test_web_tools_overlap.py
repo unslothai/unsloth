@@ -1008,9 +1008,7 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
     started = time.monotonic()
 
     def cancel_once_all_reads_started():
-        # Cancel once the three reads overlap, not after a fixed delay: on a loaded runner the third
-        # read can start after 0.3 s, and a serial loop never reaches three, so it is cancelled at 3 s
-        # and fails the peak check below.
+        # Cancel once reads overlap, not after a fixed delay: a loaded runner can start a read late.
         while slow.peak < 3 and time.monotonic() < started + 3:
             time.sleep(0.01)
         cancel.set()
