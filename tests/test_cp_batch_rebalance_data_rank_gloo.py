@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""train_sampling_strategy = "batch_rebalance" under standalone context parallelism, CPU gloo ranks.
-
-transformers builds BatchRebalanceSampler from the global world size and rank and then turns off
-accelerate's sharding, so context parallel peers drew different rows and the first step stopped on the
-"different batches" guard. Peers must read the same rows, data ranks must split every epoch between
-them, and each epoch must reshuffle.
-"""
-
 from __future__ import annotations
 
 import json
@@ -100,7 +92,6 @@ def _worker(rank, world, port, out_dir, kind):
         loader = trainer.get_train_dataloader()
         epochs = []
         for epoch in range(EPOCHS):
-            # What Trainer's epoch loop does before iterating.
             if hasattr(loader, "set_epoch"):
                 loader.set_epoch(epoch)
             inner = getattr(getattr(loader, "batch_sampler", None), "batch_sampler", None)
@@ -131,7 +122,6 @@ def test_cp_peers_share_rebalanced_batches(tmp_path, world, kind):
     mp.spawn(_worker, args = (world, free_port(), str(tmp_path), kind), nprocs = world, join = True)
     gathered = json.loads((tmp_path / "rows.json").read_text())
     dp = world // CP
-    # Ranks [0, 1] are one cp group, [2, 3] the next: every peer reads its group's rows.
     for group in range(dp):
         first = group * CP
         for peer in range(first + 1, first + CP):
@@ -141,7 +131,6 @@ def test_cp_peers_share_rebalanced_batches(tmp_path, world, kind):
     for epoch in range(EPOCHS):
         seen = []
         for rows in groups:
-            # Two micro-batches (gradient accumulation) per update on every data rank.
             assert len(rows[epoch]) == 2 * updates, rows[epoch]
             seen += [i for batch in rows[epoch] for i in batch]
         assert sorted(seen) == list(range(len(LENGTHS))), (epoch, seen)

@@ -3447,8 +3447,7 @@ def _check_same_batch(inputs, manager) -> None:
 
 
 def _share_rebalanced_batches(trainer) -> None:
-    """BatchRebalanceSampler splits rows over the global world size and rank, and transformers then skips
-    accelerate's sharding. Context parallel peers must read the same rows, so build it over the data ranks."""
+    """Build batch_rebalance over data ranks (mesh axis 0); transformers' global-rank split would desync CP peers."""
     manager = getattr(trainer, "_context_parallel_manager", None)
     mesh = getattr(manager, "device_mesh", None)
     # A root-mesh manager (parallel_env) takes the tensor parallel route, which already does this.
@@ -3462,7 +3461,6 @@ def _share_rebalanced_batches(trainer) -> None:
         return
     from .models.tp_native import _tp_train_sampler
 
-    # The first mesh axis is the data axis (dp_replicate or dp_shard); cp peers share its index.
     _tp_train_sampler(trainer, mesh.size(0), mesh.get_local_rank(0))
     trainer.__dict__["_unsloth_cp_rebalance_by_data_rank"] = True
 
