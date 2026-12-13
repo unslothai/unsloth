@@ -1554,6 +1554,30 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
+/// How long a finished child's output readers get to drain before the caller moves on.
+pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// Join a finished child's output readers, giving up after `grace`. A reader ends only when every
+/// copy of the pipe's write end is closed, and a descendant that inherited it can outlive the child
+/// (#23086: the update finished, the screen stayed on "Updating backend..." forever). False when a
+/// reader was still open; it is left detached.
+pub(crate) fn join_output_readers(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    grace: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    for handle in threads {
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = handle.join();
+    }
+    true
+}
+
 /// Longest line handed to `tauri.log`; matches the phase log's cap.
 pub(crate) const MAX_BACKEND_LOG_LINE_BYTES: usize = 16 * 1024;
 
@@ -4357,6 +4381,76 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
     Err(format!(
         "The Unsloth server on port {port} did not stop. Stop it from the terminal that started it, then try again."
     ))
+}
+
+#[cfg(test)]
+mod output_reader_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn drain_in_thread(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink);
+        })
+    }
+
+    // The child exits at once; the process it starts in the background inherits stdout and keeps it open.
+    fn child_leaving_a_pipe_holder() -> Command {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & exit 0"]);
+            cmd
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -NoNewWindow -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1'",
+            ]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn readers_stop_waiting_when_a_leftover_child_holds_the_pipe() {
+        let mut child = child_leaving_a_pipe_holder()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+
+        let started = std::time::Instant::now();
+        assert!(!join_output_readers(vec![reader], Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn readers_are_joined_once_the_pipe_closes() {
+        #[cfg(unix)]
+        let mut cmd = Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.args(["-c", "echo done"]);
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/C", "echo done"]);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+        assert!(join_output_readers(vec![reader], OUTPUT_DRAIN_GRACE));
+    }
 }
 
 #[cfg(test)]

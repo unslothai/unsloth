@@ -332,12 +332,14 @@ fn run_update(
         );
 
         let result = wait_for_exit(&state);
-        for handle in threads {
-            let _ = handle.join();
+        if !crate::process::join_output_readers(threads, crate::process::OUTPUT_DRAIN_GRACE) {
+            let note = "Update output stayed open after the update exited (a leftover child holds it); continuing";
+            warn!("[update] {note}");
+            diagnostics::append_phase_line(&attempt.handle, "meta", note);
         }
         result
     });
-    // Read only after the guard returned, so both reader threads are joined.
+    // Read after the guard returned: the readers are joined, or past their drain grace.
     let explicit_error = explicit_error.lock().ok().and_then(|error| error.clone());
 
     match result {
