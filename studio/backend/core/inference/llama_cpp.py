@@ -9651,7 +9651,7 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
-# CUDA offloads host-weight ops from 32 rows; 33-47 row chunks would re-upload routed experts per layer.
+# CUDA offloads host-weight ops from 32 rows; 33-47-row chunks re-upload routed experts every layer.
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
@@ -9665,9 +9665,8 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
-# Verify batch = 1 sampled token + drafts; keep it under CUDA's 32-row offload or experts re-upload per layer.
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
-# n_min = n_max: require a full proposal before the server trims it to the remaining request budget.
+# n_min = n_max: require a full proposal before the server trims it to the remaining budget.
 _INKLING_CPU_NGRAM_N = 30
 
 
@@ -42069,7 +42068,6 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
-                        # GGML's offload threshold covers all host weights, so set it on this child only.
                         _attempt_env = env
                         if (
                             _weak_link_cpu_experts
