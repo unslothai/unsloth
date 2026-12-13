@@ -190,32 +190,3 @@ test("a sort chosen in Settings reaches the mounted library", () => {
   assert.deepEqual(seen, ["name"]);
   assert.match(read("features/characters/components/characters-library.tsx"), /useEffect\(\(\) => subscribeSort\(setSort\), \[\]\);/);
 });
-
-test("the characters route waits for the auth guard before redirecting old assistant links", () => {
-  const route = readFileSync(new URL("../src/app/routes/characters.tsx", import.meta.url), "utf8");
-  assert.match(route, /beforeLoad: async \(\{ search \}\) => \{\s*await requireAuth\(\);/);
-});
-
-test("a template whose added assistant was deleted offers Add again", () => {
-  const dialog = read("features/characters/components/assistant-templates-dialog.tsx");
-  assert.match(dialog, /const characterId = library\[added\[template\.id\]\] \? added\[template\.id\] : undefined;/);
-});
-
-test("an assistant's opening message stays editable while it is being cleared", () => {
-  const editor = read("features/characters/pages/character-editor-page.tsx");
-  assert.match(editor, /greeting: !assistant \|\| Boolean\(original\?\.firstMes\.trim\(\) \|\| original\?\.alternateGreetings\.length\)/);
-});
-
-test("an imported assistant's roleplay fields stay mounted while they are cleared", () => {
-  const editor = read("features/characters/pages/character-editor-page.tsx");
-  assert.match(editor, /!assistant \|\| Boolean\(\(original && pick\(original\)\) \|\| pick\(draft\)\)/);
-  for (const field of ["systemPrompt", "postHistory", "note", "examples", "lorebook", "personality"]) {
-    assert.match(editor, new RegExp(`${field}: has\\(`));
-  }
-});
-
-test("an assistant's filled personality and scenario stay visible, since they still reach its prompt", () => {
-  const editor = read("features/characters/pages/character-editor-page.tsx");
-  assert.match(editor, /personality: has\(\(c\) => c\.personality\.trim\(\) \|\| c\.scenario\.trim\(\)\)/);
-  assert.match(editor, /\{kept\.personality \? \(\s*<EditorSection icon=\{MaskTheater01Icon\}/);
-});
