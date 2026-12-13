@@ -30,6 +30,7 @@ class ExtraSlot:
     last_used: float = 0.0
     generations: set = field(default_factory = set)
     refs: int = 0
+    voice: bool = False
 
 
 slots: list[ExtraSlot] = []
@@ -39,6 +40,8 @@ loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing, but their server would not stop: still priced for VRAM and retried by every drop.
 stuck: list[ExtraSlot] = []
 primary_last_used = 0.0
+# A voice outlives multi-model off while in use; one a reloaded page forgot goes once idle this long.
+VOICE_IDLE_SECONDS = 5 * 60
 
 
 def in_slot(slot: Optional[ExtraSlot], fn: Callable):
@@ -164,10 +167,14 @@ def eviction_victims(
     short_mib: int,
     gpu_indices = None,
     discrete: bool = False,
+    voices_only: bool = False,
 ) -> list[ExtraSlot]:
     """LRU idle slots freeing short_mib on gpu_indices, one at a time when a footprint is unknown
-    since the retry prices the rest; a slot still answering is never a victim."""
-    candidates = [s for s in visible() if s is not exclude and in_use(s)]
+    since the retry prices the rest; a slot still answering is never a victim. ``voices_only``:
+    a voice makes room among other voices only, never by unloading a chat model."""
+    candidates = [
+        s for s in visible() if s is not exclude and in_use(s) and (s.voice or not voices_only)
+    ]
     victims, freed = [], 0
     for slot in sorted(candidates, key = lambda s: s.last_used):
         planned = getattr(slot.llama, "_planned_vram_mib", {})
@@ -306,7 +313,15 @@ def unload_extra_models(
 
 def unload_idle() -> int:
     filling = loading[0] if loading else None
-    idle = [s for s in list(slots) if s is not filling and not s.generations and not s.refs]
+    stale = time.monotonic() - VOICE_IDLE_SECONDS
+    idle = [
+        s
+        for s in list(slots)
+        if s is not filling
+        and not s.generations
+        and not s.refs
+        and (not s.voice or s.last_used < stale)
+    ]
     return len(evict_these(idle))
 
 

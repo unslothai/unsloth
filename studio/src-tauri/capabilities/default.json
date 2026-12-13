@@ -27,6 +27,7 @@
     "core:window:allow-close",
     "core:window:allow-set-theme",
     "core:webview:allow-set-webview-zoom",
+    "core:webview:allow-create-webview-window",
     "core:tray:default",
     "process:default",
     "deep-link:default",
