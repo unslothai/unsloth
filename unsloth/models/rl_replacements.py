@@ -991,25 +991,44 @@ def dpo_trainer_prepare_dataset(function_name, function):
     return function
 
 
-def _unsloth_dpo_reference_loadable(policy_sd, ref_sd):
-    # Plain materialised tensors only (not DTensor / quantized / meta), equal shapes, equal tying:
+def _unsloth_dpo_reference_loadable(
+    policy_sd,
+    ref_sd,
+    policy = None,
+):
+    # Plain tensors or dense native shards only, equal shapes, equal tying:
     # an untied policy loaded into a tied reference writes twice into one tensor.
     if policy_sd.keys() != ref_sd.keys():
         return False
     policy_first, ref_first = {}, {}
+    params = None
     for key, value in policy_sd.items():
         ref = ref_sd[key]
-        if (
-            type(value) is not torch.Tensor
-            or type(ref) is not torch.Tensor
-            or value.shape != ref.shape
-            or value.is_meta
-            or ref.is_meta
-        ):
+        if type(ref) is not torch.Tensor or ref.is_meta:
             return False
-        if policy_first.setdefault(value.data_ptr(), key) != ref_first.setdefault(
-            ref.data_ptr(), key
-        ):
+        if type(value) is torch.Tensor:
+            source = value.data_ptr()
+        else:
+            if policy is None or not hasattr(value, "device_mesh"):
+                return False
+            from torch.distributed.tensor import DTensor
+
+            if type(value) is not DTensor or type(value.to_local()) is not torch.Tensor:
+                return False
+            if params is None:
+                from unsloth.models import fsdp2_native, tp_native
+                if not (
+                    tp_native.is_tensor_parallel(policy) or fsdp2_native.is_native_fsdp2(policy)
+                ):
+                    return False
+                params = dict(policy.named_parameters(remove_duplicate = False))
+            if key not in params:
+                return False
+            # An empty local shard has a null data_ptr. Test ties by parameter identity.
+            source = ("shard", id(params[key]))
+        if value.shape != ref.shape or value.is_meta:
+            return False
+        if policy_first.setdefault(source, key) != ref_first.setdefault(ref.data_ptr(), key):
             return False
     return True
 
@@ -1022,10 +1041,21 @@ def _unsloth_dpo_copy_policy_into_reference(
     # Recast first: load_state_dict would round FP32 norm updates into a BF16 reference; .data keeps ties.
     tensors = dict(ref_model.named_parameters(remove_duplicate = False))
     tensors.update(ref_model.named_buffers(remove_duplicate = False))
+    layouts = None
     for key, value in policy_sd.items():
         tensor = tensors.get(key)
         if tensor is not None and tensor.dtype != value.dtype:
             tensor.data = tensor.data.to(value.dtype)
+        if type(value) is not torch.Tensor:
+            if layouts is None:
+                from unsloth.models.tp_native import _full, _param_layouts
+                layouts = _param_layouts(policy)
+                params = dict(policy.named_parameters(remove_duplicate = False))
+            # Stream into the existing reference storage, preserving packed TP order.
+            param = params[key]
+            tensor.detach().copy_(_full(value, param, layouts.get(id(param))))
+            # This temporary state dict retains its load metadata and no gathered weights.
+            policy_sd[key] = tensor.detach()
     ref_model.load_state_dict(policy_sd)
     # bfloat16 full finetuning runs the policy's FP32 norms under a bfloat16 autocast forward; the recast reference
     # needs the same, else its FP32 norm outputs reach BF16 projections ("mat1 and mat2 must have the same dtype").
@@ -1054,7 +1084,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             # Unbound calls: rl.py strips every literal `.state_dict()` (legacy vLLM weight loads).
             "    _unsloth_policy_sd = torch.nn.Module.state_dict(self.model)\n"
             # Checked first: load_state_dict writes matching tensors before raising on the rest.
-            "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model)):\n"
+            "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model), self.model):\n"
             "        _unsloth_dpo_copy_policy_into_reference(self.ref_model, _unsloth_policy_sd, self.model)\n"
             "    else:\n"
             # Aliased: a bare `import warnings` here would shadow TRL's module-level one in all of __init__.
