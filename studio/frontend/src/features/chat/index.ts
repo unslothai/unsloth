@@ -436,6 +436,7 @@ export {
   ATTACHMENT_KIND_ICONS,
   attachmentFileKind,
   attachmentKindLabel,
+  attachmentKindSubtitle,
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
 export {
@@ -569,7 +570,7 @@ export {
   resolveOpen,
 } from "./utils/display-visibility";
 export { ArtifactCard } from "./artifacts/artifact-card";
-export { SandboxHtmlPreviews } from "./artifacts/sandbox-html-card";
+export { PresentFileCards } from "./artifacts/present-file-card";
 export { ReactPreview } from "./artifacts/react-preview/react-preview";
 export { ArtifactHtmlFrame } from "./artifacts/html-frame";
 export { ResearchMessage } from "./components/research-message";

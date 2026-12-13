@@ -53075,7 +53075,7 @@ class LlamaCppBackend:
                                 _limit_decision.tool_name
                                 for _call in _over_cap
                                 if (_limit_decision := tool_controller.prepare_call(_call)).action
-                                in ("disabled", "render_html_repeat")
+                                in ("disabled", "one_shot_repeat")
                             },
                         )
                     )

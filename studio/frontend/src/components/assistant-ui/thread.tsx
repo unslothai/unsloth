@@ -135,6 +135,7 @@ import {
   useRewindDialogStore,
 } from "@/features/chat";
 import { RenderHtmlToolUI } from "@/components/assistant-ui/tool-ui-render-html";
+import { PresentFileToolUI } from "@/components/assistant-ui/tool-ui-present-file";
 import { PythonToolUI } from "@/components/assistant-ui/tool-ui-python";
 import { TerminalToolUI } from "@/components/assistant-ui/tool-ui-terminal";
 import { WebSearchToolUI } from "@/components/assistant-ui/tool-ui-web-search";
@@ -8684,6 +8685,7 @@ const VideoGenerationToolUIConfirmable = withToolConfirmation(
   VideoGenerationToolUI,
 );
 const RenderHtmlToolUIConfirmable = withToolConfirmation(RenderHtmlToolUI);
+const PresentFileToolUIConfirmable = withToolConfirmation(PresentFileToolUI);
 // Read at render time, not module scope: the skill modules reach the chat barrel.
 const ReadSkillToolUIConfirmable = withToolConfirmation((props) => (
   <ReadSkillToolUI {...props} />
@@ -8724,6 +8726,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_image: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
+      present_file: PresentFileToolUIConfirmable,
     },
     Fallback: ToolFallbackConfirmable,
   },

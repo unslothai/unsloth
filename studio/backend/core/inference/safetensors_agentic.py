@@ -1879,7 +1879,7 @@ def run_safetensors_tool_loop(
                         _limit_decision.tool_name
                         for call in over_cap
                         if (_limit_decision := tool_controller.prepare_call(call)).action
-                        in ("disabled", "render_html_repeat")
+                        in ("disabled", "one_shot_repeat")
                     },
                 )
             )

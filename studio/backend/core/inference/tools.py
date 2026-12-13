@@ -13316,6 +13316,37 @@ _EDIT_FILE_DIFF_CHARS = 4000
 _EDIT_FILE_DIFF_WINDOW_LINES = 120
 
 
+def _resolve_under_workdir(
+    raw: str, workdir: str, *, strip_habit_prefixes: bool, contain: bool
+) -> "tuple[str | None, str]":
+    """(resolved realpath, "") or (None, "empty" | "unresolvable" | "outside").
+
+    Shared by edit_file and present_file so the habit-prefix and containment rules cannot drift:
+    prefixes keep their suffix under the workdir, and containment is judged on the realpath, so a
+    symlinked workdir (macOS /var, Docker binds) still matches.
+    """
+    candidate = raw.strip()
+    if not candidate:
+        return None, "empty"
+    # An absolute path already inside the workdir is real, not a habit to strip.
+    already_inside = os.path.isabs(candidate) and not _is_outside_workdir(candidate, workdir)
+    if strip_habit_prefixes and not already_inside:
+        for prefix in _MISSING_PATH_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                candidate = candidate[len(prefix) :].lstrip("/")
+                break
+    if not candidate:
+        return None, "empty"
+    target = candidate if os.path.isabs(candidate) else os.path.join(workdir, candidate)
+    try:
+        target = os.path.realpath(target)
+    except (OSError, ValueError):
+        return None, "unresolvable"
+    if contain and _is_outside_workdir(target, workdir):
+        return None, "outside"
+    return target, ""
+
+
 def _edit_file_resolve(
     raw_path: str, session_id: "str | None", disable_sandbox: bool
 ) -> "tuple[str | None, str]":
@@ -13327,28 +13358,20 @@ def _edit_file_resolve(
     if not raw:
         return None, "Error: 'path' is required."
     workdir = _get_workdir(session_id)
-    candidate = raw
-    # An absolute path already inside the workdir is real, not a habit to strip.
-    already_inside = os.path.isabs(raw) and not _is_outside_workdir(raw, workdir)
-    if not disable_sandbox and not already_inside:
-        for prefix in _MISSING_PATH_PREFIXES:
-            if candidate == prefix or candidate.startswith(prefix + "/"):
-                candidate = candidate[len(prefix) :].lstrip("/")
-                break
-    if not candidate:
-        return None, "Error: 'path' is required."
-    target = candidate if os.path.isabs(candidate) else os.path.join(workdir, candidate)
-    try:
-        target = os.path.realpath(target)
-    except (OSError, ValueError):
-        return None, f"Error: cannot resolve path '{raw}'."
     # Full access runs python/terminal unsandboxed already; confining this one only pushes models to cat.
-    if not disable_sandbox and _is_outside_workdir(target, workdir):
-        return None, (
-            f"Error: '{raw}' is outside this conversation's working directory, "
-            "which is the only place edit_file can write. Use a relative path "
-            f"(for example '{os.path.basename(raw) or 'file.py'}')."
-        )
+    target, reason = _resolve_under_workdir(
+        raw, workdir, strip_habit_prefixes = not disable_sandbox, contain = not disable_sandbox
+    )
+    if target is None:
+        if reason == "empty":
+            return None, "Error: 'path' is required."
+        if reason == "outside":
+            return None, (
+                f"Error: '{raw}' is outside this conversation's working directory, "
+                "which is the only place edit_file can write. Use a relative path "
+                f"(for example '{os.path.basename(raw) or 'file.py'}')."
+            )
+        return None, f"Error: cannot resolve path '{raw}'."
     return target, ""
 
 
@@ -14354,6 +14377,58 @@ RENDER_HTML_TOOL = {
     },
 }
 
+PRESENT_FILE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "present_file",
+        "description": (
+            "Hand files to the user as large, prominent cards in the chat, each "
+            "with a title and a download button. Call this when the user asked "
+            "for a deliverable and you have written it to the sandbox; the file "
+            "does not need to be final, but it should be something the user wants "
+            "to notice, review, or download. Files the sandbox tools wrote on "
+            "their own already appear as small chips and do not need presenting. "
+            "Call at most once per assistant response and list every file to hand "
+            "over in that one call. Set zip_name to name the archive the user's "
+            "Download all saves when there is more than one file."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "zip_name": {
+                    "type": "string",
+                    "description": (
+                        "File name for the zip that Download all saves, e.g. "
+                        "'installer-fixes.zip'. Defaults to presented-files.zip."
+                    ),
+                },
+                "files": {
+                    "type": "array",
+                    "description": "The files to hand over.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": ("Sandbox-relative path, e.g. 'outputs/report.md'."),
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": (
+                                    "Short human-readable name for the card, e.g. "
+                                    "'Installer fixes'."
+                                ),
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            "required": ["files"],
+        },
+    },
+}
+
 # Duplicated so the registry never imports the RAG stack.
 SEARCH_KNOWLEDGE_BASE_TOOL = {
     "type": "function",
@@ -14480,6 +14555,7 @@ ALL_TOOLS = [
     EDIT_FILE_TOOL,
     VIEW_IMAGE_TOOL,
     RENDER_HTML_TOOL,
+    PRESENT_FILE_TOOL,
     SEARCH_KNOWLEDGE_BASE_TOOL,
     SEARCH_CONVERSATION_TOOL,
 ]
@@ -15717,6 +15793,107 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+# Matches the chip cap (_MAX_REPORTED_FILES): the repeat guard already stops spam, and the
+# envelope stays bounded at 25 entries either way.
+_PRESENT_FILE_MAX = 25
+_PRESENT_FILE_TITLE_MAX = 120
+
+
+def _present_file_title(raw: object) -> str:
+    """Model-authored free text: one line and bounded, so it can never fake a sentinel or run away."""
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())[:_PRESENT_FILE_TITLE_MAX]
+
+
+def _present_file_target(raw: str, workdir: str) -> "str | None":
+    """Shares edit_file's resolver; containment always holds because the card's open/download goes
+    through the sandbox route, which serves only the workdir, so a file outside it could not show."""
+    target, _reason = _resolve_under_workdir(raw, workdir, strip_habit_prefixes = True, contain = True)
+    return target
+
+
+def _present_file_result(arguments: dict, session_id: "str | None") -> str:
+    """One card per file that exists; the __FILES__ envelope carries name, size and the model's title."""
+    entries = arguments.get("files")
+    if not isinstance(entries, list) or not entries:
+        return "Error: present_file requires a non-empty 'files' list of {path, title?} objects."
+    if len(entries) > _PRESENT_FILE_MAX:
+        return (
+            f"Error: present_file takes at most {_PRESENT_FILE_MAX} files per call; "
+            f"got {len(entries)}. Hand over fewer files in one call."
+        )
+    workdir = _get_workdir(session_id)
+    presented: list[dict] = []
+    missing: list[str] = []
+    malformed = 0
+    seen: set[str] = set()
+    for entry in entries:
+        # A bare path string is a common shape slip; accept it rather than dropping the file.
+        if isinstance(entry, str):
+            raw, title = entry, ""
+        elif isinstance(entry, dict):
+            raw = entry.get("path")
+            title = _present_file_title(entry.get("title"))
+        else:
+            raw = None
+            title = ""
+        if not isinstance(raw, str) or not raw.strip():
+            malformed += 1
+            continue
+        target = _present_file_target(raw, workdir)
+        name = _edit_file_downloadable_name(target, workdir) if target is not None else None
+        if name is None:
+            missing.append(_present_file_title(raw) or "<path>")
+            continue
+        if name in seen:
+            continue
+        if os.path.isdir(target):
+            missing.append(_present_file_title(raw) or "<path>")
+            continue
+        try:
+            size = os.stat(target).st_size
+        except OSError:
+            missing.append(_present_file_title(raw) or "<path>")
+            continue
+        seen.add(name)
+        record = {"name": name, "size": size}
+        if title:
+            record["title"] = title
+        presented.append(record)
+    if not presented:
+        if malformed and not missing:
+            return (
+                "Error: present_file 'files' entries must be objects with a 'path' (a plain path "
+                "string also works); none carried a usable path."
+            )
+        # "name an existing file" covers the directory case too: a directory exists, but it is not
+        # a file the card could show.
+        detail = ", ".join(missing[:_PRESENT_FILE_MAX]) if missing else "the listed paths"
+        note = ""
+        if malformed == 1:
+            note = " 1 entry carried no usable path."
+        elif malformed:
+            note = f" {malformed} entries carried no usable path."
+        return (
+            f"Error: none of the presented paths name an existing file in the working directory "
+            f"({detail}).{note} Write the file first, then present it."
+        )
+    lines = [f"Presented {len(presented)} file(s) to the user as prominent cards:"]
+    for record in presented:
+        label = record.get("title") or record["name"]
+        lines.append(f"- {label} ({record['name']}, {record['size']} bytes)")
+    if missing:
+        lines.append(f"Not found, not presented: {', '.join(missing[:_PRESENT_FILE_MAX])}.")
+    if malformed:
+        noun = "entry" if malformed == 1 else "entries"
+        lines.append(f"Ignored {malformed} {noun} without a usable path.")
+    lines.append(
+        "Do not call present_file again in this response unless the user asks for changes."
+    )
+    return "\n".join(lines) + "\n__FILES__:" + json.dumps(presented)
+
+
 def _run_code_tool_backgroundable(
     name: str,
     arguments: dict,
@@ -15989,6 +16166,8 @@ def execute_tool(
         )
     if name == "render_html":
         return _fit_result_to_room(_render_html_result(arguments), name)
+    if name == "present_file":
+        return _fit_result_to_room(_present_file_result(arguments, session_id), name)
     if name == MCP_TOOL_SEARCH_NAME:
         return _fit_result_to_room(_mcp_tool_search(arguments), name)
     if name.startswith(MCP_TOOL_PREFIX):

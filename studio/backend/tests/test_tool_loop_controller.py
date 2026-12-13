@@ -661,7 +661,7 @@ def test_render_html_success_filters_active_tools_and_repeat_is_internal():
     repeat = controller.prepare_call(_call("render_html", {"code": "<html></html>"}, "call_html_2"))
     completion = controller.record_noop(repeat)
 
-    assert repeat.action == "render_html_repeat"
+    assert repeat.action == "one_shot_repeat"
     assert not repeat.emit_visible_events
     assert completion.model_message()["role"] == "user"
     assert "Do not call render_html again" in completion.model_message()["content"]

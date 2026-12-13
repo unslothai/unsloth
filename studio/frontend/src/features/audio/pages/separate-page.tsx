@@ -36,7 +36,8 @@ import {
 } from "../components/audio-source-input";
 import { StemMixer } from "../components/stem-mixer";
 import type { SendTarget } from "../components/stem-mixer-types";
-import { stemFileName, stemZipName, zipStems } from "../components/stem-zip";
+import { stemFileName, stemZipName } from "../components/stem-zip";
+import { zipBlobs } from "@/lib/zip-blobs";
 import type { AudioHostState } from "../hooks/audio-host-state";
 import type { AudioGallery } from "../hooks/use-audio-gallery";
 import {
@@ -281,7 +282,7 @@ function downloadGroup(group: SeparationGroup) {
     name: stemFileName(group.title, stemLabel(clip.role ?? "")),
     blob: () => fetchAudioBlob(clip.url),
   }));
-  return saveAudio(stemZipName(group.title), null, () => zipStems(files));
+  return saveAudio(stemZipName(group.title), null, () => zipBlobs(files));
 }
 
 /** keyed by group so each mixer starts from its own clock. */
