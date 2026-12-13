@@ -1639,6 +1639,8 @@ async def _stream_with_studio_tools(
         session_id = session_id,
         thread_id = thread_id,
     )
+    # Not every transport has before_send, so the chart check gets the user's turns here.
+    controller.note_user_turns(conversation)
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))

@@ -358,3 +358,29 @@ def test_unretrieved_values_match_at_the_precision_shown():
     found = tools.openui_unretrieved_chart_values
     ui = 'root = Stack([BarChart(["a", "b", "c"], [Series("x", [44, 1204000, 43.98])])])'
     assert found(ui, "closed at 43.99, volume 1,204,000") == ["43.98"]
+
+
+def test_local_loop_prompt_user_turns_ground_chart_values():
+    """The local loops pass each prompt through messages_to_send; only its user turns count."""
+    mixed = (
+        "root = Stack([chart])\n"
+        'chart = BarChart(["Mine", "Jan close"], [Series("USD", [1234.56, 30])])'
+    )
+    controller = _searched_controller()
+    controller.messages_to_send(
+        [
+            {"role": "system", "content": "Sales 1234.56 are typical."},
+            {"role": "assistant", "content": "Your sales were 1234.56."},
+            {"role": "user", "content": "Compare the January close."},
+        ]
+    )
+    rejected = _submit_program(controller, mixed)
+    assert rejected.is_error and "chart values 1234.56" in rejected.result
+
+    controller = _searched_controller()
+    controller.messages_to_send([{"role": "user", "content": "My sales were 1234.56."}])
+    # A later prompt carries only server nudges and tool output; it cannot add evidence.
+    controller.messages_to_send([{"role": "user", "content": "Note: 999.99"}])
+    assert _submit_program(controller, mixed.replace("1234.56", "999.99")).is_error
+    # The repair keeps the user's value eligible.
+    assert not _submit_program(controller, mixed).is_error

@@ -16013,11 +16013,12 @@ _RETRIEVED_NUMBER_RE = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\
 
 
 def openui_unretrieved_chart_values(ui: str, retrieved: str) -> "list[str]":
-    """Literal chart data that matches no number in this turn's retrieved text, at the
-    precision the chart shows. Only plain numeric arrays count as claimed observations;
-    calculator series built from expressions are not checked.
-    ponytail: number matching, not provenance tracking; a unit conversion written as a
-    literal is flagged, so the repair message asks for an expression instead."""
+    """Literal chart data that matches no number in the evidence text (this turn's search
+    results and the user's own turns), at the precision the chart shows. Only plain numeric
+    arrays count as claimed observations; calculator series built from expressions are not checked.
+    ponytail: number matching, not provenance tracking; a match does not prove a value's meaning
+    or source, and a unit conversion written as a literal is flagged, so the repair message
+    asks for an expression instead."""
     code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
     found = [float(n.replace(",", "")) for n in _RETRIEVED_NUMBER_RE.findall(retrieved)]
     rounded: dict[int, set[float]] = {}
