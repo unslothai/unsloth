@@ -5510,6 +5510,12 @@ def install_vocab_parallel_rl_scorers():
     _VOCAB_RL_INSTALLED.append(True)
 
 
+def _unsloth_imported():
+    """Whether `import unsloth` ran; importing _utils without it would run the device detection the package sets up."""
+    import sys
+    return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5551,6 +5557,12 @@ def apply_tensor_parallel(
 
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
+    if tp > 1 and tp_mesh.device_type == "cpu" and _unsloth_imported():
+        # CPU loads and explicit meshes get no import-time Trainer patch; otherwise Accelerate wraps tp ranks in DDP.
+        from transformers import Trainer
+        if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
+            from ._utils import patch_gradient_accumulation_fix
+            patch_gradient_accumulation_fix(Trainer)
     head = None
     if tp > 1 and _vocab_parallel_requested(config):
         head = _vocab_head_check(model, tp, _tp_chain(model))
