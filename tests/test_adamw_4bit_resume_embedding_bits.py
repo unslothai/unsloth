@@ -140,7 +140,7 @@ def test_resume_across_embedding_bits(tmp_path):
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu'" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
@@ -157,3 +157,81 @@ def test_resume_across_embedding_bits(tmp_path):
         9,
         3,
     ], result
+
+
+_LR_PROBE = r"""
+import json, os, sys
+import unsloth
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[2]))
+import torch
+from datasets import Dataset
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+out = sys.argv[1]
+vocab = {"<pad>": 0, "<eos>": 1, "<unk>": 2}
+tok = PreTrainedTokenizerFast(tokenizer_object = Tokenizer(WordLevel(vocab, unk_token = "<unk>")),
+                              pad_token = "<pad>", eos_token = "<eos>", unk_token = "<unk>")
+rows = Dataset.from_dict({"input_ids": [list(range(3, 19))] * 8})
+
+
+def make(output_dir, bits, embedding_lr, steps):
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size = 128, hidden_size = 64, intermediate_size = 96, num_hidden_layers = 1,
+        num_attention_heads = 2, num_key_value_heads = 2, max_position_embeddings = 32,
+        tie_word_embeddings = False,
+    ))
+    args = unsloth.UnslothTrainingArguments(
+        output_dir = output_dir, use_cpu = True, report_to = "none", weight_decay = 0.01, learning_rate = 1e-3,
+        embedding_learning_rate = embedding_lr, optim = "adamw_4bit_unsloth", optim_args = f"embedding_bits={bits}",
+        per_device_train_batch_size = 2, max_steps = steps, save_steps = 4, save_strategy = "steps",
+        lr_scheduler_type = "linear", disable_tqdm = True, dataloader_num_workers = 0,
+        dataset_kwargs = {"skip_prepare_dataset": True}, bf16 = False, fp16 = False,
+    )
+    return unsloth.UnslothTrainer(model = model, args = args, train_dataset = rows, processing_class = tok)
+
+
+make(os.path.join(out, "w"), 32, 1e-4, 4).train()
+trainer = make(os.path.join(out, "r"), 8, None, 8)
+try:
+    trainer.train(resume_from_checkpoint = os.path.join(out, "w", "checkpoint-4"))
+    result = [g["initial_lr"] for g in trainer.optimizer.param_groups]
+except ValueError as exc:
+    result = repr(exc)[:200]
+print("PROBE " + json.dumps(result))
+"""
+
+
+def test_resume_refuses_merging_a_separate_embedding_lr(tmp_path):
+    # Saved at 32 bits with embedding_learning_rate (lr decayed to 0 at the checkpoint), resumed at 8 bits without
+    # it: merging the groups would hand the embedding's base lr to every weight of the decay group.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("UNSLOTH_TP_", "UNSLOTH_PP_", "UNSLOTH_EP_", "UNSLOTH_CP_"))
+        and k not in ("RANK", "WORLD_SIZE", "LOCAL_RANK", "UNSLOTH_DISABLE_CPU_FALLBACK")
+        and k != "UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS"
+    }
+    env.update(
+        UNSLOTH_FORCE_CPU = "1",
+        CUDA_VISIBLE_DEVICES = "",
+        WANDB_DISABLED = "true",
+        PYTHONPATH = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _LR_PROBE, str(tmp_path), str(_ROOT)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(tmp_path),
+        timeout = 1200,
+    )
+    lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
+    if not lines:
+        if "No module named 'unsloth_zoo.cpu'" in out.stderr:
+            pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
+        raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
+    result = json.loads(lines[-1][6:])
+    assert isinstance(result, str) and "parameter groups" in result, result

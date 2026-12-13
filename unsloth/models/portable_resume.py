@@ -1361,6 +1361,10 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         for p, k in zip(ps, g["params"])
     }
     source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
+    for live in inner.param_groups:
+        # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.
+        if len({repr(source[slots[id(p)][0]].get("initial_lr")) for p in live["params"]}) > 1:
+            return state_dict
     groups, origin = [], []
     for live in inner.param_groups:
         ids = [id(p) for p in live["params"]]
