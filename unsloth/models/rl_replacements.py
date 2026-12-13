@@ -4230,8 +4230,7 @@ def _unsloth_rollout_copy(self, rows):
 
 
 def _unsloth_rollout_share(self, rows):
-    """Every tensor parallel peer takes its replica's first-rank rewards: a stochastic reward must not give the
-    peers different advantages or leave the one-copy batch std at zero while another copy varies."""
+    """Tensor parallel peers take their replica's first-rank rewards, so stochastic rewards cannot split advantages."""
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
     if copies == 1 or rows.dim() == 0 or rows.size(0) % world:
@@ -4257,7 +4256,6 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     )
     if function_name != "_generate_and_score_completions":
         return function
-    # Batch-level stds use one copy of each rollout; group stats and the per-process slice keep every row.
     for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
         one = f"_unsloth_rollout_copy(self, {rows})"
         function = function.replace(f"nanstd({rows})", f"nanstd({one})")

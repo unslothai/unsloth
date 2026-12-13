@@ -85,11 +85,10 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
     results = [json.loads((tmp_path / f"result_{rank}.json").read_text()) for rank in range(nproc)]
-    # tp is the inner mesh dim: ranks 2k and 2k + 1 are the tp pair of dp replica k and share their rollouts.
+    # tp is the inner mesh dim: ranks 2k and 2k + 1 are the tp pair of dp replica k.
     for dp in range(nproc // 2):
         a, b = results[2 * dp], results[2 * dp + 1]
         if peer_rewards_differ:
-            # Every peer trains on its replica's first-rank rewards.
             assert [a[k]["steps"] for k in a] == [b[k]["steps"] for k in b], (a, b)
         else:
             assert a == b, "tp ranks disagree on their rollouts"

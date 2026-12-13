@@ -80,7 +80,6 @@ for algo in ("grpo", "rloo"):
     def reward(prompts, completions, completion_ids, pid, **kwargs):
         scores = [sum(c) / 1000 for c in completion_ids]
         if peer_rewards_differ and rank % 2:
-            # A stochastic judge: the second tp peer scores the same completions differently.
             scores = [s + 0.25 * j for j, s in enumerate(scores)]
         draws.append(
             dict(pid = list(pid), scores = scores, tokens = [prompt_len + len(c) for c in completion_ids])
