@@ -139,7 +139,6 @@ export function remoteAccessSelfStopPoll(
   return { expectingDisconnect: true, apply: next.state !== "stopping" };
 }
 
-// The URL a Restart moved to, which the old connector stays up to deliver until this tab confirms it.
 export function remoteAccessRestartAckUrl(
   previousUrl: string | null,
   next: RemoteAccessStatus,

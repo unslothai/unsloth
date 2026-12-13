@@ -4633,7 +4633,6 @@ def restart_remote_access_route(
     return response
 
 
-# The old connector carried the Restart response; this lets it close once the tab has the new URL.
 @_owner_settings_router.post("/remote-access/restart/ack", response_model = RemoteAccessResponse)
 def acknowledge_remote_access_restart_route(
     request: Request,

@@ -66,7 +66,6 @@ def stored_settings(monkeypatch):
         studio_db, "get_app_setting", lambda key, fallback: stored.get(key, fallback)
     )
     monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
-    # Tests call refresh_automatic_lan_access directly; do not start the poller mid-test.
     monkeypatch.setattr(lan_settings, "_ensure_address_poller_locked", lambda app: None)
     lan_settings._address_poller_stop = None
     lan_settings._unbindable_addresses.clear()
@@ -1931,7 +1930,6 @@ def test_automatic_refresh_restarts_only_when_a_new_address_appears(monkeypatch)
         "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
-    # Nothing is listening on the new address; a real probe would only add a timeout.
     monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
 
     assert lan_settings.refresh_automatic_lan_access(app) is False
@@ -2001,7 +1999,6 @@ def test_automatic_refresh_leaves_a_healthy_listener_when_the_new_port_is_busy(m
         "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
-    # The address showed up, but another process already owns this port there.
     monkeypatch.setattr(
         lan_access, "_already_served", lambda address, port: address == "100.64.1.8"
     )
@@ -2048,7 +2045,6 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
 
 
 def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
-    """Stop that lands while a poll waits for the lock must leave the listener off."""
     app = _app()
     running = {"on": True}
     starts = []

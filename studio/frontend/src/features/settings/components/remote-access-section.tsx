@@ -318,8 +318,7 @@ export function RemoteAccessSection({
       applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
-        // The old connector answers until the ack below or its grace ends, so a poll would
-        // clear the expected disconnect and then keep polling a dead origin.
+        // Polling the old origin before it goes down would clear the expected disconnect.
         originRetired = operation === "restart" && next.url !== status?.url;
       }
     } catch {
@@ -361,7 +360,6 @@ export function RemoteAccessSection({
       },
       disconnectsThisOrigin,
     );
-    // Only after the new URL is applied: the ack lets the backend close the old connector.
     if (ack.url) {
       void acknowledgeRemoteAccessRestart(ack.url);
     }

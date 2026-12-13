@@ -736,7 +736,6 @@ def test_handoff_keeps_the_serving_connector_until_the_response_can_flush(monkey
 
 
 def test_handoff_uses_the_real_start_and_does_not_stop_the_serving_connector_first(monkeypatch):
-    """The connector that carried Restart stays up until the new URL has been published."""
     created = []
 
     class Connector:
@@ -953,7 +952,6 @@ def tunnel_globals():
         setattr(cloudflare_tunnel, name, value)
     cloudflare_tunnel._detached_tunnels[:] = detached
     cloudflare_tunnel._retiring_tunnels.clear()
-    # wake this test's close threads only once their connectors are no longer claimable
     for _url, released in list(cloudflare_tunnel._retiring_releases.values()):
         released.set()
     cloudflare_tunnel._retiring_tunnels[:] = retiring
@@ -1117,14 +1115,12 @@ def test_the_old_connector_outlives_a_slow_restart_response(tunnel_globals, monk
             self.timeouts.append(timeout)
             return super().wait(timeout)
 
-    # the close worker must wait the configured grace, not a delay of its own
     with monkeypatch.context() as patched:
         patched.setattr(threading, "Event", _RecordingEvent)
         _handoff_to(new, monkeypatch)
     released = cloudflare_tunnel._retiring_releases[old][1]
 
     assert not old.stopped.wait(0.4)
-    # with no acknowledgement the grace still bounds how long it lingers
     assert old.stopped.wait(5)
     assert released.timeouts == [0.8]
     assert old.stops == 1
@@ -1145,7 +1141,6 @@ def test_acknowledging_the_new_url_closes_the_old_connector_at_once(tunnel_globa
     assert old.stops == 1
     assert not new.stopped.is_set()
     assert cloudflare_tunnel._active_tunnel is new
-    # a repeated acknowledgement is harmless
     assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(new.url) is False
     assert old.stops == 1
 
@@ -1169,11 +1164,9 @@ def test_a_stale_ack_cannot_close_a_later_handoffs_old_connector(tunnel_globals,
     _handoff_to(second, monkeypatch)
     _handoff_to(third, monkeypatch)
 
-    # the first tab's ack names a URL that is no longer published
     assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(second.url) is False
     assert not first.stopped.wait(0.2)
     assert not second.stopped.is_set()
-    # the latest ack closes only the connector that handed off to it
     assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(third.url) is True
     assert second.stopped.wait(2)
     assert not first.stopped.wait(0.2)
@@ -1277,7 +1270,6 @@ def test_a_pending_ack_does_not_block_restart_by_stop_then_start(tunnel_globals,
     _handoff_to(new, monkeypatch)
     assert cloudflare_tunnel.studio_tunnel_handoff_pending() is True
 
-    # the replacement failed, so nothing online carries a handoff for a second restart to break
     states = {"current": "error", "can_stop": True, "can_start": True, "url": None}
     calls = _patch_restart(monkeypatch, states)
     remote_access.restart_remote_access(_state())

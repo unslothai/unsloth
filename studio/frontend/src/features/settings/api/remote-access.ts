@@ -30,7 +30,6 @@ export const stopRemoteAccess = () =>
   requestRemoteAccess("/stop", { method: "POST" });
 export const restartRemoteAccess = () =>
   requestRemoteAccess("/restart", { method: "POST" });
-// Best effort: once this tab holds the new URL the old connector can close before its grace ends.
 export const acknowledgeRemoteAccessRestart = (url: string): Promise<void> =>
   requestRemoteAccess("/restart/ack", {
     method: "POST",

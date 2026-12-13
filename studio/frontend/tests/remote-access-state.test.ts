@@ -400,7 +400,6 @@ test("a Restart acks only a new, online URL", () => {
   const old = "https://old-otter-review.trycloudflare.com";
   assert.equal(remoteAccessRestartAckUrl(old, online), TUNNEL);
   assert.equal(remoteAccessRestartAckUrl(null, online), TUNNEL);
-  // the same URL means no handoff retired a connector
   assert.equal(remoteAccessRestartAckUrl(TUNNEL, online), null);
   for (const state of ["starting", "error", "off", "stopping"] as const) {
     assert.equal(
@@ -428,7 +427,6 @@ test("a Restart acks the new URL after applying it, without holding the busy sta
     apiSource,
     /requestRemoteAccess\("\/restart\/ack", \{\s*method: "POST"/,
   );
-  // best effort: a failed ack must not surface as a Restart error
   assert.match(apiSource, /\(\) => undefined,\s*\(\) => undefined,/);
   const afterPerform = REMOTE_SECTION_SOURCE.slice(
     REMOTE_SECTION_SOURCE.indexOf("const restart = async"),

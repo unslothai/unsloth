@@ -661,7 +661,7 @@ def stop_lan_access(app) -> dict:
         raise RuntimeError("launch_managed")
     with _management_lock:
         _stop_address_poller_locked()
-        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
+        # only a confirmed stop clears the error: an unconfirmed one may leave the host reachable.
         if stop_lan_listener():
             clear_lan_listener_error()
         return lan_access_status(app)
@@ -681,7 +681,6 @@ def maybe_auto_start_lan_access(app) -> bool:
 
 
 def restart_lan_access(app) -> dict:
-    """Stop and start in one request, so a session on a LAN address can cycle its own listener."""
     with _management_lock:
         status = _restart_lan_access_locked(app)
         _ensure_address_poller_locked(app)
@@ -711,13 +710,11 @@ def _restart_lan_access_locked(app) -> dict:
     return _start_lan_access_locked(app)
 
 
-# Automatic mode binds each detected address, not 0.0.0.0 (that collides with the loopback
-# server and binds host-only interfaces), so addresses that appear later need a restart.
+# Binds each detected address, not 0.0.0.0 (collides with loopback); new addresses need a restart.
 _ADDRESS_REFRESH_INTERVAL = 5.0
-# Each poller owns its event and app; replaced and set only under _management_lock.
 _address_poller_stop: threading.Event | None = None
 _address_poller_app = None
-# Addresses a poll restart still could not bind; retried only after they vanish, else every poll restarts.
+# Addresses a restart could not bind; retried only after they vanish, else every poll restarts.
 _unbindable_addresses: set[str] = set()
 
 
@@ -731,7 +728,6 @@ def _ensure_address_poller_locked(app) -> None:
     global _address_poller_stop, _address_poller_app
 
     if _address_poller_stop is not None and _address_poller_app is not app:
-        # a rerun server: the old poller would hold the slot for an app nobody serves
         _stop_address_poller_locked()
     if _address_poller_stop is not None or not _automatic_refresh_applies(app):
         return
@@ -766,7 +762,6 @@ def _address_poller_loop(app, stop: threading.Event) -> None:
 
 
 def refresh_automatic_lan_access(app, stop: threading.Event | None = None) -> bool:
-    """Restart Automatic LAN access when a newly detected address is not bound; True if it ran."""
     from lan_access import _already_served, detect_lan_addresses, lan_listener_status
 
     if not _automatic_refresh_applies(app):
