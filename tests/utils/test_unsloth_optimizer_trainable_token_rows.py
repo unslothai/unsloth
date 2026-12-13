@@ -173,7 +173,10 @@ def test_cpu_backend_gives_token_rows_embedding_learning_rate():
         spec
         and any((Path(p) / "cpu" / "loader.py").is_file() for p in spec.submodule_search_locations)
     ):
-        pytest.skip("unsloth_zoo without the CPU backend")
+        pytest.skip(
+            reason = "installed unsloth_zoo predates the CPU backend (no unsloth_zoo/cpu/loader.py), "
+            "so UNSLOTH_FORCE_CPU cannot load UnslothTrainer from unsloth/_cpu_init.py"
+        )
     env = {
         k: v
         for k, v in os.environ.items()
