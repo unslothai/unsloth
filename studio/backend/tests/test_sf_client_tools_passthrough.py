@@ -1153,9 +1153,12 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
 
 def test_ui_streaming_disconnect_does_not_reset(monkeypatch):
-    # The Studio UI legacy stream (_Request carries X-Unsloth-Events: 1): a backgrounded tab
-    # must not cancel/reset the generation; explicit Stop still arrives via POST /cancel.
+    # The Studio UI legacy stream under "keep running when the tab closes" (_Request carries
+    # X-Unsloth-Events: 1, plus the explicit detach opt-in): a backgrounded tab must not
+    # cancel/reset the generation; explicit Stop still arrives via POST /cancel.
     class _DisconnectRequest(_Request):
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Detach-On-Disconnect": "1"}
+
         async def is_disconnected(self):
             return True
 
