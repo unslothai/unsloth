@@ -27,6 +27,7 @@ import {
   ANY_ENGINE,
   type HubEngineVerdicts,
   engineAcceptsRepo,
+  engineVerdictsSettled,
   hubEngineOptions,
 } from "./lib/engine-filters";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
@@ -1335,9 +1336,9 @@ export function ModelsPage() {
   const filteredDiscoverRows = useMemo(
     () =>
       preEngineDiscoverRows.filter((row) =>
-        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id),
+        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id, isDatasetMode),
       ),
-    [preEngineDiscoverRows, hubVerdicts, discoverEngine],
+    [preEngineDiscoverRows, hubVerdicts, discoverEngine, isDatasetMode],
   );
 
   // Engines + verdicts for the facet (#23159): list once on Discover; verdicts
@@ -1410,6 +1411,26 @@ export function ModelsPage() {
     // verdictRepoKey already encodes the repo set; row objects are incidental.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [verdictRepoKey]);
+
+  // While verdicts for the current rows are still pending, newly fetched pages
+  // show provisionally and then vanish as rejections land. Reporting the frozen
+  // settled count to infinite scroll keeps a rejected page consuming the
+  // auto-fill budget instead of resetting it on every shrink.
+  const verdictsSettled = engineVerdictsSettled(
+    hubVerdicts,
+    discoverEngine,
+    preEngineDiscoverRows.map((row) => row.id),
+    isDatasetMode,
+  );
+  const settledResultCountRef = useRef(filteredDiscoverRows.length);
+  useEffect(() => {
+    if (verdictsSettled) {
+      settledResultCountRef.current = filteredDiscoverRows.length;
+    }
+  }, [verdictsSettled, filteredDiscoverRows.length]);
+  const scrollResultCount = verdictsSettled
+    ? filteredDiscoverRows.length
+    : settledResultCountRef.current;
 
   const listRows = filteredDiscoverRows;
 
@@ -1627,6 +1648,7 @@ export function ModelsPage() {
     ],
   );
   const handleClearFilters = useCallback(() => {
+    setDiscoverEngine(ANY_ENGINE);
     if (isDiscoverTab) {
       setDiscoverFormat("all");
       if (urlSection) {
@@ -1676,7 +1698,7 @@ export function ModelsPage() {
       enabled: online && isDiscoverTab && hasMore,
       // No phase gate: the footer outlives the failed page and the manual fetch clears the backoff.
       isFetching: isLoading || isLoadingMore,
-      resultCount: filteredDiscoverRows.length,
+      resultCount: scrollResultCount,
       maxAutoFillFetches: 5,
       manualFetchAfterAutoFill: true,
       onFetchIntent: handleDiscoverFetchIntent,

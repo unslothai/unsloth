@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   ANY_ENGINE,
   engineAcceptsRepo,
+  engineVerdictsSettled,
   hubEngineOptions,
 } from "../src/features/hub/lib/engine-filters.ts";
 
@@ -41,4 +42,24 @@ test("facet options mirror the engines list with install state", () => {
     { value: "tabbyapi", label: "tabbyapi", installed: false },
   ]);
   assert.deepEqual(hubEngineOptions([]), []);
+});
+
+test("datasets bypass the engine facet even when a model verdict rejects the id", () => {
+  assert.equal(engineAcceptsRepo(VERDICTS, "strata", "someone/other", false), false);
+  assert.equal(engineAcceptsRepo(VERDICTS, "strata", "someone/other", true), true);
+});
+
+test("verdicts settle only once every current row has an opinion", () => {
+  const ids = ["unsloth/Qwen4-35B-A3B-GGUF", "someone/other"];
+  assert.equal(engineVerdictsSettled(VERDICTS, "strata", ids), true);
+  // A freshly fetched page row has no verdict yet: still pending.
+  assert.equal(engineVerdictsSettled(VERDICTS, "strata", [...ids, "org/new"]), false);
+  assert.equal(engineVerdictsSettled(null, "strata", ids), false);
+  assert.equal(engineVerdictsSettled({}, "strata", []), true);
+});
+
+test("no facet, no engine, or dataset mode settles immediately", () => {
+  assert.equal(engineVerdictsSettled(null, ANY_ENGINE, ["org/new"]), true);
+  assert.equal(engineVerdictsSettled(null, null, ["org/new"]), true);
+  assert.equal(engineVerdictsSettled(null, "strata", ["org/new"], true), true);
 });
