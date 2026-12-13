@@ -1673,6 +1673,16 @@ async def _stream_with_studio_tools(
 
         # External APIs cannot separate decoding schemas from the prompt's tools.
         active_tools = controller.active_tools(include_deferred = True)
+        # Schemas a deferred MCP search loaded are healable too.
+        loaded = (
+            [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
+            if heal_names
+            else []
+        )
+        turn_heal_tools = tools + loaded if loaded else tools
+        turn_heal_names = (
+            heal_gate(policy.auto_heal, turn_heal_tools, tool_choice) if loaded else heal_names
+        )
         tools_available = (
             tool_choice != "none" and bool(active_tools) and (unlimited or remaining > 0)
         )
@@ -1739,10 +1749,10 @@ async def _stream_with_studio_tools(
                 if not isinstance(choice, dict):
                     yield line
                     continue
-                if heal_names and healer is None and choices:
+                if turn_heal_names and healer is None and choices:
                     healer = StreamToolCallHealer(
-                        heal_names,
-                        tools,
+                        turn_heal_names,
+                        turn_heal_tools,
                         native = getattr(transport, "native_tool_format", None),
                         skip_leading_think = True,
                         prefilled_thought_closers = getattr(
