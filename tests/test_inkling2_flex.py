@@ -312,6 +312,59 @@ def test_changed_modeling_code_keeps_eager(fx, monkeypatch):
     assert model.config.text_config._attn_implementation != fx.ATTN_KEY
 
 
+def _hub_kernel_function(func):
+    # What kernels' use_kernel_forward_from_hub makes of a function (transformers 5.27.1 decorates
+    # get_relative_distance with it): an nn.Module whose forward calls the original unless a hub kernel is active.
+    class Func(torch.nn.Module):
+        def forward(self, *args, **kwargs):
+            return func(*args, **kwargs)
+
+    return Func()
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_hub_kernel_wrapped_relative_distance_takes_flex(fx, monkeypatch, loop):
+    if loop:
+        import transformers.models.inkling2_loop.modeling_inkling2_loop as modeling
+    else:
+        import transformers.models.inkling2.modeling_inkling2 as modeling
+
+    model = _tiny(loop)
+    model.train()
+    original = getattr(
+        modeling.get_relative_distance,
+        "_unsloth_inkling2_flex_original",
+        modeling.get_relative_distance,
+    )
+    if isinstance(
+        original, torch.nn.Module
+    ):  # already wrapped: transformers 5.27.1 with kernels installed
+        cells = [c.cell_contents for c in type(original).forward.__closure__ or ()]
+        original = next(c for c in cells if getattr(c, "__name__", None) == "get_relative_distance")
+    monkeypatch.setattr(modeling, "get_relative_distance", _hub_kernel_function(original))
+    assert fx._patch_classes(model) is None, fx._FAILED
+    assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
+    # The wrapper forwards keyword arguments (transformers 5.27.1 passes the text model's kwargs through).
+    import inspect
+
+    takes_kwargs = any(
+        p.kind is p.VAR_KEYWORD for p in inspect.signature(original).parameters.values()
+    )
+    extra = {"unused_kwarg": None} if takes_kwargs else {}
+    distance = modeling.get_relative_distance(torch.empty(1, 4, 8), None, is_sliding = False, **extra)
+    assert torch.equal(distance, original(torch.empty(1, 4, 8), None, is_sliding = False))
+    text_config = model.config.text_config
+    inputs, valid = _inputs("padded", 30)
+    text_config._attn_implementation = "eager"
+    eager_logits, eager_grads = _forward_backward(model, inputs, valid)
+    text_config._attn_implementation = fx.ATTN_KEY
+    fx.reset_stats()
+    flex_logits, flex_grads = _forward_backward(model, inputs, valid)
+    stats = fx.stats()
+    assert stats["flex"] > 0 and stats["eager"] == 0 and stats["distance_skipped"] == 2, stats
+    _assert_matches(flex_logits[valid], eager_logits[valid], flex_grads, eager_grads)
+
+
 @pytest.mark.parametrize(
     "capability,mode,min_length,expected",
     [

@@ -682,20 +682,38 @@ def _wrap_text_forward(original):
 
 
 def _wrap_relative_distance(original):
+    # transformers 5.27.1 passes the text model's **kwargs through (and the hub-kernel wrapper below takes them).
     @functools.wraps(original)
-    def get_relative_distance(inputs_embeds, cache, is_sliding):
+    def get_relative_distance(inputs_embeds, cache, is_sliding, **kwargs):
         if torch.compiler.is_compiling():
-            return original(inputs_embeds, cache, is_sliding)
+            return original(inputs_embeds, cache, is_sliding, **kwargs)
         state = _FORWARD_STATE.get()
         if state is not None and state.get("sliding" if is_sliding else "full"):
             # Flex layers compute q - kv themselves; skip the L x L int64 matrix (512 MB at 8192 tokens). Empty, so
             # any eager use fails loudly instead of broadcasting.
             _count("distance_skipped")
             return torch.empty((0, 0), dtype = torch.long, device = inputs_embeds.device)
-        return original(inputs_embeds, cache, is_sliding)
+        return original(inputs_embeds, cache, is_sliding, **kwargs)
 
     get_relative_distance._unsloth_inkling2_flex_original = original
     return get_relative_distance
+
+
+def _hub_kernel_original(obj):
+    """transformers >= 5.27.1 with `kernels` installed decorates get_relative_distance with
+    use_kernel_forward_from_hub, which turns the function into an nn.Module whose forward calls the original
+    function (unless a hub kernel was selected for it). Return that original function, else obj."""
+    if inspect.isfunction(obj) or not isinstance(obj, torch.nn.Module):
+        return obj
+    forward = getattr(type(obj), "forward", None)
+    for cell in getattr(forward, "__closure__", None) or ():
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            continue
+        if inspect.isfunction(value) and value.__name__ == "get_relative_distance":
+            return value
+    return obj
 
 
 def _source(obj):
@@ -754,7 +772,9 @@ def _check_text_class(cls):
         if distance is None:
             continue
         found = True
-        distance = getattr(distance, "_unsloth_inkling2_flex_original", distance)
+        distance = _hub_kernel_original(
+            getattr(distance, "_unsloth_inkling2_flex_original", distance)
+        )
         if not _has_all(_source(distance), _RELATIVE_DISTANCE_MARKERS):
             return f"get_relative_distance of {cls.__name__} changed"
     return None if found else f"{cls.__name__} has no get_relative_distance"
