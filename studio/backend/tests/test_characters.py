@@ -281,7 +281,9 @@ def test_import_list_edit_export_and_delete(client):
     character_id = character["id"]
 
     listed = client.get("/api/characters").json()["characters"]
-    assert [c["id"] for c in listed if "Starter" not in c["tags"]] == [character_id]
+    assert [c["id"] for c in listed if "Starter" not in c["tags"] and not c["assistant"]] == [
+        character_id
+    ]
 
     patched = client.patch(
         f"/api/characters/{character_id}", json = {"name": "Mira II", "clear": ["characterBook"]}
@@ -826,6 +828,106 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     character = client.get("/api/characters").json()["characters"][0]
     exported = client.get(f"/api/characters/{character['id']}/export?format=png")
     assert exported.status_code == 200 and exported.content.startswith(b"\x89PNG")
+
+
+def test_seeded_assistants_arrive_once_as_assistants(client):
+    from core.characters.assistants import SEEDED
+
+    listed = client.get("/api/characters").json()["characters"]
+    seeded = [c for c in listed if c["assistant"]]
+    assert {c["name"] for c in seeded} == {"Teacher", "Financial Advisor", "Health Tracker"}
+    assert len(seeded) == len(SEEDED)
+    assert all("Starter" not in c["tags"] and c["assistant"]["emoji"] for c in seeded)
+    assert all(c["assistant"]["starters"] and c["creatorNotes"] for c in seeded)
+    # The roleplay starters stay characters.
+    assert all(c["assistant"] is None for c in listed if "Starter" in c["tags"])
+    teacher = next(c for c in seeded if c["name"] == "Teacher")
+    assert client.delete(f"/api/characters/{teacher['id']}").status_code == 204
+    again = client.get("/api/characters").json()["characters"]
+    assert all(c["name"] != "Teacher" for c in again)
+
+
+def test_assistant_templates_list_and_add_copies(client):
+    from core.characters.assistants import TEMPLATES
+
+    templates = client.get("/api/characters/assistant-templates").json()["templates"]
+    assert [t["id"] for t in templates] == list(TEMPLATES)
+    assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
+    added = client.post("/api/characters/assistant-templates/budget-coach")
+    assert added.status_code == 201, added.text
+    character = added.json()
+    assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
+    assert character["assistant"]["starters"] == templates[3]["starters"]
+    # Adding twice makes two independent copies.
+    second = client.post("/api/characters/assistant-templates/budget-coach").json()
+    assert second["id"] != character["id"]
+    assert client.post("/api/characters/assistant-templates/nope").status_code == 404
+    assert client.post("/api/characters/assistant-templates/..%2Fteacher").status_code == 404
+
+
+def test_assistant_settings_save_clear_and_travel_with_the_card(client):
+    created = client.post(
+        "/api/characters",
+        json = {
+            "name": "Tutor",
+            "description": "Explains things.",
+            "assistant": {"emoji": "📚", "starters": ["Teach me fractions"]},
+            "voice": {"engine": "system", "rate": 1.2},
+        },
+    ).json()
+    assert created["assistant"] == {"emoji": "📚", "starters": ["Teach me fractions"]}
+    # Changing one extension keeps the other.
+    patched = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"emoji": "", "starters": []}}
+    ).json()
+    assert patched["assistant"] == {"emoji": "", "starters": []}
+    assert patched["voice"] == {"engine": "system", "rate": 1.2}
+    patched = client.patch(
+        f"/api/characters/{created['id']}",
+        json = {"assistant": {"emoji": "🧮", "starters": ["Quiz me"]}},
+    ).json()
+    exported = client.get(f"/api/characters/{created['id']}/export?format=json").json()
+    assert exported["data"]["extensions"]["unsloth_assistant"] == {
+        "emoji": "🧮",
+        "starters": ["Quiz me"],
+    }
+    assert "unsloth_voice" not in exported["data"]["extensions"]
+    imported = _import(client, json.dumps(exported).encode(), "tutor.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "🧮", "starters": ["Quiz me"]}
+    cleared = client.patch(f"/api/characters/{created['id']}", json = {"clear": ["assistant"]}).json()
+    assert cleared["assistant"] is None and cleared["voice"]
+    too_many = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"starters": ["x"] * 9}}
+    )
+    assert too_many.status_code == 422
+
+
+def test_malformed_assistant_extension_reads_as_clean_settings(client):
+    card = {
+        **V2,
+        "data": {
+            **V2["data"],
+            "extensions": {"unsloth_assistant": {"emoji": 5, "starters": "a,b"}},
+        },
+    }
+    imported = _import(client, json.dumps(card).encode(), "odd.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "", "starters": []}
+    plain = _import(client, json.dumps(V2).encode(), "plain.json").json()["character"]
+    assert plain["assistant"] is None
+
+
+def test_assistant_template_cards_are_clean(client):
+    from core.characters.assistants import TEMPLATE_DIR, TEMPLATES
+    assert sorted(p.stem for p in TEMPLATE_DIR.glob("*.json")) == sorted(TEMPLATES)
+    for template in TEMPLATES:
+        card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text())
+        data = card["data"]
+        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
+        assert data["first_mes"] and data["description"] and len(data["tags"]) == 1
+        assistant = data["extensions"]["unsloth_assistant"]
+        assert assistant["emoji"] and 1 <= len(assistant["starters"]) <= 8
+        text = json.dumps(data, ensure_ascii = False)
+        assert "\u2014" not in text and "\u2013" not in text
 
 
 def test_imported_tags_fit_the_editor_and_charx_assets_do_not_leak_into_exports(client):

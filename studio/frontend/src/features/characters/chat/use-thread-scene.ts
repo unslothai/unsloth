@@ -14,6 +14,8 @@ export interface ThreadScene {
   cast: Character[];
   persona: ResolvedPersona;
   isGroup: boolean;
+  /** The one character of a one-on-one chat with a task assistant, which reads as a helper chat. */
+  soloAssistant: Character | null;
 }
 
 const RETRIES = 3;
@@ -63,7 +65,9 @@ export function useThreadScene(threadId: string | null | undefined): ThreadScene
     if (!scene || !threadId) return null;
     const cast = castOf(scene, characters);
     if (cast.length === 0) return null;
-    return { threadId, scene, cast, persona: resolvePersona(scene, personas, accountName), isGroup: cast.length > 1 };
+    const isGroup = cast.length > 1;
+    const soloAssistant = !isGroup && cast[0].assistant ? cast[0] : null;
+    return { threadId, scene, cast, persona: resolvePersona(scene, personas, accountName), isGroup, soloAssistant };
   }, [threadId, scene, characters, personas, accountName]);
 }
 

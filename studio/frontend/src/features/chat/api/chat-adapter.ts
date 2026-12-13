@@ -7690,7 +7690,8 @@ export function createOpenAIStreamAdapter(
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
-              if (characterRun) {
+              // A one-on-one assistant is an ordinary helper chat, so it keeps both as they are.
+              if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
             } catch (error) {

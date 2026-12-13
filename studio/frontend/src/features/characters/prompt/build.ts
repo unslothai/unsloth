@@ -23,6 +23,8 @@ export interface PromptCharacter {
   postHistoryInstructions: string;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
+  /** A task assistant: alone in a chat it answers as a helper, not in a roleplay. */
+  assistant?: boolean;
 }
 
 export interface HistoryEntry {
@@ -77,6 +79,8 @@ export interface BuiltPrompt {
   namesTurns: boolean;
   /** The user's name as turns and stop strings write it; "Rin (you)" when a character is also Rin. */
   user: string;
+  /** A one-on-one assistant chat: no roleplay frame, reply cleanup or stop strings. */
+  assistant: boolean;
 }
 
 export const SOLO_FRAME =
@@ -90,6 +94,16 @@ export const GROUP_FRAME =
   "write only that character's next reply, in their own voice. Characters talk to each other as well as to {{user}}: " +
   "react to what was just said, tease, disagree, make plans and move the scene forward, rather than only asking {{user}} questions. " +
   "Leave {{user}}'s words, thoughts and actions to {{user}}.";
+
+export const ASSISTANT_FRAME =
+  "You are {{char}}, an AI assistant helping {{user}}. Follow the role and instructions below. " +
+  "Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. " +
+  "Use Markdown where it makes an answer easier to read.";
+
+/** Reply cleanup for roleplay prose; an assistant's answers (code, tables, lists) are left as written. */
+export function cleanupFor(assistant: boolean, options: CharacterPromptOptions): CharacterPromptOptions {
+  return assistant ? { ...options, trimIncomplete: false, collapseBlankLines: false } : options;
+}
 
 /** "Write my reply": the same prompt plus a user turn asking for the persona's line. */
 export function buildImpersonationMessages(input: Omit<BuildInput, "speakerId" | "forUser">): {
@@ -252,7 +266,7 @@ function systemSections(args: {
 }): PromptSection[] {
   const { cast, speaker, group, user, steadyChar, lore, expand } = args;
   const sections: PromptSection[] = [];
-  const defaultFrame = expand(group ? GROUP_FRAME : SOLO_FRAME);
+  const defaultFrame = expand(group ? GROUP_FRAME : speaker.assistant ? ASSISTANT_FRAME : SOLO_FRAME);
   const override = speaker.systemPrompt.trim() && !group ? speaker.systemPrompt : "";
   sections.push({
     label: "Instructions",
@@ -383,7 +397,8 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
       random: seededRandom(`${seed}\u0001${options.turn ? history.length : "system"}\u0001${value}`),
     });
 
-  const options = input.options ?? {};
+  const assistant = !group && Boolean(speaker.assistant);
+  const options = cleanupFor(assistant, input.options ?? {});
   const lore = castLore(cast, history, expand, options);
   const sections = systemSections({
     cast, speaker, group, persona: input.persona, personaName, user, steadyChar, scene: input.scene, lore, expand,
@@ -424,12 +439,13 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
   }
   const texts = parts.map((lines) => lines.filter(Boolean).join("\n\n"));
 
-  const stop = [`\n${user}:`];
+  // An assistant may quote a "Name:" line in an answer (a sample dialogue, a transcript).
+  const stop = assistant && !namesTurns ? [] : [`\n${user}:`];
   if (namesTurns) {
     const others = new Set([...names, ...spoken.values()]);
     others.delete(speaker.name);
     for (const name of others) stop.push(`\n${name}:`);
   }
 
-  return { system, texts, sent, noted, stop, speaker, lore, sections, namesTurns, user };
+  return { system, texts, sent, noted, stop, speaker, lore, sections, namesTurns, user, assistant };
 }

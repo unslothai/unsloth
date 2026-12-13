@@ -18,9 +18,12 @@ export function PortraitPicker({
   avatar,
   previewUrl,
   onChange,
+  emoji,
 }: {
   original: Character | null;
   name: string;
+  /** An assistant's emoji, shown while there is no picture. */
+  emoji?: string;
   avatar: AvatarChoice;
   previewUrl: string | null;
   onChange: (avatar: AvatarChoice) => void;
@@ -47,7 +50,7 @@ export function PortraitPicker({
         {...drop.dragHandlers}
       >
         <Portrait
-          subject={{ id: original?.id, name: name || "?", hasAvatar, avatarRev: original?.avatarRev ?? 0 }}
+          subject={{ id: original?.id, name: name || "?", hasAvatar, avatarRev: original?.avatarRev ?? 0, assistant: { emoji } }}
           imageUrl={previewUrl ?? (avatar === "remove" ? null : undefined)}
           variant="card"
           className="aspect-[2/3] w-full"

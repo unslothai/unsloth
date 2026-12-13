@@ -11,6 +11,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SegmentedTabsList } from "@/components/segmented-tabs";
+import { Tabs } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
@@ -42,10 +44,12 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
   const [query, setQuery] = useState("");
   const [multiSelect, setMultiSelect] = useState(mode === "add");
   const [picked, setPicked] = useState<string[]>([]);
+  const [kind, setKind] = useState<"all" | "character" | "assistant">("all");
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setKind("all");
     setPicked([]);
     setMultiSelect(mode === "add");
     if (useCharactersStore.getState().status !== "ready") void useCharactersStore.getState().refresh().catch(() => undefined);
@@ -59,8 +63,13 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
     return order
       .map((id) => characters[id])
       .filter((c) => c && !excluded.has(c.id))
+      .filter((c) => kind === "all" || Boolean(c.assistant) === (kind === "assistant"))
       .filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.tags.some((tag) => tag.toLowerCase().includes(needle)));
-  }, [order, characters, excludeKey, query]);
+  }, [order, characters, excludeKey, query, kind]);
+  const hasBoth = useMemo(() => {
+    const all = order.map((id) => characters[id]).filter(Boolean);
+    return all.some((c) => c.assistant) && all.some((c) => !c.assistant);
+  }, [order, characters]);
   const fades = useScrollFades();
   const { refresh } = fades;
   useEffect(() => refresh(), [list.length, refresh]);
@@ -98,6 +107,20 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                 className="h-control rounded-full border-none bg-muted pl-10 shadow-none dark:bg-card"
               />
             </div>
+            {hasBoth ? (
+              <Tabs value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
+                <SegmentedTabsList
+                  value={kind}
+                  ariaLabel={t("characters.picker.kind")}
+                  className="w-auto self-start [&>*]:px-3"
+                  options={[
+                    { value: "all", label: t("characters.allTags") },
+                    { value: "character", label: t("characters.tabs.characters") },
+                    { value: "assistant", label: t("characters.tabs.assistants") },
+                  ]}
+                />
+              </Tabs>
+            ) : null}
             {mode === "start" ? (
               <label className="flex items-center justify-between gap-3 px-1 text-ui-13 text-muted-foreground">
                 {t("characters.picker.group")}

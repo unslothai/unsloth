@@ -10,7 +10,7 @@ export function CharactersPageHeader({
   actions,
   description,
 }: {
-  tab: "characters" | "personas";
+  tab: "characters" | "assistants" | "personas";
   actions: ReactNode;
   description: string;
 }) {
@@ -28,6 +28,7 @@ export function CharactersPageHeader({
             className="w-auto [&>*]:px-4"
             options={[
               { value: "characters", label: t("characters.tabs.characters") },
+              { value: "assistants", label: t("characters.tabs.assistants") },
               { value: "personas", label: t("characters.tabs.personas") },
             ]}
           />

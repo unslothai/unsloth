@@ -81,6 +81,9 @@ export function CharacterCard({
         <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
           {character.name}
         </span>
+        {character.assistant && character.creatorNotes.trim() ? (
+          <span className="line-clamp-2 text-ui-12 leading-snug text-white/80">{character.creatorNotes}</span>
+        ) : null}
       </div>
       <Checkbox
         checked={selected}

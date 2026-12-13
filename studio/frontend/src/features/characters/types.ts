@@ -56,6 +56,14 @@ export interface CharacterVoice {
   pitch?: number;
 }
 
+/** Present on a task assistant (Teacher, Financial Advisor) rather than a roleplay character. */
+export interface AssistantSettings {
+  /** Shown in place of a picture when there is none. */
+  emoji: string;
+  /** Prompts an assistant chat offers before the first message. */
+  starters: string[];
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -78,6 +86,7 @@ export interface Character {
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
   voice?: CharacterVoice | null;
+  assistant?: AssistantSettings | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;
@@ -159,6 +168,16 @@ export type RoleplayMessageMeta =
   | { kind: "reply"; speakerId: string; speakerName: string; greeting?: number; plan?: string[] };
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
+
+/** A bundled assistant the library can add a copy of. */
+export interface AssistantTemplate {
+  id: string;
+  name: string;
+  category: string;
+  summary: string;
+  emoji: string;
+  starters: string[];
+}
 
 /** A persona as a chat uses it: a stored persona, or the account's own name when there is none. */
 export interface ResolvedPersona {

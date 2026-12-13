@@ -188,13 +188,15 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         </button>
       </div>
 
-      <SavedTextarea
-        label={t("characters.panel.scene")}
-        hint={t("characters.panel.sceneHint")}
-        placeholder={t("characters.panel.scenePlaceholder")}
-        value={settings.scenario ?? ""}
-        onSave={(scenario) => setSettings({ scenario: scenario || null })}
-      />
+      {thread.soloAssistant ? null : (
+        <SavedTextarea
+          label={t("characters.panel.scene")}
+          hint={t("characters.panel.sceneHint")}
+          placeholder={t("characters.panel.scenePlaceholder")}
+          value={settings.scenario ?? ""}
+          onSave={(scenario) => setSettings({ scenario: scenario || null })}
+        />
+      )}
 
       <div className="flex flex-col gap-1.5">
         <SavedTextarea

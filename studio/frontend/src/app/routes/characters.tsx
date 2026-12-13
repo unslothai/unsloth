@@ -10,14 +10,14 @@ const CharactersPage = lazyRouteComponent(
   "CharactersPage",
 );
 
-export type CharactersSearch = { view?: "personas" };
+export type CharactersSearch = { view?: "personas" | "assistants" };
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/characters",
   staticData: { titleKey: "shell.navigation.characters" },
   validateSearch: (search: Record<string, unknown>): CharactersSearch =>
-    search.view === "personas" ? { view: "personas" } : {},
+    search.view === "personas" || search.view === "assistants" ? { view: search.view } : {},
   beforeLoad: () => requireAuth(),
   component: CharactersPage,
 });

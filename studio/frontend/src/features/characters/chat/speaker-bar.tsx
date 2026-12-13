@@ -5,6 +5,7 @@ import { errorMessage } from "@/lib/error-message";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { COMPOSER_INPUT_SELECTOR } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -43,12 +44,30 @@ export function CharacterSpeakerBar() {
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
   const suggestions = useCharacterPreferences((s) => s.replySuggestions);
+  // Hidden turns are user messages too, so only a real one counts.
+  const started = useAuiState(({ thread: state }) =>
+    active && state.messages.some((m) => m.role === "user" && roleplayMetaOf(m) === null),
+  );
   const hasDraft = useAuiState(({ composer }) => active && composer.text.length > 0);
   const ask = useAskToReply();
   const [writing, setWriting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
+  if (thread?.soloAssistant) {
+    const starters = thread.soloAssistant.assistant?.starters ?? [];
+    if (started || starters.length === 0) return null;
+    return (
+      <AssistantStarters
+        starters={starters}
+        faded={hasDraft}
+        onPick={(text) => {
+          aui.composer().setText(text);
+          document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+        }}
+      />
+    );
+  }
   if (!thread || !threadId || !suggestions) return null;
   // Typing fades the row but keeps its space, so the composer never changes height; a running draft keeps it.
   const faded = hasDraft && !writing;
@@ -162,6 +181,29 @@ export function CharacterSpeakerBar() {
           </span>
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/** An assistant chat's suggested first prompts; a pick fills the composer, so it can be edited before sending. */
+function AssistantStarters({ starters, faded, onPick }: { starters: string[]; faded: boolean; onPick: (text: string) => void }) {
+  const t = useT();
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 overflow-x-auto px-0.5 pb-1.5 transition-opacity duration-150 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!",
+        faded && "pointer-events-none opacity-0",
+      )}
+      aria-label={t("characters.assistants.starters")}
+      aria-hidden={faded || undefined}
+      inert={faded || undefined}
+      data-testid="assistant-starters"
+    >
+      {starters.map((starter) => (
+        <button key={starter} type="button" onClick={() => onPick(starter)} className={cn(CHIP, "max-w-72 px-3")} title={starter}>
+          <span className="truncate">{starter}</span>
+        </button>
+      ))}
     </div>
   );
 }

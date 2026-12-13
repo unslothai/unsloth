@@ -13,6 +13,8 @@ export type PortraitSubject = {
   name: string;
   hasAvatar: boolean;
   avatarRev: number;
+  /** An assistant without a picture shows its emoji instead of initials. */
+  assistant?: { emoji?: string } | null;
 };
 
 type PortraitProps = {
@@ -46,6 +48,7 @@ export function Portrait({
   const url = imageUrl === undefined ? loaded : imageUrl;
   const cutout = useIsCutout(url, allowCutout);
   const hue = nameHue(name);
+  const emoji = subject.assistant?.emoji?.trim();
   const style: CSSProperties = {
     background: `linear-gradient(150deg, hsl(${hue} 42% 62%), hsl(${(hue + 28) % 360} 46% 40%))`,
   };
@@ -69,7 +72,7 @@ export function Portrait({
         variant === "card" ? "text-[30cqw]" : "text-[40cqw]",
       )}
     >
-      {initials(name)}
+      {emoji ? <span className={cn("leading-none", variant === "card" ? "text-[0.85em]" : "text-[1.2em]")}>{emoji}</span> : initials(name)}
     </span>
   );
   const classes = cn(

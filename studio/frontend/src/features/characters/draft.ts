@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CharacterPatch } from "./api";
-import type { Character, CharacterDraft, CharacterVoice } from "./types";
+import type { AssistantSettings, Character, CharacterDraft, CharacterVoice } from "./types";
 
 // Mirrors the server's limits (cards.py), so the editor refuses what the save would reject.
 export const MAX_TAGS = 64;
@@ -10,6 +10,8 @@ export const MAX_TAG_CHARS = 100;
 export const MAX_ALTERNATE_GREETINGS = 64;
 // cards.MAX_FIELD_CHARS: the server rejects a longer field instead of clipping it.
 export const MAX_FIELD_CHARS = 200_000;
+export const MAX_ASSISTANT_STARTERS = 8;
+export const MAX_STARTER_CHARS = 500;
 
 /** Clipped to the server's cap without leaving half a surrogate pair at the cut. */
 export function clipField(text: string): string {
@@ -18,7 +20,7 @@ export function clipField(text: string): string {
   return text.slice(0, end);
 }
 
-export function blankDraft(): CharacterDraft {
+export function blankDraft(kind: "character" | "assistant" = "character"): CharacterDraft {
   return {
     name: "",
     description: "",
@@ -38,6 +40,7 @@ export function blankDraft(): CharacterDraft {
     depthPrompt: null,
     characterBook: null,
     voice: null,
+    assistant: kind === "assistant" ? { emoji: "", starters: [] } : null,
   };
 }
 
@@ -49,6 +52,7 @@ export function draftOf(character: Character): CharacterDraft {
     name, description, personality, scenario, firstMes, alternateGreetings: [...alternateGreetings], mesExample,
     systemPrompt, postHistoryInstructions, creatorNotes, creator, characterVersion, tags: [...tags], talkativeness,
     favorite, depthPrompt, characterBook, voice: character.voice ? { ...character.voice } : null,
+    assistant: character.assistant ? { ...character.assistant, starters: [...character.assistant.starters] } : null,
   };
 }
 
@@ -90,7 +94,7 @@ export function toSavePayload(draft: CharacterDraft): {
   fields: CharacterPatch & { name: string };
   clear: NonNullable<CharacterPatch["clear"]>;
 } {
-  const { depthPrompt, characterBook, voice, ...rest } = draft;
+  const { depthPrompt, characterBook, voice, assistant, ...rest } = draft;
   const keepNote = Boolean(depthPrompt?.prompt.trim());
   const keepBook = Boolean(characterBook?.entries.length);
   const keepVoice = hasVoice(voice);
@@ -102,12 +106,26 @@ export function toSavePayload(draft: CharacterDraft): {
       ...(keepNote ? { depthPrompt } : {}),
       ...(keepBook ? { characterBook } : {}),
       ...(keepVoice ? { voice } : {}),
+      ...(assistant ? { assistant: cleanAssistant(assistant) } : {}),
     },
     clear: [
       ...(keepNote ? [] : (["depthPrompt"] as const)),
       ...(keepBook ? [] : (["characterBook"] as const)),
       ...(keepVoice ? [] : (["voice"] as const)),
+      ...(assistant ? [] : (["assistant"] as const)),
     ],
+  };
+}
+
+export function isAssistant(character: { assistant?: AssistantSettings | null }): boolean {
+  return Boolean(character.assistant);
+}
+
+/** Blank starters dropped and the rest trimmed, as the server would refuse a blank one. */
+export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
+  return {
+    emoji: assistant.emoji.trim(),
+    starters: assistant.starters.map((s) => s.trim()).filter(Boolean).slice(0, MAX_ASSISTANT_STARTERS),
   };
 }
 
