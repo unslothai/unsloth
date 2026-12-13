@@ -76,8 +76,7 @@ export function CharacterEditorPage({
   const nameMissing = !draft.name.trim();
   const assistant = draft.assistant ?? null;
   const sectionScope = assistant ? "assistant" : "character";
-  // Roleplay-only: an assistant shows these only when the card fills them. Saved values count,
-  // so clearing a field while typing does not unmount it.
+  // Saved values count too, so clearing a field while typing does not unmount it.
   const has = (pick: (c: Character | CharacterDraft) => unknown) =>
     !assistant || Boolean((original && pick(original)) || pick(draft));
   const kept = {

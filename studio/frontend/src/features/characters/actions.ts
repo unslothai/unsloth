@@ -51,7 +51,7 @@ export async function startCharacterChat(
       ),
     ]),
   );
-  // The selected model's levels (local or a connection): the server only knows what it has loaded.
+  // The selected model's levels: the server only knows what it has loaded, not a connection.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
   const created = await charactersApi.createCharacterChat({

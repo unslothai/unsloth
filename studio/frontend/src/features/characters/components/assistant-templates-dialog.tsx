@@ -74,7 +74,6 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
   }
 
   const action = (template: AssistantTemplate, className?: string) => {
-    // Gone from the library (deleted since): offer Add again.
     const characterId = library[added[template.id]] ? added[template.id] : undefined;
     return (
       <Button

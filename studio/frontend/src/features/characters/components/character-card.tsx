@@ -41,7 +41,6 @@ export function CharacterCard({
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
   const square = useCharacterPreferences((s) => s.cardShape === "square") || Boolean(character.assistant);
-  // A picture-less assistant is a plain Library-style card: theme text, no scrim.
   const flat = Boolean(character.assistant) && !character.hasAvatar;
   const chats =
     character.chatCount === 0

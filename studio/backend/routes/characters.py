@@ -161,7 +161,6 @@ class CharacterChatCreate(BaseModel):
     userName: ShortText = ""
     projectId: Optional[str] = Field(default = None, max_length = 128)
     settings: Optional[SceneSettings] = None
-    # The thinking levels of the model the chat will use; an assistant's level starts at the closest one.
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )

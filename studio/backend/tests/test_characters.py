@@ -859,7 +859,6 @@ def test_assistant_templates_list_and_add_copies(client):
     assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
     budget = next(t for t in templates if t["id"] == "budget-coach")
     assert character["assistant"]["starters"] == budget["starters"]
-    # No opening message: the chat starts on its hidden opening turn alone.
     chat = client.post("/api/characters/chats", json = {"characterIds": [character["id"]]}).json()
     assert chat["greetingIds"] == []
     second = client.post("/api/characters/assistant-templates/budget-coach").json()
