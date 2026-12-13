@@ -9,7 +9,6 @@ import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
-import { editedFilePath } from "../lib/chat-files";
 import { readGenerationProgress } from "../lib/generation-progress";
 import { externalModelLabel } from "../lib/external-model-label";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
@@ -100,10 +99,12 @@ import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedFilePath,
   editedSandboxReceiptPath,
   extractCreatedFiles,
   isSandboxFileList,
@@ -111,7 +112,6 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
-import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,

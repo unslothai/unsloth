@@ -292,8 +292,11 @@ test("the chat adapter refreshes open tabs for every file a tool result names", 
 });
 
 test("the refresh key's path form matches what chips and links open under", async () => {
-  const { editedFilePath } = await import("../src/features/chat/lib/chat-files.ts");
-  const { sandboxFileForHref } = await import("../src/components/assistant-ui/sandbox-files.ts");
+  // editedFilePath lives beside sandboxFileForHref in sandbox-files.ts, which carries no markdown
+  // parser; the chat adapter imports it from there so the startup bundle stays under budget.
+  const { editedFilePath, sandboxFileForHref } = await import(
+    "../src/components/assistant-ui/sandbox-files.ts"
+  );
   // The __FILES__ marker names (slash-joined os.path.relpath on the backend) and the
   // receipt's ./path normalize to the same form a markdown link target normalizes to,
   // so one openKey matches whichever source named the file; a drift here degrades every

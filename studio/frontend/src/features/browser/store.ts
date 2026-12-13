@@ -981,7 +981,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           })
           .catch((error) => {
             // Gone or unreadable: the tab keeps its last good bytes.
-            console.debug("[Unsloth Studio] file reload failed:", error);
+            console.debug("[file-reload] file reload failed:", error);
           });
         return;
       }

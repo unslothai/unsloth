@@ -40,10 +40,10 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
       })
       .catch((error) => {
         // Gone or unreadable: keep the tab's last good bytes.
-        console.debug("[Unsloth Studio] sandbox file refresh failed:", error);
+        console.debug("[sandbox-file-refresh] sandbox file refresh failed:", error);
       });
   } catch (error) {
     // A refresh bug must not break the tool-result handling that calls this.
-    console.debug("[Unsloth Studio] sandbox file refresh setup failed:", error);
+    console.debug("[sandbox-file-refresh] sandbox file refresh setup failed:", error);
   }
 }
