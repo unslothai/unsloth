@@ -9898,8 +9898,6 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
-# The late 6 GiB Qwen4 split (CPU experts on a weak link) gets the same 48-row offload floor.
-# UNSLOTH_QWEN4_THIN_SHORT_CPU=0 keeps the default 32 there; UNSLOTH_MOE_SHORT_CPU=0 turns off both cases.
 _QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
@@ -40929,7 +40927,7 @@ class LlamaCppBackend:
                     )
                 ):
                     _moe_cache_candidate = False
-                    # The late 6 GiB split also has host experts. Keep the earlier batch and KV decisions.
+                    # Keep the earlier batch and KV decisions.
                     _thin_cache_cpu_experts = True
                     logger.info(
                         "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
