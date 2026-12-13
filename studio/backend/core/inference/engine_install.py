@@ -962,15 +962,17 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             # The kernel's target ignores overrides; ROCr presents a node's own one, else the global one.
             arches = {}
             for position, (node, target) in enumerate(kernel):
-                node_accepted, node_override = _hsa_override_target(
-                    os.environ.get(f"HSA_OVERRIDE_GFX_VERSION_{node}", "")
-                )
-                if node_accepted:
-                    target = node_override
+                node_value = os.environ.get(f"HSA_OVERRIDE_GFX_VERSION_{node}")
+                if node_value is not None:
+                    # libhsakmt takes a set per-node value over the global one, even a rejected one.
+                    node_accepted, node_override = _hsa_override_target(node_value)
+                    if node_accepted:
+                        target = node_override
                 elif accepted:
                     target = override
                 arches[position] = target
-        elif accepted and override is None:
+        elif accepted and override is None and platform.system() != "Windows":
+            # The Windows runtime ignores HSA_OVERRIDE_GFX_VERSION, so its inventory still names the cards.
             return None
         elif gpu_id is None:
             # No KFD (Windows): the OS inventory, which cannot name a selected GPU's target.
