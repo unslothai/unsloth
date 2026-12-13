@@ -930,8 +930,7 @@ def _install_cpu_context_parallel():
 
     @functools.wraps(config_init)
     def config_with_cp_fields(self, *args, **kwargs):
-        # The GPU route's SFTConfig and UnslothTrainingArguments declare these with the same defaults;
-        # stock TRL does not, so accept them here and validate when a trainer requests CP.
+        # Stock TRL lacks the GPU route's CP fields (same defaults); validated when a trainer requests CP.
         cp = {
             key: kwargs.pop(key, default)
             for key, default in zip(cp_keys, cp_defaults)
