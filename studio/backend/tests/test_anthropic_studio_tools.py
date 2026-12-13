@@ -327,7 +327,6 @@ def test_tool_result_images_survive_translation(monkeypatch):
     [("tool_use", 1), ("max_tokens", 0), ("refusal", 0), ("error", 0), ("eof", 0)],
 )
 def test_incomplete_turns_never_execute_client_calls(monkeypatch, ending, expected_calls):
-    # Retrying an overloaded turn is covered in test_external_tool_edge_cases.py.
     monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
     executed, bodies = [], []
     events = [

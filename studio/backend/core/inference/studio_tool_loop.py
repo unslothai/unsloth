@@ -156,7 +156,6 @@ _TOOL_PROVIDER_FAILED = (
 
 logger = get_logger(__name__)
 
-# Re-send a model call a provider dropped before anything visible (OpenRouter 502 provider_unavailable after long reasoning, #22134), as pi / Roo Code / the OpenAI SDK do.
 _PROVIDER_RETRY_CODES = frozenset({408, 500, 502, 503, 504, 524, 529})
 _PROVIDER_RETRY_TYPES = frozenset({"provider_unavailable", "overloaded_error", "timeout"})
 _PROVIDER_RETRY_BASE_S = 2.0
@@ -1949,7 +1948,6 @@ async def _stream_with_studio_tools(
                     beat = time.monotonic()
                     yield _SSE_KEEPALIVE
             yield _status_sse("")
-            # A retry is the same request again, not another round.
             provider_turns -= 1
             continue
         if not provider_failed:
