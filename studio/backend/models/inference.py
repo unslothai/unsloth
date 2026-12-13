@@ -8444,9 +8444,9 @@ class VideoGenerateRequest(BaseModel):
         None,
         gt = 0.0,
         le = 100.0,
-        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). Needs the "
-        "Diffusers engine: stable-diffusion.cpp derives the audio schedule against a hardcoded "
-        "3.0, so it has no flag to map this onto. null keeps the released value.",
+        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). A custom "
+        "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
+        "null keeps the released value.",
     )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
@@ -8758,8 +8758,7 @@ class VideoGenerationDefaults(BaseModel):
     )
     supports_audio_flow_shift: bool = Field(
         False,
-        description = "Whether the ACTIVE engine can honour audio_flow_shift; false on "
-        "stable-diffusion.cpp, which pins the audio schedule at its released value",
+        description = "Whether the active engine can honour a custom audio_flow_shift",
     )
 
 
