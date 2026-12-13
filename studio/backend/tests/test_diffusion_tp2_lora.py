@@ -445,3 +445,9 @@ def test_backend_request_path_refuses_a_dora_file_on_a_tp_load(monkeypatch, tmp_
     assert tp2.status(tp)["lora_layers"] == 0
     assert getattr(pipe, "_unsloth_loras", ()) == ()
     assert torch.equal(_run(tp), base)
+
+
+def test_status_response_keeps_tp_lora():
+    from models.inference import DiffusionStatusResponse
+    assert DiffusionStatusResponse(loaded = True, tp_lora = True).model_dump()["tp_lora"] is True
+    assert DiffusionStatusResponse(loaded = True).model_dump()["tp_lora"] is False
