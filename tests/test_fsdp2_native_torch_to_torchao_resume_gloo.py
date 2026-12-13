@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of a torch AdamW optimizer.pt into torchao AdamW4bit / AdamW8bit (gloo CPU
-world of 2). torch's AdamW saves group keys torchao lacks (maximize, foreach, ...) and a float lr;
-the full-state load matched them against torchao's groups and raised KeyError
-'param_groups.0.maximize' on every rank. Now each moment comes back exactly as torchao packs the
-saved float32 shard, the saved lr is restored as torchao's tensor lr, and the next step runs."""
-
 import multiprocessing
 import os
 
@@ -138,12 +132,11 @@ def _run(
 def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatch, width):
     pytest.importorskip("transformers")
     pytest.importorskip("torchao.optim")
-    # torchao compiles each step; a private inductor cache keeps other runs' graphs out.
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
     for rank, r in _run(str(tmp_path), width).items():
         assert "load_error" not in r, (rank, r)
         assert r["packed"] and r["dense"] and r["mismatch"] == [], (rank, r)
         assert r["steps"] == [2], (rank, r)
-        # The saved lr (1e-2), not the receiver's 3e-3, as torchao's tensor lr.
+        # Saved lr (1e-2) wins over the receiver's 3e-3.
         assert all(t == "Tensor" and abs(v - 1e-2) < 1e-8 for t, v in r["lr"]), r["lr"]
         assert "step_error" not in r and torch.isfinite(torch.tensor(r["loss"])), r

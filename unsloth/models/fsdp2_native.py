@@ -5328,8 +5328,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
     from .portable_resume import _TORCHAO_MOMENTS, _saved_hyper, _torchao_low_bit
 
     if _torchao_low_bit(inner):
-        # DCP matches flattened group keys before sharding. Torch AdamW saves extra
-        # keys such as maximize, and its scalar lr would break torchao's first step.
+        # DCP matches flattened group keys before sharding; torch's scalar lr breaks torchao's first step.
         from .fsdp2_bnb_optim import _align_param_group_keys
         _align_param_group_keys(inner, state)
         for saved, live in zip(state.get("param_groups", []), inner.param_groups):
