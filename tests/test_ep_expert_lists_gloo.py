@@ -1194,9 +1194,15 @@ def test_ep_grouped_expert_mlps_have_the_grouped_forward():
     ), checked
 
 
-def _case_cast_after_shard(rank, world, tmp):
-    # The CPU trainer (and a resume) upcast bf16 LoRA in place after sharding: the gather must follow the live
-    # dtype, also on a rank holding none of the experts, not reinterpret float32 bytes as bf16.
+def _case_cast_after_shard(
+    rank,
+    world,
+    tmp,
+    mixed = False,
+):
+    # The CPU trainer (and a resume) upcast bf16 LoRA in place after sharding, leaving frozen experts and
+    # buffers as they are when `mixed`: the gather follows each expert's live dtype, also on a rank holding none
+    # of the experts, and never reinterprets float32 bytes as bf16.
     from torch.distributed.device_mesh import init_device_mesh
 
     _, _, epn = _modules()
@@ -1204,29 +1210,58 @@ def _case_cast_after_shard(rank, world, tmp):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     torch.manual_seed(0)
     model = torch.nn.Sequential(_FixedRouterMoE([], E = 4)).to(torch.bfloat16)
+    for expert in model[0].experts:
+        expert.register_buffer("scale", torch.ones(3, dtype = torch.bfloat16))
     epn.apply_expert_parallel(model, mesh)
     shard = model[0].__dict__[lists._SHARD]
     live = {}
     g = torch.Generator().manual_seed(rank)
     with torch.no_grad():
-        for n, p in model.named_parameters():
-            p.data = p.data.float()
-            p.copy_(
-                torch.randn(p.shape, generator = g) * 1e-3 + 0.1
+        for n, t in list(model.named_parameters()) + list(model.named_buffers()):
+            e = int(n.split(".experts.")[1].split(".")[0]) if ".experts." in n else 0
+            if not mixed or e % 2 == 0:
+                t.data = t.data.float()
+            t.copy_(
+                torch.randn(t.shape, generator = g) * 1e-3 + 0.1
             )  # low bits a bf16 copy would lose
             if ".experts." in n:
-                live[n] = p.detach().clone()
+                live[n] = t.detach().clone()
     merged = lists.gather_list_state(model, mesh.get_group(), dst = 0)
     return {"range": (shard.lo, shard.hi), "live": live, "merged": merged}
 
 
-def test_ep_expert_lists_gather_follows_a_cast_after_sharding():
-    results = _spawn("_case_cast_after_shard", world = 3)
+def _case_agree_upcast(rank, world, tmp):
+    # A rank loading no float32 LoRA (one holding no experts) upcasts its replicated adapters with the others.
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"  # unsloth_zoo's cast helper, imported on CPU-only ranks
+    _, _, epn = _modules()
+    model = torch.nn.Module()
+    model.q = torch.nn.Module()
+    model.q.lora_A = torch.nn.ParameterDict(
+        {"default": torch.nn.Parameter(torch.zeros(4, 8, dtype = torch.bfloat16))}
+    )
+    model._unsloth_cpu_lora_dtype = torch.bfloat16
+    dtype = torch.bfloat16 if rank == world - 1 else torch.float32
+    epn._float32_lora_for(model, {"q.lora_A.default": torch.ones(4, 8, dtype = dtype)})
+    return {"dtype": model.q.lora_A["default"].dtype}
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_ep_expert_lists_gather_follows_a_cast_after_sharding(mixed):
+    results = _spawn("_case_cast_after_shard", world = 3, mixed = mixed)
     assert all(r is not None and "error" not in r for r in results), results
     assert results[2]["range"][0] == results[2]["range"][1]  # a rank without experts
     merged = results[0]["merged"]
     live = {k: v for r in results for k, v in r["live"].items()}
-    assert len(merged) == len(live) == 4 * 4, (sorted(merged), sorted(live))
+    assert len(merged) == len(live) == 4 * 5, (sorted(merged), sorted(live))
+    assert {v.dtype for v in live.values()} == (
+        {torch.float32, torch.bfloat16} if mixed else {torch.float32}
+    )
     for k, v in live.items():
-        assert merged[k].dtype == torch.float32, k
+        assert merged[k].dtype == v.dtype, k
         assert torch.equal(merged[k], v), k
+
+
+def test_ep_resume_upcast_is_agreed_across_ranks():
+    results = _spawn("_case_agree_upcast", world = 3)
+    assert all(r is not None and "error" not in r for r in results), results
+    assert [r["dtype"] for r in results] == [torch.float32] * 3

@@ -2151,13 +2151,23 @@ def _float32_lora_for(model, weights):
         return
     # Only tensors loaded into trainable adapters decide: the cast leaves frozen (inactive) adapters as they are.
     trainable = {n for n, p in model.named_parameters() if p.requires_grad}
-    if not any(
+    saved_float32 = any(
         ".lora_" in name
         and name in trainable
         and torch.is_tensor(value)
         and value.dtype == torch.float32
         for name, value in weights.items()
-    ):
+    )
+    import torch.distributed as dist
+
+    # Collective (every caller runs on every rank; the marker is the same on all): a rank loading no float32
+    # tensor (one holding no experts) still upcasts its replicated adapters with the others, or data parallel
+    # sees mismatched dtypes.
+    if dist.is_available() and dist.is_initialized():
+        flag = torch.tensor([int(saved_float32)], device = _group_device(None))
+        dist.all_reduce(flag, op = dist.ReduceOp.MAX)
+        saved_float32 = bool(flag.item())
+    if not saved_float32:
         return
     from unsloth_zoo.cpu.loader import _cast_lora_adapters
 
