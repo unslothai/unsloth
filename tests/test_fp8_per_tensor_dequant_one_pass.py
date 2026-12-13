@@ -34,7 +34,6 @@ def test_cpu_keeps_the_torch_expression():
 
 
 requires_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
-# _per_tensor_dequant_one_pass_ok declines ROCm on purpose, so the one-pass route never runs there.
 requires_nvidia = pytest.mark.skipif(
     not has_real_cuda() or torch.version.hip is not None, reason = "the one-pass route is NVIDIA only"
 )

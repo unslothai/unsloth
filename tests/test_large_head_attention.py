@@ -1148,7 +1148,7 @@ def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
     assert LH._tiles(torch.device("cuda", 0)) is None
 
 
-# ROCm reports gfx11 / gfx12 as major 11 / 12 and its Triton has TensorDescriptor, but the TMA tables are NVIDIA only.
+# ROCm gfx11/gfx12 pass the major >= 9 check and have TensorDescriptor, so HIP is excluded explicitly.
 _TMA = (
     has_real_cuda()
     and torch.version.hip is None
