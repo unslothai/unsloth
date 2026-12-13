@@ -163,8 +163,45 @@ def test_a_matched_pair_is_never_loaded(monkeypatch, fresh):
     _stage(monkeypatch, fresh, AssertionError("torchaudio was imported"))
     _versions(monkeypatch, fresh, "2.14.1+cu126", "2.14.1+cu126")
     monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", real_check)
+    monkeypatch.setattr(fresh, "_transformers_imports_torchaudio_at_import", lambda: False)
     fresh.disable_torchaudio_if_cuda_mismatched()
     assert "torchaudio" not in sys.modules
+
+
+def test_a_matched_pair_is_still_checked_when_transformers_imports_it(monkeypatch, fresh):
+    _stage(
+        monkeypatch, fresh, OSError("Could not load this library: torchaudio/lib/libtorchaudio.pyd")
+    )
+    monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", lambda: True)
+    monkeypatch.setattr(fresh, "_transformers_imports_torchaudio_at_import", lambda: True)
+    with pytest.warns(UserWarning, match = "torchaudio cannot initialise"):
+        fresh.disable_torchaudio_if_cuda_mismatched()
+    assert sys.modules.get("torchaudio", "missing") is None
+
+
+@pytest.mark.parametrize(
+    "source, eager",
+    [
+        (
+            "from .utils import is_torchaudio_available\nif is_torchaudio_available():\n    import torchaudio\n",
+            True,
+        ),
+        ("import torchaudio.functional as F\n", True),
+        ("def load():\n    import torchaudio\n", False),
+        ("class A:\n    def f(self):\n        from torchaudio import load\n", False),
+        ("import numpy\n", False),
+        (None, True),
+    ],
+)
+def test_transformers_eager_torchaudio_import_is_read_from_source(
+    monkeypatch, fresh, tmp_path, source, eager
+):
+    if source is not None:
+        (tmp_path / "audio_utils.py").write_text(source, encoding = "utf-8")
+    package = type(sys)("transformers")
+    package.__path__ = [str(tmp_path)]
+    monkeypatch.setitem(sys.modules, "transformers", package)
+    assert fresh._transformers_imports_torchaudio_at_import() is eager
 
 
 def test_a_mismatched_pair_still_runs_the_import_check(monkeypatch, fresh):
