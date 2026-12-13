@@ -1931,3 +1931,17 @@ def test_strata_waits_for_the_first_windows_inventory_read(strata_on_rocm, monke
     }
     monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (time.monotonic(), devices))
     assert "found gfx1034" in engine_install.support_reason("strata", wait = False)
+
+
+def test_strata_asks_kfd_for_a_gpu_torch_could_not_name(strata_on_rocm, monkeypatch):
+    import types
+    from utils.hardware import amd
+
+    torch = types.SimpleNamespace(cuda = types.SimpleNamespace(device_count = lambda: 2))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1100"})
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: [(1, "gfx1100"), (2, "gfx90c")])
+    assert "found gfx90c" in engine_install.support_reason("strata", 1)
+    assert engine_install.support_reason("strata", 0) is None
+    assert engine_install.support_reason("strata") is None
+

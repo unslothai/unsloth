@@ -952,9 +952,11 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     from utils.hardware.amd import amd_kfd_gpu_nodes
 
     arches = _known_rocm_gpu_arches(wait = wait)
-    if arches and gpu_id is None and len(arches) < _torch_gpu_count():
-        # torch named only some GPUs; an unnamed one may be supported.
-        return None
+    if arches and (
+        gpu_id not in arches if gpu_id is not None else len(arches) < _torch_gpu_count()
+    ):
+        # torch named only some GPUs; KFD may name the rest.
+        arches = {}
     if not arches:
         kernel = amd_kfd_gpu_nodes()
         accepted, override = _hsa_override_target(os.environ.get("HSA_OVERRIDE_GFX_VERSION", ""))
