@@ -374,6 +374,30 @@ def test_a_hung_previous_models_folder_does_not_hide_other_locations(
         local_inventory._custom_folder_scans[str(hung)][1].result(timeout = 5)
 
 
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, 10.0),
+        ("", 10.0),
+        ("30", 30.0),
+        ("2.5", 2.5),
+        ("0", 1.0),
+        ("9999", 300.0),
+        ("garbage", 10.0),
+        ("inf", 10.0),
+        ("nan", 10.0),
+    ],
+)
+def test_custom_folder_scan_timeout_from_env(monkeypatch, raw, expected):
+    # #23342: slow network mounts can raise the per-folder scan budget via env.
+    from hub.services.models import local_inventory
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raw)
+    assert local_inventory._custom_folder_scan_timeout_s() == expected
+
+
 def test_a_dead_stored_models_folder_does_not_hide_a_healthy_one(caches, monkeypatch, tmp_path):
     """A dead stored Models folder does not stop the healthy one from answering within the budget."""
     from hub.services.models import local_inventory

@@ -1267,7 +1267,22 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
 
 
 # A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
-_CUSTOM_FOLDER_SCAN_TIMEOUT_S = 10.0
+def _custom_folder_scan_timeout_s() -> float:
+    """Per-folder scan budget (#23342): default 10s; slow network mounts (SMB/NAS)
+    can raise it via UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S (clamped 1..300)."""
+    raw = os.environ.get("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S")
+    if raw is None or not raw.strip():
+        return 10.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 10.0
+    if value != value or value in (float("inf"), float("-inf")):
+        return 10.0
+    return min(max(value, 1.0), 300.0)
+
+
+_CUSTOM_FOLDER_SCAN_TIMEOUT_S = _custom_folder_scan_timeout_s()
 _custom_folder_scans: dict[str, tuple[float, concurrent.futures.Future]] = {}
 _custom_folder_scans_lock = threading.Lock()
 
