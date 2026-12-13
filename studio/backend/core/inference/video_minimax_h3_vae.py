@@ -517,6 +517,17 @@ def _consume_launch_error() -> None:
     consume_cuda_error()
 
 
+def _reset_unloaded_kernels() -> None:
+    # an OOM in Triton's module load leaves a half-loaded cached kernel; the caller's retry must reload it
+    try:
+        from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
+        k = _kernels()
+        if k is not None:
+            reset_unloaded_kernels(vars(k).values())
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _guarded(fast: Any, stock: Any, label: str) -> Any:
     """Runs ``fast`` until it raises something ``stock`` does not, then logs once and runs ``stock``."""
 
@@ -529,6 +540,7 @@ def _guarded(fast: Any, stock: Any, label: str) -> Any:
             # a failed HIP launch leaves its error pending: the caller's retry or the stock launch would raise it
             _consume_launch_error()
             if _is_oom(exc):
+                _reset_unloaded_kernels()
                 raise
             # the stock path rejects this input too: caller's error, keep the fast path
             out = stock(self, *args, **kwargs)

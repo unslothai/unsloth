@@ -1569,3 +1569,39 @@ def test_the_fast_path_runs_on_rocm(monkeypatch):
         assert H._no_fp_fusion() == {"enable_fp_fusion": False}
     finally:
         H._hip.cache_clear()
+
+
+def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    err = RuntimeError("hipErrorOutOfMemory")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    monkeypatch.setattr(H, "_kernels", lambda: types.SimpleNamespace(add_rmsnorm = jit))
+
+    def fast(self, x):
+        return kernel.run(kernel.function)
+
+    forward = H._guarded(fast, lambda self, x: -1, "decoder")
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError, match = "hipErrorOutOfMemory"):
+        forward(holder, 1)
+    assert (
+        forward(holder, 1) == 2
+    ), "the single-tile retry must reload the module, not launch function=None"
+    assert loader.call_count == 2 and not getattr(holder, "_unsloth_fast_failed", False)
+    kernel.module = None

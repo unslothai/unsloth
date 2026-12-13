@@ -1339,3 +1339,47 @@ def test_hip_runtime_oom_in_conv_child_clears_the_pending_error(cold, monkeypatc
     assert R._prebuild_child_run(job) == 0
     R._child_exit(0)
     assert consumed == [1], "the next variant's launch would raise the pending HIP refusal"
+
+
+def _half_loaded_kernel(monkeypatch, error):
+    """Installed Triton's CompiledKernel under a simulated driver whose first module load raises ``error``."""
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [error, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    with pytest.raises(RuntimeError):
+        kernel.run
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    return kernel, loader, jit
+
+
+def test_hip_runtime_oom_in_module_load_reloads_the_cached_kernel(gpu, monkeypatch):
+    err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    kernel, loader, jit = _half_loaded_kernel(monkeypatch, err)
+    fake = types.ModuleType(R.__name__.rpartition(".")[0] + ".rocm_triton_conv3d._oom_probe")
+    fake.jit = jit
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        gpu.fail = err
+        vae.conv(x)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    # the retry must load the module again, not launch the cached launcher with function=None
+    assert kernel.run(kernel.function) == 2 and loader.call_count == 2
+    kernel.module = None

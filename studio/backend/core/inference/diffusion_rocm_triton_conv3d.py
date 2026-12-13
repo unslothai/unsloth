@@ -265,10 +265,52 @@ def _hip_oom(exc: BaseException) -> bool:
     )
 
 
+def reset_unloaded_kernels(objs: Any) -> int:
+    """An OOM inside Triton's module load leaves the cached ``CompiledKernel`` with its launcher set and no
+    module, so later calls skip the load and launch ``function=None``: clear those so the next call reloads."""
+    n = 0
+    for obj in objs:
+        for _ in range(4):  # an autotuner / heuristics wrapper holds the JITFunction as ``fn``
+            if obj is None or hasattr(obj, "device_caches"):
+                break
+            obj = getattr(obj, "fn", None)
+        caches = getattr(obj, "device_caches", None)
+        if not isinstance(caches, dict):
+            continue
+        for entry in list(caches.values()):
+            cache = entry[0] if isinstance(entry, tuple) and entry else None
+            if not isinstance(cache, dict):
+                continue
+            for k in list(cache.values()):
+                if (
+                    getattr(k, "_run", None) is not None
+                    and getattr(k, "module", 0) is None
+                    and getattr(k, "function", 0) is None
+                ):
+                    k._run = None
+                    n += 1
+    return n
+
+
+def _vendored_jit_objects() -> list:
+    prefix = __name__.rpartition(".")[0] + ".rocm_triton_conv3d"
+    out: list = []
+    for name, m in list(sys.modules.items()):
+        if m is not None and (name == prefix or name.startswith(prefix + ".")):
+            out.extend(vars(m).values())
+    return out
+
+
 def _consume_hip_error() -> None:
-    """Triton's HIP launcher raises without clearing the runtime error: left pending, the next launch raises it."""
+    """Triton's HIP launcher raises without clearing the runtime error: left pending, the next launch raises it.
+    A refusal during the module load also leaves a half-loaded cached kernel, reset here so the retry reloads."""
     from .host_pinning import consume_cuda_error
+
     consume_cuda_error()
+    try:
+        reset_unloaded_kernels(_vendored_jit_objects())
+    except Exception:  # noqa: BLE001 - an unexpected Triton layout: nothing to reset
+        pass
 
 
 def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
