@@ -276,6 +276,8 @@ def test_the_first_run_wizard_reads_the_rocm_card(chat_only_rocm_host, monkeypat
 
     assert body["gpu"]["gpu_name"] == "AMD Radeon RX 9070 XT"
     assert body["gpu"]["vram_total_gb"] == round(16304 / 1024, 2)
+    # Inference-only capacity: the training method picker must not size a CPU-backend train on it.
+    assert body["gpu"]["vram_free_gb"] is None
     [card] = body["gpus"]
     assert card["name"] == "AMD Radeon RX 9070 XT"
     assert body["llama_cpp"] == "b13042-mix"

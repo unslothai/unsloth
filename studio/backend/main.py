@@ -3660,13 +3660,13 @@ def get_hardware_info(
             devices = inference_gpu.get("devices") or []
         devices = sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
         if not gpu_summary.get("gpu_name") and devices:
-            # torch cannot see the card, so summarize the OS/llama.cpp row the device list
-            # already shows instead of reporting a CPU-only host.
+            # torch cannot see the card, so name the llama.cpp row for the wizard. No free figure:
+            # the training method picker sizes LoRA/QLoRA from it, and torch cannot train here.
             primary = devices[0]
             gpu_summary = {
                 "gpu_name": primary.get("name"),
                 "vram_total_gb": primary.get("memory_total_gb"),
-                "vram_free_gb": primary.get("vram_free_gb"),
+                "vram_free_gb": None,
             }
 
     body = {
