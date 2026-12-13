@@ -1501,6 +1501,29 @@ def _cp_gather_for_metrics(accelerator, size: int):
     return gather
 
 
+def _gather_cp_shard_scalars(accelerator, size: int) -> None:
+    # Pure CP only: row trimming drops shards' scalars; DP replicas need it to dedupe the last batch.
+    if getattr(accelerator, "num_processes", None) != size or getattr(
+        accelerator, "_unsloth_cp_shard_scalars", False
+    ):
+        return
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if (
+            isinstance(input_data, torch.Tensor)
+            and input_data.ndim == 0
+            and not args
+            and not kwargs
+        ):
+            return accelerator.gather(input_data)
+        return gather_metrics(input_data, *args, **kwargs)
+
+    accelerator.gather_for_metrics = gather_for_metrics
+    accelerator._unsloth_cp_shard_scalars = True
+
+
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     return distributed_type == "FSDP" and getattr(plugin, "fsdp_version", 1) == 2
@@ -2494,6 +2517,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             _bind_instance_methods(self, cp_methods)
         manager.attach_attention_hooks(self.model)
         _install_accelerator_state(self)
+        _gather_cp_shard_scalars(self.accelerator, size)
         # The ring calls the flash ops FA3 / FA4 override, so scope them to train() here too.
         from .utils.packing import _scope_flash_attention_impl
 
