@@ -5875,7 +5875,8 @@ export const fr = {
       saveFailed: "Impossible d'enregistrer la persona",
     },
     picker: {
-      title: "Discuter avec un personnage",
+      title: "Discussion avec un personnage",
+      assistantTitle: "Discussion avec un assistant",
       empty: "Aucun personnage pour l'instant.",
       import: "Importer des cartes",
       group: "En choisir plusieurs pour une discussion de groupe",
@@ -5957,7 +5958,8 @@ export const fr = {
       earlierMessages: "Messages précédents, également envoyés, non affichés ici : {count}",
       copyFailed: "Impossible de copier dans le presse-papiers",
     },
-    plusMenu: "Discuter avec un personnage",
+    plusMenu: "Discussion avec un personnage",
+    plusMenuAssistant: "Discussion avec un assistant",
     importedWithWarnings: "{name} importé, avec une remarque",
     duplicateFailed: "Impossible de dupliquer le personnage",
     voice: {

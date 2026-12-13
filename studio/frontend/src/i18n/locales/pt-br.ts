@@ -5815,7 +5815,8 @@ export const ptBR = {
       saveFailed: "Não foi possível salvar a persona",
     },
     picker: {
-      title: "Conversar com um personagem",
+      title: "Chat com personagens",
+      assistantTitle: "Chat com assistentes",
       empty: "Nenhum personagem ainda.",
       import: "Importar cards",
       group: "Escolha vários para um chat em grupo",
@@ -5897,7 +5898,8 @@ export const ptBR = {
       earlierMessages: "Mensagens anteriores, também enviadas, não mostradas aqui: {count}",
       copyFailed: "Não foi possível copiar para a área de transferência",
     },
-    plusMenu: "Conversar com um personagem",
+    plusMenu: "Chat com personagens",
+    plusMenuAssistant: "Chat com assistentes",
     importedWithWarnings: "{name} importado, com uma observação",
     duplicateFailed: "Não foi possível duplicar o personagem",
     voice: {

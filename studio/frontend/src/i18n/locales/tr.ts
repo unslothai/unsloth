@@ -6124,7 +6124,8 @@ export const tr = {
       saveFailed: "Persona kaydedilemedi",
     },
     picker: {
-      title: "Bir karakterle sohbet et",
+      title: "Karakter Sohbeti",
+      assistantTitle: "Asistan Sohbeti",
       empty: "Henüz karakter yok.",
       import: "Kart içe aktar",
       group: "Grup sohbeti için birkaç karakter seçin",
@@ -6206,7 +6207,8 @@ export const tr = {
       earlierMessages: "Burada gösterilmeyen, yine gönderilen önceki mesajlar: {count}",
       copyFailed: "Panoya kopyalanamadı",
     },
-    plusMenu: "Bir karakterle sohbet et",
+    plusMenu: "Karakter Sohbeti",
+    plusMenuAssistant: "Asistan Sohbeti",
     importedWithWarnings: "{name} içe aktarıldı, bir notla",
     duplicateFailed: "Karakter çoğaltılamadı",
     voice: {

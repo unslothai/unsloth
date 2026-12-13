@@ -5864,7 +5864,8 @@ export const de = {
       saveFailed: "Die Persona konnte nicht gespeichert werden",
     },
     picker: {
-      title: "Mit einem Charakter chatten",
+      title: "Charakter-Chat",
+      assistantTitle: "Assistenten-Chat",
       empty: "Noch keine Charaktere.",
       import: "Karten importieren",
       group: "Mehrere für einen Gruppenchat auswählen",
@@ -5946,7 +5947,8 @@ export const de = {
       earlierMessages: "Frühere Nachrichten, die ebenfalls gesendet werden, hier nicht angezeigt: {count}",
       copyFailed: "Kopieren in die Zwischenablage fehlgeschlagen",
     },
-    plusMenu: "Mit einem Charakter chatten",
+    plusMenu: "Charakter-Chat",
+    plusMenuAssistant: "Assistenten-Chat",
     importedWithWarnings: "{name} importiert, mit einem Hinweis",
     duplicateFailed: "Der Charakter konnte nicht dupliziert werden",
     voice: {

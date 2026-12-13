@@ -6216,7 +6216,8 @@ export const es419 = {
       saveFailed: "No se pudo guardar la persona",
     },
     picker: {
-      title: "Chatear con un personaje",
+      title: "Chat con personajes",
+      assistantTitle: "Chat con asistentes",
       empty: "Aún no hay personajes.",
       import: "Importar tarjetas",
       group: "Elige varios para un chat grupal",
@@ -6298,7 +6299,8 @@ export const es419 = {
       earlierMessages: "Mensajes anteriores, también enviados, que no se muestran aquí: {count}",
       copyFailed: "No se pudo copiar al portapapeles",
     },
-    plusMenu: "Chatear con un personaje",
+    plusMenu: "Chat con personajes",
+    plusMenuAssistant: "Chat con asistentes",
     importedWithWarnings: "Se importó {name}, con una nota",
     duplicateFailed: "No se pudo duplicar el personaje",
     voice: {

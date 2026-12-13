@@ -6001,7 +6001,8 @@ export const sv = {
       saveFailed: "Det gick inte att spara personan",
     },
     picker: {
-      title: "Chatta med en karaktär",
+      title: "Karaktärschatt",
+      assistantTitle: "Assistentchatt",
       empty: "Inga karaktärer än.",
       import: "Importera kort",
       group: "Välj flera för en gruppchatt",
@@ -6083,7 +6084,8 @@ export const sv = {
       earlierMessages: "Tidigare meddelanden som också skickas, visas inte här: {count}",
       copyFailed: "Det gick inte att kopiera till urklipp",
     },
-    plusMenu: "Chatta med en karaktär",
+    plusMenu: "Karaktärschatt",
+    plusMenuAssistant: "Assistentchatt",
     importedWithWarnings: "{name} importerades, med en anmärkning",
     duplicateFailed: "Det gick inte att duplicera karaktären",
     voice: {

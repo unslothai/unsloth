@@ -5719,7 +5719,8 @@ export const ja = {
       saveFailed: "ペルソナを保存できませんでした",
     },
     picker: {
-      title: "キャラクターとチャット",
+      title: "キャラクターチャット",
+      assistantTitle: "アシスタントチャット",
       empty: "キャラクターはまだいません。",
       import: "カードをインポート",
       group: "複数選んでグループチャット",
@@ -5801,7 +5802,8 @@ export const ja = {
       earlierMessages: "ここに表示されていない、同じく送信される以前のメッセージ: {count}",
       copyFailed: "クリップボードにコピーできませんでした",
     },
-    plusMenu: "キャラクターとチャット",
+    plusMenu: "キャラクターチャット",
+    plusMenuAssistant: "アシスタントチャット",
     importedWithWarnings: "{name}をインポートしました（注意事項あり）",
     duplicateFailed: "キャラクターを複製できませんでした",
     voice: {

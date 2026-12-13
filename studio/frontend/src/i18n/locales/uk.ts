@@ -6164,7 +6164,8 @@ export const uk = {
       saveFailed: "Не вдалося зберегти персону",
     },
     picker: {
-      title: "Чат із персонажем",
+      title: "Чат із персонажами",
+      assistantTitle: "Чат з асистентами",
       empty: "Персонажів ще немає.",
       import: "Імпортувати картки",
       group: "Виберіть кількох для групового чату",
@@ -6246,7 +6247,8 @@ export const uk = {
       earlierMessages: "Попередні повідомлення, які теж надсилаються, тут не показані: {count}",
       copyFailed: "Не вдалося скопіювати в буфер обміну",
     },
-    plusMenu: "Чат із персонажем",
+    plusMenu: "Чат із персонажами",
+    plusMenuAssistant: "Чат з асистентами",
     importedWithWarnings: "{name} імпортовано, з приміткою",
     duplicateFailed: "Не вдалося дублювати персонажа",
     voice: {

@@ -5836,7 +5836,8 @@ export const zhTW = {
       saveFailed: "無法儲存人設",
     },
     picker: {
-      title: "與角色聊天",
+      title: "角色聊天",
+      assistantTitle: "助理聊天",
       empty: "還沒有角色。",
       import: "匯入角色卡",
       group: "選取多個角色進行群組聊天",
@@ -5918,7 +5919,8 @@ export const zhTW = {
       earlierMessages: "此處未顯示但同樣會傳送的較早訊息：{count}",
       copyFailed: "無法複製到剪貼簿",
     },
-    plusMenu: "與角色聊天",
+    plusMenu: "角色聊天",
+    plusMenuAssistant: "助理聊天",
     importedWithWarnings: "已匯入 {name}，附有提示",
     duplicateFailed: "無法複製角色",
     voice: {

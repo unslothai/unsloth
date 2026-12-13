@@ -5667,7 +5667,8 @@ export const zhCN = {
       saveFailed: "无法保存人设",
     },
     picker: {
-      title: "与角色聊天",
+      title: "角色聊天",
+      assistantTitle: "助手聊天",
       empty: "暂无角色。",
       import: "导入角色卡",
       group: "选择多个角色进行群聊",
@@ -5749,7 +5750,8 @@ export const zhCN = {
       earlierMessages: "此处未显示但同样会发送的更早消息：{count}",
       copyFailed: "无法复制到剪贴板",
     },
-    plusMenu: "与角色聊天",
+    plusMenu: "角色聊天",
+    plusMenuAssistant: "助手聊天",
     importedWithWarnings: "已导入 {name}，附有提示",
     duplicateFailed: "无法复制角色",
     voice: {

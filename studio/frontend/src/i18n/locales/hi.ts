@@ -5795,7 +5795,8 @@ export const hi = {
       saveFailed: "पर्सोना सहेजा नहीं जा सका",
     },
     picker: {
-      title: "किसी किरदार से चैट करें",
+      title: "किरदार चैट",
+      assistantTitle: "सहायक चैट",
       empty: "अभी कोई किरदार नहीं।",
       import: "कार्ड इंपोर्ट करें",
       group: "ग्रुप चैट के लिए कई चुनें",
@@ -5877,7 +5878,8 @@ export const hi = {
       earlierMessages: "पिछले संदेश, जो भी भेजे जाते हैं, यहाँ नहीं दिखाए गए: {count}",
       copyFailed: "क्लिपबोर्ड पर कॉपी नहीं हो सका",
     },
-    plusMenu: "किसी किरदार से चैट करें",
+    plusMenu: "किरदार चैट",
+    plusMenuAssistant: "सहायक चैट",
     importedWithWarnings: "{name} इंपोर्ट हुआ, एक नोट के साथ",
     duplicateFailed: "किरदार की कॉपी नहीं बन सकी",
     voice: {

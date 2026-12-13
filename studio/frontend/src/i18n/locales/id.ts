@@ -6126,7 +6126,8 @@ export const id = {
       saveFailed: "Tidak dapat menyimpan persona",
     },
     picker: {
-      title: "Chat dengan karakter",
+      title: "Chat Karakter",
+      assistantTitle: "Chat Asisten",
       empty: "Belum ada karakter.",
       import: "Impor kartu",
       group: "Pilih beberapa untuk chat grup",
@@ -6208,7 +6209,8 @@ export const id = {
       earlierMessages: "Pesan sebelumnya, yang juga dikirim, tidak ditampilkan di sini: {count}",
       copyFailed: "Tidak dapat menyalin ke papan klip",
     },
-    plusMenu: "Chat dengan karakter",
+    plusMenu: "Chat Karakter",
+    plusMenuAssistant: "Chat Asisten",
     importedWithWarnings: "{name} diimpor, dengan catatan",
     duplicateFailed: "Tidak dapat menduplikasi karakter",
     voice: {

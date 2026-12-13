@@ -5757,7 +5757,8 @@ export const ko = {
       saveFailed: "페르소나를 저장할 수 없습니다",
     },
     picker: {
-      title: "캐릭터와 채팅",
+      title: "캐릭터 채팅",
+      assistantTitle: "어시스턴트 채팅",
       empty: "아직 캐릭터가 없습니다.",
       import: "카드 가져오기",
       group: "그룹 채팅할 캐릭터를 여러 명 선택",
@@ -5839,7 +5840,8 @@ export const ko = {
       earlierMessages: "함께 전송되지만 여기에 표시되지 않은 이전 메시지: {count}",
       copyFailed: "클립보드에 복사할 수 없습니다",
     },
-    plusMenu: "캐릭터와 채팅",
+    plusMenu: "캐릭터 채팅",
+    plusMenuAssistant: "어시스턴트 채팅",
     importedWithWarnings: "{name}을(를) 가져왔습니다(참고 사항 있음)",
     duplicateFailed: "캐릭터를 복제할 수 없습니다",
     voice: {

@@ -5785,7 +5785,8 @@ export const ar = {
       saveFailed: "تعذّر حفظ الهوية",
     },
     picker: {
-      title: "تحدث مع شخصية",
+      title: "دردشة الشخصيات",
+      assistantTitle: "دردشة المساعدين",
       empty: "لا توجد شخصيات بعد.",
       import: "استيراد بطاقات",
       group: "اختر عدة شخصيات لمحادثة جماعية",
@@ -5867,7 +5868,8 @@ export const ar = {
       earlierMessages: "رسائل سابقة مُرسلة أيضًا ولا تظهر هنا: {count}",
       copyFailed: "تعذّر النسخ إلى الحافظة",
     },
-    plusMenu: "تحدث مع شخصية",
+    plusMenu: "دردشة الشخصيات",
+    plusMenuAssistant: "دردشة المساعدين",
     importedWithWarnings: "تم استيراد {name}، مع ملاحظة",
     duplicateFailed: "تعذّر تكرار الشخصية",
     voice: {

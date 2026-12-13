@@ -6147,7 +6147,8 @@ export const cs = {
       saveFailed: "Personu se nepodařilo uložit",
     },
     picker: {
-      title: "Chatovat s postavou",
+      title: "Chat s postavami",
+      assistantTitle: "Chat s asistenty",
       empty: "Zatím žádné postavy.",
       import: "Importovat karty",
       group: "Vyberte několik postav pro skupinový chat",
@@ -6229,7 +6230,8 @@ export const cs = {
       earlierMessages: "Starší zprávy, které se také odesílají, zde nejsou zobrazeny: {count}",
       copyFailed: "Kopírování do schránky se nezdařilo",
     },
-    plusMenu: "Chatovat s postavou",
+    plusMenu: "Chat s postavami",
+    plusMenuAssistant: "Chat s asistenty",
     importedWithWarnings: "{name} importováno, s poznámkou",
     duplicateFailed: "Postavu se nepodařilo duplikovat",
     voice: {

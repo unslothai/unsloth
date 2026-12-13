@@ -6172,7 +6172,8 @@ export const nl = {
       saveFailed: "Kan de persona niet opslaan",
     },
     picker: {
-      title: "Chatten met een personage",
+      title: "Personagechat",
+      assistantTitle: "Assistentchat",
       empty: "Nog geen personages.",
       import: "Kaarten importeren",
       group: "Kies er meerdere voor een groepschat",
@@ -6254,7 +6255,8 @@ export const nl = {
       earlierMessages: "Eerdere berichten die ook worden verzonden, hier niet getoond: {count}",
       copyFailed: "Kopiëren naar het klembord is mislukt",
     },
-    plusMenu: "Chatten met een personage",
+    plusMenu: "Personagechat",
+    plusMenuAssistant: "Assistentchat",
     importedWithWarnings: "{name} geïmporteerd, met een opmerking",
     duplicateFailed: "Kan het personage niet dupliceren",
     voice: {

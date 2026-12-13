@@ -226,12 +226,12 @@ test("resetting the plus menu sends default pins and order even if one already m
   await settle();
   usePlusMenuPrefsStore.getState().resetMenu();
   await settle();
-  usePlusMenuPrefsStore.getState().togglePin("mcp");
+  usePlusMenuPrefsStore.getState().togglePin("computerUse");
   await settle();
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts[0], { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } });
-  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, mcp: true } } });
+  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: true } } });
   assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
 });
 
@@ -240,7 +240,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   const reversed = [...PLUS_MENU_ORDER].reverse();
   usePlusMenuPrefsStore.setState({ order: reversed });
   const defaults = usePlusMenuPrefsStore.getInitialState();
-  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, mcp: true }, order: reversed } };
+  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, computerUse: true }, order: reversed } };
   const realFetch = globalThis.fetch;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -255,7 +255,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   await settle();
   stop();
   globalThis.fetch = realFetch;
-  assert.equal(usePlusMenuPrefsStore.getState().pins.mcp, false);
+  assert.equal(usePlusMenuPrefsStore.getState().pins.computerUse, false);
   assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
 });
 

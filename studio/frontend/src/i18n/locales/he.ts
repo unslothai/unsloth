@@ -5858,7 +5858,8 @@ export const he = {
       saveFailed: "לא ניתן היה לשמור את הפרסונה",
     },
     picker: {
-      title: "צ'אט עם דמות",
+      title: "צ'אט דמויות",
+      assistantTitle: "צ'אט עוזרים",
       empty: "אין עדיין דמויות.",
       import: "ייבוא כרטיסים",
       group: "בחר כמה דמויות לצ'אט קבוצתי",
@@ -5940,7 +5941,8 @@ export const he = {
       earlierMessages: "הודעות קודמות שנשלחות גם הן ואינן מוצגות כאן: {count}",
       copyFailed: "לא ניתן היה להעתיק ללוח",
     },
-    plusMenu: "צ'אט עם דמות",
+    plusMenu: "צ'אט דמויות",
+    plusMenuAssistant: "צ'אט עוזרים",
     importedWithWarnings: "{name} יובא, עם הערה",
     duplicateFailed: "לא ניתן היה לשכפל את הדמות",
     voice: {

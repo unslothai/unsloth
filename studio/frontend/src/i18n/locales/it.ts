@@ -5856,7 +5856,8 @@ export const it = {
       saveFailed: "Impossibile salvare la persona",
     },
     picker: {
-      title: "Chatta con un personaggio",
+      title: "Chat con personaggi",
+      assistantTitle: "Chat con assistenti",
       empty: "Ancora nessun personaggio.",
       import: "Importa schede",
       group: "Scegline diversi per una chat di gruppo",
@@ -5938,7 +5939,8 @@ export const it = {
       earlierMessages: "Messaggi precedenti, anch'essi inviati, non mostrati qui: {count}",
       copyFailed: "Impossibile copiare negli appunti",
     },
-    plusMenu: "Chatta con un personaggio",
+    plusMenu: "Chat con personaggi",
+    plusMenuAssistant: "Chat con assistenti",
     importedWithWarnings: "{name} importato, con una nota",
     duplicateFailed: "Impossibile duplicare il personaggio",
     voice: {

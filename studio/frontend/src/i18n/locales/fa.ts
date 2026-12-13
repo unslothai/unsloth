@@ -6100,7 +6100,8 @@ export const fa = {
       saveFailed: "ذخیرهٔ پرسونا ممکن نشد",
     },
     picker: {
-      title: "گفتگو با یک شخصیت",
+      title: "گفتگو با شخصیت‌ها",
+      assistantTitle: "گفتگو با دستیارها",
       empty: "هنوز شخصیتی نیست.",
       import: "وارد کردن کارت‌ها",
       group: "چند شخصیت را برای گفتگوی گروهی انتخاب کنید",
@@ -6182,7 +6183,8 @@ export const fa = {
       earlierMessages: "پیام‌های قبلی که آن‌ها هم ارسال می‌شوند و اینجا نمایش داده نمی‌شوند: {count}",
       copyFailed: "کپی در کلیپ‌بورد ممکن نشد",
     },
-    plusMenu: "گفتگو با یک شخصیت",
+    plusMenu: "گفتگو با شخصیت‌ها",
+    plusMenuAssistant: "گفتگو با دستیارها",
     importedWithWarnings: "{name} وارد شد، با یک یادداشت",
     duplicateFailed: "تکثیر شخصیت ممکن نشد",
     voice: {

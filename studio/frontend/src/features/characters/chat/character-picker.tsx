@@ -35,11 +35,13 @@ type PickerProps = {
   /** start: open a new chat with the pick; add: add the pick to this chat's cast. */
   mode: "start" | "add";
   exclude?: string[];
+  /** Only characters or only assistants, with that kind's title and actions. */
+  only?: "character" | "assistant";
   onClose: () => void;
   onPick: (ids: string[]) => void;
 };
 
-export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPick }: PickerProps) {
+export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose, onPick }: PickerProps) {
   const t = useT();
   const navigate = useNavigate();
   const characters = useCharactersStore((s) => s.characters);
@@ -48,7 +50,8 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
   const [query, setQuery] = useState("");
   const [multiSelect, setMultiSelect] = useState(mode === "add");
   const [picked, setPicked] = useState<string[]>([]);
-  const [kind, setKind] = useState<"all" | "character" | "assistant">("all");
+  const [kind, setKind] = useState<"all" | "character" | "assistant">(only ?? "all");
+  const assistantsOnly = only === "assistant";
   const [templates, setTemplates] = useState<AssistantTemplate[]>([]);
   const [adding, setAdding] = useState<string | null>(null);
   useEffect(() => {
@@ -58,11 +61,11 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setKind("all");
+    setKind(only ?? "all");
     setPicked([]);
     setMultiSelect(mode === "add");
     if (useCharactersStore.getState().status !== "ready") void useCharactersStore.getState().refresh().catch(() => undefined);
-  }, [open, mode]);
+  }, [open, mode, only]);
 
   // By content: callers pass a fresh array each render.
   const excludeKey = exclude.join("\u0000");
@@ -115,13 +118,24 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
     setPicked((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
   }
 
-  const empty = status === "ready" && order.length === 0;
+  // Assistants always have templates to offer.
+  const empty = status === "ready" && order.length === 0 && !assistantsOnly;
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(720px,88dvh)] flex-col gap-4 sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{mode === "add" ? t("characters.picker.add") : t("characters.picker.title")}</DialogTitle>
-          {mode === "start" ? <DialogDescription>{t("characters.description")}</DialogDescription> : null}
+          <DialogTitle>
+            {mode === "add"
+              ? t("characters.picker.add")
+              : assistantsOnly
+                ? t("characters.picker.assistantTitle")
+                : t("characters.picker.title")}
+          </DialogTitle>
+          {mode === "start" ? (
+            <DialogDescription>
+              {assistantsOnly ? t("characters.assistants.description") : t("characters.description")}
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
         {empty ? (
           <p className="py-6 text-center text-ui-15 text-muted-foreground">{t("characters.picker.empty")}</p>
@@ -135,12 +149,12 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                 value={query}
                 autoFocus={true}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("characters.search")}
-                aria-label={t("characters.search")}
+                placeholder={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
+                aria-label={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
                 className="h-control rounded-full border-none bg-muted pl-10 shadow-none dark:bg-card"
               />
             </div>
-            {hasBoth ? (
+            {hasBoth && !only ? (
               <Tabs value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
                 <SegmentedTabsList
                   value={kind}
@@ -154,7 +168,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                 />
               </Tabs>
             ) : null}
-            {mode === "start" ? (
+            {mode === "start" && !assistantsOnly ? (
               <label className="flex items-center justify-between gap-3 px-1 text-ui-13 text-muted-foreground">
                 {t("characters.picker.group")}
                 <Switch checked={multiSelect} onCheckedChange={(next) => { setMultiSelect(next); setPicked([]); }} />
@@ -182,7 +196,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                         onClick={() => choose(character.id)}
                         aria-pressed={multiSelect ? selected : undefined}
                         className={cn(
-                          "flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-muted dark:hover:bg-card",
+                          "flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted dark:hover:bg-card",
                           selected && "bg-primary/10 hover:bg-primary/15",
                         )}
                       >
@@ -220,7 +234,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                     type="button"
                     disabled={adding !== null}
                     onClick={() => void addTemplate(template)}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-60 dark:hover:bg-card"
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-60 dark:hover:bg-card"
                     data-picker-template={template.id}
                   >
                     <Portrait
@@ -240,28 +254,34 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
         )}
         <DialogFooter className="flex-row flex-wrap items-center gap-2 sm:justify-between">
           <div className="flex gap-1">
+            {assistantsOnly ? null : (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  // The chooser opens inside the click: browsers refuse it after a navigation.
+                  pickCardFiles(t);
+                  onClose();
+                }}
+              >
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("characters.picker.import")}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
-                // The chooser opens inside the click: browsers refuse it after a navigation.
-                pickCardFiles(t);
                 onClose();
-              }}
-            >
-              <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.picker.import")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                onClose();
-                void navigate({ to: "/characters/$characterId/edit", params: { characterId: "new" } });
+                void navigate({
+                  to: "/characters/$characterId/edit",
+                  params: { characterId: "new" },
+                  search: assistantsOnly ? { assistant: true } : {},
+                });
               }}
             >
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.newCharacter")}
+              {assistantsOnly ? t("characters.assistants.new") : t("characters.newCharacter")}
             </Button>
           </div>
           {multiSelect ? (

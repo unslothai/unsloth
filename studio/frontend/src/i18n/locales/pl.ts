@@ -6176,7 +6176,8 @@ export const pl = {
       saveFailed: "Nie udało się zapisać persony",
     },
     picker: {
-      title: "Rozmawiaj z postacią",
+      title: "Czat z postaciami",
+      assistantTitle: "Czat z asystentami",
       empty: "Nie ma jeszcze postaci.",
       import: "Importuj karty",
       group: "Wybierz kilka do czatu grupowego",
@@ -6258,7 +6259,8 @@ export const pl = {
       earlierMessages: "Wcześniejsze wiadomości, również wysyłane, niepokazane tutaj: {count}",
       copyFailed: "Nie udało się skopiować do schowka",
     },
-    plusMenu: "Rozmawiaj z postacią",
+    plusMenu: "Czat z postaciami",
+    plusMenuAssistant: "Czat z asystentami",
     importedWithWarnings: "Zaimportowano {name}, z uwagą",
     duplicateFailed: "Nie udało się zduplikować postaci",
     voice: {

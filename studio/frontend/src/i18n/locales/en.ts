@@ -5811,7 +5811,8 @@ export const en = {
       saveFailed: "Couldn't save the persona",
     },
     picker: {
-      title: "Chat with a character",
+      title: "Character Chat",
+      assistantTitle: "Assistant Chat",
       empty: "No characters yet.",
       import: "Import cards",
       group: "Pick several for a group chat",
@@ -5893,7 +5894,8 @@ export const en = {
       earlierMessages: "Earlier messages, also sent, not shown here: {count}",
       copyFailed: "Couldn't copy to the clipboard",
     },
-    plusMenu: "Chat with a character",
+    plusMenu: "Character Chat",
+    plusMenuAssistant: "Assistant Chat",
     importedWithWarnings: "Imported {name}, with a note",
     duplicateFailed: "Couldn't duplicate the character",
     voice: {
