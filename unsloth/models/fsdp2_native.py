@@ -5332,7 +5332,7 @@ def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     saved = state.get("param_groups", [])
     if type(optimizer) in (torch.optim.Adam, torch.optim.AdamW):
-        if not any(g.get("optim_bits") == 32 for g in saved):
+        if not _marks_32(saved) and not _dropped_empty_group(saved, optimizer.param_groups):
             return state
     else:
         if not getattr(optimizer, "_embedding_numels", ()):
@@ -5387,6 +5387,74 @@ def _embedding_load_state(root, optimizer, state):
     return dict(state, param_groups = groups)
 
 
+def _marks_32(groups):
+    return any(isinstance(g, dict) and g.get("optim_bits") == 32 for g in groups or ())
+
+
+def _dropped_empty_group(saved, live):
+    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA).
+    return len(saved) < len(live) and any(not g["params"] for g in live)
+
+
+def _regroup_positional_embeddings(trainer, inner, state, numels):
+    """One GPU's positional optimizer.pt across an AdamW4bit embedding_bits = 32 split change: rebuild the saved
+    layout from the Trainer's (unsplit) groups, then lay the saved ids over the live groups by parameter identity,
+    which also covers live groups split by DTensor / plain kind. Returns (state, saved group per live group)."""
+    from .portable_resume import _check_merged_groups
+
+    saved = state.get("param_groups") or []
+    live = inner.param_groups
+
+    def signature(groups):
+        return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
+
+    if signature(saved) == signature(live):
+        return state, None
+    if any("param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *live)):
+        return state, None
+    decay = set(trainer.get_decay_parameter_names(trainer.model))
+    plain = [[], []]
+    for name, p in trainer.model.named_parameters():
+        if p.requires_grad:
+            plain[int(name not in decay)].append(p)
+    layout = [(g, False) for g in plain]
+    if _marks_32(saved):
+        layout = [
+            (part, emb)
+            for emb in (False, True)
+            for g in plain
+            for part in [[p for p in g if (p.numel() in numels) == emb]]
+            if part
+        ]
+    if [(len(ps), emb) for ps, emb in layout] != signature(saved):
+        layout = [(ps, emb) for ps, emb in layout if ps]
+        if [(len(ps), emb) for ps, emb in layout] != signature(saved):
+            return state, None
+    slots = {
+        id(p): (i, k)
+        for i, ((ps, _), g) in enumerate(zip(layout, saved))
+        for p, k in zip(ps, g["params"])
+    }
+    source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
+    groups, origin = [], []
+    for group in live:
+        ids = [id(p) for p in group["params"]]
+        if any(i not in slots for i in ids):
+            return state, None
+        if len({repr(source[slots[i][0]].get("initial_lr")) for i in ids}) > 1:
+            return state, None
+        index = slots[ids[0]][0] if ids else 0
+        _check_merged_groups(ids, {i: source[slots[i][0]] for i in ids}, source[index])
+        out = dict(source[index], params = [slots[i][1] for i in ids])
+        if not ids:
+            out["weight_decay"] = group.get("weight_decay", out.get("weight_decay"))
+        if "optim_bits" in group:
+            out["optim_bits"] = group["optim_bits"]
+        groups.append(out)
+        origin.append(index)
+    return dict(state, param_groups = groups), (origin, len(saved))
+
+
 def native_load_optimizer(
     model,
     optimizer,
@@ -5408,24 +5476,28 @@ def native_load_optimizer(
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
     from .fsdp2_bnb_optim import rename_optimizer_state_for
-    from .portable_resume import _adamw_4bit, _is_named, _remap_embedding_bits, as_named_state
+    from .portable_resume import _adamw_4bit, _is_named, as_named_state
 
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     positional_origins = None
-    if trainer is not None and not _is_named(state):
-        remap = None
-        if getattr(inner, "_embedding_numels", ()) and isinstance(
-            inner, _adamw_4bit().AdamW4bitFromTrainer
-        ):
-            remap = {}
-        elif type(inner) in (torch.optim.Adam, torch.optim.AdamW) and any(
-            isinstance(g, dict) and g.get("optim_bits") == 32 for g in state.get("param_groups", [])
-        ):
-            remap = {"numels": _adamw_4bit().embedding_numels(trainer.model)}
-        if remap is not None:
-            state = _remap_embedding_bits(trainer, inner, state, **remap)
-            positional_origins = inner.__dict__.pop("_unsloth_portable_groups", None)
+    if not _is_named(state):
+        numels = ()
+        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+            numels = inner._embedding_numels
+        elif isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) and trainer is not None:
+            numels = _adamw_4bit().embedding_numels(trainer.model)
+        if trainer is not None and numels:
+            state, positional_origins = _regroup_positional_embeddings(
+                trainer, inner, state, numels
+            )
+        if _marks_32(state.get("param_groups")) != _marks_32(inner.param_groups):
+            # Positions would name the wrong parameters: the groups no longer line up one to one.
+            raise RuntimeError(
+                "Unsloth: this one-GPU optimizer.pt splits the embeddings into their own group "
+                "(adamw_4bit_unsloth embedding_bits = 32) differently from this run, and its groups could "
+                "not be matched to this run's parameters; resume with the same optimizer settings."
+            )
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     positional_packed = {}
     state = as_named_state(root, inner, state, packed_out = positional_packed)
@@ -5440,6 +5512,10 @@ def native_load_optimizer(
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     packed.update(positional_packed)
+    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)):
+        # AdamW4bit's full save keeps replicated weights packed: torch Adam would start them from zero.
+        _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
@@ -5485,7 +5561,7 @@ def native_load_optimizer(
             }
             full = False
         load = _embedding_load_state(root, inner, state)
-        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+        if isinstance(inner, _adamw_4bit().AdamW4bit):
             # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
             _match_saved_groups(inner, load, root, align_keys = True)
         set_optimizer_state_dict(
@@ -6132,12 +6208,13 @@ def _per_shard_load_targets(optimizer, state, directory):
 
 def _dcp_embedding_group_targets(optimizer, state, directory):
     """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
-    if not getattr(optimizer, "_embedding_numels", ()):
-        return
-    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-
-    if not isinstance(optimizer, AdamW4bitFromTrainer):
-        return
+    torch_adam = type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
+    if not torch_adam:
+        if not getattr(optimizer, "_embedding_numels", ()):
+            return
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        if not isinstance(optimizer, AdamW4bitFromTrainer):
+            return
     saved = {}
     for key, entry in _read_dcp_metadata(directory).items():
         if not key.startswith("param_groups."):
@@ -6147,6 +6224,11 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
             return
         saved.setdefault(int(index), {})[field] = None
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
+        return
+    if torch_adam and not (
+        any("optim_bits" in g for g in saved.values())
+        or _dropped_empty_group(saved, optimizer.param_groups)
+    ):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
     same_split = any("optim_bits" in g for g in saved.values()) == live_split

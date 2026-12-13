@@ -48,6 +48,7 @@ from unsloth.optimizers import adamw_4bit as aw
 
 warnings.simplefilter("ignore")
 distributed = layout != "one"
+MIXED = os.environ.get("RESUME_TEST_MIXED") == "1"
 if distributed:
     dist.init_process_group("gloo")
 rank = dist.get_rank() if distributed else 0
@@ -116,6 +117,8 @@ def reference(src_layout, ckpt, model):
         params = dict(model.named_parameters())
 
         def shard(v, p):
+            if not isinstance(p, DTensor):
+                return v  # replicated
             size, offset = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)
             return v[tuple(slice(a, a + b) for a, b in zip(offset, size))]
 
@@ -132,11 +135,16 @@ def trial(bits, src = None):
         str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
         full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
     )
+    if MIXED:
+        # Minority-dtype norms stay replicated (plain tensors) and split each mixed group by kind.
+        for n, p in model.named_parameters():
+            if "norm" in n:
+                p.data = p.data.to(torch.bfloat16)
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
         optim = "adamw_4bit_unsloth" if bits else "adamw_torch",
-        optim_args = f"embedding_bits={bits}" if bits else None,
+        optim_args = f"embedding_bits={bits}" + (",min_4bit_numel=128" if MIXED else "") if bits else None,
         adam_epsilon = 1e-5 if src is None else 1e-8, max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = 1, max_length = 64,
         dataset_num_proc = 1, lr_scheduler_type = "linear", warmup_steps = 0, learning_rate = 1e-3,
@@ -298,10 +306,13 @@ def _check(results, expect):
                 assert r["groups"] == expect[tag], (rank, tag, r)
 
 
-@pytest.mark.skipif(
+_needs_cpu_fsdp2 = pytest.mark.skipif(
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
 )
+
+
+@_needs_cpu_fsdp2
 def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
     pytest.importorskip("trl")
     ddp32 = ["ddp_bits32", "ddp", 32]
@@ -324,5 +335,42 @@ def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
             "fsdp2_fsdp232to8": 2,
             "fsdp2_fsdp20to0": 2,
             "fsdp2_ddp32to32": 3,
+        },
+    )
+
+
+@_needs_cpu_fsdp2
+def test_native_fsdp2_resume_fp32_embedding_groups_with_replicated_params(tmp_path):
+    # Replicated bf16 norms split each mixed group by kind; min_4bit_numel = 128 keeps their moments packed.
+    pytest.importorskip("trl")
+    ddp32, fs32 = ["ddp_bits32", "ddp", 32], ["fsdp2_bits32", "fsdp2", 32]
+    mixed = {"RESUME_TEST_MIXED": "1"}
+    _run(tmp_path, "ddp", [[32]], mixed)
+    plan = [[32], [0, fs32], [8, fs32], [0, ddp32], [8, ddp32], [32, ddp32]]
+    env = {"UNSLOTH_FSDP2": "1", "UNSLOTH_FSDP2_DCP_OPTIM": "0", **mixed}
+    _check(
+        _run(tmp_path, "fsdp2", plan, env),
+        {
+            "fsdp2_fsdp232to0": 3,
+            "fsdp2_fsdp232to8": 3,
+            "fsdp2_ddp32to0": 3,
+            "fsdp2_ddp32to8": 3,
+            "fsdp2_ddp32to32": 4,
+        },
+    )
+
+
+@_needs_cpu_fsdp2
+def test_native_fsdp2_sharded_dcp_resume_across_fp32_embedding_groups(tmp_path):
+    pytest.importorskip("trl")
+    fs32, fs0 = ["fsdp2_bits32", "fsdp2", 32], ["fsdp2_bits0", "fsdp2", 0]
+    plan = [[32], [0], [0, fs32], [32, fs0], [8, fs32], [32, fs32]]
+    _check(
+        _run(tmp_path, "fsdp2", plan, {"UNSLOTH_FSDP2": "1", "UNSLOTH_FSDP2_DCP_OPTIM": "1"}),
+        {
+            "fsdp2_fsdp232to0": 2,
+            "fsdp2_fsdp20to32": 3,
+            "fsdp2_fsdp232to8": 2,
+            "fsdp2_fsdp232to32": 3,
         },
     )
