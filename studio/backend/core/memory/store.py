@@ -425,7 +425,9 @@ def _upgrade(conn: sqlite3.Connection, stored: str | None) -> None:
         conn.execute("ALTER TABLE memory_conflicts ADD COLUMN incumbent_revision INTEGER")
     if _table_exists(conn, "chat_messages"):
         _run_script(conn, _SOURCE_EPOCHS)
-        if all(_table_exists(conn, name) for name in ("chat_threads", "chat_projects", "app_settings")):
+        if all(
+            _table_exists(conn, name) for name in ("chat_threads", "chat_projects", "app_settings")
+        ):
             _run_script(conn, _ADMISSION)
     try:
         _run_script(conn, _FTS)
@@ -737,7 +739,7 @@ def _tombstoned(
     return (
         conn.execute(
             "SELECT 1 FROM memory_tombstones WHERE fact_hash=? AND scope=? "
-            "AND IFNULL(project_id, '')=IFNULL(?, '') AND profile=? LIMIT 1",
+            "AND project_id IS ? AND profile=? LIMIT 1",
             (digest, scope, project_id, profile),
         ).fetchone()
         is not None
@@ -818,7 +820,7 @@ def _find_by_key(
     conn: sqlite3.Connection, scope: str, project_id: str | None, profile: str, key: str
 ) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? "
         "AND profile=? AND key=? AND status='active' LIMIT 1",
         (scope, project_id, profile, key),
     ).fetchone()
@@ -828,7 +830,7 @@ def _find_by_hash(
     conn: sqlite3.Connection, scope: str, project_id: str | None, profile: str, digest: str
 ) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? "
         "AND profile=? AND fact_hash=? AND status='active' LIMIT 1",
         (scope, project_id, profile, digest),
     ).fetchone()
@@ -947,7 +949,9 @@ def _insert_record(
         if not supersede:
             key = derive_key(fact, category, unique = True)
             previous = None
-        elif not (event_actor == "user" and provenance in USER_PROVENANCE) and is_protected(previous):
+        elif not (event_actor == "user" and provenance in USER_PROVENANCE) and is_protected(
+            previous
+        ):
             # A user-authored or pinned fact is never overwritten silently.
             key = previous["key"]
             conflict = True
@@ -963,7 +967,7 @@ def _insert_record(
             key = previous["key"]
     record_id = record_id or "mem_" + uuid.uuid4().hex
     count = conn.execute(
-        "SELECT COUNT(*) FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+        "SELECT COUNT(*) FROM memory_records WHERE scope=? AND project_id IS ? "
         "AND profile=? AND status='active'",
         (scope, project_id, profile),
     ).fetchone()[0]
@@ -1182,8 +1186,7 @@ def forget_key(
     ensure_schema(conn)
     scope, project_id = normalize_scope(scope, project_id)
     rows = conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
-        "AND profile=? AND key=?",
+        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? AND key=?",
         (scope, project_id, profile, key),
     ).fetchall()
     _forget_related(conn, rows, permanent = permanent, actor = actor)
@@ -1299,7 +1302,7 @@ def _forget_row(conn: sqlite3.Connection, row: sqlite3.Row, *, permanent: bool, 
         # Pending proposals under the same key are the same subject. Keeping
         # their text after a forget request would defeat the deletion.
         proposals = conn.execute(
-            "SELECT id FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+            "SELECT id FROM memory_records WHERE scope=? AND project_id IS ? "
             "AND profile=? AND key=? AND status='suppressed'",
             (row["scope"], row["project_id"], row["profile"], row["key"]),
         ).fetchall()
@@ -1341,11 +1344,14 @@ def restore_record(
     if row is not None and row["status"] != "active":
         if row["expires_at"] is not None and int(row["expires_at"]) <= now_ns():
             raise ValueError("This memory has expired. Edit its expiry before restoring it.")
-        if row["key"] and conn.execute(
-            "SELECT 1 FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
-            "AND key=? AND status='active' AND id<>?",
-            (row["scope"], row["project_id"], row["profile"], row["key"], record_id),
-        ).fetchone():
+        if (
+            row["key"]
+            and conn.execute(
+                "SELECT 1 FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
+                "AND key=? AND status='active' AND id<>?",
+                (row["scope"], row["project_id"], row["profile"], row["key"], record_id),
+            ).fetchone()
+        ):
             raise ValueError("Another active memory already uses this key.")
     record = update_record(conn, record_id, {"status": "active"}, actor = actor)
     if row is not None and row["valid_to"] is not None:
@@ -1378,7 +1384,7 @@ def clear_scope(
     ensure_schema(conn)
     scope, project_id = normalize_scope(scope, project_id)
     params: list[object] = [scope, project_id]
-    clause = "scope=? AND IFNULL(project_id, '')=IFNULL(?, '')"
+    clause = "scope=? AND project_id IS ?"
     if profile:
         clause += " AND profile=?"
         params.append(profile)
@@ -1395,7 +1401,7 @@ def clear_scope(
         _forget_row(conn, row, permanent = True, actor = actor)
     # Upsert pending proposals (suppressed rows) may reference a different row
     # than the one the user deleted; clear them for the same scope as well.
-    conflict_clause = "scope=? AND IFNULL(project_id, '')=IFNULL(?, '')"
+    conflict_clause = "scope=? AND project_id IS ?"
     conflict_params: list[object] = [scope, project_id]
     if profile:
         conflict_clause += " AND profile=?"
@@ -1572,7 +1578,6 @@ def _encode_local(text: str) -> tuple[list[float], str] | None:
         return None
     try:
         from core.rag import embeddings
-
         result = embeddings.encode_resident_local([text])
     except Exception:
         return None
@@ -1679,7 +1684,9 @@ def retrieve(
     # dense signal, not insertion order, separates them.
     lexical_rank: dict[str, int] = {}
     for index, row in enumerate(candidates):
-        tied = index and round(float(row["rank"]), 9) == round(float(candidates[index - 1]["rank"]), 9)
+        tied = index and round(float(row["rank"]), 9) == round(
+            float(candidates[index - 1]["rank"]), 9
+        )
         lexical_rank[row["id"]] = lexical_rank[candidates[index - 1]["id"]] if tied else index + 1
     dense: dict[str, float] = {}
     if encoded:
@@ -1776,7 +1783,11 @@ def context_block(
             [
                 _fact(record)
                 for record in list_records(
-                    conn, scopes = scopes, profile = profile, now = stamp, thread_id = thread_id,
+                    conn,
+                    scopes = scopes,
+                    profile = profile,
+                    now = stamp,
+                    thread_id = thread_id,
                     limit = 500,
                 )
             ]
@@ -1787,7 +1798,9 @@ def context_block(
     if query.strip() and not _memory_intent(query):
         # A specific question gets the stable core plus ranked matches. A miss,
         # or small talk with no search terms, adds nothing unrelated.
-        core = list_records(conn, scopes = scopes, profile = profile, now = stamp, core_only = True, limit = 500)
+        core = list_records(
+            conn, scopes = scopes, profile = profile, now = stamp, core_only = True, limit = 500
+        )
         ranked = (
             retrieve(conn, query = query, scopes = scopes, profile = profile, limit = 24, now = stamp)
             if _query_terms(query)
@@ -1808,7 +1821,10 @@ def context_block(
         group.sort(key = lambda record: not (record["pinned"] or record["category"] == "core"))
         groups.append(group)
     saved_here = [
-        _fact(record) for group in groups for record in group if record.get("source_thread_id") == thread_id
+        _fact(record)
+        for group in groups
+        for record in group
+        if record.get("source_thread_id") == thread_id
     ]
 
     def render(record: dict) -> str:
@@ -2183,11 +2199,11 @@ def resolve_conflict(
         (row["record_id"], digest, row["key"], row["scope"], row["project_id"], row["profile"]),
     ).fetchall()
     if len(proposals) != 1:
-        raise ValueError("This proposal is ambiguous or no longer exists. Reload and review it again.")
+        raise ValueError(
+            "This proposal is ambiguous or no longer exists. Reload and review it again."
+        )
     proposal = proposals[0]
-    record = conn.execute(
-        "SELECT * FROM memory_records WHERE id=?", (row["record_id"],)
-    ).fetchone()
+    record = conn.execute("SELECT * FROM memory_records WHERE id=?", (row["record_id"],)).fetchone()
     if accept:
         if record is None or record["status"] != "active":
             raise ValueError("The saved memory changed. Reload and review it again.")
@@ -2196,8 +2212,13 @@ def resolve_conflict(
             # Pre-v4 conflicts recorded no revision: require the one the
             # reviewer refreshed.
             expected = incumbent_revision
-        if expected is None or int(record["revision"]) != int(expected) or (
-            incumbent_revision is not None and int(incumbent_revision) != int(record["revision"])
+        if (
+            expected is None
+            or int(record["revision"]) != int(expected)
+            or (
+                incumbent_revision is not None
+                and int(incumbent_revision) != int(record["revision"])
+            )
         ):
             raise ValueError("The saved memory changed. Reload and review it again.")
         if _tombstoned(conn, digest, row["scope"], row["project_id"], row["profile"]):

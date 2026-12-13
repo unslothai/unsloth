@@ -16,6 +16,7 @@ An unchanged tick reads a few indexed rows and writes nothing.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import sqlite3
 import threading
@@ -93,7 +94,6 @@ def _thread_project(conn, thread_id: str) -> str | None:
 
 def _account_key() -> str:
     from utils import account_context
-
     return account_context.current_account_id()
 
 
@@ -118,7 +118,9 @@ def _flags(conn) -> dict:
     )
 
 
-def _save_checkpoint(conn, thread_id: str, *, last_at: int, last_id: str | None, status: str) -> None:
+def _save_checkpoint(
+    conn, thread_id: str, *, last_at: int, last_id: str | None, status: str
+) -> None:
     conn.execute(
         "INSERT INTO memory_checkpoints(thread_id, last_message_at, last_message_id, updated_at, "
         "attempts, status, error) VALUES(?,?,?,?,0,?,NULL) "
@@ -173,13 +175,16 @@ def _ineligible(row, thread, disabled: bool, binding, flags: dict) -> str | None
     return None
 
 
-def _capture_unit(conn, rows: list, counts: dict) -> None:
+def _capture_unit(conn, rows: list, counts: dict, identity) -> None:
     """Capture up to THREAD_CHUNK queued turns of one chat. In a writer transaction."""
     # Selection precedes BEGIN IMMEDIATE. A revoke, chat deletion or import
     # may have invalidated this entire batch, even if consent is back on.
     rows = [
-        row for row in rows
-        if conn.execute("SELECT 1 FROM memory_pending WHERE seq=? AND ready=1", (row["seq"],)).fetchone()
+        row
+        for row in rows
+        if conn.execute(
+            "SELECT 1 FROM memory_pending WHERE seq=? AND ready=1", (row["seq"],)
+        ).fetchone()
     ]
     if not rows:
         return
@@ -203,6 +208,7 @@ def _capture_unit(conn, rows: list, counts: dict) -> None:
         "WHERE subject_type='thread' AND subject_id=?",
         (thread_id,),
     ).fetchone()
+    scope_rows = {}
     last_at, last_id = 0, None
     for row in rows:
         reason = _ineligible(row, thread, disabled, binding, flags)
@@ -232,7 +238,14 @@ def _capture_unit(conn, rows: list, counts: dict) -> None:
         conn.execute("SAVEPOINT capture_turn")
         try:
             results = (
-                extraction.apply_capture(conn, operations, thread_id = thread_id, text = text)
+                extraction.apply_capture(
+                    conn,
+                    operations,
+                    thread_id = thread_id,
+                    text = text,
+                    scope_rows = scope_rows,
+                    identity = identity,
+                )
                 if operations
                 else []
             )
@@ -240,6 +253,7 @@ def _capture_unit(conn, rows: list, counts: dict) -> None:
             # Transient: keep the turn queued and retry it later, alone.
             conn.execute("ROLLBACK TO capture_turn")
             conn.execute("RELEASE capture_turn")
+            scope_rows.clear()
             _retry(conn, [row])
             counts["retrying"] += 1
             continue
@@ -269,7 +283,7 @@ def _scope_parts(scope_key: str) -> tuple[str, str | None]:
 
 def _expire_due(conn, scope: str, project_id: str | None, profile: str, stamp: int) -> int:
     rows = conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
+        "SELECT id, key FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
         "AND status='active' AND expires_at IS NOT NULL AND expires_at <= ? "
         "ORDER BY expires_at, id LIMIT ?",
         (scope, project_id, profile, stamp, SCOPE_CHUNK),
@@ -281,8 +295,19 @@ def _expire_due(conn, scope: str, project_id: str | None, profile: str, stamp: i
             "WHERE id=? AND status='active'",
             (stamp, row["id"]),
         )
-        store.mirror_legacy_forget(conn, {**dict(row), "fact": None})
         store._event(conn, row["id"], "expire", "dreaming", {})
+    if rows and profile == store.DEFAULT_PROFILE:
+        key = store._legacy_scope(scope, project_id)
+        mirror = store._legacy_load(conn, key)
+        if mirror is not None:
+            revision, entries = mirror
+            before = len(entries)
+            for row in rows:
+                if row["key"]:
+                    entries.pop(row["key"], None)
+            removed = before - len(entries)
+            if removed:
+                store._legacy_save(conn, key, project_id, revision + removed, entries)
     return len(rows)
 
 
@@ -490,6 +515,12 @@ def run_once(
         return dict(skipped = "already_running", threads = 0)
     try:
         return _run_locked(key, settings, stop, scopes, budget_seconds)
+    except sqlite3.OperationalError as exc:
+        # A foreground writer can also win the lock for the diagnostic
+        # transaction. Committed units are durable. Resume remaining IDs soon.
+        if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or scopes is not None:
+            raise
+        return dict(skipped = "database_busy", threads = 0, more = True, next_seconds = CONTINUE_SECONDS)
     finally:
         guard.release()
 
@@ -506,8 +537,10 @@ def _run_locked(key, settings, stop, manual, budget_seconds) -> dict:
         store.ensure_schema(conn)
         conn.commit()
         stamp = store.now_ns()
-        capture = [] if manual is not None or not settings.get("auto_capture") else _select_pending(
-            conn, key, stamp
+        capture = (
+            []
+            if manual is not None or not settings.get("auto_capture")
+            else _select_pending(conn, key, stamp)
         )
         if manual is not None:
             maintenance = list(dict.fromkeys(manual))
@@ -522,6 +555,8 @@ def _run_locked(key, settings, stop, manual, budget_seconds) -> dict:
                 units.append(("capture", capture[index]))
             if index < len(maintenance):
                 units.append(("maintain", maintenance[index]))
+        # Account-local, tick-local. Drop all text when this call returns.
+        identity = lru_cache(maxsize = 4096)(extraction._fact_identity) if capture else None
         threads: set[str] = set()
         for kind, unit in units:
             if stop is not None and stop.is_set():
@@ -537,7 +572,7 @@ def _run_locked(key, settings, stop, manual, budget_seconds) -> dict:
                 conn.execute("BEGIN IMMEDIATE")
                 committed = counts.copy()
                 if kind == "capture":
-                    _capture_unit(conn, unit, committed)
+                    _capture_unit(conn, unit, committed, identity)
                     threads.add(unit[0]["thread_id"])
                 else:
                     flags = _flags(conn)
@@ -559,12 +594,20 @@ def _run_locked(key, settings, stop, manual, budget_seconds) -> dict:
                         counts["retrying"] += len(unit)
                     except sqlite3.Error:
                         conn.rollback()
+                        counts["yielded"] = True
+                        break
         counts["threads"] = len(threads)
         counts["consolidated"] = counts["expired"] + counts["deduped"]
         worked = any(
             counts[name]
             for name in (
-                "messages", "skipped", "expired", "deduped", "retrying", "errors", "scopes",
+                "messages",
+                "skipped",
+                "expired",
+                "deduped",
+                "retrying",
+                "errors",
+                "scopes",
             )
         )
         if worked:
@@ -581,7 +624,9 @@ def _run_locked(key, settings, stop, manual, budget_seconds) -> dict:
             or len(maintenance) >= MAINTENANCE_SCOPES
         )
         counts["more"] = bool(
-            counts.get("yielded") or counts["incomplete"] or (worked and full)
+            counts.get("yielded")
+            or counts["incomplete"]
+            or (worked and full)
             or (counts["messages"] and settings.get("dreaming"))
         )
         counts["next_seconds"] = (
@@ -695,7 +740,6 @@ def resume_accounts() -> int:
 def resume_account(account_id: str) -> None:
     from core.training.account_jobs import job_accounts
     from utils.account_context import run_as
-
     for account in job_accounts():
         if account.account_id == account_id:
             try:

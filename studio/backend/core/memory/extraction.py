@@ -187,7 +187,6 @@ def parse_operations(payload, *, default_scope: str = "personal") -> list[Operat
 
 
 def _target(conn, operation: Operation, *, default_project_id: str | None):
-    store.ensure_schema(conn)
     if operation.record_id:
         row = conn.execute(
             "SELECT * FROM memory_records WHERE id=?", (operation.record_id,)
@@ -207,7 +206,7 @@ def _target(conn, operation: Operation, *, default_project_id: str | None):
     project_id = operation.project_id or default_project_id
     scope, project_id = store.normalize_scope(operation.scope, project_id)
     row = conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? "
         "AND profile=? AND key=? AND status='active' LIMIT 1",
         (scope, project_id, operation.profile, operation.key),
     ).fetchone()
@@ -252,7 +251,10 @@ def apply_operations(
                     operation.source_message_ids,
                     operation.fact,
                 )
-            target = _target(conn, operation, default_project_id = default_project_id)
+            # ADD without an explicit id resolves its key inside store.add.
+            target = None
+            if operation.record_id or operation.op != "ADD":
+                target = _target(conn, operation, default_project_id = default_project_id)
             if target and (target["scope"], target["project_id"]) != (scope, project_id):
                 raise ValueError("Memory belongs to a different scope.")
             if (
@@ -596,22 +598,41 @@ def extract_explicit(
     return operations
 
 
+_CAPTURE_COLUMNS = (
+    "scope, project_id, profile, status, source_thread_id, source_message_ids, "
+    "key, fact, provenance"
+)
+
+
 def _capture_rows(conn, operation: Operation, thread_id: str):
     return conn.execute(
-        "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
+        f"SELECT {_CAPTURE_COLUMNS} FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
         "AND (status='active' OR (status='superseded' AND source_thread_id=?))",
         (operation.scope, operation.project_id, operation.profile, thread_id),
     )
 
 
-def apply_capture(conn, operations, *, thread_id, text):
+def apply_capture(
+    conn,
+    operations,
+    *,
+    thread_id,
+    text,
+    scope_rows = None,
+    identity = _fact_identity,
+):
     """Reconcile candidates with successful tool writes before adding records."""
     results = []
+    if scope_rows is None:
+        scope_rows = {}
     for operation in operations:
-        candidate = _fact_identity(operation.fact)
-        rows = list(_capture_rows(conn, operation, thread_id))
+        candidate = identity(operation.fact)
+        slot = (operation.scope, operation.project_id, operation.profile)
+        if slot not in scope_rows:
+            scope_rows[slot] = list(_capture_rows(conn, operation, thread_id))
+        rows = scope_rows[slot]
         if any(
-            _fact_identity(row["fact"]) == candidate
+            identity(row["fact"]) == candidate
             and (
                 row["status"] == "active"
                 or (
@@ -632,7 +653,7 @@ def apply_capture(conn, operations, *, thread_id, text):
             and set(operation.source_message_ids).intersection(
                 json.loads(row["source_message_ids"])
             )
-            and not any(_fact_identity(row["fact"]) == _fact_identity(op.fact) for op in operations)
+            and not any(identity(row["fact"]) == identity(op.fact) for op in operations)
             for row in rows
         ):
             continue
@@ -663,6 +684,22 @@ def apply_capture(conn, operations, *, thread_id, text):
         if applied[0].get("stale"):
             continue
         results.extend(applied)
+        # Only plain insertions leave previous reconciliation rows unchanged.
+        # Corrections can retire compound facts in other scopes.
+        if (
+            operation.op == "ADD"
+            and applied[0].get("created")
+            and applied[0].get("status") == "active"
+            and not any(row["key"] == operation.key for row in rows)
+        ):
+            rows.append(
+                conn.execute(
+                    f"SELECT {_CAPTURE_COLUMNS} FROM memory_records WHERE id=?",
+                    (applied[0]["record_id"],),
+                ).fetchone()
+            )
+        else:
+            scope_rows.clear()
         if operation.key and operation.op == "SUPERSEDE" and applied[0]["ok"]:
             record = store.get(conn, applied[0]["record_id"])
             if record["status"] == "active" and current:

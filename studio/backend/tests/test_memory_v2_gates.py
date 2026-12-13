@@ -16,7 +16,11 @@ from core.memory import dreaming, extraction, store
 from .test_memory_v2 import _conn, _maintain, _ready, db  # noqa: F401 - fixture
 
 
-def _thread(conn, thread_id, project_id = None):
+def _thread(
+    conn,
+    thread_id,
+    project_id = None,
+):
     conn.execute(
         "INSERT INTO chat_threads(id, title, model_type, project_id, archived, created_at, updated_at) "
         "VALUES(?,?,?,?,0,1,1)",
@@ -25,7 +29,13 @@ def _thread(conn, thread_id, project_id = None):
     conn.commit()
 
 
-def _message(conn, message_id, thread_id, text, created_at = 1):
+def _message(
+    conn,
+    message_id,
+    thread_id,
+    text,
+    created_at = 1,
+):
     conn.execute(
         "INSERT INTO chat_messages(id, thread_id, role, content_json, created_at) VALUES(?,?,?,?,?)",
         (message_id, thread_id, "user", json.dumps([{"type": "text", "text": text}]), created_at),
@@ -35,7 +45,8 @@ def _message(conn, message_id, thread_id, text, created_at = 1):
 
 def _facts(conn, profile = "default"):
     return sorted(
-        row["fact"] for row in store.list_records(conn, scopes = [("personal", None)], profile = profile)
+        row["fact"]
+        for row in store.list_records(conn, scopes = [("personal", None)], profile = profile)
     )
 
 
@@ -43,7 +54,11 @@ def _facts(conn, profile = "default"):
 
 
 class _Stub:
-    def __init__(self, vector, on_encode = None):
+    def __init__(
+        self,
+        vector,
+        on_encode = None,
+    ):
         self.vector = vector
         self.on_encode = on_encode
 
@@ -73,7 +88,9 @@ def sentinel(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", trap("dns"))
     configured = {"name": "local-a"}
     monkeypatch.setattr(config, "effective_embedding_model", lambda *a, **k: configured["name"])
-    monkeypatch.setattr(config, "is_connection_model", lambda name: str(name).startswith("connection:"))
+    monkeypatch.setattr(
+        config, "is_connection_model", lambda name: str(name).startswith("connection:")
+    )
     monkeypatch.setattr(embeddings, "_backend", None)
     monkeypatch.setattr(embeddings, "_model", _Stub([1.0, 0.0]))
     monkeypatch.setattr(embeddings, "_name", "local-a")
@@ -94,6 +111,13 @@ def test_m01_resident_encoder_is_local_only(sentinel, monkeypatch):
     monkeypatch.setattr(embeddings, "_backend", object())
     assert embeddings.encode_resident_local(["query"]) is None
     monkeypatch.setattr(embeddings, "_backend", None)
+    # A configuration race cannot redirect the actual encoder.
+    resident = _Stub([1.0, 0.0], lambda: configured.update(name = "connection:sentinel"))
+    monkeypatch.setattr(embeddings, "_model", resident)
+    _, identity = embeddings.encode_resident_local(["private"])
+    assert identity == "st:local-a:normalized"
+    assert embeddings.encode_resident_local(["next"]) is None
+    configured["name"] = "local-a"
     # Unloaded or switched while encoding: the result is discarded.
     swap = lambda: setattr(embeddings, "_model", _Stub([0.0, 1.0]))  # noqa: E731
     monkeypatch.setattr(embeddings, "_model", _Stub([1.0, 0.0], swap))
@@ -161,15 +185,24 @@ def test_m07_stale_vector_write_is_discarded(db, monkeypatch):
     record, _ = store.add(conn, scope = "personal", fact = "User likes tea.", key = "drink")
     conn.commit()
     assert store.semantic_store_committed(record)
-    row = conn.execute("SELECT embedding, embedding_model FROM memory_records WHERE id=?", (record["id"],)).fetchone()
+    row = conn.execute(
+        "SELECT embedding, embedding_model FROM memory_records WHERE id=?", (record["id"],)
+    ).fetchone()
     assert row["embedding_model"] == "v1|st:m:normalized|d2" and len(row["embedding"]) == 8
-    edited = store.update_record(conn, record["id"], {"fact": "User likes green tea."}, actor = "user")
+    edited = store.update_record(
+        conn, record["id"], {"fact": "User likes green tea."}, actor = "user"
+    )
     conn.commit()
     conn.execute("UPDATE memory_records SET embedding=NULL WHERE id=?", (record["id"],))
     conn.commit()
     # The old snapshot no longer matches the row; nothing is written.
     assert not store.semantic_store_committed(record)
-    assert conn.execute("SELECT embedding FROM memory_records WHERE id=?", (record["id"],)).fetchone()[0] is None
+    assert (
+        conn.execute("SELECT embedding FROM memory_records WHERE id=?", (record["id"],)).fetchone()[
+            0
+        ]
+        is None
+    )
     assert edited["revision"] != record["revision"]
     conn.close()
 
@@ -274,13 +307,15 @@ def test_m04_lifespan_and_account_hooks_are_wired():
 
 
 def test_m04_fresh_process_worker_captures_and_stops(tmp_path):
-    script = """
-import sys, time, json
+    setup = """
+import sys, time
 from pathlib import Path
 from storage import studio_db
 from core.memory import dreaming, store
 studio_db.studio_db_path = lambda: Path(sys.argv[1])
 dreaming._inference_running = lambda: False
+"""
+    seed = """
 studio_db.upsert_app_settings({'learned_memory_enabled': True, 'memory_auto_capture': True,
                                'memory_dreaming_enabled': False})
 studio_db.upsert_chat_thread(dict(id='t', title='t', modelType='base', modelId='stub', createdAt=1))
@@ -288,8 +323,16 @@ studio_db.upsert_chat_message(dict(id='m', threadId='t', role='user',
     content=[dict(type='text', text='I prefer dark mode.')], createdAt=1))
 with studio_db.connection(begin='BEGIN IMMEDIATE') as conn:
     conn.execute("UPDATE memory_pending SET ready=1")
+"""
+    restart = """
+from core.training import account_jobs
+from utils import account_context
+from utils.paths import storage_roots
+storage_roots.studio_db_path = studio_db.studio_db_path
+account_jobs.job_accounts = lambda: [account_context.current_account()]
 assert not dreaming.worker_running()
-assert dreaming.resume()
+assert dreaming.resume_accounts() == 1
+assert dreaming.resume_accounts() == 1
 assert not dreaming.ensure_worker()
 deadline = time.time() + 20
 while time.time() < deadline:
@@ -304,7 +347,12 @@ assert not dreaming.worker_running()
 studio_db.upsert_app_settings({'memory_auto_capture': False})
 assert not dreaming.resume() and not dreaming.worker_running()
 """
-    subprocess.run([sys.executable, "-c", script, str(tmp_path / "studio.db")], check = True, timeout = 120)
+    for phase in (seed, restart):
+        subprocess.run(
+            [sys.executable, "-c", setup + phase, str(tmp_path / "studio.db")],
+            check = True,
+            timeout = 120,
+        )
 
 
 # M05: project-only facts never land in personal memory.
@@ -335,7 +383,11 @@ def test_m06_validity_window_applies_to_every_read_path(db):
         ("ended", {"valid_to": now - hour}),
     ):
         record, _ = store.add(
-            conn, scope = "personal", fact = f"Cobalt note {name}.", key = "cobalt_" + name, pinned = True,
+            conn,
+            scope = "personal",
+            fact = f"Cobalt note {name}.",
+            key = "cobalt_" + name,
+            pinned = True,
             provenance = "user",
         )
         if extra:
@@ -351,7 +403,9 @@ def test_m06_validity_window_applies_to_every_read_path(db):
     assert [r["fact"] for r in store.retrieve(conn, query = "cobalt", scopes = scopes)] == expected
     # The manager listing shows every stored row; readers see the same instant.
     assert len(store.list_records(conn, scopes = scopes)) == 4
-    assert [r["fact"] for r in store.list_records(conn, scopes = scopes, now = store.now_ns())] == expected
+    assert [
+        r["fact"] for r in store.list_records(conn, scopes = scopes, now = store.now_ns())
+    ] == expected
     for query in ("", "cobalt note", "What do you remember about me?"):
         block = store.context_block(conn, scopes = scopes, query = query, budget_bytes = 8192)
         assert [f["value"] for f in block["facts"]] == expected, query
@@ -378,29 +432,47 @@ def test_m02_manager_mutations_target_the_displayed_profile(db):
     conn.commit()
     kw = dict(current_subject = "alice", _ui_session = None)
     listing = routes.get_memory_records(
-        project_id = None, thread_id = "t1", profile = None, q = "", status = "active",
-        category = None, include_archived = False, limit = 100, offset = 0, **kw,
+        project_id = None,
+        thread_id = "t1",
+        profile = None,
+        q = "",
+        status = "active",
+        category = None,
+        include_archived = False,
+        limit = 100,
+        offset = 0,
+        **kw,
     )
     assert listing["profile"] == "work" and [r["id"] for r in listing["records"]] == [a["id"]]
     assert int(listing["binding_version"]) > 2**53
     for call in (
         lambda: routes.clear_memory_scope(
-            routes.MemoryClearPatch(scope = "all"), thread_id = "t1", profile = "work",
-            expected_account = "other-account", **kw,
+            routes.MemoryClearPatch(scope = "all"),
+            thread_id = "t1",
+            profile = "work",
+            expected_account = "other-account",
+            **kw,
         ),
         lambda: routes.clear_memory_scope(
-            routes.MemoryClearPatch(scope = "all"), thread_id = "t1", profile = "work",
-            binding_version = int(listing["binding_version"]) - 1, **kw,
+            routes.MemoryClearPatch(scope = "all"),
+            thread_id = "t1",
+            profile = "work",
+            binding_version = int(listing["binding_version"]) - 1,
+            **kw,
         ),
         # Omitted or stale profile: refused, never redirected to the active one.
         lambda: routes.delete_memory_record(a["id"], thread_id = "t1", revision = a["revision"], **kw),
         lambda: routes.delete_memory_record(
             b["id"], thread_id = "t1", profile = "default", revision = b["revision"], **kw
         ),
-        lambda: routes.clear_memory_scope(routes.MemoryClearPatch(scope = "personal"), thread_id = "t1", **kw),
+        lambda: routes.clear_memory_scope(
+            routes.MemoryClearPatch(scope = "personal"), thread_id = "t1", **kw
+        ),
         lambda: routes.memory_record_action(
-            a["id"], routes.MemoryActionPatch(action = "pin", revision = a["revision"]),
-            thread_id = "t1", **kw,
+            a["id"],
+            routes.MemoryActionPatch(action = "pin", revision = a["revision"]),
+            thread_id = "t1",
+            **kw,
         ),
         lambda: routes.delete_memory_record(
             a["id"], thread_id = "t1", profile = "work", revision = a["revision"] + 1, **kw
@@ -455,7 +527,9 @@ def test_x1_equal_time_turns_all_capture_and_failures_retry(db, monkeypatch):
     monkeypatch.setattr(extraction, "apply_capture", boom)
     result = dreaming.run_once(budget_seconds = None)
     assert result["retrying"] == 1 and result["added"] == 0
-    row = conn.execute("SELECT attempts, retry_at FROM memory_pending WHERE message_id='late'").fetchone()
+    row = conn.execute(
+        "SELECT attempts, retry_at FROM memory_pending WHERE message_id='late'"
+    ).fetchone()
     assert row["attempts"] == 1 and row["retry_at"] > store.now_ns()
     assert store.status(conn)["retrying"] == 1
     monkeypatch.setattr(extraction, "apply_capture", real)
@@ -506,7 +580,11 @@ def test_x3_dedupe_keeps_keys_authority_and_evidence(db):
     conn = _conn(db)
     pinned = [
         store.add(
-            conn, scope = "personal", fact = "User likes tea.", key = f"k{index}", pinned = True,
+            conn,
+            scope = "personal",
+            fact = "User likes tea.",
+            key = f"k{index}",
+            pinned = True,
             provenance = "user",
         )[0]
         for index in range(3)
@@ -514,7 +592,11 @@ def test_x3_dedupe_keeps_keys_authority_and_evidence(db):
     automatic = []
     for index in range(3):
         record, _ = store.add(
-            conn, scope = "personal", fact = "User likes cocoa.", key = f"cocoa_{index}", provenance = "dreaming"
+            conn,
+            scope = "personal",
+            fact = "User likes cocoa.",
+            key = f"cocoa_{index}",
+            provenance = "dreaming",
         )
         automatic.append(record)
     for index, record in enumerate(automatic):
@@ -525,7 +607,9 @@ def test_x3_dedupe_keeps_keys_authority_and_evidence(db):
     conn.commit()
     assert _maintain(conn) == 2
     assert all(store.get(conn, row["id"])["status"] == "active" for row in pinned)
-    survivors = [r for r in store.list_records(conn, scopes = [("personal", None)]) if r["key"] == "cocoa"]
+    survivors = [
+        r for r in store.list_records(conn, scopes = [("personal", None)]) if r["key"] == "cocoa"
+    ]
     assert len(survivors) == 1
     assert sorted(survivors[0]["source_message_ids"]) == ["ev0", "ev1", "ev2"]
     conn.close()
@@ -536,20 +620,37 @@ def test_x3_dedupe_keeps_keys_authority_and_evidence(db):
 
 def test_x4_conflict_resolution_is_exact(db):
     conn = _conn(db)
-    first, _ = store.add(conn, scope = "personal", fact = "Home is Athens.", key = "home", pinned = True, provenance = "user")
-    second, _ = store.add(conn, scope = "personal", fact = "Office is Athens.", key = "office", pinned = True, provenance = "user")
+    first, _ = store.add(
+        conn, scope = "personal", fact = "Home is Athens.", key = "home", pinned = True, provenance = "user"
+    )
+    second, _ = store.add(
+        conn,
+        scope = "personal",
+        fact = "Office is Athens.",
+        key = "office",
+        pinned = True,
+        provenance = "user",
+    )
     for key in ("home", "office"):
-        proposal, _ = store.add(conn, scope = "personal", fact = "City is Rome.", key = key, provenance = "dreaming")
+        proposal, _ = store.add(
+            conn, scope = "personal", fact = "City is Rome.", key = key, provenance = "dreaming"
+        )
         assert proposal["status"] == "suppressed"
-    again, created = store.add(conn, scope = "personal", fact = "City is Rome.", key = "office", provenance = "dreaming")
+    again, created = store.add(
+        conn, scope = "personal", fact = "City is Rome.", key = "office", provenance = "dreaming"
+    )
     assert not created
     conn.commit()
     conflicts = {c["key"]: c for c in store.list_conflicts(conn)}
     assert set(conflicts) == {"home", "office"}
     office = conflicts["office"]
     with pytest.raises(ValueError, match = "changed"):
-        store.resolve_conflict(conn, office["id"], accept = True, incumbent_revision = office["current_revision"] + 1)
-    assert store.resolve_conflict(conn, office["id"], accept = True, incumbent_revision = office["current_revision"])
+        store.resolve_conflict(
+            conn, office["id"], accept = True, incumbent_revision = office["current_revision"] + 1
+        )
+    assert store.resolve_conflict(
+        conn, office["id"], accept = True, incumbent_revision = office["current_revision"]
+    )
     conn.commit()
     active = {r["key"]: r["fact"] for r in store.list_records(conn, scopes = [("personal", None)])}
     assert active == {"home": "Home is Athens.", "office": "City is Rome."}
@@ -557,11 +658,16 @@ def test_x4_conflict_resolution_is_exact(db):
     assert store.get(conn, first["id"])["status"] == "active"
     remaining = store.list_conflicts(conn)
     assert [c["key"] for c in remaining] == ["home"]
-    assert conn.execute(
-        "SELECT COUNT(*) FROM memory_records WHERE status='suppressed' AND key='home'"
-    ).fetchone()[0] == 1
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM memory_records WHERE status='suppressed' AND key='home'"
+        ).fetchone()[0]
+        == 1
+    )
     # A suppressed proposal cannot be reached through generic edits.
-    proposal_id = conn.execute("SELECT id FROM memory_records WHERE status='suppressed'").fetchone()[0]
+    proposal_id = conn.execute(
+        "SELECT id FROM memory_records WHERE status='suppressed'"
+    ).fetchone()[0]
     with pytest.raises(ValueError):
         store.update_record(conn, proposal_id, {"status": "active"}, actor = "user")
     with pytest.raises(ValueError):
@@ -582,7 +688,9 @@ def test_x5_legacy_user_edit_is_protected(db):
     active = store.list_records(conn, scopes = [("personal", None)])
     assert [(r["fact"], r["provenance"]) for r in active] == [("You prefer Vim.", "legacy_editor")]
     assert len(store.list_conflicts(conn)) == 1
-    proposal, _ = store.add(conn, scope = "personal", fact = "You prefer Nano.", key = "editor", provenance = "dreaming")
+    proposal, _ = store.add(
+        conn, scope = "personal", fact = "You prefer Nano.", key = "editor", provenance = "dreaming"
+    )
     assert proposal["status"] == "suppressed"
     conn.close()
 
@@ -603,14 +711,20 @@ def test_x6_fallback_retrieval_is_term_matched(db):
     # Index reported missing, then present in metadata but broken.
     store._meta_set(conn, "fts_available", "0")
     conn.commit()
-    assert [r["key"] for r in store.retrieve(conn, query = "kubernetes cluster", scopes = scopes)] == ["infra"]
+    assert [r["key"] for r in store.retrieve(conn, query = "kubernetes cluster", scopes = scopes)] == [
+        "infra"
+    ]
     store._meta_set(conn, "fts_available", "1")
     conn.execute("DROP TABLE memory_fts")
     conn.commit()
-    assert [r["key"] for r in store.retrieve(conn, query = "kubernetes cluster", scopes = scopes)] == ["infra"]
+    assert [r["key"] for r in store.retrieve(conn, query = "kubernetes cluster", scopes = scopes)] == [
+        "infra"
+    ]
     assert store.retrieve(conn, query = "quantum chromodynamics", scopes = scopes) == []
     assert store.retrieve(conn, query = "50%_off", scopes = scopes) == []
-    block = store.context_block(conn, scopes = scopes, query = "quantum chromodynamics", budget_bytes = 8192)
+    block = store.context_block(
+        conn, scopes = scopes, query = "quantum chromodynamics", budget_bytes = 8192
+    )
     assert block["facts"] == [] and block["omitted"] == 3
     small_talk = store.context_block(conn, scopes = scopes, query = "hi", budget_bytes = 8192)
     assert small_talk["facts"] == []
@@ -635,8 +749,10 @@ def test_upgrade_from_each_version_and_interrupted_upgrade(db):
     for key in ("a", "b"):
         store.add(conn, scope = "personal", key = key, fact = "User likes " + key)
     conn.execute("UPDATE memory_records SET project_id='' WHERE key='a'")
-    conn.execute("INSERT INTO memory_tombstones(fact_hash,scope,project_id,profile,created_at) "
-                 "VALUES('old','personal','','default',1)")
+    conn.execute(
+        "INSERT INTO memory_tombstones(fact_hash,scope,project_id,profile,created_at) "
+        "VALUES('old','personal','','default',1)"
+    )
     conn.execute("INSERT INTO memory_source_epochs VALUES('historical',17)")
     conn.commit()
     # A failure mid-upgrade leaves the old version and no partial tables.
@@ -657,13 +773,23 @@ def test_upgrade_from_each_version_and_interrupted_upgrade(db):
         store._upgrade = real
     assert store._meta_get(conn, "schema_version") == "3"
     assert conn.execute("SELECT project_id FROM memory_records WHERE key='a'").fetchone()[0] == ""
-    assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_pending'").fetchone() is None
+    assert (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_pending'").fetchone() is None
+    )
     store.ensure_schema(conn)
     conn.commit()
     assert store._meta_get(conn, "schema_version") == str(store.SCHEMA_VERSION)
-    assert conn.execute("SELECT COUNT(*) FROM memory_records WHERE project_id IS NULL").fetchone()[0] == 2
+    assert (
+        conn.execute("SELECT COUNT(*) FROM memory_records WHERE project_id IS NULL").fetchone()[0]
+        == 2
+    )
     assert store.forget_epoch(conn, "personal", None, "default") == 1
-    assert conn.execute("SELECT epoch FROM memory_source_epochs WHERE message_id='historical'").fetchone()[0] == 17
+    assert (
+        conn.execute(
+            "SELECT epoch FROM memory_source_epochs WHERE message_id='historical'"
+        ).fetchone()[0]
+        == 17
+    )
     before = conn.total_changes
     store.ensure_schema(conn)
     assert conn.total_changes == before
@@ -674,8 +800,9 @@ def test_upgrade_from_each_version_and_interrupted_upgrade(db):
     conn.close()
 
 
-
-@pytest.mark.parametrize("switch", ["memory_auto_capture", "learned_memory_enabled", "memory_disabled:t"])
+@pytest.mark.parametrize(
+    "switch", ["memory_auto_capture", "learned_memory_enabled", "memory_disabled:t"]
+)
 def test_m03_revoke_between_selection_and_writer_is_final(db, monkeypatch, switch):
     conn = _conn(db)
     store.ensure_schema(conn)
@@ -696,4 +823,64 @@ def test_m03_revoke_between_selection_and_writer_is_final(db, monkeypatch, switc
     assert result["errors"] == result["added"] == 0
     assert not _facts(conn)
     assert not conn.execute("SELECT 1 FROM memory_pending").fetchone()
+    conn.close()
+
+
+def test_capture_identity_cache_is_tick_local(db, monkeypatch):
+    conn = _conn(db)
+    store.ensure_schema(conn)
+    _thread(conn, "t")
+    store.add(conn, scope = "personal", fact = "User likes cinnamon.", key = "spice")
+    conn.commit()
+    original = extraction._fact_identity
+    seen = []
+
+    def counted(fact):
+        if fact == "User likes cinnamon.":
+            seen.append(fact)
+        return original(fact)
+
+    monkeypatch.setattr(extraction, "_fact_identity", counted)
+    for i in range(2):
+        for j in range(3):
+            _message(conn, f"{i}-{j}", "t", f"I prefer tea number {i} with milk {j}.")
+        _ready(conn)
+        assert dreaming.run_once(budget_seconds = None)["added"] == 3
+        assert len(seen) == i + 1
+    assert len(_facts(conn)) == 7
+    conn.close()
+
+
+def test_expiration_batches_default_mirror_and_preserves_other_profile(db):
+    conn = _conn(db)
+    for key in ("red", "green", "blue"):
+        record, _ = store.add(conn, scope = "personal", fact = "User likes " + key, key = key)
+        store.mirror_legacy_record(conn, record)
+    conn.execute("UPDATE memory_records SET expires_at=1 WHERE key!='blue'")
+    store.add(conn, scope = "personal", profile = "work", key = "blue", fact = "Work color.", expires_at = 1)
+    conn.commit()
+    assert dreaming.run_once(budget_seconds = None)["expired"] == 3
+    revision, entries = store._legacy_load(conn, "personal")
+    assert revision == 5
+    assert list(entries) == ["blue"]
+    conn.close()
+
+
+def test_busy_writer_preserves_pending_and_requests_prompt_retry(db):
+    conn = _conn(db)
+    store.ensure_schema(conn)
+    _thread(conn, "t")
+    _message(conn, "ev", "t", "I prefer maple tea.")
+    _ready(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        tick = dreaming.run_once()
+        assert tick["more"] and tick["next_seconds"] == dreaming.CONTINUE_SECONDS
+        assert conn.execute("SELECT COUNT(*) FROM memory_pending").fetchone()[0] == 1
+        assert not _facts(conn)
+    finally:
+        conn.rollback()
+    assert dreaming.run_once(budget_seconds = None)["added"] == 1
+    assert not conn.execute("SELECT 1 FROM memory_pending").fetchone()
+    assert _facts(conn) == ["User prefers maple tea."]
     conn.close()
