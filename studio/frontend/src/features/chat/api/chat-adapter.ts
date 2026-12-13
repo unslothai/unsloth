@@ -129,6 +129,7 @@ import {
 import {
   answerTextFromParts,
   extractSearchImages,
+  imageTitleNamesSubject,
   isSearchImageEntry,
   isSearchImagesToolResult,
   missingListSubjects,
@@ -9486,8 +9487,9 @@ export function createOpenAIStreamAdapter(
                   text?: unknown;
                   images?: unknown;
                 };
+                // The model never asked for these, so an off-topic hit is dropped, not shown.
                 const webImages = Array.isArray(data.images)
-                  ? data.images.filter(isSearchImageEntry)
+                  ? data.images.filter(isSearchImageEntry).filter(imageTitleNamesSubject)
                   : [];
                 if (webImages.length > 0) {
                   const args = { image_queries: subjects };

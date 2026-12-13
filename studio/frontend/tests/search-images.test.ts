@@ -13,6 +13,7 @@ import {
   extractListSubjects,
   extractSearchImages,
   holdBackPartialSearchImageToken,
+  imageTitleNamesSubject,
   isSearchImagesToolResult,
   missingListSubjects,
   parseSearchImagesSignature,
@@ -874,6 +875,48 @@ test("the run flushes those settings after it hydrates and before it sends", () 
     adapterSource.slice(start - 6, start + 34),
     /await flushPendingChatSettings\(\);/,
   );
+});
+
+test("automatic images whose title does not name the guessed subject are dropped (#23118)", () => {
+  const reply = [
+    "4. **Rewind a conversation** — Esc twice or `/rewind` in the CLI/TUI to edit-resend.",
+    "5. **Images render inline in the terminal** (kitty, Ghostty, iTerm2, WezTerm).",
+    "6. **Smarter Group Chats** — lead-bot/auto-routing for unanswered messages.",
+  ].join("\n");
+  const subjects = extractListSubjects(reply);
+  assert.deepEqual(subjects, [
+    "Rewind a conversation",
+    "Images render inline in the terminal",
+    "Smarter Group Chats",
+  ]);
+  const hit = (subject: string, title: string) => ({ ...ENTRY, subject, title });
+  // The cards the reporter saw.
+  for (const entry of [
+    hit(subjects[0], "100 Ways to End a Conversation Politely - Sweet Lo..."),
+    hit(subjects[1], "Wave Terminal"),
+    hit(subjects[2], "Gwyneth Paltrow's New A24 Movie Finally Ends A 9..."),
+  ]) {
+    assert.equal(imageTitleNamesSubject(entry), false, entry.title);
+  }
+  for (const entry of [
+    hit("Labrador Retriever", "Labrador Retrievers - Wikipedia"),
+    hit("Poodle", "Standard Poodle Dog Breed Information"),
+    hit("iPhone 16 Pro", "Apple iPhone 16 Pro review: a small step"),
+    hit("Statue of Liberty", "The Statue of Liberty at sunset"),
+    hit("抹茶", "京都の抹茶ラテ"),
+  ]) {
+    assert.equal(imageTitleNamesSubject(entry), true, entry.title);
+  }
+  assert.equal(imageTitleNamesSubject(hit("Pug", "Pugs and kisses")), true);
+  assert.equal(imageTitleNamesSubject(hit("Beagle", "Basset Hound")), false);
+  assert.equal(imageTitleNamesSubject({ ...ENTRY, subject: undefined }), false);
+
+  const lookup = adapterSource.slice(
+    adapterSource.indexOf("const subjects = missingListSubjects("),
+    adapterSource.indexOf("toolName: \"web_search\","),
+  );
+  assert.ok(lookup.length > 0, "the automatic lookup moved");
+  assert.match(lookup, /data\.images\.filter\(isSearchImageEntry\)\.filter\(imageTitleNamesSubject\)/);
 });
 
 test("the automatic lookup reads this run's approval level, not the open chat's", () => {

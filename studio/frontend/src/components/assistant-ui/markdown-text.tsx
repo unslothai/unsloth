@@ -1646,8 +1646,7 @@ function MarkdownTextRenderer({
     () => parseSearchImagesSignature(searchImagesKey),
     [searchImagesKey],
   );
-  // The setting gates placement at render time too (#23118): turning it off
-  // must stop already-fetched cards appearing, not only new lookups.
+  // Off also hides cards already fetched, not only new lookups (#23118).
   const searchImages =
     searchImagesEnabled ? parsedSearchImages : EMPTY_SEARCH_IMAGES;
   const messageTexts = useMemo(
