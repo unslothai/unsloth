@@ -242,8 +242,16 @@ def seeded_starters() -> set[str]:
         return {row[0] for row in conn.execute("SELECT starter_id FROM character_starters")}
 
 
-def update_character(character_id: str, fields: dict) -> Optional[dict]:
+def update_character(
+    character_id: str,
+    fields: dict,
+    *,
+    card: Optional[dict] = None,
+) -> Optional[dict]:
+    """With *card*, the stored source card is replaced too (export reads its unknown fields)."""
     values = _character_values(fields)
+    if card is not None:
+        values["card_json"] = _dumps(card)
     values["updated_at"] = now_ms()
     assignments = ", ".join(f"{column} = ?" for column in values)
     with _connect("BEGIN IMMEDIATE") as conn:

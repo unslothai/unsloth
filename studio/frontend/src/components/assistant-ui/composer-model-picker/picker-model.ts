@@ -4,10 +4,10 @@
 // No path aliases here, so node:test can import it directly.
 
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
+import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
 import {
   compactHaystackHasTerms,
   compactSearchHaystack,
-  compactSearchTerms,
 } from "../../../lib/search-match.ts";
 
 export const FAVORITES_TAB = "favorites";
@@ -306,23 +306,24 @@ export function filterRows<T extends PickerRow>(
   /** Rows a Hub search already matched (it expands maker aliases), kept without a text match. */
   matched?: (row: T) => boolean,
 ): T[] {
-  const terms = compactSearchTerms(query);
   const seen = new Set<string>();
-  return rows.filter((row) => {
+  const inTab = rows.filter((row) => {
     if (tab === FAVORITES_TAB) {
       if (!isFavorite(row) || seen.has(norm(row.id))) {
         return false;
       }
       seen.add(norm(row.id));
-    } else if (row.tab !== tab && !row.groups?.includes(tab)) {
-      return false;
+      return true;
     }
-    return (
+    return row.tab === tab || row.groups?.includes(tab) === true;
+  });
+  const terms = modelSearchTermsFor(query, inTab, rowHaystack);
+  return inTab.filter(
+    (row) =>
       terms.length === 0 ||
       matched?.(row) === true ||
-      compactHaystackHasTerms(rowHaystack(row), terms)
-    );
-  });
+      compactHaystackHasTerms(rowHaystack(row), terms),
+  );
 }
 
 export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {

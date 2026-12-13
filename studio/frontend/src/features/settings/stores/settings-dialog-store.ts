@@ -11,6 +11,7 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "characters",
   "personalization",
   "sandbox",
   "voice",

@@ -91,9 +91,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    offload_expert_lora_lower_rank: state.offloadExpertLoraLowerRank,
     gguf_int8_base: state.ggufInt8Base,
     lora_base_precision: state.loraBasePrecision,
     qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    // Always written: imports patch only named keys, so an omitted 0 would keep a loaded-over weight.
+    qat_distill: state.qatDistill,
     full_finetuning_precision: state.fullFinetuningPrecision,
     offload_optimizer_state: state.offloadOptimizerState,
     async_checkpoint: state.asyncCheckpoint,

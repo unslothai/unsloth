@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { Switch } from "@/components/ui/switch";
 import type { ContextMemorySnapshot } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
@@ -83,9 +84,9 @@ export function ContextMemorySection({
       className="border-t border-border/60 pt-2.5"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">
+      <DisclosureSummary className="text-ui-13 font-normal leading-5">
         {title ?? t("context.memoryFacts")}
-      </summary>
+      </DisclosureSummary>
       {open && (
         <div className="mt-2 grid gap-2 text-ui-13 leading-5">
           {error && (
@@ -149,11 +150,11 @@ export function ContextMemorySection({
                     );
                   })}
                   <details className="border-t border-border/50 pt-2">
-                    <summary className="context-row-label cursor-pointer text-xs font-medium">
+                    <DisclosureSummary className="text-xs font-medium">
                       {t("context.memorySavedHere", {
                         count: snapshot.saved_here.length,
                       })}
-                    </summary>
+                    </DisclosureSummary>
                     {snapshot.saved_here.length ? (
                       <ul className="mt-2 space-y-2">
                         {snapshot.saved_here.map((fact) => (

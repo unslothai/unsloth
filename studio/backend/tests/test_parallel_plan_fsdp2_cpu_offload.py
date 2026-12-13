@@ -181,8 +181,58 @@ def test_bnb_optimizer_cpu_fallback_keeps_layer_split(monkeypatch):
         == "fsdp2"
     )
     assert (
-        pp.plan({"parallel_mode": "auto", "optim": "lion_8bit"}, _host(), _model(*_BIG))["mode"]
+        pp.plan({"parallel_mode": "auto", "optim": "muon_8bit"}, _host(), _model(*_BIG))["mode"]
         == "layer_split"
     )
     monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     assert pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG))["mode"] == "layer_split"
+
+
+_LION_ADEMAMIX = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "lion_32bit",
+    "paged_lion_32bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+    "ademamix",
+    "paged_ademamix_32bit",
+)
+
+
+@pytest.mark.parametrize("optim", _LION_ADEMAMIX)
+def test_lion_and_ademamix_get_cpu_offload_when_bitsandbytes_steps_cpu_shards(optim):
+    for mode in ("auto", "fsdp2"):
+        plan = pp.plan({"parallel_mode": mode, "optim": optim}, _host(), _model(*_BIG))
+        assert plan["mode"] == "fsdp2", plan
+        assert plan["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded", _UNITS: "auto"}, plan
+
+
+@pytest.mark.parametrize("optim", _LION_ADEMAMIX)
+def test_lion_and_ademamix_without_local_cpu_shards_keep_layer_split(optim, monkeypatch):
+    old_bnb = dict(_host(), bnb_steps_cpu = False)
+    plan = pp.plan({"parallel_mode": "auto", "optim": optim}, old_bnb, _model(*_BIG))
+    assert plan["mode"] == "layer_split" and plan["env"] == {}, plan
+    explicit = pp.plan({"parallel_mode": "fsdp2", "optim": optim}, old_bnb, _model(*_BIG))
+    assert explicit["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded"}, explicit
+    monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
+    plan = pp.plan({"parallel_mode": "auto", "optim": optim}, _host(), _model(*_BIG))
+    assert plan["mode"] == "layer_split" and plan["env"] == {}, plan
+
+
+def test_local_shard_optimizers_mirror_core():
+    import ast
+
+    path = os.path.join(_REPO_UNSLOTH, "models", "fsdp2_native.py")
+    if not os.path.isfile(path):
+        pytest.skip(
+            reason = "Core checkout (unsloth/models/fsdp2_native.py) not next to this Studio tree"
+        )
+    tree = ast.parse(open(path, encoding = "utf-8").read())
+    core = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "_BNB_LOCAL_SHARD_OPTIMS" for t in node.targets)
+    )
+    assert set(pp._BNB_LOCAL_OPTIMS) == set(core)

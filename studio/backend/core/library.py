@@ -1002,6 +1002,161 @@ def _sandbox_items() -> list[dict]:
     return items
 
 
+_CHAT_COPY_NAMES = {"image": "generated-image-{}.png", "video": "generated-video-{}.mp4"}
+
+
+def chat_copy_name(kind: str, record_id: str) -> str:
+    return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
+
+
+def _file_version(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
+    info = os.lstat(path)
+    if (
+        original.is_symlink()
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_size != original.stat().st_size
+    ):
+        return None
+    original = Path(os.path.realpath(original.parent), original.name)
+    with _open_regular(str(original)) as source, _open_regular(path) as copy:
+        source_version = _file_version(os.fstat(source.fileno()))
+        version = _file_version(os.fstat(copy.fileno()))
+        while True:
+            block = source.read(1024 * 1024)
+            if block != copy.read(1024 * 1024):
+                return None
+            if not block:
+                break
+        if source_version == _file_version(os.fstat(source.fileno())) and version == _file_version(
+            os.fstat(copy.fileno())
+        ):
+            return version
+    return None
+
+
+def _cached_copy_version(original: Path, path: str, info: os.stat_result):
+    return _LISTING.get(
+        ("chat_copy", str(original), path),
+        lambda: _matching_copy(original, path),
+        stamp = (_file_version(original.stat()), _file_version(info)),
+    )
+
+
+def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Optional[str]:
+    try:
+        original = _gallery(kind).resolve(record_id)
+        if original is not None:
+            path = _sandbox_path(sandbox_ref)
+            info = os.lstat(path)
+            if _cached_copy_version(original, path, info) == _file_version(info):
+                return _fingerprint(info)
+    except (OSError, LookupError):
+        pass
+    return None
+
+
+def _merge_chat_copies(items: list[dict]) -> list[dict]:
+    originals = {}
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        if kind in _CHAT_COPY_NAMES and item["sizeBytes"] is not None:
+            originals[(chat_copy_name(kind, ref), item["sizeBytes"])] = item
+    if not originals:
+        return items
+    kept = []
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
+        if original:
+            source_kind, _, source_ref = original["id"].partition(":")
+            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref)
+            if copy_fingerprint is None:
+                original = None
+        if not original:
+            kept.append(item)
+            continue
+        if original["threadId"] is None and original["projectId"] is None:
+            for key in ("threadId", "threadTitle", "pairId", "projectId"):
+                original[key] = item[key]
+            original["_copies"] = []
+        if "_copies" in original:
+            original["_copies"].append((item["id"], copy_fingerprint))
+        stored = original.get("storageBytes") or original["sizeBytes"]
+        original["storageBytes"] = stored + item["sizeBytes"]
+        original["sandboxBytes"] = original.get("sandboxBytes", 0) + item["sizeBytes"]
+    return kept
+
+
+class _ChatCopy(NamedTuple):
+    path: str
+    version: tuple[int, ...]
+    ids: list[str]
+
+
+def _chat_copies(
+    kind: str,
+    record_id: str,
+    *,
+    cached: bool = False,
+) -> list[_ChatCopy]:
+    from core.inference.tools import resolve_sandbox_workdir
+
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
+    original = _gallery(kind).resolve(record_id)
+    if original is None:
+        return []
+    name = chat_copy_name(kind, record_id)
+    directories: dict[str, list[str]] = {}
+    for session in _sandbox_sessions():
+        try:
+            directory = os.path.realpath(resolve_sandbox_workdir(session.session_id))
+        except ProjectWorkspaceUnavailableError:
+            continue
+        directories.setdefault(directory, []).append(session.session_id)
+    copies = []
+    for directory, session_ids in directories.items():
+        path = os.path.join(directory, name)
+        try:
+            version = (
+                _cached_copy_version(original, path, os.lstat(path))
+                if cached
+                else _matching_copy(original, path)
+            )
+        except FileNotFoundError:
+            continue
+        if version is not None:
+            ids = [f"sandbox:{quote(s, safe = '')}:{name}" for s in session_ids]
+            copies.append(_ChatCopy(path, version, ids))
+    return copies
+
+
+def _delete_chat_copies(copies: list[_ChatCopy]) -> None:
+    failed = False
+    for path, version, ids in copies:
+        try:
+            if _file_version(os.lstat(path)) != version:
+                continue
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("library.chat_copy_delete_failed: %s", path, exc_info = True)
+            failed = True
+            continue
+        for item_id in ids:
+            library_db.delete_entry(item_id)
+    if failed:
+        raise DeleteIncomplete(
+            "The gallery item was deleted, but a chat file remains. "
+            "Close any app using it and delete it from the Library."
+        )
+
+
 _CONTENT_TYPES = {
     f".{extension}": content_type
     for content_type, extensions in (
@@ -1229,10 +1384,27 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
+    items = _merge_chat_copies(items)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
+    copies: list[tuple[str, str]] = []
     for item in items:
         entry = overlay.get(item["id"])
+        for copy_id, copy_fingerprint in item.pop("_copies", ()):
+            chat = overlay.get(copy_id)
+            if chat and chat["fingerprint"] != copy_fingerprint:
+                if chat["fingerprint"] is None:
+                    adopt.append((copy_id, copy_fingerprint))
+                else:
+                    stale.append((copy_id, chat["fingerprint"]))
+                    chat = None
+            if chat:
+                combined = dict(entry or chat)
+                for field in ("name", "favorite", "folderId"):
+                    combined[field] = combined[field] or chat[field]
+                if combined != entry:
+                    copies.append((copy_id, item["id"]))
+                    entry = combined
         fingerprint = item.pop("_fingerprint", None)
         if fingerprint is not None:
             # Sent back with a delete, so a stale card never deletes a file made at its path since.
@@ -1249,16 +1421,27 @@ def list_items() -> list[dict]:
         if entry and entry["name"]:
             item["name"] = entry["name"]
     try:
-        if adopt or stale:
+        if adopt or stale or copies:
             with _replace_lock:
                 # A listing begun before a replace_file swap may have seen its new inode before the carry: not stale.
                 if _LISTING.generation != generation:
                     stale = []
                 library_db.reconcile_entries(adopt, stale)
+                library_db.copy_entries(copies)
     except Exception:
         logger.warning("library.overlay_reconcile_failed", exc_info = True)
     items.sort(key = lambda item: item["updatedAt"], reverse = True)
     return items
+
+
+def overlay_ids(item_id: str) -> list[str]:
+    kind, _, ref = item_id.partition(":")
+    if kind not in _CHAT_COPY_NAMES:
+        return [item_id]
+    return [
+        item_id,
+        *(copy_id for copy in _chat_copies(kind, ref, cached = True) for copy_id in copy.ids),
+    ]
 
 
 def path_derived(item_id: str) -> bool:
@@ -2226,7 +2409,10 @@ def mark_opened(item_id: str) -> bool:
         found = fingerprint(item_id)
         if found is None and (path_derived(item_id) or not item_exists(item_id)):
             return False
-        library_db.mark_opened(item_id, fingerprint = found)
+        for overlay_id in overlay_ids(item_id):
+            library_db.mark_opened(
+                overlay_id, fingerprint = found if overlay_id == item_id else fingerprint(overlay_id)
+            )
         return True
 
 
@@ -2244,6 +2430,10 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
 def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     kind, _, ref = item_id.partition(":")
     deleted = False
+    try:
+        copies = _chat_copies(kind, ref) if kind in _CHAT_COPY_NAMES else []
+    except (OSError, LookupError) as exc:
+        raise DeleteIncomplete("Could not check the chat files. Try again.") from exc
     if kind == "upload":
         # Under the move lock, or a concurrent move leaves the file moved and its row dropped.
         with _move_lock:
@@ -2279,4 +2469,9 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
     library_db.delete_entry(item_id)
+    if deleted and copies:
+        try:
+            _delete_chat_copies(copies)
+        finally:
+            invalidate_listing()
     return deleted

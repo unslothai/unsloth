@@ -4967,7 +4967,7 @@ def _chat_memory_response() -> ChatMemoryResponse:
         enabled = agents_md.memory_enabled(),
         text = agents_md.read_memory(),
         path = agents_md._label(agents_md.global_agents_md_path()),
-        max_bytes = agents_md.MAX_AGENTS_MD_BYTES,
+        max_bytes = agents_md.max_agents_md_bytes(),
         locked_by_environment = not agents_md.agents_md_enabled(),
     )
 
@@ -5347,6 +5347,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "tasks": False,
     "translate": False,
     "characters": False,
+    "monitor": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5392,6 +5393,7 @@ SidebarNavItemId = Literal[
     "tasks",
     "translate",
     "characters",
+    "monitor",
 ]
 
 
@@ -5904,6 +5906,7 @@ class TranslateHistoryEntryPayload(BaseModel):
     model: Optional[Annotated[str, Field(max_length = 512)]] = None
     # The page's dedupe key: dropping it would keep every retranslation as a new row.
     settings: Optional[_TranslateText] = None
+    clipped: Optional[bool] = None
 
     model_config = ConfigDict(populate_by_name = True)
 

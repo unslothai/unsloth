@@ -22,6 +22,8 @@ _CONNECTORS_GB = 6.34
 _RUNTIME_GB = 10.5
 _FALLBACK_INT8_DIT_GB = 25.11
 _TE_EMBED_BF16_GB = 262144 * 3840 * 2 / 1e9
+# A GGUF DiT keeps its quantized blocks and dequantizes per layer (in float32 here); the route serves its companions.
+_ROUTE_KINDS = ("pipeline", "gguf")
 # Turing: the floor of the fp16-card int8 path (diffusion_transformer_quant._FP16_CARD_INT8_CAPS).
 _MIN_CAPABILITY = (7, 5)
 
@@ -47,7 +49,7 @@ def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str
 
         if getattr(fam, "name", None) != "ltx-2.5":
             return "not LTX-2.5"
-        if model_kind != "pipeline":
+        if model_kind not in _ROUTE_KINDS:
             return f"a {model_kind} load"
         if getattr(target, "device", None) != "cuda":
             return "not a CUDA load"
@@ -92,6 +94,7 @@ def lowram_need_gb(
     base: Optional[str],
     *,
     hosted_dit: bool = True,
+    dit_gb: Optional[float] = None,
 ) -> Optional[float]:
     """Host GB: anonymous memory (float32 conv companions, encoder's dense tensors, two processes'
     runtime) plus the larger of two mapped working sets (int8 DiT while denoising, or encoder
@@ -115,12 +118,16 @@ def lowram_need_gb(
         te_mapped, te_anon = 0.0, te_gb
     anon = _WIDENED_COMPANIONS_GB * 2.0 + te_anon + _RUNTIME_GB
     # the hosted int8 file, else the dense bf16 shards (explicit "none", LoRAs, the hosted read off)
-    dit = _int8_dit_gb(fam) if hosted_dit else sizes[0]
+    dit = dit_gb if dit_gb is not None else (_int8_dit_gb(fam) if hosted_dit else sizes[0])
     return anon + max(dit, te_mapped + _CONNECTORS_GB)
 
 
 def fp32_need(
-    fam: Any, text_encoder_quant: Optional[str], base: Optional[str]
+    fam: Any,
+    text_encoder_quant: Optional[str],
+    base: Optional[str],
+    *,
+    dit_gb: Optional[float] = None,
 ) -> Optional[tuple[int, float]]:
     """(MiB, encoder GB) of the float32 load: DiT and companions widened, plus the encoder worker at float32."""
     sizes = tuple(float(x) for x in (getattr(fam, "bf16_components_gb", None) or ()))
@@ -131,7 +138,8 @@ def fp32_need(
     te_gb = ltx25_te_host_gb(
         text_encoder_quant, base or getattr(fam, "base_repo", None), bf16_gb = sizes[1], scale = 2.0
     )
-    return int(((sizes[0] + sizes[2]) * 2.0 + te_gb) * 1e9 / 1048576), te_gb
+    dit = sizes[0] * 2.0 if dit_gb is None else dit_gb
+    return int((dit + sizes[2] * 2.0 + te_gb) * 1e9 / 1048576), te_gb
 
 
 def decide_lowram(
@@ -162,7 +170,10 @@ def decide_lowram(
                 fam, text_encoder_quant, base = base, speed_mode = speed_mode
             )[0]
             text_encoder_quant = ltx25_resolve_te_request(text_encoder_quant, base)
-        hosted = _ltx25_lowram_hosted_dit(
+        # A GGUF DiT is the same mapped file on both loads (dequantized per layer): neither price counts it.
+        gguf = model_kind == "gguf"
+        gguf_dit = 0.0 if gguf else None
+        hosted = not gguf and _ltx25_lowram_hosted_dit(
             fam,
             storage_target(target),
             transformer_quant = transformer_quant,
@@ -170,8 +181,8 @@ def decide_lowram(
             base = base,
             speed_mode = speed_mode,
         )
-        fp32 = fp32_need(fam, text_encoder_quant, base)
-        route_gb = lowram_need_gb(fam, text_encoder_quant, base, hosted_dit = hosted)
+        fp32 = fp32_need(fam, text_encoder_quant, base, dit_gb = gguf_dit)
+        route_gb = lowram_need_gb(fam, text_encoder_quant, base, hosted_dit = hosted, dit_gb = gguf_dit)
         if fp32 is None or route_gb is None:
             return Ltx25LowRam(False, "no component sizes")
         need = int(route_gb * 1e9 / 1048576)
@@ -185,7 +196,8 @@ def decide_lowram(
                 total,
                 fp32[0],
             )
-        if total and need > int(total) and not host_ram_check_disabled():
+        # GGUF has no up-front refusal: the route only replaces a heavier float32 load, so it engages however short.
+        if total and need > int(total) and not gguf and not host_ram_check_disabled():
             label = getattr(fam, "label", None) or "LTX-2.5"
             refusal = (
                 f"Not enough system RAM to load this model: {label} on this GPU (no native bfloat16) needs about "
@@ -205,6 +217,15 @@ def decide_lowram(
         return Ltx25LowRam(True, why, need, total, fp32[0])
     except Exception as exc:  # noqa: BLE001 -- unanswerable: the float32 load, as before
         return Ltx25LowRam(False, f"probe failed: {type(exc).__name__}")
+
+
+def gguf_dit_dtype(kind: str, dtype: Any, engaged: bool) -> Any:
+    """Dtype a GGUF DiT loads at: float32 on the route, as on the float32 load. Its F32 tensors (AdaLN tables, norms,
+    biases) would otherwise round through bf16 and change the clip; the quantized blocks are not widened either way."""
+    if engaged and kind == "gguf":
+        import torch
+        return torch.float32
+    return dtype
 
 
 def storage_target(target: Any) -> Any:

@@ -33,6 +33,7 @@ import { castNames, retitleForCast } from "../chat-title";
 import { ClampedNumberInput } from "../components/clamped-number-input";
 import { Portrait } from "../components/portrait";
 import { useAccountName } from "../persona";
+import { useCharacterPreferences } from "../preferences-store";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharactersStore } from "../store";
 import type { Character, ReplyOrder } from "../types";
@@ -54,6 +55,8 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
   const accountName = useAccountName();
   const ask = useBridgedAsk(threadId);
   const running = useChatRuntimeStore((s) => Boolean(s.runningByThreadId[threadId]));
+  const defaultReplyOrder = useCharacterPreferences((s) => s.replyOrder);
+  const defaultSelfReplies = useCharacterPreferences((s) => s.allowSelfReplies);
   if (!thread) return null;
   const { scene, cast, isGroup } = thread;
   const settings = scene.settings;
@@ -150,10 +153,10 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
       {isGroup ? (
         <div className="flex flex-col gap-2">
           <span className="text-ui-12 font-medium text-nav-fg-muted">{t("characters.panel.replyOrder")}</span>
-          <ReplyOrderPicker value={settings.replyOrder ?? "natural"} onChange={(replyOrder) => setSettings({ replyOrder })} />
+          <ReplyOrderPicker value={settings.replyOrder ?? defaultReplyOrder} onChange={(replyOrder) => setSettings({ replyOrder })} />
           <label className="flex items-center justify-between gap-3 text-ui-13 text-nav-fg">
             {t("characters.panel.selfReplies")}
-            <Switch checked={Boolean(settings.allowSelfReplies)} onCheckedChange={(allowSelfReplies) => setSettings({ allowSelfReplies })} />
+            <Switch checked={settings.allowSelfReplies ?? defaultSelfReplies} onCheckedChange={(allowSelfReplies) => setSettings({ allowSelfReplies })} />
           </label>
         </div>
       ) : null}

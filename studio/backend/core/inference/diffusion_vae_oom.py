@@ -83,7 +83,10 @@ def _empty_cache(device: Any) -> None:
         elif kind == "mps":
             # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
             from .diffusion_device import mps_synchronize
-            mps_synchronize()
+            try:
+                mps_synchronize()
+            except Exception:  # noqa: BLE001 - the drain allocates and can OOM itself: still flush the cache
+                pass
             torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
@@ -1113,14 +1116,40 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
             # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
             chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
             if chunk is not None:
-                return vae_rows.decode_rows(decode, vae, args, kwargs, chunk)
+                return _rows(args, kwargs, chunk)
             if oom_retry_disabled():
                 return inner(*args, **kwargs)
             with expandable_decode(vae, args[0] if args else kwargs.get("z")):
                 return _scoped(args, kwargs)
 
-        def _scoped(args: tuple, kwargs: dict) -> Any:
+        def _rows(args: tuple, kwargs: dict, chunk: int) -> Any:
+            """One recovery scope across every chunk: a chunk that frees the card keeps it freed for the next ones
+            (each chunk restoring the pipeline only to free it again thrashed), restored once after the last."""
+            if oom_retry_disabled():
+                return vae_rows.decode_rows(inner, vae, args, kwargs, chunk)
             holder: dict = {"session": None}
+            vae.__dict__[_SESSION_ATTR] = holder
+            z = args[0] if args else kwargs.get("z")
+
+            def part(*a: Any, **kw: Any) -> Any:
+                # Only the session carries over: each chunk climbs its own ladder from the untiled decode.
+                for key in ("first_oom", "exhausted", "recovered"):
+                    holder.pop(key, None)
+                with expandable_decode(vae, a[0] if a else kw.get("z")):
+                    return _scoped(a, kw, holder)
+
+            try:
+                return vae_rows.decode_rows(part, vae, args, kwargs, chunk)
+            finally:
+                _close_scope(vae, holder, z)
+                ensure_outermost(vae, logger)
+
+        def _scoped(
+            args: tuple,
+            kwargs: dict,
+            shared: Optional[dict] = None,
+        ) -> Any:
+            holder: dict = shared if shared is not None else {"session": None}
             vae.__dict__[_SESSION_ATTR] = holder
             z = args[0] if args else kwargs.get("z")
             failures: list = []
@@ -1177,8 +1206,9 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return out
             finally:
                 failures.clear()
-                _close_scope(vae, holder, z)
-                ensure_outermost(vae, logger)
+                if shared is None:
+                    _close_scope(vae, holder, z)
+                    ensure_outermost(vae, logger)
 
         decode._unsloth_vae_oom_guard = True
         decode._unsloth_vae_oom_scope = True

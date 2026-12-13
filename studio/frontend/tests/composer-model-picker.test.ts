@@ -428,9 +428,19 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /if \(list\.length === 1\) \{\s+if \(pickSeq\.current === seq\)/,
+    /if \(list\.length === 1 && !list\[0\]\.is_strata_ple\) \{\s+if \(pickSeq\.current === seq\)/,
   );
   assert.match(picker, /const seq = supersede\(\);/);
+});
+
+test("arrow keys step over disabled lookup-table quants in both pickers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /"\[data-row-index\], \[data-quant-option\]:not\(:disabled\)"/);
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  assert.match(pickers, /return el instanceof HTMLButtonElement && el\.disabled;/);
+  assert.match(pickers, /while \(isDisabledOption\(optionKeys\[nextIndex\]\)\) \{/);
 });
 
 test("composer search keeps Mac-native repos, as the header picker did", () => {
@@ -1846,10 +1856,22 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
   assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
-  assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
+});
+
+test("the collapsed icon chip never ejects and its tooltip names only the model", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /return label instanceof HTMLElement && getComputedStyle\(label\)\.display === "none";/);
   const css = readSrc("index.css");
-  const small = css.slice(css.indexOf("@media (width < 48rem) {"));
-  assert.match(small, /\.composer-model-chip \[data-eject-hit\] \{\s+pointer-events: none;/);
+  const collapsed = css.slice(css.indexOf("@container (max-width: 36rem) {"));
+  const beforeSmall = collapsed.slice(0, collapsed.indexOf("@media (width < 48rem) {"));
+  assert.match(
+    beforeSmall,
+    /\.composer-model-chip:not\(\.composer-model-chip-empty\) \[data-eject-hit\] \{\s+pointer-events: none;/,
+  );
+  assert.match(beforeSmall, /content: attr\(data-pill-label\);/);
+  assert.doesNotMatch(css, /attr\(data-pill-label\) " · " attr\(data-pill-detail\)/);
 });
 
 test("hiding the star on small screens never strands Favorite", () => {

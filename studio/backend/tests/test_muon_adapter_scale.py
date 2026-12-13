@@ -2,41 +2,32 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import types
+from pathlib import Path
 
 import pytest
 
-from utils.models.training_defaults import MUON_ADAPTER_OPTIM_ARGS, muon_optim_args
+_BACKEND = Path(__file__).resolve().parent.parent
 
 
-@pytest.mark.parametrize(
-    "optim, adapter, existing, expected",
-    [
-        ("muon", True, None, MUON_ADAPTER_OPTIM_ARGS),
-        ("muon_8bit", True, None, MUON_ADAPTER_OPTIM_ARGS),
-        ("muon", True, "ns_steps=4", f"ns_steps=4,{MUON_ADAPTER_OPTIM_ARGS}"),
-        ("muon", True, "adjust_lr_fn=original", "adjust_lr_fn=original"),
-        ("muon", False, None, None),
-        ("adamw_8bit", True, None, None),
-    ],
-)
-def test_adapter_muon_runs_use_the_unit_rms_target(optim, adapter, existing, expected):
-    assert muon_optim_args(optim, adapter = adapter, optim_args = existing) == expected
-
-
-@pytest.mark.parametrize(
-    "peft, is_cpt, optim, expected",
-    [
-        (True, False, "muon", MUON_ADAPTER_OPTIM_ARGS),
-        (True, True, "muon", None),
-        (False, False, "muon", None),
-        (True, False, "adamw_8bit", None),
-    ],
-)
-def test_the_trainer_puts_lora_muon_runs_on_the_unit_rms_target(peft, is_cpt, optim, expected):
+@pytest.mark.parametrize("optim", ["muon", "muon_8bit"])
+@pytest.mark.parametrize("is_cpt", [False, True])
+def test_adapter_muon_runs_keep_the_default_rms_target(tmp_path, optim, is_cpt):
+    # Unit RMS at the 1e-3 adapter rate diverged by 1000 steps in bf16 and went NaN in fp16.
     from core.training.trainer import UnslothTrainer
 
     trainer = UnslothTrainer.__new__(UnslothTrainer)
-    trainer.model = types.SimpleNamespace(peft_config = {"default": object()} if peft else None)
-    config = {"optim": optim}
-    trainer._apply_muon_scale(config, {"is_cpt": is_cpt})
-    assert config.get("optim_args") == expected
+    trainer.model = types.SimpleNamespace(peft_config = {"default": object()})
+    config = trainer._build_audio_training_args(
+        {"optim": optim, "max_steps": 8, "is_cpt": is_cpt}, str(tmp_path)
+    )
+    assert "adjust_lr_fn" not in str(config.get("optim_args") or "")
+
+
+def test_no_studio_training_path_sets_the_unit_rms_target():
+    hits = [
+        str(path.relative_to(_BACKEND))
+        for path in _BACKEND.rglob("*.py")
+        if "tests" not in path.relative_to(_BACKEND).parts
+        and "match_rms_adamw_unit" in path.read_text(encoding = "utf-8")
+    ]
+    assert hits == []
