@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel's forward-source checks read the function a compiled forward delegates to.
-
-On CUDA the zoo compiler swaps Phi3Attention.forward (and every other compiled class's forward) for a thin
-`return Phi3Attention_forward(self, ...)` in unsloth_compiled_cache. The checks only saw that one line, so a
-Phi3 / Phi-3.5 / Phi-4-mini load under UNSLOTH_TP_SIZE=2 died in from_pretrained ("does not slice the fused
-'qkv_proj' by the key / value head count"), and the per-module config copy with local head counts that the
-fused qkv split needs (self.config.num_attention_heads) was never made. CPU loads keep the transformers forward,
-so CPU tests never saw it. CPU only."""
+"""Checks must follow a zoo-compiled forward's delegation, which plain CPU loads never produce."""
 
 import importlib.util
 import os
@@ -79,18 +72,17 @@ def test_fused_qkv_check_follows_a_compiled_delegating_forward(compiled_module):
     attn = compiled_module.FusedAttention()
     source = tp_native._forward_source(attn)
     assert "self.num_key_value_heads * self.head_dim" in source
-    assert tp_native._GLOBAL_HEAD_READS.search(source)  # the local config copy is made for it
+    assert tp_native._GLOBAL_HEAD_READS.search(source)
     tp_native._check_fused_qkv_source(attn, "model.layers.0.self_attn", "qkv_proj")
 
 
 def test_only_a_single_return_delegation_is_followed(compiled_module):
-    # `return helper(self, x) + 1` is not a thin delegation: the forward's own source stays what the checks read.
     source = tp_native._forward_source(compiled_module.Unrelated())
     assert "helper(self, hidden_states) + 1" in source
 
 
 def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
-    # The real zoo compiler, in its own process (it swaps transformers classes globally).
+    # Subprocess: the zoo compiler swaps transformers classes globally.
     script = textwrap.dedent(
         """
         import torch
@@ -120,7 +112,6 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
         UNSLOTH_NO_LOCAL_GPU = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cache"),
         UNSLOTH_DISABLE_STATISTICS = "1",
-        # This tree's unsloth, not whatever the child would import first.
         PYTHONPATH = os.pathsep.join(
             [
                 os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__))),
@@ -129,7 +120,7 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
         ),
     )
     env.pop("UNSLOTH_TP_SIZE", None)
-    # conftest's, for this process only: the child loads on CPU.
+    # conftest sets this; the child needs it unset.
     env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     out = subprocess.run(
         [sys.executable, "-c", script],

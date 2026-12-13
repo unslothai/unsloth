@@ -1359,8 +1359,7 @@ def _unwrap_forward(forward):
 
 
 def _delegate_target(forward, source):
-    """The module level function a thin forward hands everything to (`return Phi3Attention_forward(self, ...)`, the
-    shape of unsloth_zoo's compiled modules in unsloth_compiled_cache), else None."""
+    """The module-level function a compiled `return f(self, ...)` forward delegates to, else None."""
     try:
         tree = ast.parse(textwrap.dedent(source))
     except SyntaxError:
@@ -1373,7 +1372,7 @@ def _delegate_target(forward, source):
         and isinstance(body[0], ast.Expr)
         and isinstance(getattr(body[0], "value", None), ast.Constant)
     ):
-        body = body[1:]  # docstring
+        body = body[1:]
     if len(body) != 1 or not isinstance(body[0], ast.Return):
         return None
     call = body[0].value
@@ -1397,7 +1396,7 @@ def _forward_source(module):
             forward = forward.func
     forward = _unwrap_forward(forward)
     source = inspect.getsource(forward)
-    # On CUDA the compiled module's forward only delegates: the checks must read the function holding the math.
+    # Compiled CUDA forwards only delegate; read the function that holds the math.
     for _ in range(4):
         target = _delegate_target(forward, source)
         if target is None:
