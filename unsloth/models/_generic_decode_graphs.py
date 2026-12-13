@@ -441,6 +441,8 @@ def _static_layer_types():
 
 
 _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
+# Exact type: only it holds compressed streams, so other layers skip _compressed_states() per decode step.
+_COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
 
 
 def _linear_layer_types():
@@ -2357,7 +2359,11 @@ def decode_step(
             layer.capacity if type(layer) is KV.GrowableLayer else layer.max_cache_len,
             tuple(layer.keys.shape),
             layer.keys.dtype,
-            tuple((tuple(t.shape), t.dtype) for t in _compressed_states(layer)),
+        )
+        + (
+            tuple((tuple(t.shape), t.dtype) for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
         )
         for layer in cache.layers
     ) + tuple(
@@ -2385,7 +2391,11 @@ def decode_step(
         tuple(t.data_ptr() for t in _linear_states(layer))
         if type(layer) in _LINEAR_LAYERS
         else (layer.keys.data_ptr(), layer.values.data_ptr())
-        + tuple(t.data_ptr() for t in _compressed_states(layer))
+        + (
+            tuple(t.data_ptr() for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
+        )
         for layer in (*cache.layers, *cross)
         if type(layer) not in _DUMMY_LAYERS
     )
