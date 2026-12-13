@@ -177,6 +177,8 @@ def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
 
 
 def test_video_load_passes_its_device_to_the_cap():
+    """The indexed placement device (``target.torch_device``, e.g. ``cuda:1``), not ``target.device``: that is the
+    bare ``cuda``, which host_pinning resolves to the current device, the other card on a mixed host."""
     import ast
     from pathlib import Path
 
@@ -190,7 +192,10 @@ def test_video_load_passes_its_device_to_the_cap():
         for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "cap_compile_workers"
     ]
-    assert calls and all(any(k.arg == "device" for k in c.keywords) for c in calls)
+    assert calls
+    for c in calls:
+        kw = [k.value for k in c.keywords if k.arg == "device"]
+        assert kw and isinstance(kw[0], ast.Attribute) and kw[0].attr == "torch_device"
 
 
 def test_pin_room_reserve_mib():
