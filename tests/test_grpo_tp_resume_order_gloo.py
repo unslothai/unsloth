@@ -29,7 +29,7 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def _torchrun(tmp_path, *extra):
+def _torchrun(tmp_path, nproc, *extra):
     env = dict(
         os.environ,
         CUDA_VISIBLE_DEVICES = "",
@@ -55,7 +55,7 @@ def _torchrun(tmp_path, *extra):
             "-m",
             "torch.distributed.run",
             "--nproc-per-node",
-            "2",
+            str(nproc),
             "--master-port",
             str(_free_port()),
             WORKER,
@@ -72,19 +72,27 @@ def _torchrun(tmp_path, *extra):
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
 
 
-def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_path):
+@pytest.mark.parametrize("nproc", [2, 4], ids = ["tp", "dp_x_tp"])
+def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, nproc):
     for name in ("trl", "datasets"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"{name} is not installed: the GRPO worker needs it")
-    _torchrun(tmp_path)
-    _torchrun(tmp_path, str(tmp_path / "full" / "checkpoint-10"))
-    for rank in range(2):
-        full = json.loads((tmp_path / f"full_{rank}.json").read_text())
-        resumed = json.loads((tmp_path / f"resumed_{rank}.json").read_text())
-        assert full["step"] == resumed["step"] == 16
-        # 8 prompts, one per step: steps 11-16 are the last 6 of the second epoch.
-        assert sorted(full["seen"][:8]) == sorted(full["seen"][8:]) == list(range(8)), full["seen"]
-        assert resumed["seen"] == full["seen"][10:], (rank, resumed["seen"], full["seen"])
+    dp = nproc // 2
+    per_epoch = 8 // dp  # one prompt per dp replica per step
+    resume = per_epoch + 2  # two updates into the second epoch
+    _torchrun(tmp_path, nproc)
+    _torchrun(tmp_path, nproc, str(tmp_path / "full" / f"checkpoint-{resume}"))
+    full = [json.loads((tmp_path / f"full_{r}.json").read_text()) for r in range(nproc)]
+    resumed = [json.loads((tmp_path / f"resumed_{r}.json").read_text()) for r in range(nproc)]
+    for epoch in range(2):
+        window = slice(epoch * per_epoch, (epoch + 1) * per_epoch)
+        rows = sorted(p for f in full[::2] for p in f["seen"][window])
+        assert rows == list(range(8)), [f["seen"] for f in full]
+    for rank in range(nproc):
+        assert full[rank]["step"] == resumed[rank]["step"] == 2 * per_epoch
+        assert full[rank]["seen"] == full[rank ^ 1]["seen"]  # tp peers share rows
+        got, want = resumed[rank]["seen"], full[rank]["seen"][resume:]
+        assert got == want, (rank, got, full[rank]["seen"])
 
 
 def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
@@ -117,8 +125,9 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         resumed = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
         resumed.set_epoch(epoch)
         assert list(resumed) == expected[epoch], epoch
-    # dp x tp keeps its own path, and an unshuffled sampler needs nothing.
-    assert not hasattr(tpn._tp_fix_train_sampler(sampler(), args, 2, 0), "set_epoch")
+    # dp x tp shares one global permutation (accelerate shards it), so it gets the same set_epoch.
+    assert hasattr(tpn._tp_fix_train_sampler(sampler(), args, 2, 0), "set_epoch")
+    # An unshuffled sampler needs nothing.
     unshuffled = trl_utils.RepeatSampler(
         list(range(8)), mini_repeat_count = 2, batch_size = 1, shuffle = False
     )

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchrun --nproc-per-node 2 worker for test_grpo_tp_resume_order_gloo.py: 2-epoch GRPO under UNSLOTH_TP_SIZE=2."""
+"""torchrun worker for test_grpo_tp_resume_order_gloo.py: 2-epoch GRPO, UNSLOTH_TP_SIZE=2 (4 ranks = dp x tp)."""
 
 import json
 import os
@@ -91,7 +91,7 @@ args = GRPOConfig(
     learning_rate = 1e-3,
     report_to = "none",
     save_strategy = "steps",
-    save_steps = 5,
+    save_steps = 2,
     logging_steps = 1,
     seed = 321,
     disable_tqdm = True,

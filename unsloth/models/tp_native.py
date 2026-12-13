@@ -8466,8 +8466,7 @@ def _tp_fix_train_sampler(sampler, args, dp_size, dp_rank):
     from transformers import trainer_pt_utils
 
     if (
-        dp_size == 1
-        and type(sampler).__name__ == "RepeatSampler"
+        type(sampler).__name__ == "RepeatSampler"
         and type(sampler).__module__.startswith("trl.")
         and not hasattr(sampler, "set_epoch")
         and getattr(sampler, "shuffle", False)
