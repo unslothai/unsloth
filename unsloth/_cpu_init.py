@@ -551,7 +551,7 @@ import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParse
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
 
 
-def _install_cpu_muon():
+def _install_cpu_muon(config_cls = _SFTConfig):
     # Stock trl.SFTConfig rejects optim = "muon" on CPU; unsloth_zoo's CPU rounding covers torch AdamW only.
     import functools
 
@@ -560,10 +560,10 @@ def _install_cpu_muon():
         UnslothMuon,
         is_muon,
         is_muon_8bit,
+        is_muon_marked,
         mark_muon,
     )
 
-    config_cls = _SFTConfig
     if isinstance(config_cls, type) and not getattr(config_cls, "_unsloth_accepts_muon", False):
         original_init = config_cls.__init__
 
@@ -574,12 +574,14 @@ def _install_cpu_muon():
             if muon:
                 kwargs["optim"] = _MUON_PLACEHOLDER
             original_init(self, *args, **kwargs)
-            if muon:
+            if muon or is_muon_marked(self):
                 mark_muon(self, eight_bit = eight_bit)
 
         config_cls.__init__ = __init__
         config_cls._unsloth_accepts_muon = True
 
+    if config_cls is not _SFTConfig:
+        return  # Trainer.create_optimizer is shared across configs.
     try:
         from transformers import Trainer
     except ImportError:
@@ -612,14 +614,13 @@ def _install_cpu_muon():
 _install_cpu_muon()
 
 
-def _install_cpu_adamw_4bit():
+def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
     # Stock trl.SFTConfig rejects optim = "adamw_4bit_unsloth": build with the placeholder, then mark, like UnslothTrainingArguments.
     import functools
     from types import SimpleNamespace
 
     from unsloth.optimizers.adamw_4bit import is_adamw_4bit, is_adamw_4bit_marked, mark_adamw_4bit
 
-    config_cls = _SFTConfig
     if not isinstance(config_cls, type) or getattr(
         config_cls, "_unsloth_accepts_adamw_4bit", False
     ):
@@ -643,7 +644,17 @@ def _install_cpu_adamw_4bit():
 
 
 _install_cpu_adamw_4bit()
-del _install_cpu_muon, _install_cpu_adamw_4bit
+# Translate before Zoo's CPU normalization mistakes muon_8bit for a GPU-only
+# optimizer, and before TrainingArguments validates the other names.
+for _name in ("DPOConfig", "KTOConfig", "GRPOConfig", "RLOOConfig"):
+    try:
+        _config = getattr(sys.modules.get("trl"), _name, None)
+    except Exception:  # trl's lazy import of one config can fail on an optional dependency
+        _config = None
+    if isinstance(_config, type):
+        _install_cpu_muon(_config)
+        _install_cpu_adamw_4bit(_config)
+del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit
 
 
 class UnslothTrainingArguments(_SFTConfig):
