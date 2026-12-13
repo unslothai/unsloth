@@ -96,6 +96,12 @@ function harness(persist?: () => Promise<void>, savedRevision?: number) {
       import.meta.url,
     ),
     {
+      "../voice/voice-loop-bridge": {
+        clearPendingHeardCut: () => {},
+        noteWrittenHeardCut: () => {},
+        pendingHeardCut: () => null,
+        setPendingHeardCut: () => {},
+      },
       "../api/chat-api": {
         saveChatMessage: async (record: Record<string, unknown>) => {
           saved.push(record);

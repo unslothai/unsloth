@@ -15,6 +15,7 @@ import type {
 } from "@assistant-ui/react";
 import { toast } from "sonner";
 import { micClipRecording } from "./adapters/mic-clip-state";
+import { attachmentIdFor } from "./voice/voice-clip";
 import { externalModelLabel } from "./lib/external-model-label";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
@@ -80,7 +81,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       throw new Error(addReason);
     }
 
-    const id = newAttachmentId();
+    const id = attachmentIdFor(file, newAttachmentId());
     this.attachmentSizes.set(id, file.size);
     return {
       id,

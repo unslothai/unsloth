@@ -16,6 +16,14 @@ import {
   type ChatFullAccessGrant,
   type ChatFullAccessGrants,
 } from "../utils/chat-full-access.ts";
+import type { VoiceOrbState } from "@/features/chat/voice/orb-state";
+import type { VoiceMode } from "../voice/voice-loop-bridge";
+import {
+  VOICE_DEFAULT_STT_MODEL,
+  migrateVoiceTtsModel,
+} from "@/features/chat/voice/voice-models";
+import { VOICE_DEFAULT_VAD_MODEL } from "@/features/chat/voice/vad-client";
+import { clearVoicePin } from "@/features/chat/voice/voice-pin";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
 import type { SandboxPaths } from "../utils/sandbox-paths";
@@ -238,6 +246,11 @@ export type PermissionMode = "ask" | "auto" | "off" | "full";
 export type SandboxLevel = "high" | "low";
 export const CHAT_WEB_FETCH_TOOLS_ENABLED_KEY =
   "unsloth_chat_web_fetch_tools_enabled";
+const CHAT_VOICE_MODEL_ID_KEY = "unsloth_chat_voice_model_id";
+const CHAT_VOICE_SAVED_ID_KEY = "unsloth_chat_voice_saved_id";
+const CHAT_VOICE_SPEAKER_KEY = "unsloth_chat_voice_speaker";
+const CHAT_STT_MODEL_ID_KEY = "unsloth_chat_stt_model_id";
+const CHAT_VAD_MODEL_ID_KEY = "unsloth_chat_vad_model_id";
 export const CHAT_RAG_SOURCE_KEY = "unsloth_chat_rag_source";
 export const CHAT_RAG_MODE_KEY = "unsloth_chat_rag_mode";
 export const CHAT_RAG_TOP_K_KEY = "unsloth_chat_rag_top_k";
@@ -1417,6 +1430,19 @@ export function localMediaToolsForTurn(
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
   ];
+}
+
+/** Whether a Studio turn runs the tool loop; voice reads it too, since the audio route skips that loop. */
+export function studioToolsOn(t: {
+  supportsTools: boolean;
+  toolsEnabled: boolean;
+  codeTools: boolean;
+  mcp: boolean;
+  rag: boolean;
+  deepResearch: boolean;
+  turnTools: boolean;
+}): boolean {
+  return t.supportsTools && (t.toolsEnabled || t.codeTools || t.mcp || t.rag || t.deepResearch || t.turnTools);
 }
 
 type MediaStatusSnapshot = {
@@ -3257,11 +3283,52 @@ type ChatRuntimeStore = {
   activeNativePathToken: string | null;
   // The desktop host prunes file leases on a TTL, so an expired token forces re-selection.
   activeNativePathExpiresAtMs: number | null;
+  voiceMode: VoiceMode;
+  selectedVoiceModelId: string;
+  selectedVoiceId: string;
+  selectedVoiceSpeaker: string;
+  selectedSttModelId: string;
+  selectedVadModelId: string;
+  vadSlotLoaded: boolean;
+  sttSlotLoaded: boolean;
+  sttSlotDownload: "needed" | "downloading" | null;
+  /** STT or the turn model still loading for this voice session: the mic drops frames until both are up. */
+  voiceInputsLoading: boolean;
+  voiceSlotLoading: boolean;
+  voiceSlotLoaded: boolean;
+  voiceTranscribing: boolean;
+  voiceHearing: boolean;
+  voiceHeldForEdit: boolean;
+  voiceMuted: boolean;
+  voicePaused: boolean;
+  voiceOrbState: VoiceOrbState | null;
+  voiceOrbCollapsed: boolean;
+  ensureVoiceSlotLoaded: (() => Promise<boolean>) | null;
+  setEnsureVoiceSlotLoaded: (fn: (() => Promise<boolean>) | null) => void;
   hydratePersistedSettings: () => Promise<void>;
   beginModelLoading: (phase?: ModelLifecyclePhase) => ModelLifecycleLease | null;
   endModelLoading: (lease: ModelLifecycleLease) => void;
   setLoadingModelPick: (pick: LoadingModelPick | null) => void;
   clearLoadingModelPick: (expected: LoadingModelPick) => void;
+  setVoiceMode: (mode: VoiceMode) => void;
+  setSelectedVoiceModelId: (id: string) => void;
+  setSelectedVoiceId: (id: string) => void;
+  setSelectedVoiceSpeaker: (speaker: string) => void;
+  setSelectedSttModelId: (id: string) => void;
+  setSelectedVadModelId: (id: string) => void;
+  setVadSlotLoaded: (loaded: boolean) => void;
+  setSttSlotLoaded: (loaded: boolean) => void;
+  setSttSlotDownload: (state: "needed" | "downloading" | null) => void;
+  setVoiceInputsLoading: (loading: boolean) => void;
+  setVoiceSlotLoading: (loading: boolean) => void;
+  setVoiceSlotLoaded: (loaded: boolean) => void;
+  setVoiceTranscribing: (transcribing: boolean) => void;
+  setVoiceHearing: (hearing: boolean) => void;
+  setVoiceHeldForEdit: (held: boolean) => void;
+  setVoiceMuted: (muted: boolean) => void;
+  setVoicePaused: (paused: boolean) => void;
+  setVoiceOrbState: (state: VoiceOrbState | null) => void;
+  setVoiceOrbCollapsed: (collapsed: boolean) => void;
   setModelRequiresTrustRemoteCode: (required: boolean) => void;
   setParams: (
     params: InferenceParams,
@@ -5247,6 +5314,26 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   activeLoadId: null,
   activeNativePathToken: null,
   activeNativePathExpiresAtMs: null,
+  voiceMode: "off" as const,
+  selectedVoiceModelId: migrateVoiceTtsModel(loadString(CHAT_VOICE_MODEL_ID_KEY, "")),
+  selectedVoiceId: loadString(CHAT_VOICE_SAVED_ID_KEY, ""),
+  selectedVoiceSpeaker: loadString(CHAT_VOICE_SPEAKER_KEY, ""),
+  selectedSttModelId: loadString(CHAT_STT_MODEL_ID_KEY, "") || VOICE_DEFAULT_STT_MODEL,
+  selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
+  vadSlotLoaded: false,
+  sttSlotLoaded: false,
+  sttSlotDownload: null,
+  voiceInputsLoading: false,
+  voiceSlotLoading: false,
+  voiceSlotLoaded: false,
+  voiceTranscribing: false,
+  voiceHearing: false,
+  voiceHeldForEdit: false,
+  voiceMuted: false,
+  voicePaused: false,
+  voiceOrbState: null,
+  voiceOrbCollapsed: false,
+  ensureVoiceSlotLoaded: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;
@@ -5439,6 +5526,57 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return { loadingModelPick: null };
     }),
+  // Clears the orb's last state too: a stale "listening" came back over the welcome composer on reopen.
+  setVoiceMode: (voiceMode) => {
+    if (voiceMode === "off") clearVoicePin();
+    set(
+      voiceMode === "off"
+        ? { voiceMode, voiceOrbCollapsed: false, voiceHearing: false, voiceOrbState: null, voicePaused: false }
+        : { voiceMode },
+    );
+  },
+  setVoiceHearing: (voiceHearing) => set({ voiceHearing }),
+  setVoiceHeldForEdit: (voiceHeldForEdit) => set({ voiceHeldForEdit }),
+  setVoiceMuted: (voiceMuted) => set(voiceMuted ? { voiceMuted, voiceHearing: false } : { voiceMuted }),
+  setVoicePaused: (voicePaused) => set(voicePaused ? { voicePaused, voiceHearing: false } : { voicePaused }),
+  setVoiceOrbState: (voiceOrbState) => set({ voiceOrbState }),
+  setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
+  setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
+  // A built-in speaker belongs to one model's list, so a new TTS model drops it.
+  setSelectedVoiceModelId: (selectedVoiceModelId) =>
+    set((s) => {
+      saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
+      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_SPEAKER_KEY, "");
+      return { selectedVoiceModelId, selectedVoiceSpeaker: "" };
+    }),
+  setSelectedVoiceId: (selectedVoiceId) =>
+    set(() => {
+      saveString(CHAT_VOICE_SAVED_ID_KEY, selectedVoiceId);
+      return { selectedVoiceId };
+    }),
+  setSelectedVoiceSpeaker: (selectedVoiceSpeaker) =>
+    set(() => {
+      saveString(CHAT_VOICE_SPEAKER_KEY, selectedVoiceSpeaker);
+      return { selectedVoiceSpeaker };
+    }),
+  setSelectedSttModelId: (selectedSttModelId) =>
+    set(() => {
+      saveString(CHAT_STT_MODEL_ID_KEY, selectedSttModelId);
+      return { selectedSttModelId, sttSlotLoaded: false, sttSlotDownload: null };
+    }),
+  setSelectedVadModelId: (selectedVadModelId) =>
+    set(() => {
+      saveString(CHAT_VAD_MODEL_ID_KEY, selectedVadModelId);
+      return { selectedVadModelId, vadSlotLoaded: false };
+    }),
+  setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
+  setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
+  setSttSlotDownload: (sttSlotDownload) => set({ sttSlotDownload }),
+  setVoiceInputsLoading: (voiceInputsLoading) => set({ voiceInputsLoading }),
+  setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
+  setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),
+  setVoiceTranscribing: (voiceTranscribing) => set({ voiceTranscribing }),
   setModelRequiresTrustRemoteCode: (modelRequiresTrustRemoteCode) =>
     set({ modelRequiresTrustRemoteCode }),
   setParams: (params, options) => {

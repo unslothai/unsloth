@@ -519,6 +519,14 @@ _NPU_INSTALLATION_MODEL = (
 )
 
 SKIPPED = {
+    "routes.inference:DELETE:/audio/stt/live/{session_id}": (
+        "an in-memory live STT session keyed by the opener's subject, nothing stored to seed; "
+        "another account's drop leaves it untouched"
+    ),
+    "routes.inference:POST:/audio/stt/live/{session_id}/audio": (
+        "an in-memory live STT session keyed by the opener's subject, nothing stored to seed; "
+        "another account's audio gets a 404"
+    ),
     "routes.inference:POST:/sandbox/{session_id}/reveal": (
         "opens the backend host's file manager, so a success spawns xdg-open on a machine with "
         "no desktop session and the only in-process outcome is the 500 that failure maps to"
