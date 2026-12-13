@@ -6168,13 +6168,13 @@ def _ngram_table_shards(name, value, parts):
     """Host (name, tensor) pairs: the Qwen4 n-gram table as the checkpoint's row chunks `shard_<i>`, which
     llama.cpp's qwen4exp converter needs (#22973); any other tensor as is."""
     if not name.endswith(_NGRAM_TABLE_SUFFIX):
-        return [(name, value.cpu())]
+        yield name, value.cpu()
+        return
     prefix = name[: -len("weight")]
-    # torch.chunk (as transformers' save) may return fewer than `parts`; copies, as safetensors refuses shared storage.
-    return [
-        (f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True))
-        for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0))
-    ]
+    # Copied one at a time so shard flushes bound the extra host memory; safetensors refuses shared storage.
+    # torch.chunk (as transformers' save) may return fewer than `parts`.
+    for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0)):
+        yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
 
 
 def _set_ngram_parts(config, parts):
@@ -6254,18 +6254,18 @@ def write_gguf_dense_base(
         if size and size + nbytes > max_shard_bytes:
             # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
             flush()
-        pieces = _ngram_table_shards(name, value.contiguous(), ngram_parts)
-        if pieces[0][0] != name:
-            ngram_written = len(pieces)
-        del value
-        for name, value in pieces:
+        for written, (piece, value) in enumerate(
+            _ngram_table_shards(name, value.contiguous(), ngram_parts), 1
+        ):
             nbytes = value.numel() * value.element_size()
             if size and size + nbytes > max_shard_bytes:
                 flush()
-            shard[name] = value
+            shard[piece] = value
             size += nbytes
             total += nbytes
-        del pieces
+        del value
+        if piece != name:
+            ngram_written = written
     flush()
     count = len(shards)
     renamed = {}
