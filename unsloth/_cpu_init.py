@@ -818,11 +818,9 @@ def _cpu_ulysses_collate(collator, examples):
 
 
 def _install_cpu_parallel_resume_guard():
-    # The GPU backend refuses this in models.portable_resume.install_portable_resume, which the CPU
-    # backend never installs. A tensor / pipeline / expert parallel checkpoint saved above the
-    # portable size policy holds only per-rank optimizer shards (unsloth_tp/, unsloth_ep/); the stock
-    # Trainer finds no optimizer.pt and silently restarts AdamW. Parallel trainers replace this
-    # method on the instance, so only a plain (non-parallel) resume reaches the check.
+    # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
+    # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
+    # this method per instance, so only a plain resume reaches the check.
     try:
         from transformers import Trainer
     except ImportError:
