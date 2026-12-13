@@ -4068,7 +4068,7 @@ html[data-chat-font] .aui-root {
 		padding: 0 calc(10px * var(--plus-s));
 		font-size: var(--plus-font);
 		line-height: calc(var(--plus-font) * 18 / 13);
-		border-radius: calc(14px * var(--plus-s));
+		border-radius: 9999px;
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
 		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
@@ -4166,19 +4166,30 @@ html[data-chat-font] .aui-root {
 	}
 	/* ChatGPT's chip: 14px tall, 12px medium text at the label's ink, on a faint wash. */
 	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
+		display: inline-flex;
 		flex-shrink: 0;
+		align-items: center;
 		height: calc(14px * var(--plus-s));
 		padding-inline: calc(8px * var(--plus-s));
 		border-radius: 9999px;
-		font-size: calc(var(--plus-font) * 12 / 13) !important;
+		font-family: inherit;
+		font-size: calc(var(--plus-font) * 12 / 13);
 		font-weight: 500;
-		line-height: calc(14px * var(--plus-s));
-		letter-spacing: 0.02em;
-		color: inherit !important;
+		line-height: 1;
+		letter-spacing: 0.01em;
+		white-space: nowrap;
+		color: inherit;
 		background: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1)));
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
+	}
+	/* The panel's submenus: pill hovers like the panel's rows, and a shadow in the panel's own colour. */
+	.unsloth-plus-menu.sidebar-row-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
+		border-radius: 9999px;
+	}
+	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
+		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,

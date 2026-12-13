@@ -549,7 +549,6 @@ import {
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
@@ -7817,7 +7816,7 @@ const ComposerToolsMenu: FC<{
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
           <PlusItemText label="Add photos & files" />
-          {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
+          {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
         </DropdownMenuItem>
         ) : null}
         {shows("library") ? (

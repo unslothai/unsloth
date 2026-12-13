@@ -65,7 +65,7 @@ export function PlusSubContent({ style, className, ...props }: ComponentProps<ty
     <DropdownMenuSubContent
       ref={ref}
       // Styled like the chat list's right-click menu; callers pass only a width.
-      className={cn("unsloth-plus-menu sidebar-row-menu sidebar-menu", className)}
+      className={cn("unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub", className)}
       sideOffset={offset ?? 0}
       // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}

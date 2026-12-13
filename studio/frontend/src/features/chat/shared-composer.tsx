@@ -51,7 +51,6 @@ import {
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 
@@ -2971,7 +2970,7 @@ export function SharedComposer({
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                   <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
                   <PlusItemText label="Add photos & files" />
-                  {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
+                  {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
                 </DropdownMenuItem>
                 ) : null}
                 {activeModel?.hasAudioInput && shows("uploadAudio") && (
