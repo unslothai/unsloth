@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { CircleHelp, PencilLine, ArrowRight } from "lucide-react";
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { authFetch } from "@/features/auth";
 import { useChatActive } from "../runtime-provider";
@@ -30,7 +31,8 @@ export function UserQuestions() {
   ) : null;
 }
 
-function QuestionsForThread({ threadId }: { threadId: string }) {
+export function QuestionsForThread({ threadId }: { threadId: string }) {
+  const t = useT();
   const aui = useAui();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [index, setIndex] = useState(0);
@@ -43,6 +45,10 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const alive = useRef(true);
+  const tRef = useRef(t);
+  useLayoutEffect(() => {
+    tRef.current = t;
+  }, [t]);
   const knownQuestionIds = useRef(new Set<string>());
   const resumeAfterAnswer = useRef(new Set<string>());
   const localRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -60,7 +66,7 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
         `/api/inference/questions?${new URLSearchParams({ thread_id: threadId })}`,
         { signal: controller.signal },
       );
-      if (!response.ok) throw new Error("Could not load questions");
+      if (!response.ok) throw new Error(tRef.current("chatAgent.loadFailed"));
       const data = (await response.json()) as { questions: Question[] };
       if (!controller.signal.aborted) {
         const fresh = data.questions.findIndex(
@@ -159,8 +165,8 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
       if (!response.ok)
         throw new Error(
           response.status === 409
-            ? "This question was already answered in another tab."
-            : "Could not send your answer. Try again.",
+            ? t("chatAgent.alreadyAnswered")
+            : t("chatAgent.sendFailed"),
         );
       if (!alive.current) return;
       await refreshRef.current();
@@ -179,7 +185,9 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
     } catch (failure) {
       if (alive.current)
         setError(
-          failure instanceof Error ? failure.message : "Could not send answer",
+          failure instanceof Error
+            ? failure.message
+            : t("chatAgent.sendFailed"),
         );
     } finally {
       if (alive.current) setSending(false);
@@ -187,7 +195,8 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
   };
   return (
     <section
-      aria-label="Agent questions"
+      aria-label={t("chatAgent.questions")}
+      aria-busy={sending}
       className="mb-3 max-h-[min(60dvh,32rem)] overflow-y-auto rounded-[24px] border border-border bg-card px-3 py-4 text-card-foreground"
     >
       <div className="mb-5 flex items-center justify-between gap-2 px-2 text-sm text-muted-foreground">
@@ -199,7 +208,7 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
         >
           <span className="inline-flex items-center gap-2">
             <CircleHelp aria-hidden="true" className="size-4" />
-            Question
+            {t("chatAgent.question")}
           </span>
         </button>
         <div className="flex items-center gap-2">
@@ -209,20 +218,23 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Previous question"
+                aria-label={t("chatAgent.previous")}
                 disabled={index <= 0}
                 onClick={() => setIndex(Math.max(0, index - 1))}
               >
                 ‹
               </Button>
               <span aria-live="polite">
-                {Math.min(index + 1, visible.length)} of {visible.length}
+                {t("chatAgent.progress", {
+                  current: Math.min(index + 1, visible.length),
+                  total: visible.length,
+                })}
               </span>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Next question"
+                aria-label={t("chatAgent.nextQuestion")}
                 disabled={index >= visible.length - 1}
                 onClick={() => setIndex(index + 1)}
               >
@@ -234,7 +246,9 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={collapsed ? "Expand questions" : "Minimize questions"}
+            aria-label={
+              collapsed ? t("chatAgent.expand") : t("chatAgent.minimize")
+            }
             onClick={() => setCollapsed(!collapsed)}
           >
             {collapsed ? "+" : "×"}
@@ -251,14 +265,16 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
           </p>
           {current.answer !== null && !current.skipped ? (
             <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-              {current.skipped ? "Skipped" : current.answer} ·{" "}
-              {current.received ? "Received by agent" : "Submitted"}
+              {current.skipped ? t("chatAgent.skipped") : current.answer} ·{" "}
+              {current.received
+                ? t("chatAgent.received")
+                : t("chatAgent.submitted")}
             </p>
           ) : (
             <>
               {(Boolean(current.skipped) || skips[current.id]) && (
                 <p className="mb-2 px-2 text-xs text-muted-foreground">
-                  Skipped · You can still answer this question.
+                  {t("chatAgent.canStillAnswer")}
                 </p>
               )}
               <div
@@ -294,8 +310,8 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                   className="size-4 shrink-0 text-muted-foreground"
                 />
                 <textarea
-                  aria-label="Write your own response"
-                  placeholder="Or write your own response"
+                  aria-label={t("chatAgent.customLabel")}
+                  placeholder={t("chatAgent.customPlaceholder")}
                   rows={1}
                   maxLength={8000}
                   disabled={sending}
@@ -307,7 +323,11 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                   }}
                   onKeyDown={(e) => {
                     e.stopPropagation();
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    if (
+                      !e.nativeEvent.isComposing &&
+                      e.key === "Enter" &&
+                      (e.ctrlKey || e.metaKey)
+                    ) {
                       e.preventDefault();
                       void submit(Boolean(skips[current.id]) && !answer.trim());
                     }
@@ -322,7 +342,7 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                     disabled={sending}
                     onClick={() => void submit(true, false)}
                   >
-                    Skip
+                    {t("chatAgent.skip")}
                   </Button>
                   <Button
                     type="button"
@@ -333,7 +353,7 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                     }
                   >
                     {sending
-                      ? "Sending…"
+                      ? t("chatAgent.sending")
                       : visible.some(
                             (q) =>
                               q.id !== current.id &&
@@ -344,10 +364,10 @@ function QuestionsForThread({ threadId }: { threadId: string }) {
                                   : q.options[selections[q.id]!]
                               )?.trim(),
                           )
-                        ? "Next"
+                        ? t("chatAgent.next")
                         : visible.length > 1
-                          ? "Send all"
-                          : "Send"}
+                          ? t("chatAgent.sendAll")
+                          : t("chatAgent.send")}
                   </Button>
                 </div>
               </div>

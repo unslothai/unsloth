@@ -2,9 +2,11 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { CONTINUE_RESPONSE_EVENT } from "@/features/chat/utils/resume-conversation";
-import { ResumeConversationControl } from "@/features/chat/components/resume-conversation";
-import { UserQuestions } from "@/features/chat/components/user-questions";
+import {
+  CONTINUE_RESPONSE_EVENT,
+  ResumeConversationControl,
+  UserQuestions,
+} from "@/features/chat";
 
 import {
   CharacterReplyFrame,
@@ -9694,8 +9696,8 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 );
 
 const UserMessage: FC = () => {
-  const resumed = useAuiState(({ message }) => message.metadata.custom?.resumeConversation === true);
   const t = useT();
+  const resumed = useAuiState(({ message }) => message.metadata.custom?.resumeConversation === true);
   const focusReveal = useActionBarFocusReveal();
   const id = useAuiState(({ message }) => message.id);
   const [arriving] = useState(() => !shownPrompts.has(id));
@@ -9734,7 +9736,7 @@ const UserMessage: FC = () => {
               <div
                 dir="auto"
                 className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                {resumed ? <span>Continue</span> : <MessagePrimitive.Parts />}
+                {resumed ? <span>{t("onboarding.continue")}</span> : <MessagePrimitive.Parts />}
               </div>
             ) : null}
             <UserMessageFooter>

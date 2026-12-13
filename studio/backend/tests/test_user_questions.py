@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
+import asyncio
+import copy
 import importlib.util
 import json
 import sqlite3
@@ -392,3 +395,55 @@ def test_resume_capacity_endpoint_recovers_received_answers(store):
     preview = get_questions(thread_id = "chat", _subject = "test", recover = True)["context"]
     assert preview == questions.question_context("chat", recover = True)
     assert answer in preview[0]["content"]
+
+
+@pytest.mark.parametrize("continuing", [False, True])
+def test_request_recovers_delivered_answers_only_for_explicit_continuation(store, continuing):
+    """Execute the real request-context branch without loading the inference engines."""
+    source = Path(__file__).resolve().parents[1] / "routes" / "inference.py"
+    tree = ast.parse(source.read_text(encoding = "utf-8"))
+    request = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce_openai_chat_completions"
+    )
+    branch = next(
+        node
+        for node in request.body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "_ui_events and payload.thread_id"
+    )
+    wrapper = ast.parse("async def inject(payload):\n    pass\n")
+    wrapper.body[0].body = [
+        copy.deepcopy(branch),
+        ast.Return(value = ast.Name(id = "payload", ctx = ast.Load())),
+    ]
+
+    class Message:
+        def __init__(self, **values):
+            self.__dict__.update(values)
+
+        def model_dump(self):
+            return vars(self)
+
+    scope = {
+        "_ui_events": True,
+        "asyncio": asyncio,
+        "ChatMessage": Message,
+        "_continue_final_message": lambda payload, **kwargs: payload.continue_final_message,
+    }
+    exec(compile(ast.fix_missing_locations(wrapper), str(source), "exec"), scope)
+    questions.execute(ask(), "chat")
+    row = questions.list_questions("chat")[0]
+    questions.submit_answer("chat", row["id"], "Blue", False)
+    questions.mark_received("chat", [row["id"]])
+    payload = types.SimpleNamespace(
+        thread_id = "chat",
+        continue_final_message = continuing,
+        messages = [
+            Message(role = "user", content = "Original request"),
+            Message(role = "assistant", content = "Partial"),
+        ],
+    )
+    result = asyncio.run(scope["inject"](payload))
+    assert any("Blue" in message.content for message in result.messages) is continuing
+    assert result.messages[-1].role == "assistant"

@@ -2,6 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type { RenderContextUsage } from "./components/context-usage-bar";
+export { ResumeConversationControl } from "./components/resume-conversation";
+export { UserQuestions } from "./components/user-questions";
+export { CONTINUE_RESPONSE_EVENT } from "./utils/resume-conversation";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
 export {
   BACKGROUND_TAIL_LINES,

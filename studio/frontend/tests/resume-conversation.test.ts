@@ -12,7 +12,10 @@ import {
 } from "../src/features/chat/utils/resume-conversation.ts";
 
 test("work resume rejects synthesis models, including a newly picked speech model", () => {
-  assert.equal(resumeAllowsModel({ isAudio: true, hasAudioInput: false }), false);
+  assert.equal(
+    resumeAllowsModel({ isAudio: true, hasAudioInput: false }),
+    false,
+  );
   assert.equal(resumeAllowsModel({ isAudio: true }), false);
   assert.equal(resumeAllowsModel({ isAudio: true, hasAudioInput: true }), true);
   assert.equal(resumeAllowsModel({ isAudio: false }), true);
@@ -20,12 +23,40 @@ test("work resume rejects synthesis models, including a newly picked speech mode
 });
 
 test("resume compaction follows the supported backend and tool capabilities", () => {
-  const plain = { external: false, supportsTools: true, resumableBackend: false, npu: false };
-  assert.equal(resumeSupportsCompaction(plain), false, "Transformers cannot compact");
-  assert.equal(resumeSupportsCompaction({ ...plain, resumableBackend: true }), true, "GGUF/MLX");
+  const plain = {
+    external: false,
+    supportsTools: true,
+    resumableBackend: false,
+    npu: false,
+  };
+  assert.equal(
+    resumeSupportsCompaction(plain),
+    false,
+    "Transformers cannot compact",
+  );
+  assert.equal(
+    resumeSupportsCompaction({ ...plain, resumableBackend: true }),
+    true,
+    "GGUF/MLX",
+  );
   assert.equal(resumeSupportsCompaction({ ...plain, npu: true }), true);
-  assert.equal(resumeSupportsCompaction({ ...plain, resumableBackend: true, supportsTools: false }), false);
-  assert.equal(resumeSupportsCompaction({ ...plain, external: true, supportsTools: false }), true, "cloud summary");
+  assert.equal(
+    resumeSupportsCompaction({
+      ...plain,
+      resumableBackend: true,
+      supportsTools: false,
+    }),
+    false,
+  );
+  assert.equal(
+    resumeSupportsCompaction({
+      ...plain,
+      external: true,
+      supportsTools: false,
+    }),
+    true,
+    "cloud summary",
+  );
 });
 
 test("resume context preview retains the prior assistant and its completed tools", () => {

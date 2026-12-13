@@ -5,6 +5,48 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const fa = {
+  chatAgent: {
+    chooseChatModel: "برای از سرگیری این مکالمه یک مدل گپ انتخاب کنید.",
+    checkAnswersFailed:
+      "نمیتوان پاسخهای سؤال معلق را بررسی کرد. دوباره امتحان کنید.",
+    modelChanged: "مدل بارگذاری شده تغییر کرد. Resume را دوباره امتحان کنید.",
+    contextFailed: "زمینه گفتگو بررسی نشد",
+    retryOrChoose: "دوباره امتحان کنید یا مدل دیگری را انتخاب کنید.",
+    checking: "بررسی زمینه",
+    resume: "از سرگیری پاسخ",
+    currentModel: "با مدل فعلی از سر بگیرید",
+    chooseToResume: "مدلی را برای از سرگیری انتخاب کنید",
+    capacityEstimate: "این گفتگو ممکن است به فضای زمینه بیشتری نیاز داشته باشد",
+    capacity: "این گفتگو به فضای زمینه بیشتری نیاز دارد",
+    compactHint:
+      "قبل از ادامه مکالمه را فشرده کنید یا مدلی با پنجره زمینه بزرگتر انتخاب کنید.",
+    unsupportedHint:
+      "مدلی با پنجره زمینه بزرگتر انتخاب کنید. فشرده سازی توسط مدل فعلی و باطن پشتیبانی نمی شود.",
+    answersPreserved: "پاسخ سوالات شما در دسترس خواهد بود.",
+    chooseModel: "مدل را انتخاب کنید",
+    compactResume: "فشرده و رزومه",
+    loadFailed: "سوالات بارگیری نشد",
+    alreadyAnswered: "این سوال قبلا در برگه دیگری پاسخ داده شده بود.",
+    sendFailed: "پاسخ شما ارسال نشد دوباره امتحان کنید.",
+    questions: "سوالات نماینده",
+    question: "سوال",
+    previous: "سوال قبلی",
+    nextQuestion: "سوال بعدی",
+    progress: "{current} از {total}",
+    expand: "سوالات را گسترش دهید",
+    minimize: "سوالات را به حداقل برسانید",
+    skipped: "رد شد",
+    received: "توسط نماینده دریافت شد",
+    submitted: "ارسال شد",
+    canStillAnswer: "رد شد · هنوز هم می توانید به این سوال پاسخ دهید.",
+    customLabel: "پاسخ خود را بنویسید",
+    customPlaceholder: "یا پاسخ خود را بنویسید",
+    skip: "پرش کنید",
+    sending: "در حال ارسال…",
+    next: "بعدی",
+    sendAll: "ارسال همه",
+    send: "ارسال کنید",
+  },
   turns: {
     label: "نوبت {number}",
     bookmarkedLabel: "نوبت {number}، نشانک‌شده",

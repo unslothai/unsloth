@@ -5,6 +5,50 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const es419 = {
+  chatAgent: {
+    chooseChatModel: "Elija un modelo de chat para reanudar esta conversación.",
+    checkAnswersFailed:
+      "No se pudieron verificar las respuestas a las preguntas pendientes. Intentar otra vez.",
+    modelChanged: "El modelo cargado cambió. Intente reanudar nuevamente.",
+    contextFailed: "No se pudo verificar el contexto de la conversación",
+    retryOrChoose: "Inténtalo de nuevo o elige otro modelo.",
+    checking: "Comprobando el contexto",
+    resume: "Reanudar respuesta",
+    currentModel: "Reanudar con el modelo actual",
+    chooseToResume: "Elige un modelo para reanudar",
+    capacityEstimate:
+      "Esta conversación puede necesitar más espacio de contexto.",
+    capacity: "Esta conversación necesita más espacio de contexto.",
+    compactHint:
+      "Compacte la conversación antes de continuar o elija un modelo con una ventana de contexto más grande.",
+    unsupportedHint:
+      "Elija un modelo con una ventana contextual más grande. La compactación no es compatible con el modelo actual ni con el backend.",
+    answersPreserved:
+      "Las respuestas a sus preguntas permanecerán disponibles.",
+    chooseModel: "Elige modelo",
+    compactResume: "Compactar y reanudar",
+    loadFailed: "No se pudieron cargar las preguntas",
+    alreadyAnswered: "Esta pregunta ya fue respondida en otra pestaña.",
+    sendFailed: "No se pudo enviar tu respuesta. Intentar otra vez.",
+    questions: "Preguntas del agente",
+    question: "Pregunta",
+    previous: "Pregunta anterior",
+    nextQuestion: "Siguiente pregunta",
+    progress: "{current} de {total}",
+    expand: "Ampliar preguntas",
+    minimize: "Minimizar preguntas",
+    skipped: "Saltado",
+    received: "Recibido por el agente",
+    submitted: "Enviado",
+    canStillAnswer: "Omitido · Aún puedes responder esta pregunta.",
+    customLabel: "Escribe tu propia respuesta",
+    customPlaceholder: "O escribe tu propia respuesta",
+    skip: "Saltar",
+    sending: "Enviando…",
+    next: "Siguiente",
+    sendAll: "Enviar todo",
+    send: "enviar",
+  },
   turns: {
     label: "Turno {number}",
     bookmarkedLabel: "Turno {number}, con marcador",

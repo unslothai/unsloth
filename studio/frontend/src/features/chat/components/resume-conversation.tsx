@@ -3,6 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,6 +42,7 @@ export function ResumeConversationControl({
   visible = true,
 }: { disabled?: boolean; visible?: boolean }) {
   const aui = useAui();
+  const t = useT();
   const active = useChatActive();
   const picker = useComposerModelPickerSource();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -52,21 +54,24 @@ export function ResumeConversationControl({
   const lastId = useAuiState(({ thread }) => thread.messages.at(-1)?.id);
   const model = useChatRuntimeStore((s) => s.params.checkpoint);
   const loading = useChatRuntimeStore((s) => s.modelLoading);
-  const audioOutputModel = useChatRuntimeStore((s) => !resumeAllowsModel(
-    s.models.find((m) => m.id === s.params.checkpoint),
-  ));
-  const canCompact = useChatRuntimeStore((s) => resumeSupportsCompaction({
-    external: Boolean(parseExternalModelId(s.params.checkpoint)),
-    supportsTools: s.supportsTools,
-    resumableBackend: resumesThought({
-      loadedIsGguf: s.loadedIsGguf,
-      loadedIsMlx: s.loadedIsMlx,
-      activeGgufVariant: s.activeGgufVariant,
-      activeNativePathToken: s.activeNativePathToken,
-      checkpoint: s.params.checkpoint,
+  const audioOutputModel = useChatRuntimeStore(
+    (s) =>
+      !resumeAllowsModel(s.models.find((m) => m.id === s.params.checkpoint)),
+  );
+  const canCompact = useChatRuntimeStore((s) =>
+    resumeSupportsCompaction({
+      external: Boolean(parseExternalModelId(s.params.checkpoint)),
+      supportsTools: s.supportsTools,
+      resumableBackend: resumesThought({
+        loadedIsGguf: s.loadedIsGguf,
+        loadedIsMlx: s.loadedIsMlx,
+        activeGgufVariant: s.activeGgufVariant,
+        activeNativePathToken: s.activeNativePathToken,
+        checkpoint: s.params.checkpoint,
+      }),
+      npu: isNpuModelId(s.params.checkpoint),
     }),
-    npu: isNpuModelId(s.params.checkpoint),
-  }));
+  );
   const pending = useRef<{
     threadId: string;
     lastId: string | undefined;
@@ -91,8 +96,12 @@ export function ResumeConversationControl({
     pending.current = null;
     // Recheck the live model after the asynchronous capacity check or model picker.
     const live = useChatRuntimeStore.getState();
-    if (!resumeAllowsModel(live.models.find((m) => m.id === live.params.checkpoint))) {
-      toast.info("Choose a chat model to resume this conversation.");
+    if (
+      !resumeAllowsModel(
+        live.models.find((m) => m.id === live.params.checkpoint),
+      )
+    ) {
+      toast.info(t("chatAgent.chooseChatModel"));
       return;
     }
     let continued = false;
@@ -108,12 +117,10 @@ export function ResumeConversationControl({
     );
     if (!continued) {
       const last = aui.thread().getState().messages.at(-1);
-      aui
-        .thread()
-        .startRun({
-          parentId: last?.id ?? null,
-          runConfig: { custom: { [WORK_RESUME_KEY]: true } },
-        });
+      aui.thread().startRun({
+        parentId: last?.id ?? null,
+        runConfig: { custom: { [WORK_RESUME_KEY]: true } },
+      });
     }
   };
   const resume = async () => {
@@ -129,7 +136,7 @@ export function ResumeConversationControl({
     }
     if (audioOutputModel) {
       pending.current = null;
-      toast.info("Choose a chat model to resume this conversation.");
+      toast.info(t("chatAgent.chooseChatModel"));
       picker?.onOpenChange(true);
       return;
     }
@@ -163,7 +170,7 @@ export function ResumeConversationControl({
         `/api/inference/questions?${new URLSearchParams({ thread_id: threadId, recover: "true" })}`,
       );
       if (!questionResponse.ok)
-        throw new Error("Could not check pending question answers. Try again.");
+        throw new Error(t("chatAgent.checkAnswersFailed"));
       const questionData = (await questionResponse.json()) as {
         context: typeof history.messages;
       };
@@ -208,7 +215,7 @@ export function ResumeConversationControl({
         }
       }
       if (countedModel != null && countedModel !== model)
-        throw new Error("The loaded model changed. Try Resume again.");
+        throw new Error(t("chatAgent.modelChanged"));
       const live = useChatRuntimeStore.getState();
       if (
         live.params.checkpoint !== model ||
@@ -222,11 +229,9 @@ export function ResumeConversationControl({
         setCapacity(true);
       } else append();
     } catch (error) {
-      toast.error("Could not check conversation context", {
+      toast.error(t("chatAgent.contextFailed"), {
         description:
-          error instanceof Error
-            ? error.message
-            : "Try again or choose another model.",
+          error instanceof Error ? error.message : t("chatAgent.retryOrChoose"),
       });
     } finally {
       inFlight.current = false;
@@ -275,9 +280,11 @@ export function ResumeConversationControl({
           size="icon"
           className="aui-composer-resume ml-1.5 size-9 rounded-full"
           disabled={disabled || checking || running || Boolean(loading)}
-          aria-label={checking ? "Checking context" : "Resume response"}
+          aria-label={
+            checking ? t("chatAgent.checking") : t("chatAgent.resume")
+          }
           title={
-            model ? "Resume with the current model" : "Choose a model to resume"
+            model ? t("chatAgent.currentModel") : t("chatAgent.chooseToResume")
           }
           onClick={() => void resume()}
         >
@@ -288,14 +295,14 @@ export function ResumeConversationControl({
         <DialogContent>
           <DialogTitle>
             {estimated
-              ? "This conversation may need more context space"
-              : "This conversation needs more context space"}
+              ? t("chatAgent.capacityEstimate")
+              : t("chatAgent.capacity")}
           </DialogTitle>
           <DialogDescription>
             {canCompact
-              ? "Compact the conversation before continuing, or choose a model with a larger context window."
-              : "Choose a model with a larger context window. Compaction is not supported by the current model and backend."}
-            {" "}Your question answers will remain available.
+              ? t("chatAgent.compactHint")
+              : t("chatAgent.unsupportedHint")}{" "}
+            {t("chatAgent.answersPreserved")}
           </DialogDescription>
           <div className="flex justify-end gap-2">
             <Button
@@ -307,28 +314,30 @@ export function ResumeConversationControl({
                 picker?.onOpenChange(true);
               }}
             >
-              Choose model
+              {t("chatAgent.chooseModel")}
             </Button>
-            {canCompact && <Button
-              type="button"
-              onClick={() => {
-                const target = contextTarget.current;
-                setCapacity(false);
-                if (
-                  !canCompact ||
-                  !threadId ||
-                  target?.threadId !== threadId ||
-                  target.lastId !== lastId ||
-                  target.model !== model ||
-                  running
-                )
-                  return;
-                requestThreadCompaction(threadId);
-                append();
-              }}
-            >
-              Compact and resume
-            </Button>}
+            {canCompact && (
+              <Button
+                type="button"
+                onClick={() => {
+                  const target = contextTarget.current;
+                  setCapacity(false);
+                  if (
+                    !canCompact ||
+                    !threadId ||
+                    target?.threadId !== threadId ||
+                    target.lastId !== lastId ||
+                    target.model !== model ||
+                    running
+                  )
+                    return;
+                  requestThreadCompaction(threadId);
+                  append();
+                }}
+              >
+                {t("chatAgent.compactResume")}
+              </Button>
+            )}
           </div>
         </DialogContent>
       </Dialog>

@@ -5,6 +5,49 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const vi = {
+  chatAgent: {
+    chooseChatModel:
+      "Chọn một mô hình trò chuyện để tiếp tục cuộc trò chuyện này.",
+    checkAnswersFailed:
+      "Không thể kiểm tra câu trả lời cho câu hỏi đang chờ xử lý. Hãy thử lại.",
+    modelChanged: "Mô hình được tải đã thay đổi. Hãy thử tiếp tục lại.",
+    contextFailed: "Không thể kiểm tra ngữ cảnh cuộc trò chuyện",
+    retryOrChoose: "Hãy thử lại hoặc chọn một mẫu khác.",
+    checking: "Kiểm tra bối cảnh",
+    resume: "Tiếp tục phản hồi",
+    currentModel: "Tiếp tục với mô hình hiện tại",
+    chooseToResume: "Chọn một mô hình để tiếp tục",
+    capacityEstimate: "Cuộc trò chuyện này có thể cần thêm không gian ngữ cảnh",
+    capacity: "Cuộc trò chuyện này cần thêm không gian ngữ cảnh",
+    compactHint:
+      "Thu gọn cuộc trò chuyện trước khi tiếp tục hoặc chọn mô hình có cửa sổ ngữ cảnh lớn hơn.",
+    unsupportedHint:
+      "Chọn một mô hình có cửa sổ ngữ cảnh lớn hơn. Việc nén không được hỗ trợ bởi mô hình và chương trình phụ trợ hiện tại.",
+    answersPreserved: "Câu trả lời cho câu hỏi của bạn sẽ vẫn có sẵn.",
+    chooseModel: "Chọn mô hình",
+    compactResume: "Thu gọn và tiếp tục",
+    loadFailed: "Không thể tải câu hỏi",
+    alreadyAnswered: "Câu hỏi này đã được trả lời trong một tab khác.",
+    sendFailed: "Không thể gửi câu trả lời của bạn. Hãy thử lại.",
+    questions: "Câu hỏi của đại lý",
+    question: "Câu hỏi",
+    previous: "Câu hỏi trước",
+    nextQuestion: "Câu hỏi tiếp theo",
+    progress: "{current} trong số {total}",
+    expand: "Mở rộng câu hỏi",
+    minimize: "Giảm thiểu câu hỏi",
+    skipped: "Đã bỏ qua",
+    received: "Đại lý nhận",
+    submitted: "Đã gửi",
+    canStillAnswer: "Bỏ qua · Bạn vẫn có thể trả lời câu hỏi này.",
+    customLabel: "Viết câu trả lời của riêng bạn",
+    customPlaceholder: "Hoặc viết câu trả lời của riêng bạn",
+    skip: "Bỏ qua",
+    sending: "Đang gửi…",
+    next: "Tiếp theo",
+    sendAll: "Gửi tất cả",
+    send: "Gửi",
+  },
   turns: {
     label: "Lượt {number}",
     bookmarkedLabel: "Lượt {number}, đã đánh dấu",

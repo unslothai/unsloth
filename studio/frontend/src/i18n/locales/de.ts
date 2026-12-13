@@ -5,6 +5,55 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const de = {
+  chatAgent: {
+    chooseChatModel:
+      "Wählen Sie ein Chat-Modell, um dieses Gespräch fortzusetzen.",
+    checkAnswersFailed:
+      "Ausstehende Fragenantworten konnten nicht überprüft werden. Versuchen Sie es erneut.",
+    modelChanged:
+      "Das geladene Modell hat sich geändert. Versuchen Sie es erneut.",
+    contextFailed: "Konversationskontext konnte nicht überprüft werden",
+    retryOrChoose:
+      "Versuchen Sie es erneut oder wählen Sie ein anderes Modell.",
+    checking: "Kontext prüfen",
+    resume: "Antwort fortsetzen",
+    currentModel: "Mit dem aktuellen Modell fortfahren",
+    chooseToResume: "Wählen Sie ein Modell zum Fortsetzen",
+    capacityEstimate:
+      "Diese Konversation benötigt möglicherweise mehr Kontextraum",
+    capacity: "Dieses Gespräch benötigt mehr Kontextraum",
+    compactHint:
+      "Komprimieren Sie die Konversation, bevor Sie fortfahren, oder wählen Sie ein Modell mit einem größeren Kontextfenster.",
+    unsupportedHint:
+      "Wählen Sie ein Modell mit einem größeren Kontextfenster. Die Komprimierung wird vom aktuellen Modell und Backend nicht unterstützt.",
+    answersPreserved:
+      "Die Antworten auf Ihre Fragen bleiben weiterhin verfügbar.",
+    chooseModel: "Modell auswählen",
+    compactResume: "Komprimieren und fortsetzen",
+    loadFailed: "Fragen konnten nicht geladen werden",
+    alreadyAnswered:
+      "Diese Frage wurde bereits in einem anderen Tab beantwortet.",
+    sendFailed:
+      "Ihre Antwort konnte nicht gesendet werden. Versuchen Sie es erneut.",
+    questions: "Agentenfragen",
+    question: "Frage",
+    previous: "Vorherige Frage",
+    nextQuestion: "Nächste Frage",
+    progress: "{current} von {total}",
+    expand: "Fragen erweitern",
+    minimize: "Minimieren Sie Fragen",
+    skipped: "Übersprungen",
+    received: "Vom Agenten erhalten",
+    submitted: "Eingereicht",
+    canStillAnswer: "Übersprungen · Sie können diese Frage noch beantworten.",
+    customLabel: "Schreiben Sie Ihre eigene Antwort",
+    customPlaceholder: "Oder schreiben Sie Ihre eigene Antwort",
+    skip: "Überspringen",
+    sending: "Senden…",
+    next: "Als nächstes",
+    sendAll: "Alles senden",
+    send: "Senden",
+  },
   turns: {
     label: "Runde {number}",
     bookmarkedLabel: "Runde {number}, mit Lesezeichen",

@@ -5,6 +5,49 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const ptBR = {
+  chatAgent: {
+    chooseChatModel: "Escolha um modelo de chat para retomar esta conversa.",
+    checkAnswersFailed:
+      "Não foi possível verificar as respostas das perguntas pendentes. Tente novamente.",
+    modelChanged: "O modelo carregado mudou. Tente retomar novamente.",
+    contextFailed: "Não foi possível verificar o contexto da conversa",
+    retryOrChoose: "Tente novamente ou escolha outro modelo.",
+    checking: "Verificando o contexto",
+    resume: "Retomar resposta",
+    currentModel: "Continuar com o modelo atual",
+    chooseToResume: "Escolha um modelo para retomar",
+    capacityEstimate: "Esta conversa pode precisar de mais espaço de contexto",
+    capacity: "Esta conversa precisa de mais espaço de contexto",
+    compactHint:
+      "Compacte a conversa antes de continuar ou escolha um modelo com uma janela de contexto maior.",
+    unsupportedHint:
+      "Escolha um modelo com uma janela de contexto maior. A compactação não é suportada pelo modelo e back-end atuais.",
+    answersPreserved:
+      "As respostas às suas perguntas permanecerão disponíveis.",
+    chooseModel: "Escolha o modelo",
+    compactResume: "Compactar e retomar",
+    loadFailed: "Não foi possível carregar as perguntas",
+    alreadyAnswered: "Essa pergunta já foi respondida em outra aba.",
+    sendFailed: "Não foi possível enviar sua resposta. Tente novamente.",
+    questions: "Perguntas do agente",
+    question: "Pergunta",
+    previous: "Pergunta anterior",
+    nextQuestion: "Próxima pergunta",
+    progress: "{current} de {total}",
+    expand: "Expandir perguntas",
+    minimize: "Minimize as perguntas",
+    skipped: "Ignorado",
+    received: "Recebido pelo agente",
+    submitted: "Enviado",
+    canStillAnswer: "Ignorado · Você ainda pode responder a esta pergunta.",
+    customLabel: "Escreva sua própria resposta",
+    customPlaceholder: "Ou escreva sua própria resposta",
+    skip: "Pular",
+    sending: "Enviando…",
+    next: "Próximo",
+    sendAll: "Enviar tudo",
+    send: "Enviar",
+  },
   turns: {
     label: "Turno {number}",
     bookmarkedLabel: "Turno {number}, com marcador",

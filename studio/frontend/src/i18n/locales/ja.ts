@@ -6,6 +6,51 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const ja = {
+  chatAgent: {
+    chooseChatModel:
+      "この会話を再開するには、チャット モデルを選択してください。",
+    checkAnswersFailed:
+      "保留中の質問の回答を確認できませんでした。もう一度やり直してください。",
+    modelChanged:
+      "ロードされたモデルが変更されました。もう一度再開してみてください。",
+    contextFailed: "会話のコンテキストを確認できませんでした",
+    retryOrChoose: "もう一度試すか、別のモデルを選択してください。",
+    checking: "コンテキストの確認",
+    resume: "応答を再開する",
+    currentModel: "現在のモデルで再開",
+    chooseToResume: "再開するモデルを選択してください",
+    capacityEstimate:
+      "この会話にはさらに多くのコンテキスト スペースが必要になる可能性があります",
+    capacity: "この会話にはより多くのコンテキストスペースが必要です",
+    compactHint:
+      "続行する前に会話をコンパクトにするか、より大きなコンテキスト ウィンドウを持つモデルを選択してください。",
+    unsupportedHint:
+      "より大きなコンテキスト ウィンドウを持つモデルを選択してください。圧縮は現在のモデルとバックエンドではサポートされていません。",
+    answersPreserved: "ご質問への回答は引き続きご利用いただけます。",
+    chooseModel: "モデルを選択してください",
+    compactResume: "圧縮して再開",
+    loadFailed: "質問を読み込めませんでした",
+    alreadyAnswered: "この質問は別のタブですでに回答されています。",
+    sendFailed: "回答を送信できませんでした。もう一度やり直してください。",
+    questions: "エージェントの質問",
+    question: "質問",
+    previous: "前の質問",
+    nextQuestion: "次の質問",
+    progress: "{current}/{total}",
+    expand: "質問を拡大する",
+    minimize: "質問を最小限に抑える",
+    skipped: "スキップされました",
+    received: "代理店が受け取りました",
+    submitted: "提出済み",
+    canStillAnswer: "スキップ · この質問にはまだ回答できます。",
+    customLabel: "あなた自身の応答を書いてください",
+    customPlaceholder: "または、独自の応答を書いてください",
+    skip: "スキップ",
+    sending: "送信中…",
+    next: "次へ",
+    sendAll: "すべて送信",
+    send: "送信",
+  },
   turns: {
     label: "ターン {number}",
     bookmarkedLabel: "ターン {number}（ブックマーク済み）",

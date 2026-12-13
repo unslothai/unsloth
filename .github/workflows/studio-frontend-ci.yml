@@ -44,6 +44,7 @@ on:
       - 'tests/studio/playwright_code_block_flicker.py'
       - 'tests/studio/playwright_link_definition_probe.py'
       - 'tests/studio/playwright_user_message_time.py'
+      - 'tests/studio/playwright_agent_questions.py'
       - 'tests/studio/playwright_message_timing_card.py'
       - 'tests/studio/playwright_progressive_rows.py'
       - 'tests/studio/playwright_long_chat_renders.py'
@@ -119,6 +120,7 @@ on:
       - 'tests/studio/playwright_code_block_flicker.py'
       - 'tests/studio/playwright_link_definition_probe.py'
       - 'tests/studio/playwright_user_message_time.py'
+      - 'tests/studio/playwright_agent_questions.py'
       - 'tests/studio/playwright_message_timing_card.py'
       - 'tests/studio/playwright_progressive_rows.py'
       - 'tests/studio/playwright_long_chat_renders.py'
@@ -555,6 +557,7 @@ jobs:
             # Node suite runs no effects: observer, re-arming, cleanup need this browser check.
             run_check progressive_rows 5m python3 tests/studio/playwright_progressive_rows.py
             run_check user_message_time 5m python3 tests/studio/playwright_user_message_time.py
+            run_check agent_questions 5m python3 tests/studio/playwright_agent_questions.py
             run_check pinned_chat_persistence 3m python3 tests/studio/playwright_pinned_chat_persistence.py
             exit "$group_failed"
           ) > logs/playwright-render-a.log 2>&1 &

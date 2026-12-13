@@ -36214,7 +36214,10 @@ async def produce_openai_chat_completions(
         from core.inference.resume_history import _is_resume
 
         last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
-        recovering = last_user is not None and _is_resume(last_user.model_dump())
+        # Native prefill is also an explicit recovery turn, without the work-resume directive.
+        recovering = _continue_final_message(payload, thought = True) or (
+            last_user is not None and _is_resume(last_user.model_dump())
+        )
         answers = await asyncio.to_thread(question_context, payload.thread_id, recovering)
         if answers:
             context = [ChatMessage(**message) for message in answers]

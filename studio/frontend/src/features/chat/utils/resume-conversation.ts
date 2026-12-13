@@ -5,7 +5,9 @@ export const CONTINUE_RESPONSE_EVENT = "unsloth:continue-response";
 export const WORK_RESUME_KEY = "unslothWorkResume";
 
 /** Matches the adapter's audio-output branch, which synthesizes rather than chats. */
-export function resumeAllowsModel(model: { isAudio?: boolean; hasAudioInput?: boolean } | undefined): boolean {
+export function resumeAllowsModel(
+  model: { isAudio?: boolean; hasAudioInput?: boolean } | undefined,
+): boolean {
   return !(model?.isAudio && !model.hasAudioInput);
 }
 
@@ -15,7 +17,11 @@ export function resumeSupportsCompaction(capabilities: {
   resumableBackend: boolean;
   npu: boolean;
 }): boolean {
-  return capabilities.external || (capabilities.supportsTools && (capabilities.resumableBackend || capabilities.npu));
+  return (
+    capabilities.external ||
+    (capabilities.supportsTools &&
+      (capabilities.resumableBackend || capabilities.npu))
+  );
 }
 
 export const RESUME_INSTRUCTION =

@@ -32,7 +32,7 @@ import {
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
 import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
-import { translate } from "@/i18n";
+import { getLocale, translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
@@ -6233,7 +6233,7 @@ export function createOpenAIStreamAdapter(
       };
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         if (workResume) {
-          throw new Error("Choose a chat model to resume this conversation.");
+          throw new Error(translate("chatAgent.chooseChatModel", undefined, getLocale()));
         }
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);

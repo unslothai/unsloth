@@ -34,11 +34,15 @@ try {
 test("parallel test workers transform modules without sharing Vite caches or HMR listeners", async () => {
   const env = { ...process.env };
   delete env.VITE_TEST_CACHE_DIR;
-  const workers = await Promise.all([0, 1].map(() => execFileAsync(
-    process.execPath,
-    ["--input-type=module", "--eval", TRANSFORM],
-    { ...options, env },
-  )));
+  const workers = await Promise.all(
+    [0, 1].map(() =>
+      execFileAsync(
+        process.execPath,
+        ["--input-type=module", "--eval", TRANSFORM],
+        { ...options, env },
+      ),
+    ),
+  );
   const results = workers.map(({ stdout, stderr }) => {
     assert.doesNotMatch(stderr, /WebSocket server error|EADDRINUSE|ENOENT/);
     return JSON.parse(stdout);
@@ -57,7 +61,12 @@ test("normal development keeps dependency discovery and HMR enabled", async () =
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   delete env.VITE_TEST_CACHE_DIR;
-  const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "--eval", String.raw`
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      String.raw`
     import { resolveConfig } from "vite";
     const config = await resolveConfig({ logLevel: "silent" }, "serve");
     console.log(JSON.stringify({
@@ -68,7 +77,10 @@ test("normal development keeps dependency discovery and HMR enabled", async () =
       noDiscovery: config.optimizeDeps.noDiscovery,
       includesScroll: config.optimizeDeps.include.includes("react-remove-scroll/UI"),
     }));
-  `], { ...options, env });
+  `,
+    ],
+    { ...options, env },
+  );
   const result = JSON.parse(stdout);
   assert.match(result.cacheDir.replaceAll("\\", "/"), /node_modules\/\.vite$/);
   assert.equal(result.hmr, true);
