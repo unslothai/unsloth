@@ -80,11 +80,15 @@ def local(x):
     return x.detach().clone() if torch.is_tensor(x) else x
 
 
+def trainable(model):
+    return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+
+
 def moments(model, inner):
     # float32 moments of every trainable weight, decoded with each group's eps
     eps = {id(p): g["eps"] for g in inner.param_groups for p in g["params"]}
     result = {}
-    for n, p in model.named_parameters():
+    for n, p in trainable(model):
         st, shape = inner.state[p], local(p).shape
         if "m_codes" in st:
             a, b = aw._dequantize_4bit(st, local(p).numel(), inner._table, eps[id(p)])
@@ -123,14 +127,22 @@ def reference(src_layout, ckpt, model):
     return w, m
 
 
-def trial(bits, src = None):
-    # src = (directory, layout, bits) of a checkpoint-2 written by another trial
-    tag = f"{layout}_bits{bits}" if src is None else f"{layout}_{src[1]}{src[2]}to{bits}"
+def trial(bits, src = None, opts = None):
+    # src = (directory, layout, bits) of a checkpoint-2 written by another trial; opts: lora, amsgrad
+    opts = opts or {}
+    suffix = "".join(f"_{k}" for k in sorted(opts) if opts[k])
+    tag = (f"{layout}_bits{bits}" if src is None else f"{layout}_{src[1]}{src[2]}to{bits}") + suffix
     torch.manual_seed(601)
+    lora = bool(opts.get("lora"))
     model, tok = FastLanguageModel.from_pretrained(
         str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
-        full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
+        full_finetuning = not lora, use_gradient_checkpointing = False, local_files_only = True,
     )
+    if lora:
+        model = FastLanguageModel.get_peft_model(
+            model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"],
+            lora_dropout = 0, bias = "none", use_gradient_checkpointing = False, random_state = 3,
+        )
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
@@ -151,6 +163,14 @@ def trial(bits, src = None):
         if (type(inner) is torch.optim.AdamW) != (not bits):
             res["bad"].append(["class", type(inner).__name__])
         groups = inner.param_groups
+        if not bits:
+            # torch AdamW keeps this run's own options (fused, amsgrad, ...), not the writer's
+            for g in groups:
+                for k in ("amsgrad", "foreach", "fused", "capturable", "maximize", "differentiable"):
+                    if g.get(k) != inner.defaults.get(k):
+                        res["bad"].append(["option", k, g.get(k), inner.defaults.get(k)])
+            if bool(opts.get("amsgrad")) != bool(inner.defaults.get("amsgrad")):
+                res["bad"].append(["amsgrad requested", inner.defaults.get("amsgrad")])
         want = 1e-3 * (4 - state.global_step) / 4
         lrs = [float(g["lr"]) for g in groups]
         if len(groups) != len(lr_scheduler.base_lrs) or lrs != [float(x) for x in lr_scheduler.get_last_lr()]:
@@ -161,7 +181,7 @@ def trial(bits, src = None):
             res["bad"].append(["eps", [g["eps"] for g in groups]])
         decay = set(trainer.get_decay_parameter_names(model))
         wd = {id(p): g["weight_decay"] for g in groups for p in g["params"]}
-        for n, p in model.named_parameters():
+        for n, p in trainable(model):
             st = inner.state[p]
             if wd[id(p)] != (0.01 if n in decay else 0.0):
                 res["bad"].append(["weight_decay", n, wd[id(p)]])
@@ -187,7 +207,7 @@ def trial(bits, src = None):
                 res["bad"].append(["weights"])
             now = moments(model, inner)
             exact, err = 0, {}
-            for n, p in model.named_parameters():
+            for n, p in trainable(model):
                 bits_now = aw._saved_bits(inner.state[p])
                 for x, y in zip(now[n], m[n]):
                     y = y.float()
@@ -198,8 +218,12 @@ def trial(bits, src = None):
                             res["bad"].append(["moment", n])
                     else:
                         key = ("table" if n in TABLES else "other") + str(bits_now)
-                        err[key] = max(err.get(key, 0.0), float((x - y).norm() / y.norm().clamp_min(1e-30)))
-            res.update(exact = exact, dense = 2 * sum(aw._saved_bits(inner.state[p]) is None for p in model.parameters()), rel_l2 = err)
+                        ratio = float((x - y).norm() / y.norm().clamp_min(1e-30))
+                        if not (torch.isfinite(x).all() and torch.isfinite(y).all() and ratio == ratio):
+                            res["bad"].append(["finite moment", n])
+                        err[key] = max(err.get(key, 0.0), ratio)
+            dense = 2 * sum(aw._saved_bits(inner.state[p]) is None for _, p in trainable(model))
+            res.update(exact = exact, dense = dense, rel_l2 = err)
 
         def on_step_end(self, args, state, control, optimizer = None, lr_scheduler = None, **kw):
             inner = check(state, optimizer, lr_scheduler)
@@ -210,17 +234,22 @@ def trial(bits, src = None):
                 )
 
     cb = Check()
+    extra = {}
+    if opts.get("amsgrad"):
+        extra["optimizer_cls_and_kwargs"] = (
+            torch.optim.AdamW, dict(lr = 1e-3, eps = 1e-8, weight_decay = 0.01, amsgrad = True),
+        )
     trainer = trl.SFTTrainer(
         model = model, processing_class = tok, args = args,
-        train_dataset = Dataset.from_list(rows), callbacks = [cb],
+        train_dataset = Dataset.from_list(rows), callbacks = [cb], **extra,
     )
     if layout == "fsdp2":
         assert fsdp2_native.is_native_fsdp2(model)
     try:
         trainer.train(resume_from_checkpoint = str(out / src[0] / "checkpoint-2") if src else None)
         if src is not None:
-            moved = [n for n, p in model.named_parameters() if not torch.equal(cb.before[n], local(p))]
-            if not set(TABLES) <= set(moved):
+            moved = [n for n, p in trainable(model) if not torch.equal(cb.before[n], local(p))]
+            if not moved or not set(TABLES) & {n for n, _ in trainable(model)} <= set(moved):
                 res["bad"].append(["not trained", moved])
     except Exception as exc:
         res["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -230,7 +259,8 @@ def trial(bits, src = None):
 
 results = {}
 for item in plan:
-    tag, r = trial(item[0], tuple(item[1]) if len(item) > 1 else None)
+    src = tuple(item[1]) if len(item) > 1 and item[1] else None
+    tag, r = trial(item[0], src, item[2] if len(item) > 2 else None)
     results[tag] = r
 (out / f"result_{layout}{rank}.json").write_text(json.dumps(results))
 if distributed:
@@ -292,23 +322,73 @@ def _check(results, expect):
             if resumed:
                 assert r["exact"] == r["dense"] > 0, (rank, tag, r)
                 assert all(v <= _BOUND[k] for k, v in r["rel_l2"].items()), (rank, tag, r)
-                if tag.endswith("to0"):
+                if tag.split("_")[1].endswith("to0"):
                     assert not r["rel_l2"], (rank, tag, r)  # torch AdamW: every moment exact
-                assert r["groups"] == expect[tag], (rank, tag, r)
+                assert r["groups"] == expect[tag][0], (rank, tag, r)
+                assert set(r["rel_l2"]) == set(expect[tag][1]), (
+                    rank,
+                    tag,
+                    r,
+                )  # the codecs that engaged
 
 
 def test_tp_and_portable_resume_across_fp32_embedding_groups(tmp_path):
     pytest.importorskip("trl")
     tp32, tp0 = ["tp_bits32", "tp", 32], ["tp_bits0", "tp", 0]
-    plan = [[32], [0], [0, tp32], [32, tp32], [8, tp32], [0, tp0]]
+    lora32 = ["tp_bits32_lora", "tp", 32]
+    amsgrad, lora = {"amsgrad": True}, {"lora": True}
+    plan = [
+        [32],
+        [0],
+        [0, tp32],
+        [32, tp32],
+        [8, tp32],
+        [0, tp0],
+        [0, tp32, amsgrad],
+        [32, None, lora],
+        [0, lora32, lora],
+    ]
     tp = _run(tmp_path, "tp", plan, {"UNSLOTH_TP_SIZE": "2"})
-    # one process reading the name-keyed optimizer.pt of the same TP checkpoints
-    plan = [[0, tp32], [8, tp32], [4, tp32], [32, tp32], [0, tp0]]
+    fsdp2 = _run(tmp_path, "fsdp2", [[32]], {"UNSLOTH_FSDP2": "1"})
+    # one process reading the name-keyed optimizer.pt of the same TP / FSDP2 checkpoints
+    fs32 = ["fsdp2_bits32", "fsdp2", 32]
+    plan = [
+        [0, tp32],
+        [8, tp32],
+        [4, tp32],
+        [32, tp32],
+        [0, tp0],
+        [0, tp32, amsgrad],
+        [0, fs32],
+        [8, fs32],
+        [4, fs32],
+    ]
     one = _run(tmp_path, "one", plan, {})
-    _check(tp, {"tp_tp32to0": 4, "tp_tp32to32": 4, "tp_tp32to8": 4, "tp_tp0to0": 4})
+    _check(fsdp2, {"fsdp2_bits32": None})
+    _check(
+        tp,
+        {
+            "tp_tp32to0": (4, ()),
+            "tp_tp32to32": (4, ("other4",)),
+            "tp_tp32to8": (4, ("table8", "other4")),
+            "tp_tp0to0": (4, ()),
+            "tp_tp32to0_amsgrad": (4, ()),
+            "tp_tp32to0_lora": (2, ()),
+        },
+    )
     _check(
         one,
-        {"one_tp32to0": 2, "one_tp32to8": 2, "one_tp32to4": 2, "one_tp32to32": 3, "one_tp0to0": 2},
+        {
+            "one_tp32to0": (2, ()),
+            "one_tp32to8": (2, ("table8", "other4")),
+            "one_tp32to4": (2, ("table4", "other4")),
+            "one_tp32to32": (3, ("other4",)),
+            "one_tp0to0": (2, ()),
+            "one_tp32to0_amsgrad": (2, ()),
+            "one_fsdp232to0": (2, ()),
+            "one_fsdp232to8": (2, ("table8", "other4")),
+            "one_fsdp232to4": (2, ("table4", "other4")),
+        },
     )
 
 
@@ -328,6 +408,15 @@ def test_merged_fp32_embedding_group_keeps_other_checks():
             dict(optim_bits = 8),
         )
     ]
+    # a third saved group with equal decayed lr but another base lr is not mergeable either
+    c = dict(a, params = ["proj2"], initial_lr = 2e-3)
+    with pytest.raises(RuntimeError, match = "different hyperparameters"):
+        _check_merged_groups(
+            ["proj", "proj2", "table"],
+            {"proj": a, "proj2": c, "table": b},
+            a,
+            merge_fp32_embeddings = True,
+        )
     for other, allow in [(b, False)] + [(o, True) for o in refused]:
         with pytest.raises(RuntimeError, match = "different hyperparameters"):
             _check_merged_groups(

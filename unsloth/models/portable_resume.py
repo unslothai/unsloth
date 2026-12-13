@@ -1166,7 +1166,11 @@ def _check_merged_groups(
         other = group_of.get(n)
         if other is None or other is first:
             continue
-        for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
+        keys = (set(first) | set(other)) - _GROUP_BOOKKEEPING
+        if merge_fp32_embeddings:
+            # Equal decayed lrs can hide different base lrs; the origin's scheduler entry serves the whole group.
+            keys |= {"initial_lr"} & (set(first) | set(other))
+        for key in keys:
             if key in first and key in other and _same_value(first[key], other[key]):
                 continue
             if (
@@ -1286,6 +1290,14 @@ def _load_named(
                                 stride = p.stride(),
                             )
                     out[key] = value
+                if (
+                    merge_fp32
+                    and group.get("amsgrad")
+                    and "exp_avg_sq" in out
+                    and "max_exp_avg_sq" not in out
+                ):
+                    # An amsgrad receiver skips its state init for a non-empty entry: seed the running max.
+                    out["max_exp_avg_sq"] = out["exp_avg_sq"].clone()
                 state[index] = out
             ids.append(index)
             index += 1
