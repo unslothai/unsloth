@@ -8,6 +8,8 @@ import {
   accountTransitionPending,
   sameBrowserAccount,
 } from "@/lib/account-transition";
+import { isTauri } from "@/lib/api-base";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
@@ -56,6 +58,7 @@ import {
   type TranslateTone,
   clipText,
 } from "./translate-text";
+import { type LanguagePair, parseSampling } from "./translate-settings";
 
 const PREFS_KEY = "unsloth_translate_prefs";
 const LEGACY_HISTORY_KEY = "unsloth_translate_history";
@@ -77,6 +80,14 @@ export type TranslatePrefs = {
   autoTranslate: boolean;
   saveHistory: boolean;
   keepNames: boolean;
+  autoCopy: boolean;
+  markdown: boolean;
+  scrollSync: boolean;
+  bidirectional: boolean;
+  languagePair: LanguagePair;
+  /** null leaves the model's own default. */
+  temperature: number | null;
+  topP: number | null;
 };
 
 export type TranslateError =
@@ -109,6 +120,8 @@ type TranslateState = {
   clipped: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
+  /** Bumped when Copy after translating wrote a result. */
+  autoCopies: number;
   setSource: (
     source: string,
     opened?: boolean,
@@ -195,6 +208,11 @@ function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
     : { ...prefs, from, target };
 }
 
+function defaultLanguagePair(): LanguagePair {
+  const first = suggestedTarget();
+  return [first, first === "en" ? "zh" : "en"];
+}
+
 function usableModelId(
   value: unknown,
   customModel: CustomTranslateModel | null,
@@ -260,6 +278,19 @@ function loadPrefs(): TranslatePrefs {
     autoTranslate: saved.autoTranslate === true,
     saveHistory: saved.saveHistory !== false,
     keepNames: saved.keepNames === true,
+    autoCopy: saved.autoCopy === true,
+    markdown: saved.markdown === true,
+    scrollSync: saved.scrollSync === true,
+    bidirectional: saved.bidirectional === true,
+    languagePair:
+      Array.isArray(saved.languagePair) &&
+      saved.languagePair.length === 2 &&
+      saved.languagePair.every(known) &&
+      saved.languagePair[0] !== saved.languagePair[1]
+        ? [saved.languagePair[0], saved.languagePair[1]]
+        : defaultLanguagePair(),
+    temperature: parseSampling(saved.temperature, "temperature"),
+    topP: parseSampling(saved.topP, "topP"),
   });
 }
 
@@ -404,6 +435,26 @@ export function translatePromptOptions(
   };
 }
 
+// No execCommand fallback: it moves focus, and a result can land while the user is typing.
+async function copyWithoutFocus(text: string): Promise<boolean> {
+  if (isTauri) return copyToClipboard(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function samplingOverrides(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): { temperature?: number; top_p?: number } {
+  return {
+    ...(prefs.temperature !== null && { temperature: prefs.temperature }),
+    ...(prefs.topP !== null && { top_p: prefs.topP }),
+  };
+}
+
 let controller: AbortController | null = null;
 let autoEntryId: string | null = null;
 let flushStreamed: (() => void) | null = null;
@@ -495,6 +546,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   historyUnsaved: false,
   clipped: false,
   readyModels: [],
+  autoCopies: 0,
 
   setSource: (source, opened = false, inputType, overflow = false, whole) => {
     const { source: previous, clipped } = get();
@@ -669,6 +721,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         prompt,
         modelId: prefs.modelId,
         custom: prefs.customModel,
+        sampling: samplingOverrides(prefs),
         signal: run.signal,
         onPhase: (phase) => current() && set({ phase }),
         onOutput: (text) => {
@@ -691,6 +744,12 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           ? state.readyModels
           : [...state.readyModels, request.modelKey],
       });
+      if (state.prefs.autoCopy && output.trim()) {
+        void copyWithoutFocus(output).then((copied) => {
+          if (copied && get().result === request)
+            set({ autoCopies: get().autoCopies + 1 });
+        });
+      }
       if (!state.prefs.saveHistory) return;
       const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
       const settings = JSON.stringify([

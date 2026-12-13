@@ -32,10 +32,7 @@ import {
 } from "@/features/hub/lib/model-identity";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import {
-  isTranslationHeldSlot,
-  isTranslationOnlyRepo,
-} from "@/lib/translation-models";
+import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
   CUSTOM_TRANSLATE_MODEL,
@@ -46,8 +43,8 @@ import {
   type TranslateSampling,
   dedicatedTranslateModel,
   translateMessages,
+  translateModelSampling,
   translatePromptModel,
-  translationSampling,
 } from "./models";
 import { quantOnDisk } from "./quant-on-disk";
 import {
@@ -100,6 +97,8 @@ export type TranslateRunOptions = {
   prompt: TranslatePromptOptions;
   modelId: TranslateModelId;
   custom: CustomTranslateModel | null;
+  /** The user's overrides, over the model's own sampling. */
+  sampling?: { temperature?: number; top_p?: number };
   signal: AbortSignal;
   onPhase: (phase: TranslatePhase) => void;
   onOutput: (output: string) => void;
@@ -451,12 +450,14 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
     ? await ensureLocalModel(local, signal, onPhase)
     : (custom?.id ?? (await chatModel(signal)));
   const promptModel = translatePromptModel(modelId, custom);
-  const sampling =
-    dedicated?.sampling ??
-    (custom && isTranslationOnlyRepo(custom.id)
-      ? translationSampling(custom.id)
-      : null);
-  const base = await baseRequest(sampling, requestModel);
+  const base = await baseRequest(
+    translateModelSampling(modelId, custom),
+    requestModel,
+  );
+  // Only fields the request already sends: a provider that rejects temperature never gets one.
+  for (const [key, value] of Object.entries(options.sampling ?? {})) {
+    if (key in base) Object.assign(base, { [key]: value });
+  }
 
   const complete: Complete = async (source, onText, names) => {
     let raw = "";
