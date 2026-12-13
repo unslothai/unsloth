@@ -127,8 +127,8 @@ def pin_room_reserve_mib(
 
 
 def _pin_gate_reserve_mib(device: Any = None) -> Optional[int]:
-    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on this device
-    (integrated GPU), or unreadable."""
+    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on the load's
+    ``device`` (integrated GPU), or unreadable."""
     try:
         from . import diffusion_memory as dm
         from .host_pinning import host_pinning_allowed
@@ -250,7 +250,8 @@ def cap_compile_workers(
 ) -> Optional[int]:
     """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
     set, or None when Inductor's count fits (a cap an earlier load set is lifted then). A worker pool an earlier
-    compile started at another count is restarted at the new one. Never raises."""
+    compile started at another count is restarted at the new one. ``device``: the load's GPU, whose pin policy
+    prices the pins still to come. Never raises."""
     before = _compile_threads_knob()
     cap = _cap_compile_workers(pipe, logger, device)
     try:
