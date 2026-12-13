@@ -177,61 +177,135 @@ export function usePlusToggle(): (on: boolean) => boolean {
 }
 
 const ITEM_SELECT = "menu.itemSelect";
-const FIRST_RESULT =
+const RESULT_ROWS =
   '[role="menuitem"]:not([data-disabled]):not(.plus-customize-btn)';
+const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
-/** Typing with the panel open searches it, the query showing in the composer as ChatGPT's does.
- *  Picking a result takes the query back out; closing without one leaves it there as typed. */
+/** Typing with the panel open searches it, ChatGPT style: the caret stays in the composer and the
+ *  query is whatever was typed there since the panel opened. Up/Down move a highlight, Enter (or
+ *  Right on a submenu row) picks it. Picking takes the query back out of the draft; closing without
+ *  a pick leaves it there as typed. */
 export function usePlusMenuSearch(
   open: boolean,
-  getText: () => string,
+  text: string,
   setText: (text: string) => void,
+  inputRef: RefObject<HTMLTextAreaElement | null>,
+  onClose: () => void,
 ) {
-  const [query, setQuery] = useState("");
   const base = useRef<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const contentRef = useRef<HTMLDivElement>(null);
+  if (!open) base.current = null;
+  else if (base.current === null || !text.startsWith(base.current)) base.current = text;
+  const query = open ? text.slice(base.current?.length ?? 0).trim() : "";
 
-  const write = (next: string) => {
-    if (base.current === null) base.current = getText();
-    const before = base.current;
-    const gap = before && next && !/\s$/.test(before) ? " " : "";
-    setText(`${before}${gap}${next}`);
-    setQuery(next);
-  };
+  const textRef = useRef(text);
+  textRef.current = text;
+  const setTextRef = useRef(setText);
+  setTextRef.current = setText;
+
+  const focusInput = useCallback(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, [inputRef]);
+
+  const rows = useCallback(
+    () => [...(contentRef.current?.querySelectorAll<HTMLElement>(RESULT_ROWS) ?? [])],
+    [],
+  );
+  const setActive = useCallback((row: HTMLElement | null) => {
+    for (const el of contentRef.current?.querySelectorAll("[data-plus-active]") ?? []) {
+      el.removeAttribute("data-plus-active");
+    }
+    if (!row) return;
+    row.setAttribute("data-plus-active", "");
+    row.scrollIntoView({ block: "nearest" });
+  }, []);
+  const active = useCallback(
+    () => contentRef.current?.querySelector<HTMLElement>("[data-plus-active]") ?? null,
+    [],
+  );
 
   const reset = () => {
     base.current = null;
-    setQuery("");
   };
 
+  // Radix would move focus into the panel; the caret belongs in the composer.
+  const contentProps = {
+    onOpenAutoFocus: (event: Event) => {
+      event.preventDefault();
+      requestAnimationFrame(focusInput);
+    },
+    // The panel is not modal, so a click or focus back in the composer must not dismiss it.
+    onInteractOutside: (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(COMPOSER_SURFACE_SELECTOR)) event.preventDefault();
+    },
+  };
+
+  // After hovering a row, focus sits in the panel: letters and Backspace still go to the composer.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
-    // Keys inside a submenu or a field there (Enhance prompt) are theirs.
     if (!contentRef.current?.contains(event.target as Node)) return;
     if ((event.target as HTMLElement).closest("input, textarea")) return;
+    const current = textRef.current;
     if (event.key === "Backspace") {
       if (!query) return;
       event.preventDefault();
-      write(query.slice(0, -1));
+      setTextRef.current(current.slice(0, -1));
+    } else if (event.key.length === 1 && !(event.key === " " && !query)) {
+      // Default prevented also skips Radix's typeahead, which would jump rows instead.
+      event.preventDefault();
+      setTextRef.current(current + event.key);
+    } else {
       return;
     }
-    // Space with nothing typed still picks the highlighted row.
-    if (event.key.length !== 1 || (event.key === " " && !query)) return;
-    // Default prevented also skips Radix's typeahead, which would jump rows instead.
-    event.preventDefault();
-    write(query + event.key);
+    requestAnimationFrame(focusInput);
   };
+
+  // Keys typed in the composer drive the panel. A window capture listener runs before the
+  // composer's own handlers, so Enter picks a row instead of sending.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.target !== inputRef.current || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const list = rows();
+      const current = active();
+      const index = current ? list.indexOf(current) : -1;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (list.length === 0) return;
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const next = index < 0 ? (step > 0 ? 0 : list.length - 1) : (index + step + list.length) % list.length;
+        setActive(list[next]);
+      } else if (event.key === "Enter" && !event.shiftKey) {
+        (current ?? (query ? list[0] : undefined))?.click();
+      } else if (event.key === "ArrowRight" && current?.getAttribute("data-slot") === "dropdown-menu-sub-trigger") {
+        current.click();
+      } else if (event.key === "Escape") {
+        // The composer has its own Escape handling, which would otherwise keep the panel up.
+        onCloseRef.current();
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, query, inputRef, rows, active, setActive]);
 
   // Item selection is a bubbling custom event, from this panel or any submenu it opened. Capture runs
   // before the item's own onSelect, so a saved prompt inserts into the draft without the query in it.
-  const setTextRef = useRef(setText);
-  setTextRef.current = setText;
   useEffect(() => {
     if (!open) return;
     const onPick = () => {
       const before = base.current;
-      if (before === null) return;
-      base.current = null;
+      if (before === null || textRef.current === before) return;
       // The query stays until close: clearing it now would unmount the row mid-select.
       flushSync(() => setTextRef.current(before));
     };
@@ -239,13 +313,22 @@ export function usePlusMenuSearch(
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
   }, [open]);
 
-  // Highlight the best match, so Enter takes it.
+  // The best match is highlighted as you type, so Enter takes it. Rows remounting as the list
+  // refilters can take focus; typing means the caret belongs in the composer, so it goes back.
   useLayoutEffect(() => {
-    if (!query) return;
-    const content = contentRef.current;
-    const first = content?.querySelector<HTMLElement>(FIRST_RESULT);
-    (first ?? content)?.focus();
-  }, [query]);
+    if (!open) return;
+    setActive(query ? (rows()[0] ?? null) : null);
+    const reclaim = () => {
+      const focused = document.activeElement;
+      if (focused && contentRef.current?.contains(focused) && !focused.closest("input, textarea")) {
+        focusInput();
+      }
+    };
+    reclaim();
+    // Radix can move focus to a row a frame later, once the list has settled.
+    const frame = requestAnimationFrame(reclaim);
+    return () => cancelAnimationFrame(frame);
+  }, [open, query, rows, setActive, focusInput]);
 
   // Fade the bottom edge while rows sit below it, as ChatGPT's panel does.
   useEffect(() => {
@@ -288,7 +371,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, onKeyDown, reset, contentRef };
+  return { query, onKeyDown, reset, contentRef, contentProps };
 }
 
 export { sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";

@@ -7426,10 +7426,14 @@ const ComposerToolsMenu: FC<{
   }, []);
 
   const [plusOpen, setPlusOpen] = useState(false);
+  // Read only while the panel is open: the menu is kept from re-rendering on every keystroke.
+  const plusText = useAuiState(({ composer }) => (plusOpen ? composer.text : ""));
   const search = usePlusMenuSearch(
     plusOpen,
-    () => aui.composer().getState().text,
+    plusText,
     (next) => aui.composer().setText(next),
+    inputRef,
+    () => setPlusMenuOpen(false),
   );
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
@@ -7760,7 +7764,7 @@ const ComposerToolsMenu: FC<{
       onUse={(text) => insertSavedPrompt(inputRef.current, text, (next) => aui.composer().setText(next))}
       onRunList={(items) => runPromptList(items, true)}
     />
-    <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen}>
+    <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
@@ -7791,6 +7795,7 @@ const ComposerToolsMenu: FC<{
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
         onKeyDown={search.onKeyDown}
+        {...search.contentProps}
         // Don't refocus the + on close; restored focus showed a stray ring.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -7800,6 +7805,8 @@ const ComposerToolsMenu: FC<{
           }
         }}
       >
+        {/* The composer stays live under the panel, so only a press elsewhere is swallowed. */}
+        <MenuDismissGuard triggerRef={plusRef} ignore=".unsloth-composer-surface" />
         <PlusMenuQueryContext.Provider value={query}>
         {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
         {noResults ? <PlusMenuNoResults query={query} /> : null}

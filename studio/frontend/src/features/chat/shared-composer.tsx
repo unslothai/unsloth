@@ -52,6 +52,7 @@ import {
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -2528,7 +2529,9 @@ export function SharedComposer({
   );
   const [plusOpen, setPlusOpen] = useState(false);
   const plusRef = useRef<HTMLButtonElement>(null);
-  const search = usePlusMenuSearch(plusOpen, () => textRef.current, setCurrentText);
+  const search = usePlusMenuSearch(plusOpen, text, setCurrentText, textareaRef, () =>
+    setPlusMenuOpen(false),
+  );
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
@@ -2929,7 +2932,7 @@ export function SharedComposer({
             <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
-            <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen}>
+            <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
               <DropdownMenuTrigger asChild={true}>
                 <button
                   ref={plusRef}
@@ -2956,9 +2959,12 @@ export function SharedComposer({
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
                 ref={search.contentRef}
                 onKeyDown={search.onKeyDown}
+                {...search.contentProps}
                 onCloseAutoFocus={(event) => event.preventDefault()}
               >
-                <PlusMenuQueryContext.Provider value={query}>
+                {/* The composer stays live under the panel, so only a press elsewhere is swallowed. */}
+        <MenuDismissGuard triggerRef={plusRef} ignore=".unsloth-composer-surface" />
+        <PlusMenuQueryContext.Provider value={query}>
                 {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {shows("addFiles") ? (

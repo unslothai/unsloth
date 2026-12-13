@@ -185,8 +185,12 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
 
 test("typing in the + panel searches it, and a pick takes the query back out of the draft", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
-  // Default prevented skips Radix's typeahead, so letters build a query instead of jumping rows.
-  assert.match(parts, /event\.preventDefault\(\);\s*write\(query \+ event\.key\);/);
+  // The caret stays in the composer: Radix may not focus the panel, and the query is what was typed there.
+  assert.match(parts, /onOpenAutoFocus: \(event: Event\) => \{\s*event\.preventDefault\(\);/);
+  assert.match(parts, /const query = open \? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\) : "";/);
+  // Keys in the composer drive the panel before the composer's own handlers see them.
+  assert.match(parts, /window\.addEventListener\("keydown", onKey, true\)/);
+  assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
   // The draft comes back in the capture phase, before the picked item's own onSelect runs.
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
@@ -195,6 +199,8 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /onKeyDown=\{search\.onKeyDown\}/);
+    assert.match(src, /\{\.\.\.search\.contentProps\}/);
+    assert.match(src, /onOpenChange=\{setPlusMenuOpen\} modal=\{false\}/);
     assert.match(src, /ref=\{search\.contentRef\}/);
     assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
     // No More submenu: every item is listed, in the Tools or Chat section.

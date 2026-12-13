@@ -153,7 +153,16 @@ test("the guard component is what mounts the watcher", () => {
   );
   assert.match(
     guard,
-    /useDismissingClickGuard\(triggerRef\)/,
+    /useDismissingClickGuard\(triggerRef[,)]/,
     "MenuDismissGuard must give the document watcher its trigger, or every mount above loses focus restoration",
   );
+});
+
+test("a guard can let presses on a live surface through, as the + panel's composer needs", () => {
+  const lib = readFileSync(path.join(SRC, "lib/menu-dismiss.ts"), "utf8");
+  assert.match(lib, /if \(ignore && target\.closest\(ignore\)\) return;/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readFileSync(path.join(SRC, file), "utf8");
+    assert.match(src, /<MenuDismissGuard triggerRef=\{plusRef\} ignore="\.unsloth-composer-surface" \/>/);
+  }
 });
