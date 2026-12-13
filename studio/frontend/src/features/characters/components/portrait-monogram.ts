@@ -16,22 +16,22 @@ export function nameHue(name: string): number {
   return HUES[nameHash(name) % HUES.length];
 }
 
-// Peach, blush, lavender, periwinkle, sky, mint, sage, butter.
-const PASTELS: readonly [string, string][] = [
-  ["#ffe3d3", "#ffc2ad"],
-  ["#ffe0ea", "#f7bcd6"],
-  ["#ece4ff", "#cfc0ff"],
-  ["#e2e8ff", "#bccbff"],
-  ["#d9f0ff", "#aedaf7"],
-  ["#d8f7eb", "#a9e6cf"],
-  ["#e8f3dc", "#c4dfae"],
-  ["#fff4cf", "#ffdf9a"],
+// Muted and deep enough for white text: terracotta, rose, teal, plum, indigo, amber, sage, graphite, ocean.
+const ASSISTANT_COLORS = [
+  "#c4573e",
+  "#c0436b",
+  "#237a77",
+  "#7d4e9e",
+  "#5157c9",
+  "#a86c1d",
+  "#4b7f55",
+  "#4a5568",
+  "#2f6aa8",
 ];
 
-/** An assistant's tile without a picture: a soft gradient, stable per name. */
-export function assistantPastel(name: string): string {
-  const [from, to] = PASTELS[nameHash(name) % PASTELS.length];
-  return `linear-gradient(150deg, ${from}, ${to})`;
+/** An assistant's tile color without a picture, stable per name. */
+export function assistantColor(name: string): string {
+  return ASSISTANT_COLORS[nameHash(name) % ASSISTANT_COLORS.length];
 }
 
 export function initials(name: string): string {
