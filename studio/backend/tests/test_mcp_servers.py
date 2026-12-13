@@ -3513,3 +3513,10 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
         assert len(mcp_restored_names(messages, tools, None)) == 2
     finally:
         set_mcp_listing_context_tokens(None)
+    # No thread leaves the match box empty; the searches still count.
+    set_mcp_listing_context_tokens(both, None, messages)
+    try:
+        assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
+        assert mcp_restored_names(messages, [], both) == ()
+    finally:
+        set_mcp_listing_context_tokens(None)

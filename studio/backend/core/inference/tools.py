@@ -14967,16 +14967,18 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
 
 
 def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
-    """``mcp_match_exchange`` names for a loop that sends each as a full schema: the latest matches and run
-    tools first, then the newest searched, while they fit the share one search may load into ``ctx``."""
-    exchange = mcp_match_exchange(messages, tools)
-    if not exchange:
+    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
+    tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
+    if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
         return ()
-    if not isinstance(ctx, int) or ctx <= 0:
-        return tuple(exchange["names"])
     box = _MCP_LISTING_MATCHES.get() or {}
-    newest_searched = _mcp_searched_names(list(reversed(messages)))
-    order = list(dict.fromkeys([*(box.get("names") or []), *newest_searched, *exchange["names"]]))
+    # Unlike mcp_match_exchange, history counts without a thread or a match box.
+    order = list(
+        dict.fromkeys([*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))])
+    )
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(order)
     specs = mcp_tool_specs(order)
     left = ctx * _MCP_TOOL_LOAD_SHARE
     kept = []
