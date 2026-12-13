@@ -353,15 +353,11 @@ def _unwrapped(fn):
 
 def _trainer_in_stack(frame):
     """transformers' Trainer whose own gradient clip (its training loop, Unsloth's rewrite of it included, or its
-    _clip_grad_norm) made this call through torch / accelerate only; None for any other caller (a clip inside a custom
-    training_step, a callback, user code), which is never deferred."""
+    _clip_grad_norm) made this call through torch, accelerate and Unsloth's accelerator.clip_grad_norm_ wrappers only;
+    None for any other caller (a clip inside a custom training_step, a callback, user code), never deferred."""
     depth = 0
-    while frame is not None and depth < 12:
+    while frame is not None and depth < 16:
         module = frame.f_globals.get("__name__") or ""
-        if module.split(".")[0] in ("torch", "accelerate"):
-            frame = frame.f_back
-            depth += 1
-            continue
         name = frame.f_code.co_name
         if name == "_clip_grad_norm" or name.endswith("_inner_training_loop"):
             trainer = frame.f_locals.get("self")
@@ -369,7 +365,15 @@ def _trainer_in_stack(frame):
                 trainer, "callback_handler"
             ):
                 return trainer
-        return None
+        top = module.split(".")[0]
+        # Unsloth's per-accelerator clip wrappers forward to accelerate's clip (fp16 unscale, bookkeeping)
+        if not (
+            top in ("torch", "accelerate")
+            or (top == "unsloth" and name in ("clip_grad_norm_", "_clip_grad_norm"))
+        ):
+            return None
+        frame = frame.f_back
+        depth += 1
     return None
 
 
