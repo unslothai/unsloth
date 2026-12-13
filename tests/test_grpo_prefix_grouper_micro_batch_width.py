@@ -40,7 +40,7 @@ SCRIPT = textwrap.dedent(
     try:
         tok = AutoTokenizer.from_pretrained(name)
         model = AutoModelForCausalLM.from_pretrained(name, dtype = torch.float32)
-    except Exception as exc:
+    except OSError as exc:  # checkpoint not cached and no network
         print("tiny model unavailable:", exc)
         sys.exit(77)
     model = get_peft_model(model, LoraConfig(r = 8, target_modules = ["q_proj", "v_proj"]))
@@ -63,6 +63,21 @@ SCRIPT = textwrap.dedent(
         print("no PrefixGrouper in this build")
         sys.exit(77)
     module._pg_enabled_fn = lambda m = None: True  # the CUDA / flex capability gate
+    # Record each PrefixGrouper extraction's width, so a declined or failed PG path cannot pass silently.
+    widths = []
+    build = module._pg_build_layout
+    def counting_build(*a, **k):
+        layout = build(*a, **k)
+        if layout is not None and not getattr(type(layout), "_counted", False):
+            extract = type(layout).extract_logps
+            def counting_extract(self, *ea, **ek):
+                out = extract(self, *ea, **ek)
+                widths.append(int(out.shape[1]))
+                return out
+            type(layout).extract_logps = counting_extract
+            type(layout)._counted = True
+        return layout
+    module._pg_build_layout = counting_build
 
     # Two prompts, four completions each; B is 100 tokens shorter, so its rows are left padded by 100.
     # Rows are placed so the micro-batch split TRL's shuffle draws next puts all of A in one part.
@@ -88,6 +103,10 @@ SCRIPT = textwrap.dedent(
             trainer.model, ids, (ids != pad).long(), completion, batch_size = rows
         )[0]
     assert getattr(trainer, "_unsloth_grpo_micro_batch_scored", 0) == 1, "micro-batch scoring did not run"
+    unwrapped = trainer.accelerator.unwrap_model(trainer.model)
+    assert not getattr(unwrapped, "_unsloth_prefix_grouper_nograd_disabled", False), "PrefixGrouper failed"
+    # The unpadded prompt's micro-batch sizes its own window at 8, the padded one at 8 + 100.
+    assert sorted(widths) == [completion, completion + long_a - long_b], widths
     # Rows are left packed, so A's completion is the window's last 8 columns and B's (padded by 100) the first 8.
     width = logps.shape[1]
     assert (logps[rows_a, width - completion :] != 0).all(), logps[rows_a]
@@ -106,6 +125,9 @@ def test_micro_batches_keep_the_batch_window_under_prefix_grouper(tmp_path, veri
         PYTHONPATH = str(REPO),
         UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_FORCE_GPU_PATH = "1",
+        UNSLOTH_GRPO_PREFIX_GROUPER = "1",
+        UNSLOTH_GRPO_SEQ_PACKING = "1",
+        UNSLOTH_GRPO_MICRO_BATCH_SCORING = "1",
         UNSLOTH_GRPO_PREFIX_GROUPER_VERIFY = verify,
         NARROW_FIRST = narrow_first,
     )
