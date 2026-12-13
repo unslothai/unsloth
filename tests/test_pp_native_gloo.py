@@ -359,7 +359,6 @@ def _case_refusals(rank, world, tmp):
         ppn.apply_pipeline_parallel(model, mesh)
 
     catch("tied_trainable", tied_trainable)
-    # trainable_token_indices on tied embeddings: both wrappers share one trainable_tokens_delta.
     rows = {"trainable_token_indices": {"embed_tokens": [3, 5]}}
     catch(
         "tied_token_rows", lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = True, **rows), mesh)

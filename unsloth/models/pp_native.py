@@ -1506,8 +1506,7 @@ def _refuse_unsupported(
             "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
             "last stage would each update their own copy). Freeze them, or untie them before splitting."
         )
-    # PEFT trainable_token_indices on tied embeddings: .weight is a fresh merged tensor on each read (so parts.tied
-    # is False), but both wrappers register the same trainable_tokens_delta.
+    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match params by id.
     embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
     if (
         not at_load
