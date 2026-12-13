@@ -371,17 +371,24 @@ def documents_root() -> Path:
 
 
 def shared_project_workspaces_root() -> Path:
-    """Base every account's ``project_workspaces_root`` lives under; confinement hides it first."""
+    """Default/environment shared base; an owner's saved projects folder may live elsewhere."""
     override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
     return Path(override).expanduser() if override else documents_root() / "Unsloth Studio"
 
 
 def project_workspaces_root() -> Path:
-    override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
-    base = shared_project_workspaces_root()
     if is_owner_context():
-        return base if override else base / "Projects"
-    return base / "Accounts" / current_account().account_id / "Projects"
+        from utils.project_workspace_settings import get_projects_home_status
+        return Path(get_projects_home_status()["projects_home"])
+    return shared_project_workspaces_root() / "Accounts" / current_account().account_id / "Projects"
+
+
+def project_workspaces_roots() -> tuple[Path, ...]:
+    """Current and former managed locations belonging to the acting account."""
+    if is_owner_context():
+        from utils.project_workspace_settings import owner_project_workspaces_roots
+        return owner_project_workspaces_roots()
+    return (project_workspaces_root(),)
 
 
 def shared_tmp_root() -> Path:
@@ -1052,19 +1059,15 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 def _use_studio_uv_tools() -> None:
     """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
-    that installer creates, so nothing else opts in. Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum."""
+    the installer creates, so nothing else opts in; the default root gets <studio>/python only
+    when uv's own Python directory was unwritable (#22156). Its uv goes first: the installer only places
+    one there when PATH had none or one below its minimum; the default root only for a different program named uv (#21474)."""
     root = studio_root()
-    try:
-        if root.resolve() == (Path.home() / ".unsloth" / "studio").resolve():
-            return
-    except (OSError, RuntimeError, ValueError):
-        return
-    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
-        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
         os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
+    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
+        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
 
 
 def _path_with_first(path: str, first: str) -> str:

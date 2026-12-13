@@ -640,6 +640,11 @@ export function ChatSkillsDialog({
                   {view.kind === "new" ? t("skills.newSkill") : (selected?.name ?? "")}
                 </DialogTitle>
                 {selected ? sourceBadge(selected.source) : null}
+                {selected?.user_invocable === false ? (
+                  <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+                    {t("skills.agentOnly")}
+                  </Badge>
+                ) : null}
                 {dirty && view.kind === "skill" ? (
                   <span className="shrink-0 text-xs text-muted-foreground">{t("skills.unsaved")}</span>
                 ) : null}
@@ -952,6 +957,11 @@ function SkillRow({
         />
         {skill.shadowed ? <Badge variant="secondary">{t("skills.shadowed")}</Badge> : null}
         {skill.linked ? <Badge variant="outline">{t("skills.linked")}</Badge> : null}
+        {skill.user_invocable === false ? (
+          <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+            {t("skills.agentOnly")}
+          </Badge>
+        ) : null}
         {skill.valid ? null : <Badge variant="destructive">{t("skills.invalid")}</Badge>}
       </div>
       <Switch

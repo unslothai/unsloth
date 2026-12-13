@@ -434,6 +434,20 @@ def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
     )
 
 
+def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
+    active = get_hf_cache_paths()
+    if _canonical(active.hub_cache) == hub_cache:
+        return active
+    home = hub_cache.parent
+    xet = _EXPLICIT_CACHE_ENV.get("HF_XET_CACHE")
+    return HuggingFaceCachePaths(
+        home,
+        hub_cache,
+        _canonical(xet) if xet else home / "xet",
+        "studio",
+    )
+
+
 def remember_cache_home(cache_home: Path) -> None:
     """Keeps a download folder among the known caches, like a previous Models folder; progress,
     resume, delete and cached-model checks read only known caches. Idempotent."""

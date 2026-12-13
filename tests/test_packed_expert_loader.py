@@ -296,10 +296,19 @@ def test_a_declined_converter_filter_restores_stacks_and_ignore_lists(tmp_path):
     class _Q:
         quantization_config = None
 
+    from transformers.core_model_loading import Transpose, WeightConverter
+
     q = _Q()
     pel._before_loading(q, model, [os.path.join(tmp_path, "model.safetensors")])
     assert pel._PLAN_ATTR in model.__dict__
-    assert pel._filter_conversions(q, []) == []  # no merge converter to drop: decline
+    odd = [
+        WeightConverter(
+            source_patterns = ["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
+            target_patterns = "mlp.experts.gate_up_proj",
+            operations = [Transpose(1, 2)],
+        )
+    ]
+    assert pel._filter_conversions(q, odd) == odd
     after = getattr(model, "_keys_to_ignore_on_load_unexpected", None)
     assert (set(after) if isinstance(after, set) else after) == before
     experts = model.model.layers[0].mlp.experts
@@ -356,3 +365,129 @@ def test_packed_experts_read_with_pread_where_wanted(checkpoint, monkeypatch, pr
             assert torch.equal(param.data, codes) and torch.equal(param.packed_scales, scales)
             if glob is not None:
                 assert torch.equal(param.packed_global, glob)
+
+
+def _vl_config():
+    # hidden 96 != 2 * moe_intermediate 64: the stack layout shows in the shapes
+    return transformers.Qwen3VLMoeConfig(
+        text_config = dict(
+            vocab_size = 96,
+            hidden_size = 96,
+            intermediate_size = 128,
+            moe_intermediate_size = I,
+            num_experts = E,
+            num_experts_per_tok = 2,
+            num_hidden_layers = 2,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            decoder_sparse_step = 1,
+            mlp_only_layers = [],
+            rope_scaling = {"rope_type": "default", "mrope_section": [4, 6, 6]},
+        ),
+        vision_config = dict(
+            depth = 1,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_heads = 2,
+            out_hidden_size = 96,
+            deepstack_visual_indexes = [0],
+            patch_size = 14,
+        ),
+        tie_word_embeddings = False,
+    )
+
+
+def _write_vl_checkpoint(path, fmt):
+    from compressed_tensors.quantization import QuantizationConfig, preset_name_to_scheme
+    from safetensors.torch import save_file
+
+    torch.manual_seed(0)
+    model = transformers.Qwen3VLMoeForConditionalGeneration(_vl_config()).to(torch.bfloat16)
+    state, want = {}, {}
+    for key, value in model.state_dict().items():
+        if key.endswith(("experts.gate_up_proj", "experts.down_proj")):
+            continue
+        state[key] = value.contiguous()
+    for layer in range(2):
+        experts = model.model.language_model.layers[layer].mlp.experts
+        gate_up, down = experts.gate_up_proj.data, experts.down_proj.data
+        if gate_up.shape[1] == 96:
+            gate_up, down = gate_up.transpose(1, 2), down.transpose(1, 2)
+        for e in range(E):
+            for proj, w in (
+                ("gate_proj", gate_up[e, :I]),
+                ("up_proj", gate_up[e, I:]),
+                ("down_proj", down[e]),
+            ):
+                for suffix, tensor in _quantize(w, fmt).items():
+                    key = f"model.language_model.layers.{layer}.mlp.experts.{e}.{proj}.{suffix}"
+                    state[key] = tensor.contiguous()
+                    want[key] = tensor
+    save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
+    config = model.config.to_dict()
+    preset, ct_format = PRESET[fmt]
+    scheme = preset_name_to_scheme(preset, [r"re:.*mlp\.experts\.\d+\.(gate|up|down)_proj$"])
+    quant = QuantizationConfig(
+        config_groups = {"group_0": scheme},
+        format = ct_format,
+        quantization_status = "compressed",
+        ignore = ["lm_head"],
+    )
+    q = json.loads(json.dumps(quant.model_dump(exclude_none = False), default = str))
+    q["quant_method"] = "compressed-tensors"
+    config["quantization_config"] = q
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump(config, f)
+    return want
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_transposed_stacks_without_a_merge_converter_load_packed(tmp_path, monkeypatch, fmt):
+    if not hasattr(transformers, "Qwen3VLMoeForConditionalGeneration"):
+        pytest.skip(reason = "this transformers has no Qwen3-VL-MoE model class")
+    want = _write_vl_checkpoint(str(tmp_path), fmt)
+    monkeypatch.delenv(pel.PACKED_EXPERTS_ENV, raising = False)
+    assert pel.install_packed_expert_loading()
+    load = lambda: transformers.Qwen3VLMoeForConditionalGeneration.from_pretrained(  # noqa: E731
+        str(tmp_path), dtype = torch.bfloat16, output_loading_info = True
+    )
+    model, info = load()
+    assert not any(
+        info.get(k) for k in ("missing_keys", "unexpected_keys", "mismatched_keys")
+    ), info
+    cls = pe.Nvfp4ExpertParam if fmt == "nvfp4" else pe.Mxfp8ExpertParam
+    for layer in range(2):
+        experts = model.model.language_model.layers[layer].mlp.experts
+        transposed = pe.stack_rows_are_transposed(experts, "gate_up_proj", "gate_up")
+        expected = _expected_stack(
+            {k.replace("language_model.", ""): v for k, v in want.items()}, layer, fmt
+        )
+        for stack, (codes, scales, glob) in expected.items():
+            param = experts._parameters[stack]
+            assert type(param) is cls and param.packed_transposed is transposed
+            assert torch.equal(param.data, codes) and torch.equal(param.packed_scales, scales)
+            if glob is not None:
+                assert torch.equal(param.packed_global, glob)
+        shape = (E, 96, 2 * I) if transposed else (E, 2 * I, 96)
+        assert tuple(experts.gate_up_proj._original_shape) == shape
+    monkeypatch.setenv(pel.PACKED_EXPERTS_ENV, "0")
+    dense_model, _ = load()
+    for stack in ("gate_up_proj", "down_proj"):
+        dense = dense_model.model.language_model.layers[1].mlp.experts._parameters[stack]
+        packed = model.model.language_model.layers[1].mlp.experts._parameters[stack]
+        assert type(dense) is torch.nn.Parameter and dense.shape == packed._original_shape
+        assert torch.equal(dense, packed.dequantize(torch.bfloat16))
+
+
+def test_orientation_reads_both_stacks():
+    class _Experts(torch.nn.Module):
+        def __init__(self, gate_up, down):
+            super().__init__()
+            self.hidden_dim = 96
+            self.gate_up_proj = torch.nn.Parameter(torch.empty(gate_up, device = "meta"))
+            self.down_proj = torch.nn.Parameter(torch.empty(down, device = "meta"))
+
+    assert pel._orientation(_Experts((E, 2 * I, 96), (E, 96, I))) is False
+    assert pel._orientation(_Experts((E, 96, 2 * I), (E, I, 96))) is True
+    assert pel._orientation(_Experts((E, 96, 2 * I), (E, 96, I))) is None

@@ -57,6 +57,13 @@ const DISABLE_COMPOSITING_SETTING: &str = "UNSLOTH_WEBKIT_DISABLE_COMPOSITING";
 // The variables we set, so a relaunch (process::restart keeps env) tells ours from an operator's.
 const APPLIED_WORKAROUND: &str = "UNSLOTH_WEBKIT_RENDERER_WORKAROUND";
 const FORCE_SHARED_MEMORY_MIN_VERSION: (u32, u32) = (2, 44);
+// WebKit reads only the value "1": no monitor in the UI process, no handler in the web process.
+const DISABLE_MEMORY_PRESSURE_MONITOR: &str = "WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR";
+// Marks DISABLE_MEMORY_PRESSURE_MONITOR as ours.
+const APPLIED_MEMORY_PRESSURE_WORKAROUND: &str = "UNSLOTH_WEBKIT_MEMORY_PRESSURE_WORKAROUND";
+// 2.54.0 added a VM-wide microtask call cache that outlives the compiled code WebKit deletes
+// under memory pressure; fixed in 2.55.1 (WebKit 319570@main).
+const STALE_MICROTASK_CACHE_VERSIONS: std::ops::Range<(u32, u32, u32)> = (2, 54, 0)..(2, 55, 1);
 // Proprietary and open nvidia modules publish this; nouveau does not and is unaffected.
 const NVIDIA_DRIVER_VERSION_PATH: &str = "/proc/driver/nvidia/version";
 // Composited WebKit leaks a sync_file per frame on every tested 580 driver, open or proprietary
@@ -721,6 +728,56 @@ fn claim(variables: &'static [&'static str]) {
     }
     // Claim them, so the next launch re-decides rather than reading them as overrides.
     std::env::set_var(APPLIED_WORKAROUND, variables.join(","));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressureMonitor {
+    Disabled,
+    Operator,
+    WebKitDefault,
+}
+
+impl MemoryPressureMonitor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled (WebKitGTK 2.54 crashes after dropping compiled code)",
+            Self::Operator => "operator override",
+            Self::WebKitDefault => "WebKit default",
+        }
+    }
+}
+
+fn memory_pressure_monitor_plan(
+    operator_set: bool,
+    webkit_version: (u32, u32, u32),
+) -> MemoryPressureMonitor {
+    if operator_set {
+        MemoryPressureMonitor::Operator
+    } else if STALE_MICROTASK_CACHE_VERSIONS.contains(&webkit_version) {
+        MemoryPressureMonitor::Disabled
+    } else {
+        MemoryPressureMonitor::WebKitDefault
+    }
+}
+
+/// Must run before GTK initialization.
+pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
+    let ours = std::env::var_os(APPLIED_MEMORY_PRESSURE_WORKAROUND).is_some();
+    let operator_set = !ours && std::env::var_os(DISABLE_MEMORY_PRESSURE_MONITOR).is_some();
+    let plan = memory_pressure_monitor_plan(operator_set, runtime_webkit_version());
+    match plan {
+        MemoryPressureMonitor::Disabled => {
+            std::env::set_var(DISABLE_MEMORY_PRESSURE_MONITOR, "1");
+            std::env::set_var(APPLIED_MEMORY_PRESSURE_WORKAROUND, "1");
+        }
+        MemoryPressureMonitor::WebKitDefault if ours => {
+            // A relaunch onto a fixed WebKit (process::restart keeps env) drops our value.
+            std::env::remove_var(DISABLE_MEMORY_PRESSURE_MONITOR);
+            std::env::remove_var(APPLIED_MEMORY_PRESSURE_WORKAROUND);
+        }
+        MemoryPressureMonitor::WebKitDefault | MemoryPressureMonitor::Operator => {}
+    }
+    plan
 }
 
 /// Must run before GTK initialization. `unsafe_flag` gets the runtime WebKitGTK version and
@@ -2886,6 +2943,38 @@ mod tests {
             assert!(
                 !smooth_scrolling_with(false, off(value).as_deref()),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_memory_pressure_monitor_is_off_only_on_the_affected_webkit() {
+        for (version, expected) in [
+            (WEBKIT_BUNDLED, MemoryPressureMonitor::WebKitDefault),
+            ((2, 52, 3), MemoryPressureMonitor::WebKitDefault),
+            (WEBKIT_2_53, MemoryPressureMonitor::WebKitDefault),
+            ((2, 54, 0), MemoryPressureMonitor::Disabled),
+            (WEBKIT_2_54, MemoryPressureMonitor::Disabled),
+            ((2, 54, 4), MemoryPressureMonitor::Disabled),
+            ((2, 55, 0), MemoryPressureMonitor::Disabled),
+            ((2, 55, 1), MemoryPressureMonitor::WebKitDefault),
+            ((2, 56, 0), MemoryPressureMonitor::WebKitDefault),
+        ] {
+            assert_eq!(
+                memory_pressure_monitor_plan(false, version),
+                expected,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operators_memory_pressure_value_stands_on_every_webkit() {
+        for version in [WEBKIT_BUNDLED, WEBKIT_2_54, (2, 56, 0)] {
+            assert_eq!(
+                memory_pressure_monitor_plan(true, version),
+                MemoryPressureMonitor::Operator,
+                "{version:?}"
             );
         }
     }

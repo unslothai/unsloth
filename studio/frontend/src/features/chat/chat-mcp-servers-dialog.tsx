@@ -37,12 +37,21 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { changedImageMappings } from "./api/mcp-image";
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
   type McpImageInputMapping,
+  DEFAULT_MCP_OAUTH_CALLBACK_HOST,
+  type McpOauthCallbackHost,
   type McpServerConfig,
   createMcpServer,
   decodeMcpStdioCommand,
@@ -77,6 +86,7 @@ type FormState = {
   useOauth: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
+  oauthCallbackHost: McpOauthCallbackHost;
   imageInputMappings: McpImageInputMapping[];
 };
 
@@ -101,6 +111,7 @@ const EMPTY_FORM: FormState = {
   useOauth: false,
   oauthClientId: "",
   oauthClientSecret: "",
+  oauthCallbackHost: DEFAULT_MCP_OAUTH_CALLBACK_HOST,
   imageInputMappings: [],
 };
 
@@ -192,6 +203,7 @@ function oauthPayload(form: FormState, stdio: boolean) {
   return {
     useOauth: true,
     oauthClientId: form.oauthClientId.trim() || null,
+    oauthCallbackHost: form.oauthCallbackHost,
     ...(form.oauthClientSecret
       ? { oauthClientSecret: form.oauthClientSecret }
       : {}),
@@ -547,6 +559,8 @@ export function ChatMcpServersDialog({
       useOauth: server.use_oauth ?? false,
       oauthClientId: server.oauth_client_id ?? "",
       oauthClientSecret: "",
+      oauthCallbackHost:
+        server.oauth_callback_host ?? DEFAULT_MCP_OAUTH_CALLBACK_HOST,
       imageInputMappings: server.image_input_mappings ?? [],
     };
 
@@ -1132,6 +1146,37 @@ export function ChatMcpServersDialog({
                     }
                     placeholder={oauthSecretPlaceholder()}
                   />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="mcp-oauth-callback-host">
+                    OAuth callback host
+                  </Label>
+                  <Select
+                    value={form.oauthCallbackHost}
+                    onValueChange={(value) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        oauthCallbackHost: value as McpOauthCallbackHost,
+                      }))
+                    }
+                  >
+                    <SelectTrigger
+                      id="mcp-oauth-callback-host"
+                      className="h-9 w-full text-sm"
+                      disabled={formPending}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="127.0.0.1">127.0.0.1</SelectItem>
+                      <SelectItem value="localhost">localhost</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span className="text-xs text-muted-foreground">
+                    Sign-in returns to http://{form.oauthCallbackHost}
+                    :&lt;port&gt;/callback. Pick the host your server or
+                    registered client accepts.
+                  </span>
                 </div>
               </div>
             )}

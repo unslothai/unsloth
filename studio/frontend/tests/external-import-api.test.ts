@@ -45,11 +45,15 @@ test("the client hits each source's routes and maps new_chats", async () => {
     messages: 120,
     skipped: 1,
     warnings: [],
+    instructions_added: true,
+    mcp_servers_added: 2,
   };
   assert.deepEqual(await importExternalChats("claude"), {
     newChats: 4,
     messages: 120,
     warnings: [],
+    instructionsAdded: true,
+    mcpServersAdded: 2,
   });
   assert.deepEqual(calls, [
     "GET /api/import/cursor/status",

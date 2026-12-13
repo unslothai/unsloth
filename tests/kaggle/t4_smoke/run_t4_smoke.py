@@ -541,7 +541,6 @@ def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
 # Listed models may differ from batch-1 (#9708: fp16/bf16 rounding); agreeing ones fail.
 KNOWN_BATCHED_GENERATION_BREAKAGE = {
     "unsloth/gemma-4-E2B-it": "unsloth#9708",
-    "unsloth/Qwen3.5-2B": "unsloth#9708",
 }
 
 

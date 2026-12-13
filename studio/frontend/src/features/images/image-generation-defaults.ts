@@ -244,6 +244,10 @@ export function resolutionFor(
   if (native) {
     return { width: native.width, height: native.height };
   }
+  const familySize = defaultSizeFor(repoId);
+  if (familySize) {
+    return familySize;
+  }
   // A GGUF resident has no family substring in repo_id, so exclude it by kind.
   if ((build.modelKind ?? "").toLowerCase() === "gguf") {
     return DEFAULT_RESOLUTION;

@@ -2964,8 +2964,17 @@ class TestTheGgufPreflightIsToldTheModelDtype:
         import torch
         assert S._gguf_source_dtype(self._Model(self._Config(torch.float16))) == "f16"
 
-    def test_hardware_without_bf16_falls_back_like_the_exporter(self, monkeypatch):
+    def test_hardware_without_bf16_keeps_bf16_like_the_exporter(self, monkeypatch):
         import torch
+
+        monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
+        monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
+        assert S._gguf_source_dtype(self._Model(self._Config(torch.bfloat16))) == "bf16"
+
+    def test_hardware_without_bf16_falls_back_like_the_exporter_when_asked(self, monkeypatch):
+        import torch
+
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         assert S._gguf_source_dtype(self._Model(self._Config(torch.bfloat16))) == "f16"
 
@@ -3160,8 +3169,17 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         )
 
     @pytest.mark.parametrize("first_conversion", ["bf16", None])
-    def test_hardware_without_bf16_is_priced_at_f16(self, sized, monkeypatch, first_conversion):
-        """None goes through `_choose_first_conversion`, which returns "bf16" too."""
+    def test_hardware_without_bf16_is_priced_at_bf16(self, sized, monkeypatch, first_conversion):
+        monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
+        monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
+        self._run(first_conversion)
+        assert sized == ["bf16"]
+
+    @pytest.mark.parametrize("first_conversion", ["bf16", None])
+    def test_hardware_without_bf16_is_priced_at_f16_under_the_fallback(
+        self, sized, monkeypatch, first_conversion
+    ):
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         self._run(first_conversion)
         assert sized == ["f16"]
@@ -3176,6 +3194,7 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         def boom():
             raise RuntimeError("no CUDA here")
 
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", boom)
         self._run("bf16")
         assert sized == ["f16"]
@@ -3193,7 +3212,7 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         import inspect
 
         source = inspect.getsource(S.save_to_gguf)
-        assert 'first_conversion == "bf16" and not torch.cuda.is_bf16_supported()' in source
+        assert 'first_conversion == "bf16" and _gguf_drops_bf16()' in source
         assert 'first_conversion = "f16"' in source
 
 

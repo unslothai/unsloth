@@ -325,12 +325,20 @@ def test_probe_mtp_decode_returns_false_on_crash(monkeypatch):
     assert backend._probe_mtp_decode(timeout = 1.0) is False
 
 
+class _AbortedProcess(_FakeProcess):
+    """Died on decode the way an MTP failure does: abort(), not a stop from outside."""
+
+    def poll(self):
+        return -6
+
+
 def _recovery_backend() -> LlamaCppBackend:
     b = LlamaCppBackend()
     b._tensor_parallel = True
     b._speculative_type = "draft-mtp"
     b._mtp_runtime_fallback_active = True
-    b._process = _FakeProcess()
+    b._process = _AbortedProcess()
+    b._commit_effective_parallel_slots(4)
     b._last_load_intent = GgufLoadIntent(
         model_identifier = "owner/repo",
         tensor_parallel = True,

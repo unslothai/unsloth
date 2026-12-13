@@ -623,7 +623,12 @@ if __name__ == "__main__":
         help = "Token for pushing the model to Hugging Face hub",
     )
 
-    parser.add_argument("--raw_text_file", type = str, help = "Path to raw text file for training")
+    parser.add_argument(
+        "--raw_text_file",
+        type = str,
+        help = "Path to raw text file for training. Each .json/.jsonl/.csv record is its own "
+        "document ending in EOS; add --packing for corpora of short records.",
+    )
     parser.add_argument(
         "--chunk_size", type = int, default = 2048, help = "Size of text chunks for training"
     )

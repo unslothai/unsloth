@@ -81,7 +81,7 @@ import {
 import { DecisionTryDialog } from "./decision-try-dialog";
 import { SettingsRow } from "./settings-row";
 import { UrlPill } from "./url-pill";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const DOWNLOAD_SCOPE = "systemone";
 const DOCS_URL = "https://unsloth.ai/docs/models/decision-laya";

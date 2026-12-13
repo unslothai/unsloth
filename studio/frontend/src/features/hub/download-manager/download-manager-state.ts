@@ -167,6 +167,9 @@ function sanitizePersistedJob(
     ...(typeof value.downloadDir === "string" || value.downloadDir === null
       ? { downloadDir: value.downloadDir }
       : {}),
+    ...(typeof value.updateCachePath === "string" && value.updateCachePath
+      ? { updateCachePath: value.updateCachePath }
+      : {}),
     ...(typeof value.engramPrecision === "string" && value.engramPrecision
       ? { engramPrecision: value.engramPrecision }
       : {}),
@@ -229,6 +232,7 @@ function toPersistedJob(
       ? { cancelTransport: job.cancelTransport }
       : {}),
     ...(job.downloadDir !== undefined ? { downloadDir: job.downloadDir } : {}),
+    ...(job.updateCachePath ? { updateCachePath: job.updateCachePath } : {}),
     ...(job.engramPrecision ? { engramPrecision: job.engramPrecision } : {}),
   };
 }
@@ -677,11 +681,23 @@ export function discardDeletedModelInventoryHints(
   repoId: string,
   variant?: string,
 ): void {
-  if (!variant) {
+  const repoKey = repoKeyOf(DOWNLOAD_KIND.MODEL, repoId);
+  const jobKey = variant ? jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant) : null;
+  const deleted = (key: string) =>
+    key === jobKey || (!jobKey && (key === repoKey || key.startsWith(`${repoKey}#`)));
+  for (const key of Array.from(runtimeRegistry.updateTargets.keys())) {
+    if (deleted(key)) runtimeRegistry.updateTargets.delete(key);
+  }
+  for (const stale of Object.values(getState().jobs)) {
+    if (stale.updateCachePath && deleted(stale.key) && !ACTIVE_STATES.has(stale.state)) {
+      patchJob(stale.key, { updateCachePath: undefined });
+    }
+  }
+  if (!variant || !jobKey) {
     discardDeletedInventoryHints(repoId, ["model", "gguf"]);
     return;
   }
-  const job = getState().jobs[jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant)];
+  const job = getState().jobs[jobKey];
   // Use the shared classifier: hardcoding "gguf" leaves a scoped model download's hint behind.
   const kind = downloadInventoryHintKind(
     DOWNLOAD_KIND.MODEL,

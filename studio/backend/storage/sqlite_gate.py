@@ -43,11 +43,56 @@ def is_busy_error(exc: sqlite3.OperationalError) -> bool:
     return "locked" in message or "busy" in message
 
 
-def apply_wal_synchronous(conn: sqlite3.Connection) -> None:
-    """Use synchronous=NORMAL only if WAL is really in force; journal_mode=WAL can silently decline."""
+# (step, path) -> the file_identity() this process last confirmed. WAL persists in the file, so later
+# connections skip the journal_mode probe (disk work that stalls behind a saturated disk). One entry per
+# path: a checkpoint moves ctime, and a set of every identity seen would grow for the process lifetime.
+_setup_done: dict[tuple[str, str], tuple] = {}
+_setup_lock = threading.Lock()
+
+
+def setup_once_enabled() -> bool:
+    """UNSLOTH_STUDIO_SQLITE_SETUP_EVERY_CONNECT=1 restores per-connection chmod and WAL setup."""
+    return os.environ.get("UNSLOTH_STUDIO_SQLITE_SETUP_EVERY_CONNECT") != "1"
+
+
+def file_identity(path: str | os.PathLike[str], st: os.stat_result | None = None) -> tuple | None:
+    """ctime as well as the inode: a deleted file's inode number can be reused by its replacement."""
+    if st is None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+    return (str(path), st.st_dev, st.st_ino, st.st_ctime_ns)
+
+
+def is_set_up(key: tuple | None, step: str) -> bool:
+    return key is not None and setup_once_enabled() and _setup_done.get((step, key[0])) == key
+
+
+def mark_set_up(key: tuple | None, step: str) -> None:
+    if key is None:
+        return
+    with _setup_lock:
+        _setup_done[(step, key[0])] = key
+
+
+def forget_setup_state() -> None:
+    with _setup_lock:
+        _setup_done.clear()
+
+
+def apply_wal_synchronous(conn: sqlite3.Connection, key: tuple | None = None) -> None:
+    """Use synchronous=NORMAL only if WAL is really in force; journal_mode=WAL can silently decline.
+
+    With a file identity *key*, a confirmed WAL file skips the journal_mode probe on later connections:
+    WAL is persistent in the file, while synchronous is per connection and is still set every time."""
+    if is_set_up(key, "wal"):
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return
     try:
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
     except (sqlite3.Error, TypeError, IndexError):
         return
     if isinstance(mode, str) and mode.lower() == "wal":
         conn.execute("PRAGMA synchronous=NORMAL")
+        mark_set_up(key, "wal")

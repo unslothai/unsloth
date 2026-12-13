@@ -305,7 +305,12 @@ def _comparable_path(path, pathmod) -> str:
             text = "\\\\" + text[8:]
         elif text[:4] == "\\\\?\\":
             text = text[4:]
-    return pathmod.normcase(pathmod.normpath(text))
+    text = pathmod.normpath(text)
+    drive, rest = pathmod.splitdrive(text)
+    if not rest and drive[:2] == "\\\\":
+        # A bare \\server\share has no root, so commonpath treats it as relative.
+        text += "\\"
+    return pathmod.normcase(text)
 
 
 def is_path_within(

@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+/** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
+
+type Json = Record<string, unknown>;
+
+export interface OpenAIStyleRecord {
+  title: string;
+  created_at?: number;
+  messages: Json[];
+}
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// ChatGPT marks citations and entities inline between private-use delimiters.
+const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
+
+function joinedText(parts: unknown): string {
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .map((part) =>
+      typeof part === "string"
+        ? part
+        : isObject(part) && typeof part.text === "string"
+          ? part.text
+          : "",
+    )
+    .filter((text) => text.trim())
+    .join("\n\n");
+}
+
+export function isChatGPTExportRecord(record: unknown): record is Json {
+  return (
+    isObject(record) && isObject(record.mapping) && "current_node" in record
+  );
+}
+
+export function isClaudeExportRecord(record: unknown): record is Json {
+  return (
+    isObject(record) &&
+    Array.isArray(record.chat_messages) &&
+    typeof record.uuid === "string"
+  );
+}
+
+/** The thread the user last saw: from `current_node` up its parents, so edits and regenerations drop. */
+function chatGPTBranch(record: Json): Json[] {
+  const mapping = record.mapping as Record<string, unknown>;
+  const branch: Json[] = [];
+  const seen = new Set<string>();
+  let id = typeof record.current_node === "string" ? record.current_node : null;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const node = mapping[id];
+    if (!isObject(node)) break;
+    if (isObject(node.message)) branch.push(node.message);
+    id = typeof node.parent === "string" ? node.parent : null;
+  }
+  return branch.reverse();
+}
+
+function chatGPTToRecord(record: Json): OpenAIStyleRecord {
+  const messages: Json[] = [];
+  let reasoning: string[] = [];
+  let openCall: string | undefined;
+  const reasoningParts = () =>
+    reasoning.map((text) => ({ type: "reasoning", text }));
+  for (const message of chatGPTBranch(record)) {
+    const author = isObject(message.author) ? message.author : {};
+    const role = author.role;
+    const metadata = isObject(message.metadata) ? message.metadata : {};
+    const content = isObject(message.content) ? message.content : {};
+    const kind = content.content_type;
+    if (
+      role === "system" ||
+      metadata.is_visually_hidden_from_conversation === true ||
+      kind === "user_editable_context" ||
+      kind === "model_editable_context"
+    ) {
+      continue;
+    }
+    if (kind === "thoughts") {
+      for (const thought of Array.isArray(content.thoughts)
+        ? content.thoughts
+        : []) {
+        if (
+          isObject(thought) &&
+          typeof thought.content === "string" &&
+          thought.content.trim()
+        ) {
+          reasoning.push(thought.content);
+        }
+      }
+      continue;
+    }
+    if (kind === "reasoning_recap") continue;
+    const text = (
+      typeof content.text === "string"
+        ? content.text
+        : joinedText(content.parts)
+    )
+      .replace(INLINE_MARKERS, "")
+      .trim();
+
+    if (role === "user") {
+      if (text) messages.push({ role: "user", content: text });
+      continue;
+    }
+    if (role === "assistant") {
+      const recipient =
+        typeof message.recipient === "string" ? message.recipient : "all";
+      if (recipient !== "all") {
+        // Addressed to a tool (python, web, canvas): a call whose result is the next tool message.
+        openCall =
+          typeof message.id === "string" ? message.id : crypto.randomUUID();
+        let args: unknown = kind === "code" ? { code: text } : { input: text };
+        if (kind !== "code") {
+          try {
+            args = JSON.parse(text);
+          } catch {
+            // Plain text input stays wrapped.
+          }
+        }
+        messages.push({
+          role: "assistant",
+          content: reasoningParts(),
+          tool_calls: [
+            {
+              id: openCall,
+              function: { name: recipient, arguments: JSON.stringify(args) },
+            },
+          ],
+        });
+        reasoning = [];
+        continue;
+      }
+      if (!text && reasoning.length === 0) continue;
+      messages.push({
+        role: "assistant",
+        content: [
+          ...reasoningParts(),
+          ...(text ? [{ type: "text", text }] : []),
+        ],
+      });
+      reasoning = [];
+      continue;
+    }
+    if (role === "tool" && openCall !== undefined) {
+      messages.push({ role: "tool", tool_call_id: openCall, content: text });
+      openCall = undefined;
+    }
+  }
+  const created =
+    typeof record.create_time === "number" ? record.create_time : undefined;
+  return {
+    title:
+      typeof record.title === "string" && record.title.trim()
+        ? record.title
+        : "ChatGPT chat",
+    ...(created !== undefined ? { created_at: created * 1000 } : {}),
+    messages,
+  };
+}
+
+/** Exports that keep edits and retries link messages by parent; take the branch ending last. */
+function claudeBranch(chat: Json[]): Json[] {
+  if (!chat.some((message) => typeof message.parent_message_uuid === "string"))
+    return chat;
+  const byId = new Map(
+    chat.flatMap((message) =>
+      typeof message.uuid === "string"
+        ? [[message.uuid, message] as const]
+        : [],
+    ),
+  );
+  const branch: Json[] = [];
+  const seen = new Set<string>();
+  let message: Json | undefined = chat.at(-1);
+  while (
+    message &&
+    typeof message.uuid === "string" &&
+    !seen.has(message.uuid)
+  ) {
+    seen.add(message.uuid);
+    branch.push(message);
+    const parent = message.parent_message_uuid;
+    message = typeof parent === "string" ? byId.get(parent) : undefined;
+  }
+  return branch.reverse();
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  const text = joinedText(content);
+  return text || (content === undefined ? "" : JSON.stringify(content));
+}
+
+function claudeToRecord(record: Json): OpenAIStyleRecord {
+  const messages: Json[] = [];
+  const chat = (record.chat_messages as unknown[]).filter(isObject);
+  for (const message of claudeBranch(chat)) {
+    const blocks =
+      Array.isArray(message.content) && message.content.length > 0
+        ? message.content.filter(isObject)
+        : [{ type: "text", text: message.text }];
+    if (message.sender === "human") {
+      const files = (
+        Array.isArray(message.attachments) ? message.attachments : []
+      )
+        .filter(isObject)
+        .filter(
+          (file) =>
+            typeof file.extracted_content === "string" &&
+            file.extracted_content.trim(),
+        )
+        .map(
+          (file) =>
+            `${typeof file.file_name === "string" ? file.file_name : "Attachment"}:\n\n${file.extracted_content}`,
+        );
+      const text = [
+        ...blocks.flatMap((block) =>
+          block.type === "text" &&
+          typeof block.text === "string" &&
+          block.text.trim()
+            ? [block.text]
+            : [],
+        ),
+        ...files,
+      ].join("\n\n");
+      if (text) messages.push({ role: "user", content: text });
+      continue;
+    }
+    if (message.sender !== "assistant") continue;
+    let parts: Json[] = [];
+    const flush = (toolCalls?: Json[]) => {
+      if (parts.length === 0 && !toolCalls) return;
+      messages.push({
+        role: "assistant",
+        content: parts,
+        ...(toolCalls ? { tool_calls: toolCalls } : {}),
+      });
+      parts = [];
+    };
+    for (const block of blocks) {
+      if (
+        block.type === "text" &&
+        typeof block.text === "string" &&
+        block.text.trim()
+      ) {
+        parts.push({ type: "text", text: block.text });
+      } else if (
+        block.type === "thinking" &&
+        typeof block.thinking === "string" &&
+        block.thinking.trim()
+      ) {
+        parts.push({ type: "reasoning", text: block.thinking });
+      } else if (block.type === "tool_use") {
+        flush([
+          {
+            id: typeof block.id === "string" ? block.id : crypto.randomUUID(),
+            function: {
+              name: typeof block.name === "string" ? block.name : "tool",
+              arguments: JSON.stringify(block.input ?? {}),
+            },
+          },
+        ]);
+      } else if (block.type === "tool_result") {
+        flush();
+        messages.push({
+          role: "tool",
+          ...(typeof block.tool_use_id === "string"
+            ? { tool_call_id: block.tool_use_id }
+            : {}),
+          ...(typeof block.name === "string" ? { name: block.name } : {}),
+          content: toolResultText(block.content),
+        });
+      }
+    }
+    flush();
+  }
+  const created =
+    typeof record.created_at === "string"
+      ? Date.parse(record.created_at)
+      : Number.NaN;
+  return {
+    title:
+      typeof record.name === "string" && record.name.trim()
+        ? record.name
+        : "Claude chat",
+    ...(Number.isNaN(created) ? {} : { created_at: created }),
+    messages,
+  };
+}
+
+export function serviceExportToRecord(
+  record: unknown,
+): OpenAIStyleRecord | null {
+  if (isChatGPTExportRecord(record)) return chatGPTToRecord(record);
+  if (isClaudeExportRecord(record)) return claudeToRecord(record);
+  return null;
+}

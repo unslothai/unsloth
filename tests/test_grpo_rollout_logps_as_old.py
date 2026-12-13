@@ -85,7 +85,12 @@ def test_trl_gate_is_untouched_when_the_flag_is_off():
     )
     assert match is not None
     if "or (" in match.group(1):
-        assert "self.use_vllm and self.vllm_importance_sampling_correction" in match.group(1)
+        # TRL <= 1.19 writes the vLLM IS clause itself; on TRL >= 1.20 Unsloth puts it back with a getattr.
+        assert re.search(
+            r"self\.use_vllm and (?:self\.vllm_importance_sampling_correction|"
+            r"getattr\(self, 'vllm_importance_sampling_correction', False\))",
+            match.group(1),
+        )
 
 
 class _Zoo:

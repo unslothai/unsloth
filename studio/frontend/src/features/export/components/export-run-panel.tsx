@@ -476,7 +476,9 @@ export function ExportRunPanel(props: ExportRunPanelProps) {
           </span>
         </div>
         <div className="flex justify-between">
-          <span>{isAdapter ? "Checkpoint" : "Model"}</span>
+          <span>
+            {(summary?.isAdapter ?? isAdapter) ? "Checkpoint" : "Model"}
+          </span>
           <span className="font-medium text-foreground">
             {summaryCheckpoint}
           </span>

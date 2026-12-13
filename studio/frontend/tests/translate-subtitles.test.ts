@@ -267,7 +267,7 @@ test("only text that parses as subtitles takes the cue path; other text is chunk
   const runner = readSrc("features/translate/translate-runner.ts");
   assert.match(
     runner,
-    /const subtitles = parseSubtitles\(text\);\s*let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(subtitles, complete,/,
+    /const subtitles = parseSubtitles\(text\);[\s\S]*?let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(\s*subtitles,/,
   );
   assert.match(
     runner,
@@ -277,9 +277,16 @@ test("only text that parses as subtitles takes the cue path; other text is chunk
   // .srt and .vtt still open through the text reader, so the box shows the file as saved.
   assert.match(page, /const TEXT_FILE_EXTENSIONS =\s*"[^"]*\.srt,\.vtt,/);
   assert.match(page, /loadText\(text, file\.name\);/);
+  const onPaste = page.match(/onPaste=\{\(event\) => \{([\s\S]*?)\n {18}\}\}/)?.[1] ?? "";
+  assert.match(onPaste, /overflowingPaste\.current = true/);
+  assert.doesNotMatch(
+    onPaste,
+    /preventDefault|loadText|setSource/,
+    "a paste over the limit stays native: the draft is kept and undo works",
+  );
   assert.match(
     page,
-    /result && !stale && !busy\s*\?\s*\(parseSubtitles\(output\)\?\.format \?\? null\)/,
+    /result && !stale && !busy && !result\.clipped && !clipped\s*\?\s*\(parseSubtitles\(output\)\?\.format \?\? null\)/,
   );
 });
 

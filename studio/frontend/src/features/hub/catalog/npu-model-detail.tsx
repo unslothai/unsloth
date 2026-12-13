@@ -6,6 +6,7 @@ import {
   type NpuModel,
   npuCapabilities,
   npuContextLabel,
+  npuEngineLabel,
   npuReadmeNote,
   npuResumeLabel,
   npuSizeLabel,
@@ -93,7 +94,7 @@ export function NpuModelDetail({
               aria-hidden={true}
               className="size-1.5 rounded-full bg-format-npu"
             />
-            NPU
+            {npuEngineLabel(model)}
           </span>
           {npuCapabilities(model).map((capability) => (
             <CapabilityPill key={capability.key} capability={capability} />

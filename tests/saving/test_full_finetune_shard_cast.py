@@ -56,6 +56,7 @@ def _generic_save():
         PreTrainedTokenizerBase = type("Tokenizer", (), {}),
         ProcessorMixin = type("Processor", (), {}),
         patch_saving_functions = lambda t: t,
+        is_inkling2_config = lambda config: False,
         get_token = lambda: None,
         _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         get_model_name = lambda n: n,

@@ -44,7 +44,8 @@ def _cuda_int8_toolchain() -> bool:
 @pytest.mark.skipif(
     not _cuda_int8_toolchain(), reason = "needs CUDA (not ROCm), Triton >= 3.2, torchao"
 )
-def test_device_probe_accepts_this_torchao():
+def test_device_probe_accepts_this_torchao(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")  # run the check, not a stored verdict
     fused._device_ok.cache_clear()
     assert fused._device_ok(torch.cuda.current_device())
 

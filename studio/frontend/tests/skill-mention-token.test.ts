@@ -88,6 +88,18 @@ test("only enabled, valid, winning skills are offered", () => {
   );
 });
 
+test("an agent-only skill (user-invocable: false) is not offered in the @ menu", () => {
+  const offered = mentionableSkills([
+    skill("agent-only", "", { user_invocable: false }),
+    skill("explicit", "", { user_invocable: true }),
+    skill("unset"),
+  ]);
+  assert.deepEqual(
+    offered.map((entry) => entry.name),
+    ["explicit", "unset"],
+  );
+});
+
 test("suggestions rank name prefixes, then names, then descriptions", () => {
   const skills = [
     skill("release-notes", "Write a changelog"),

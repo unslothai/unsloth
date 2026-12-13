@@ -64,7 +64,8 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionContext } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
-import { ConfirmDeleteDialog, NameDialog } from "./components/library-dialogs";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
+import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
 import { LibraryPreview } from "./components/library-preview";
 import { LibraryHeader } from "./components/library-header";
@@ -137,6 +138,11 @@ const DELETE_NOTES: Record<string, TranslationKey> = {
   audio: "library.dialog.deleteAudio",
   sandbox: "library.dialog.deleteSandbox",
   model: "library.dialog.deleteModel",
+};
+
+const CHAT_MEDIA_DELETE_NOTES: Record<string, TranslationKey> = {
+  image: "library.dialog.deleteChatImage",
+  video: "library.dialog.deleteChatVideo",
 };
 
 type NameDialogState =
@@ -241,7 +247,7 @@ function LibraryView({
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings)),
+    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
@@ -679,9 +685,12 @@ function LibraryView({
       };
     }
     const source = target.item.id.split(":", 1)[0]!;
+    const fromChat = target.item.threadId || target.item.projectId;
     return {
       title: t("library.dialog.deleteTitle", { name: target.item.name }),
-      description: t(DELETE_NOTES[source] ?? "library.dialog.deleteUpload"),
+      description: t(
+        (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
+      ),
     };
   };
 
@@ -1215,7 +1224,7 @@ function LibraryView({
         onSubmit={submitName}
         onOpenChange={(open) => !open && setNameDialog(null)}
       />
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={pendingDelete !== null}
         title={deleteText?.title ?? ""}
         description={deleteText?.description ?? ""}

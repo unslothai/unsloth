@@ -100,6 +100,29 @@ _SYSTEM_CHAT_TEMPLATE = (
 )
 
 
+def test_ollama_preserves_a_quote_at_the_end_of_a_system_message_line():
+    message = 'Always say "hi"\nBe kind.'
+    modelfile, jinja_template, _, _ = construct_chat_template(
+        tokenizer = _SuccessFakeTokenizer(),
+        chat_template = _SYSTEM_CHAT_TEMPLATE,
+        default_system_message = message,
+    )
+    assert modelfile.endswith(f'\nSYSTEM """{message}"""')
+    assert message in _render(jinja_template, [{"role": "user", "content": "Hi"}])
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\r"])
+def test_ollama_omits_a_system_message_with_a_premature_delimiter(line_break):
+    message = f'Quote """  {line_break}Be kind.'
+    modelfile, jinja_template, _, _ = construct_chat_template(
+        tokenizer = _SuccessFakeTokenizer(),
+        chat_template = _SYSTEM_CHAT_TEMPLATE,
+        default_system_message = message,
+    )
+    assert "SYSTEM" not in modelfile
+    assert message in _render(jinja_template, [{"role": "user", "content": "Hi"}])
+
+
 def _render(
     jinja_template,
     messages,

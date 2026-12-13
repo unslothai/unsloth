@@ -82,13 +82,26 @@ function formatRate(value: number | undefined): string | null {
   return `${value.toFixed(1)} tok/s`;
 }
 
+function withApprox(prefix: string, value: string | null): string | null {
+  return value == null ? null : `${prefix}${value}`;
+}
+
 function formatDate(value: Date | number | string | undefined): string | null {
   if (value == null) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
+  // dateStyle/timeStyle "medium" spelled out, since neither can be combined with timeZoneName.
   return new Intl.DateTimeFormat(
     undefined,
-    withTimeFormat({ dateStyle: "medium", timeStyle: "medium" }),
+    withTimeFormat({
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    }),
   ).format(date);
 }
 
@@ -392,6 +405,8 @@ const MessageResponseDetailsSheetContent: FC<{
     (asNumber(serverTimings?.prompt_n) ?? 0) > 1 && (promptRate ?? 0) > 0
       ? promptRate
       : undefined;
+  // Studio-measured provider prompt time is time to first token, network included.
+  const approx = serverTimings?.source === "studio" ? "~" : "";
   const totalTime =
     responseDetails?.durationMs ?? timing?.totalStreamTime ?? undefined;
   const summaryLabel =
@@ -494,7 +509,7 @@ const MessageResponseDetailsSheetContent: FC<{
             />
             <DetailRow
               label="Prompt eval"
-              value={formatMs(asNumber(serverTimings?.prompt_ms))}
+              value={withApprox(approx, formatMs(asNumber(serverTimings?.prompt_ms)))}
               mono
             />
             <DetailRow
