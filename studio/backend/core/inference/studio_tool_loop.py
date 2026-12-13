@@ -422,6 +422,8 @@ class ToolLoopRun:
     promoted_image_parts: tuple = ()
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
+    # MCP tools the thread searched or ran earlier, callable though the held listing defers them.
+    loaded_mcp_tools: tuple = ()
 
 
 @dataclass(frozen = True)
@@ -1637,6 +1639,7 @@ async def _stream_with_studio_tools(
         deduplicate_tool_calls = policy.deduplicate_tool_calls is not False,
         session_id = session_id,
         thread_id = thread_id,
+        loaded_mcp_tools = run.loaded_mcp_tools,
     )
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send

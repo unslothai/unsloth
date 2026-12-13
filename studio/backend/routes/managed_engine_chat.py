@@ -450,6 +450,11 @@ async def managed_tool_chat(
                 request_body.get("tools"),
             )
 
+    loaded_mcp_tools = ()
+    if tools:
+        from core.inference.tools import mcp_match_exchange
+        exchange = mcp_match_exchange(messages, tools)
+        loaded_mcp_tools = tuple(exchange["names"]) if exchange else ()
     cancel = api._chat_cancel_event(request)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:12]
     tracker = api._TrackedCancel.for_payload(
@@ -493,6 +498,7 @@ async def managed_tool_chat(
                         supports_vision = bool(info.get("is_vision")),
                         promoted_image_parts = promoted_image_parts,
                         continue_final_message = continuing,
+                        loaded_mcp_tools = loaded_mcp_tools,
                     ),
                     policy = ToolLoopPolicy(
                         tools = tools,
