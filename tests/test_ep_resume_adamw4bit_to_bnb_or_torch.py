@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# An expert parallel rank checkpoint written by AdamW4bit (packed 4-bit codes, blockwise 8-bit embeddings or
-# fp32 embeddings in trailing groups, dense small params) resumed by bitsandbytes AdamW 8-bit or torch AdamW.
-
 import os
 import sys
 
@@ -40,7 +37,6 @@ class _Model(torch.nn.Module):
         self.norm = torch.nn.LayerNorm(32)
         self.lm_head = torch.nn.Linear(32, 160, bias = False)
 
-    # The Trainer's AdamW4bit takes its embedding sizes from these getters
     def get_input_embeddings(self):
         return self.embed_tokens
 
@@ -145,7 +141,7 @@ def test_ep_adamw4bit_rank_state_resumes_into_bnb_adamw_8bit(bits):
         else:
             assert torch.equal(st["state1"].reshape(p.shape), m), n
             assert torch.equal(st["state2"].reshape(p.shape), v), n
-    assert quantized >= 3  # experts, embed_tokens, lm_head
+    assert quantized >= 3
     for p in model.parameters():
         p.grad = torch.ones_like(p)
     opt.step()
@@ -158,7 +154,7 @@ def test_ep_adamw4bit_rank_state_resumes_into_torch_adamw_across_groups(bits):
     src_model, src_opt = _source(bits)
     saved = src_opt.state_dict()
     if bits == 32:
-        assert len(saved["param_groups"]) != 2  # fp32 embeddings were moved to trailing groups
+        assert len(saved["param_groups"]) != 2
     written = {n: _decoded(src_opt, p) for n, p in src_model.named_parameters()}
 
     model, opt = _receiver("torch")

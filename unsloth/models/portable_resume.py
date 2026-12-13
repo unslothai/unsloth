@@ -1498,8 +1498,6 @@ def _remap_embedding_bits(
 
 
 def _prepare_packed_adam(trainer, inner, saved):
-    # A plain-parameter AdamW4bit checkpoint can contain all three formats:
-    # 4-bit weights, blockwise 8-bit embeddings, and dense small parameters.
     if saved.get("dtensor") or not any(
         isinstance(v, dict) and "m_codes" in v and "v_codes" in v
         for v in (saved.get("state") or {}).values()
@@ -1508,8 +1506,7 @@ def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
     if not torch_adam and not _is_bnb_adam(inner):
         return saved
-    # Only the source moved FP32 embeddings to trailing groups (and dropped
-    # empty groups). Restore Trainer order before matching slot IDs to shapes.
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order before matching slots.
     if trainer is not None:
         saved = _remap_embedding_bits(
             trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
@@ -1518,7 +1515,6 @@ def _prepare_packed_adam(trainer, inner, saved):
         return saved  # the torch load path already decodes packed slots
     from ..optimizers.cpu_offload_step import float_moments_of
 
-    # Reuse the torch -> bitsandbytes importer, including live precision overrides.
     return dict(saved, state = float_moments_of(inner, saved, dense_8bit = True))
 
 

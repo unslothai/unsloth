@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Single process Trainer: an adamw_4bit_unsloth checkpoint (default or 32-bit embeddings) resumes with
-optim = "adamw_8bit" (bitsandbytes on CPU via UNSLOTH_CPU_8BIT_OPTIMIZER=1) or "adamw_torch". The packed
-4-bit / blockwise 8-bit slots used to reach bitsandbytes as is (KeyError 'state1' at the first step), and
-the 32-bit embedding groups AdamW4bit moved to the end failed the group count check."""
+"""adamw_4bit_unsloth checkpoints resume into adamw_8bit/adamw_torch (guards KeyError 'state1', 32-bit group count)."""
 
 from __future__ import annotations
 
@@ -141,8 +138,6 @@ def test_trainer_resume_adamw4bit_into_bnb_or_torch(tmp_path, bits, optim):
     assert got["steps"] == 4 and got["finite"], got
     want = "bitsandbytes.AdamW" if optim == "adamw_8bit" else "torch.AdamW"
     assert got["optimizer"] == want, got
-    # Trainer order (decay, no decay) restored, not AdamW4bit's trailing 32-bit embedding groups
     assert len(got["groups"]) == 2 and got["decay"] == [0.01, 0.0], got
-    # the linear schedule continues where the save left off
     assert got["lrs"] == saved["lrs"][len(saved["lrs"]) - len(got["lrs"]) :], (saved, got)
     assert "4" not in got["kinds"], got
