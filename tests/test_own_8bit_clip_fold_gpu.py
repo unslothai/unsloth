@@ -98,6 +98,7 @@ def _run(
     S = _shim()
     params, opt = _build(dtype, 0)
     folded = _counts()[1]
+    states = []
     for step, coef in enumerate(coefs):
         for p, g in zip(params, _grads(params, step, special)):
             p.grad = g
@@ -117,8 +118,11 @@ def _run(
         else:
             torch._foreach_mul_(grads, scale)
         opt.step()
+        states.append(
+            _state(params, opt)
+        )  # every step: a later NaN step would hide an earlier difference
     torch.cuda.synchronize()
-    return _state(params, opt), _counts()[1] - folded
+    return states, _counts()[1] - folded
 
 
 @pytest.mark.parametrize("dtype", _dtypes(), ids = str)
@@ -131,9 +135,11 @@ def test_folded_clip_bitwise_equal(dtype, special, scale_dtype):
     ref, _ = _run(dtype, False, coefs, special, scale_dtype)
     got, folded = _run(dtype, True, coefs, special, scale_dtype)
     assert folded == len(coefs) - 1
-    for a, b in zip(ref, got):
-        assert a.dtype == b.dtype and a.shape == b.shape
-        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    assert len(ref) == len(got) == len(coefs)
+    for step, (r, g) in enumerate(zip(ref, got)):
+        for a, b in zip(r, g):
+            assert a.dtype == b.dtype and a.shape == b.shape
+            assert torch.equal(a.view(torch.uint8), b.view(torch.uint8)), step
 
 
 def test_replaced_or_changed_grads_fall_back():
@@ -183,6 +189,8 @@ def _train(
     fp16 = False,
     inf_at = None,
     inner_clip = None,
+    zoo = False,
+    loop_override = False,
 ):
     import unsloth  # noqa: F401
     from datasets import Dataset
@@ -244,7 +252,15 @@ def _train(
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), inner_clip)
             return loss
 
-    cls = Trainer if inner_clip is None else ClipsInStep
+    class OwnLoop(Trainer):
+        def _inner_training_loop(self, *a, **k):
+            # an override (calling the stock loop) may read or clip the gradients: never deferred
+            return super()._inner_training_loop(*a, **k)
+
+    cls = OwnLoop if loop_override else Trainer if inner_clip is None else ClipsInStep
+    if zoo:
+        from unsloth_zoo.fast_grad_params import enable_fast_grad_params
+        enable_fast_grad_params(model)
     trainer = cls(model = model, args = args, train_dataset = ds, callbacks = callbacks)
     trainer.train()
     torch.cuda.synchronize()
@@ -380,3 +396,78 @@ def test_installed_clip_still_compiles_fullgraph():
     torch._dynamo.reset()
     out = torch.compile(f, backend = "eager", fullgraph = True)(p, torch.tensor(4.0, device = "cuda"))
     assert torch.allclose(out, torch.full_like(out, 1.0 + 2.0 / (4.0 + 1e-6)))
+
+
+def test_overridden_training_loop_is_not_deferred(tmp_path):
+    ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, loop_override = True))
+    got, norms, d, f = _with_defer(lambda: _train(tmp_path, True, 1, loop_override = True))
+    assert (d, f) == (0, 0)
+    assert norms == ref_norms
+    for a, b in zip(ref, got):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def test_unsloth_zoo_fast_grad_clip_wrapper_still_folds(tmp_path):
+    fast_grad = pytest.importorskip("unsloth_zoo.fast_grad_params")
+    if not hasattr(fast_grad, "enable_fast_grad_params"):
+        pytest.skip("unsloth_zoo without fast_grad_params")
+    ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, zoo = True))
+    calls = dict(getattr(fast_grad, "FAST_GRAD_CALLS", {}))
+    got, norms, d, f = _with_defer(lambda: _train(tmp_path, True, 1, zoo = True))
+    if calls.get("clip", 0) == 0:
+        pytest.skip("fast_grad_params did not take the clip on this Trainer")
+    assert d == f == 5, (d, f)
+    assert norms == ref_norms
+    for a, b in zip(ref, got):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def _fake_trainer(optimizer):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        accelerator = SimpleNamespace(distributed_type = SimpleNamespace(value = "NO")),
+        callback_handler = SimpleNamespace(callbacks = []),
+        optimizer = optimizer,
+    )
+
+
+def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
+    from accelerate.optimizer import AcceleratedOptimizer
+
+    S = _shim()
+    params, opt = _build(torch.float32, 0)
+    for p, g in zip(params, _grads(params, 0, False)):
+        p.grad = g
+    opt.step()  # builds the multi-tensor plans
+    for p, g in zip(params, _grads(params, 1, False)):
+        p.grad = g
+    norm = torch.nn.utils.get_total_norm([p.grad for p in params])
+    assert S._defer_target(_fake_trainer(opt), params, norm) is not None
+
+    wrapped = AcceleratedOptimizer(opt, device_placement = False)
+    assert S._defer_target(_fake_trainer(wrapped), params, norm) is not None
+    # a pre-step hook on the wrapper runs before the routed step
+    wrapped.__dict__["_optimizer_step_pre_hooks"] = {0: lambda *a: None}
+    assert S._defer_target(_fake_trainer(wrapped), params, norm) is None
+    del wrapped.__dict__["_optimizer_step_pre_hooks"]
+
+    class Wrapper(torch.optim.Optimizer):
+        def __init__(self, inner):
+            self.optimizer = inner
+            self.param_groups = inner.param_groups
+            self.defaults = inner.defaults
+            self.state = inner.state
+
+        def step(self, closure = None):
+            return self.optimizer.step(closure)
+
+    assert S._defer_target(_fake_trainer(Wrapper(opt)), params, norm) is None
+
+    # a 0-dim low precision gradient against a float32 coefficient: torch multiplies in float32
+    scalar = torch.nn.Parameter(torch.tensor(0.5, dtype = torch.float16, device = "cuda"))
+    scalar.grad = torch.tensor(3.0, dtype = torch.float16, device = "cuda")
+    opt.param_groups[0]["params"].append(scalar)
+    try:
+        assert S._defer_target(_fake_trainer(opt), params + [scalar], norm.float()) is None
+    finally:
+        opt.param_groups[0]["params"].pop()

@@ -351,30 +351,69 @@ def _unwrapped(fn):
     return False
 
 
+def _codes(fn):
+    codes = set()
+    for _ in range(8):
+        code = getattr(fn, "__code__", None)
+        if code is not None:
+            codes.add(code)
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            break
+    return codes
+
+
+def _stock_trainer_frame(frame, trainer):
+    """frame runs transformers' Trainer clip method or training loop (Unsloth's rewrite installed on Trainer
+    included), and `trainer`'s class overrides neither: a subclass's version may read or clip the gradients again."""
+    import sys
+
+    base = getattr(sys.modules.get("transformers"), "Trainer", None)
+    if base is None or not isinstance(trainer, base):
+        return False
+    for name in ("_clip_grad_norm", "_inner_training_loop"):
+        if getattr(type(trainer), name, None) is not getattr(base, name, None):
+            return False
+    name = (
+        "_clip_grad_norm" if frame.f_code.co_name == "_clip_grad_norm" else "_inner_training_loop"
+    )
+    return frame.f_code in _codes(getattr(base, name, None))
+
+
+# accelerator.clip_grad_norm_ wrappers that forward to accelerate's clip (fp16 unscale, a narrowed parameter
+# list, bookkeeping): Unsloth's and unsloth_zoo's fast_grad_params
+_CLIP_WRAPPER_NAMES = ("clip_grad_norm_", "_clip_grad_norm")
+
+
 def _trainer_in_stack(frame):
     """transformers' Trainer whose own gradient clip (its training loop, Unsloth's rewrite of it included, or its
-    _clip_grad_norm) made this call through torch, accelerate and Unsloth's accelerator.clip_grad_norm_ wrappers only;
-    None for any other caller (a clip inside a custom training_step, a callback, user code), never deferred."""
+    _clip_grad_norm) made this call through torch, accelerate and the forwarding accelerator clip wrappers only;
+    None for any other caller (a clip inside a custom training_step or an overridden method, a callback, user code),
+    which is never deferred."""
     depth = 0
     while frame is not None and depth < 16:
         module = frame.f_globals.get("__name__") or ""
         name = frame.f_code.co_name
         if name == "_clip_grad_norm" or name.endswith("_inner_training_loop"):
             trainer = frame.f_locals.get("self")
-            if any(c.__name__ == "Trainer" for c in type(trainer).__mro__) and hasattr(
-                trainer, "callback_handler"
-            ):
-                return trainer
+            if trainer is not None and hasattr(trainer, "callback_handler"):
+                return trainer if _stock_trainer_frame(frame, trainer) else None
         top = module.split(".")[0]
-        # Unsloth's per-accelerator clip wrappers forward to accelerate's clip (fp16 unscale, bookkeeping)
         if not (
             top in ("torch", "accelerate")
-            or (top == "unsloth" and name in ("clip_grad_norm_", "_clip_grad_norm"))
+            or (top in ("unsloth", "unsloth_zoo") and name in _CLIP_WRAPPER_NAMES)
         ):
             return None
         frame = frame.f_back
         depth += 1
     return None
+
+
+def _has_step_hooks(optimizer):
+    return bool(
+        getattr(optimizer, "_optimizer_step_pre_hooks", None)
+        or getattr(optimizer, "_optimizer_step_post_hooks", None)
+    )
 
 
 def _step_observer(hook):
@@ -409,10 +448,20 @@ def _defer_target(trainer, params, total_norm):
             if getattr(getattr(cb, event, None), "__func__", None) is not getattr(callback, event):
                 return None
     optimizer = getattr(trainer, "optimizer", None)
+    wrapper_type = getattr(sys.modules.get("accelerate.optimizer"), "AcceleratedOptimizer", None)
     for _ in range(4):
         inner = getattr(optimizer, "optimizer", None)
         if inner is None or not isinstance(inner, torch.optim.Optimizer):
             break
+        # only accelerate's forwarding wrapper, unhooked and with its own step; any other wrapper's step or hooks
+        # may read or change the gradients before the routed step
+        if (
+            wrapper_type is None
+            or type(optimizer) is not wrapper_type
+            or "step" in vars(optimizer)
+            or _has_step_hooks(optimizer)
+        ):
+            return None
         optimizer = inner
     if not isinstance(optimizer, torch.optim.Optimizer) or not optimizer.__dict__.get(_STEPS):
         return None
@@ -435,12 +484,10 @@ def _defer_target(trainer, params, total_norm):
         return None
     import torch.optim.optimizer as optim_module
 
-    if getattr(optimizer, "_optimizer_step_pre_hooks", None) or getattr(
-        optim_module, "_global_optimizer_pre_hooks", None
-    ):
+    if _has_step_hooks(optimizer) or getattr(optim_module, "_global_optimizer_pre_hooks", None):
         return None
     # post hooks see the gradients after the step: only Unsloth's own step counters, which never read them
-    if getattr(optimizer, "_optimizer_step_post_hooks", None) or any(
+    if any(
         not _step_observer(h)
         for h in (getattr(optim_module, "_global_optimizer_post_hooks", None) or {}).values()
     ):
@@ -462,6 +509,10 @@ def _defer_target(trainer, params, total_norm):
                 torch.bfloat16,
             )
         ):
+            return None
+        # a 0-dim gradient times a 0-dim coefficient of another dtype multiplies in the promoted dtype, not the
+        # gradient's (the kernel's order): such a step runs as torch's
+        if g.dim() == 0 and g.dtype != total_norm.dtype:
             return None
         records.append((p, g, g._version))
     if not records:
