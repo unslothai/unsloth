@@ -294,7 +294,6 @@ class _Recorder:
 
 @pytest.mark.parametrize("how", ["fake", "function_mode", "dispatch_mode", "jit_trace"])
 def test_traced_fake_or_mode_calls_never_launch(monkeypatch, how):
-    """The shader writes outside the dispatcher: a trace or mode would record an empty tensor."""
     from torch.overrides import TorchFunctionMode
     from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -371,7 +370,7 @@ def test_oom_while_resolving_propagates_and_retries(monkeypatch, stage):
     assert mk.status()["compiled"] is None and mk.status()["reason"] is None
     monkeypatch.setattr(torch.mps, "compile_shader", lambda src: lib, raising = False)
     monkeypatch.setattr(mk, "_self_check", lambda: None)
-    assert mk._library() is lib  # memory back: the kernel resolves instead of staying off
+    assert mk._library() is lib
     assert mk.status()["compiled"] is True
 
 

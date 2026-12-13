@@ -409,8 +409,7 @@ def _probe(
     has_w: bool,
     shared: bool = True,
 ) -> bool:
-    """One small launch vs a float64 oracle: the fused result is no further from it than the stock chain (+ slack).
-    ``shared`` = self-attention (K reuses Q's table); else the cross-attention build: own K table, unequal lengths."""
+    """One small launch vs a float64 oracle: the fused result is no further off than the stock chain (+ slack)."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(7)
@@ -475,8 +474,7 @@ def verdict(
     has_w: bool,
     shared: bool = True,
 ) -> Optional[bool]:
-    """Probe cached per (device, C, heads, table dtype, weight, self / cross build); None while capturing a CUDA
-    graph before it ran. The self and cross builds are separate kernel specializations: each is probed itself."""
+    """Cached per (device, C, heads, table dtype, weight, self / cross build); None while capturing a CUDA graph."""
     import torch
 
     index = q.device.index if q.device.index is not None else torch.cuda.current_device()

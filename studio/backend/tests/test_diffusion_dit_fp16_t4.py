@@ -1322,12 +1322,12 @@ def _fake_triton(monkeypatch, *, jit, backends):
 @pytest.mark.parametrize(
     "jit, backends, expected",
     [
-        (False, ("nvidia",), False),  # importable stub: inductor needs triton.jit
-        (True, ("amd",), False),  # no NVIDIA backend: torch's CUDA interface refuses Triton
+        (False, ("nvidia",), False),
+        (True, ("amd",), False),
         (True, (), False),
         (True, ("nvidia",), True),
         (True, ("nvidia", "amd"), True),
-        (True, None, True),  # no backend registry to ask: left to the compile, as before
+        (True, None, True),
     ],
 )
 def test_fp16_compile_on_windows_needs_a_usable_nvidia_triton(

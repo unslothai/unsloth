@@ -29,7 +29,6 @@ def test_retry_flush_drains_and_empties_mps(monkeypatch):
 
 
 def test_failed_drain_still_flushes_mps(monkeypatch):
-    """The drain allocates a one-element MPS tensor: under real exhaustion it can OOM, and the flush must still run."""
     calls = []
 
     def oom():

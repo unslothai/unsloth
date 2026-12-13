@@ -242,7 +242,7 @@ def _library() -> Any:
             why = _self_check()
         except Exception as exc:  # noqa: BLE001 - no compiler / no MPS: the torch loop
             if _is_oom(exc):
-                # transient memory pressure: stay unresolved so a later call can still validate the kernel
+                # transient OOM: stay unresolved so a later call retries
                 _LIB[0] = None
                 raise
             why = f"{type(exc).__name__}: {exc}"
@@ -280,7 +280,6 @@ def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[An
 
     if not eligible(codes, dtype, fmt):
         return None
-    # Traced, fake or mode-wrapped calls take the torch loop: the raw launch records no op for its output.
     if (
         torch.jit.is_tracing()
         or type(codes) is not torch.Tensor

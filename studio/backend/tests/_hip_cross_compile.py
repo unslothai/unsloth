@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline HIP cross-compile for kernel tests: skip only when the toolchain is absent (a known-good smoke kernel
-does not build), so a compile error in the kernel under test fails the test instead of skipping it."""
+"""Offline HIP cross-compile: skip only when a known-good smoke kernel fails to build; kernel errors fail the test."""
 
 from __future__ import annotations
 
@@ -54,4 +53,4 @@ def hip_compile(
         build(_smoke_kernel(), {"x_ptr": "*fp32", "n": "i32", "B": "constexpr"}, {"B": 64})
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"no HIP toolchain here: {type(exc).__name__}: {exc}")
-    return build(kernel, sig, const)  # the toolchain works: any error here is the kernel's
+    return build(kernel, sig, const)

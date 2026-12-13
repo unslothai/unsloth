@@ -762,8 +762,7 @@ DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
 
 
 def _triton_has_nvidia_backend() -> bool:
-    """An importable stub has no triton.jit for inductor's kernels, and torch's CUDA interface refuses a Triton whose
-    backend registry lacks NVIDIA; no registry to ask is left open."""
+    """Triton with a jit and an NVIDIA backend; an unknown backend registry (older Triton) counts as usable."""
     try:
         import triton  # noqa: PLC0415
     except Exception:  # noqa: BLE001

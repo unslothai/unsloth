@@ -652,7 +652,7 @@ def test_q21_declines_under_jit_trace(engaged):
     block.requires_grad_(False)
     with torch.no_grad():
         block(hs, modulation, rotary_emb = freqs)
-        assert G.STATS["qk_norm_rope"] == 2  # eager engages
+        assert G.STATS["qk_norm_rope"] == 2
         G.reset_stats()
         # a raw shader write is invisible to the tracer: the traced graph must hold the stock ops
         torch.jit.trace(

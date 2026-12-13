@@ -403,15 +403,14 @@ def test_fused_launch_enters_the_operand_device(monkeypatch):
 
 @pytest.mark.parametrize("which", ["hook", "pre_hook", "instance_forward"])
 def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
-    """A forward hook or a patched forward on norm_q must run: the fused op (and its functional stock fallback)
-    would skip it, so such norms take the stock module chain."""
+    """A hook or patched forward on norm_q must run: the fused op would skip it."""
     heads, dim_head, dim, S = 4, 16, 64, 10
     a = _attn(dim, heads, dim_head)
     monkeypatch.setattr(Q, "_LTX2", ltx2)
     monkeypatch.setattr(Q, "supported", lambda *args: True)
     ops = []
     monkeypatch.setattr(Q, "qk_norm_rope_impl", lambda *args: ops.append(1) or (None, None))
-    Q.qk_norm_rope_op()  # registered (the op body reads the module attribute at call time)
+    Q.qk_norm_rope_op()  # registered: the op body reads the module attribute at call time
     if which == "hook":
         a.norm_q.register_forward_hook(lambda m, i, o: torch.zeros_like(o))
     elif which == "pre_hook":
@@ -431,8 +430,7 @@ def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
 
 
 def test_the_cross_attention_build_is_probed_itself(monkeypatch):
-    """The self (K reuses Q's table) and cross (own K table, unequal lengths) kernels are different
-    specializations: a self probe must not authorize a broken cross build."""
+    """A self probe must not authorize a broken cross build."""
     import contextlib
 
     monkeypatch.setattr(Q, "_VERDICTS", {})

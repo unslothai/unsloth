@@ -799,8 +799,7 @@ def _hm_enabled() -> bool:
 
 def _wrapped_or_traced(torch: Any, t: Any) -> bool:
     """True for tensors the raw-pointer copy must not see: functorch wrappers (vmap / jvp), forward-AD duals, zero
-    tensors / no storage, any active dispatch mode (make_fx and friends), a function mode or jit.trace (neither
-    records a raw kernel launch). Unknown: True (stock copy)."""
+    tensors / no storage, dispatch or function modes, jit.trace (none records a raw launch). Unknown: stock copy."""
     try:
         from .diffusion_native_w8a8_cuda import eager_traced
 

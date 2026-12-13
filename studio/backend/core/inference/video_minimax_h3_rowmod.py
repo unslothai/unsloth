@@ -424,7 +424,6 @@ def _launch_failed(x: Any, exc: BaseException) -> None:
 
 
 def _raw_launch_blind() -> bool:
-    """jit.trace, fake / dispatch or function modes: none of them records the raw kernel launch."""
     try:
         from .diffusion_native_w8a8_cuda import eager_traced
         return eager_traced()

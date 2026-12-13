@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Raw Triton launches (ROCm heads-major copy, FLUX.3 Q/K norm+RoPE, MiniMax-H3 row ops) write memory no tracer
-or Python mode can see: jit.trace, FakeTensor / dispatch modes and TorchFunctionMode must get the stock ops, with
-no launch attempted (CPU, launches replaced by spies)."""
+"""Raw Triton launches must decline under jit.trace, FakeTensor and mode wrappers: tests run on CPU with spied launches."""
 
 from __future__ import annotations
 
@@ -56,9 +54,6 @@ def fake_cuda(monkeypatch):
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
 
 
-# ---- heads-major copy -----------------------------------------------------------------------------------------
-
-
 @pytest.fixture
 def hm_spy(fake_cuda, monkeypatch):
     monkeypatch.delenv(A.ROCM_HEADS_MAJOR_COPY_ENV, raising = False)
@@ -70,7 +65,7 @@ def hm_spy(fake_cuda, monkeypatch):
             def __getitem__(self, grid):
                 def run(src, dst, *a, **k):
                     launches.append(tuple(src.shape))
-                    dst.copy_(src.permute(0, 2, 1, 3))  # out-of-band in the real kernel
+                    dst.copy_(src.permute(0, 2, 1, 3))
 
                 return run
 
@@ -107,9 +102,6 @@ def test_heads_major_declines_under_jit_trace(hm_spy):
     traced = torch.jit.trace(lambda x: A._heads_major(x) * 1, (t1,), check_trace = False)
     assert hm_spy == [] and not A._HM_FAILED[0]
     assert torch.equal(traced(t2), t2.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3))
-
-
-# ---- FLUX.3 Q/K norm + RoPE ----------------------------------------------------------------------------------
 
 
 def _flux_args():
@@ -155,9 +147,6 @@ def test_flux3_fake_tensors_never_reach_the_launch(fake_cuda, monkeypatch):
     with mode, torch.no_grad():
         assert qr._fused_one(norm, fx, (fc, fs), dt) is None
     assert launches == []
-
-
-# ---- MiniMax-H3 row ops ---------------------------------------------------------------------------------------
 
 
 @pytest.fixture

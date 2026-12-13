@@ -427,7 +427,6 @@ def _active(x: Any) -> bool:
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
-    # Traced, fake or mode-wrapped calls take stock ops: the raw launch records no op for its output.
     if _thread_compiling() or torch.jit.is_tracing() or type(x) is not torch.Tensor or _modes():
         return False
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
@@ -804,7 +803,7 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     except RuntimeError:
         # Inference tensors have no version counter but can change in place: recast each call, don't cache
         return 2, weight.detach().to(torch.float32).contiguous()
-    # A swapped-in storage can land on the old address with the same version: key on the source and its storage too.
+    # A swapped-in storage can keep the address and version: key on the storage too.
     key = (
         id(weight),
         weakref.ref(weight.untyped_storage()),

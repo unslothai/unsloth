@@ -268,7 +268,7 @@ def eligible(x: Any, weight: Any, cos: Any, sin: Any, out_dtype: Any) -> bool:
     from .diffusion_native_w8a8_cuda import eager_traced
 
     if eager_traced():
-        return False  # jit.trace, fake / dispatch or function modes never see the raw launch
+        return False
     if x.dtype not in (torch.float16, torch.bfloat16) or out_dtype != x.dtype:
         return False
     if x.requires_grad and torch.is_grad_enabled():
