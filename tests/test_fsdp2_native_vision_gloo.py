@@ -58,7 +58,10 @@ def _build(lora):
 
     config = transformers.AutoConfig.from_pretrained(TINY)
     torch.manual_seed(0)
-    model = transformers.AutoModelForImageTextToText.from_config(config, torch_dtype = torch.float32)
+    # from_config keeps the tiny text_config's bfloat16 even with dtype = float32.
+    model = transformers.AutoModelForImageTextToText.from_config(
+        config, dtype = torch.float32
+    ).float()
     if lora:
         from peft import LoraConfig, get_peft_model
 

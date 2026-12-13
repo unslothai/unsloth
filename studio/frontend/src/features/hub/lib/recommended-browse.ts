@@ -5,6 +5,7 @@ import type { HfModelResult } from "../hooks/use-hub-model-search";
 import { ownerOf, repoOf } from "./format";
 import {
   hasRecommendedCheckpointLikes,
+  recommendedLikes,
   runsRecommendedFormat,
 } from "./format-filters";
 import { resolveOwnerProviderLogo } from "./provider-logos";
@@ -29,7 +30,7 @@ export function matchesRecommendedBrowse(
     (!browsing ||
       ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
         null ||
-        (result.likes ?? 0) >= MIN_ICONLESS_MODEL_LIKES) &&
+        recommendedLikes(result.likes) >= MIN_ICONLESS_MODEL_LIKES) &&
         hasRecommendedCheckpointLikes(result))) &&
     runnable
   );

@@ -815,11 +815,90 @@ def test_rocm_auto_stays_off_elsewhere(monkeypatch):
     assert D.install(pipes[6], _TARGET) == 4
 
 
+def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
+    """gfx1151 primary + gfx1201 secondary: Wan is in gfx1151's Auto table only, so the secondary card is neither
+    raced nor routed; a DiT both tables list races on both cards."""
+    import sys
+
+    pipes = [_Pipe(_wan_dit()) for _ in range(2)]
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _selection(monkeypatch, secondaries = (1,))
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
+    archs = {0: "gfx1151", 1: "gfx1201"}
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index = 0, *a, **k: types.SimpleNamespace(gcnArchName = archs[int(index)]),
+    )
+    devices = []
+
+    def verdict(
+        device,
+        dtype,
+        heads,
+        head_dim,
+        incumbent = None,
+        incumbent_name = "native",
+        timed = True,
+    ):
+        devices.append(str(device))
+        return {"impl": "triton", "ok": True, "min_tokens": 0}
+
+    monkeypatch.setattr(I, "verdict", verdict)
+    wan = frozenset({"WanTransformer3DModel"})
+    monkeypatch.setattr(D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan})
+    assert D.install(pipes[0], _TARGET) == 4
+    assert set(devices) == {"cuda:0"}
+    assert {
+        tuple(m.processor._attention_backend.cards)
+        for m in D.routable_modules(pipes[0].transformer)
+    } == {(0,)}
+    devices.clear()
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan, ("gfx1201", sys.platform): wan}
+    )
+    assert D.install(pipes[1], _TARGET) == 4
+    assert set(devices) == {"cuda:0", "cuda:1"}
+
+
+@pytest.mark.parametrize(
+    "name, routes",
+    [
+        ("Flux3Transformer2DModel", True),
+        ("Krea2Transformer2DModel", True),
+        ("ZImageTransformer2DModel", True),
+        ("WanTransformer3DModel", False),
+    ],
+)
+def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
+    from diffusers import WanTransformer3DModel
+
+    dits = [_wan_dit(), _wan_dit()]
+    for dit in dits:
+        dit.__class__ = type(name, (WanTransformer3DModel,), {})
+    seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1201")
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(_Pipe(dits[0]), _TARGET) == (4 if routes else 0)
+    assert bool(seen) == routes and all(s["timed"] for s in seen)
+    seen.clear()
+    monkeypatch.setattr(D.sys, "platform", "win32")
+    assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
+
+
 def test_rocm_auto_table_is_the_measured_one():
-    """ROCM_AUTO_DITS as measured on gfx1151: Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows."""
+    """ROCM_AUTO_DITS as measured per (gfx arch, OS)."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
+        ("gfx1201", "linux"): {
+            "QwenImage21Transformer2DModel",
+            "Flux3Transformer2DModel",
+            "Krea2Transformer2DModel",
+            "ZImageTransformer2DModel",
+        },
     }
 
 

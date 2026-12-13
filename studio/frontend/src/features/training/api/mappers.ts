@@ -121,6 +121,16 @@ export function lowPrecisionSupported(
   );
 }
 
+/** Core's refusal text for a LoRA precision choice on this GPU, or null when it runs or is not reported yet. */
+export function loraPrecisionRefusal(
+  system: Pick<SystemInfoResponse, "lora_precision_support"> | null | undefined,
+  choice: "fp8_lora" | "gguf_int8_base",
+): string | null {
+  const entry = system?.lora_precision_support?.[choice];
+  if (!entry || entry.supported) return null;
+  return entry.reason || "Not available on this GPU.";
+}
+
 /** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
 export function int8FullFinetuningSupported(
   config: Parameters<typeof lowPrecisionSupported>[0] &
@@ -216,12 +226,17 @@ export function offloadPayload(
     | "offloadVramGb"
     | "offloadVramGbPerDevice"
     | "prefetchDepth"
-  >,
+  > &
+    Partial<Pick<TrainingConfigState, "offloadExpertLoraLowerRank">>,
   gpuIndices: readonly number[] = [],
   system: Parameters<typeof offloadHardwareSupported>[0] = null,
 ): Pick<
   TrainingStartRequest,
-  "offload_layers" | "offload_vram_gb" | "offload_vram_gb_per_device" | "prefetch_depth"
+  | "offload_layers"
+  | "offload_vram_gb"
+  | "offload_vram_gb_per_device"
+  | "prefetch_depth"
+  | "offload_expert_lora_lower_rank"
 > {
   const layers = !(offloadSupported(config) && offloadHardwareSupported(system))
     ? 0
@@ -246,6 +261,9 @@ export function offloadPayload(
         ? perDeviceBudgetPayload(config.offloadVramGbPerDevice, gpuIndices)
         : null,
     prefetch_depth: depth,
+    ...(layers === "auto" && config.offloadExpertLoraLowerRank
+      ? { offload_expert_lora_lower_rank: true }
+      : {}),
   };
 }
 

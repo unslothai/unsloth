@@ -1115,12 +1115,13 @@ def test_function_dispatch_modes_and_tracing_keep_the_dispatched_ops(monkeypatch
         got = []
         make_fx(lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1)(X)
         assert got == [None]
-        torch.jit.trace(
-            lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
-            (X,),
-            check_trace = False,
-        )
-        assert got == [None, None]
+        if hasattr(torch.jit, "trace"):
+            torch.jit.trace(
+                lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
+                (X,),
+                check_trace = False,
+            )
+            assert got == [None, None]
         assert mod.skinny_decode_linear(X, W, A, B, 2.0, None) is not None
     assert len(ran) == 1
 

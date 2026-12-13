@@ -4013,6 +4013,36 @@ def test_role_tool_dropped_when_matching_synthetic_call_filtered():
     assert roles == ["user"], result
 
 
+@pytest.mark.parametrize("error", [{}, {"code": 502, "message": "Network connection lost."}])
+def test_openrouter_hosted_web_search_closes_before_provider_error(monkeypatch, error):
+    content = _gemini_sse([{"error": None}, {"error": error}]) + b"data: [DONE]\n\n"
+    _mock_http(monkeypatch, lambda _request: httpx.Response(200, content = content))
+
+    async def run():
+        client = ExternalProviderClient(
+            provider_type = "openrouter",
+            base_url = "https://openrouter.ai/api/v1",
+            api_key = "sk-or-test",
+        )
+        return [
+            json.loads(line[6:])
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "openai/gpt-5.5",
+                enabled_tools = ["web_search"],
+            )
+            if line.startswith("data: {")
+        ]
+
+    start, null_error, end, failure = _drive(run())
+    assert start["_toolEvent"]["type"] == "tool_start"
+    assert null_error == {"error": None}
+    assert end["_toolEvent"]["type"] == "tool_end"
+    assert end["_toolEvent"]["tool_call_id"] == start["_toolEvent"]["tool_call_id"]
+    assert "interrupted" in end["_toolEvent"]["result"]
+    assert failure == {"error": error}
+
+
 def test_openrouter_no_synthetic_web_search_event_on_tool_choice_none(monkeypatch):
     """OpenRouter must not emit synthetic web_search tool_start or tool_end events when tool_choice
     is none, or the UI shows a search that never ran."""

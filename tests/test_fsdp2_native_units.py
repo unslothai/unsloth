@@ -1205,3 +1205,24 @@ def test_recompute_sees_the_cast_inputs(patched, tmp_path):
         assert r["error"] is None, r
     else:
         assert r["error"] and "Checkpoint" in r["error"], r
+
+
+def test_frozen_dtype_mismatch_blocks_fit_replication():
+    """A float32 frozen base under a 16-bit param_dtype is reported (the fit layout then shards it, since a
+    replicated base would see 16-bit activations); small float32 norms and _keep_in_fp32_modules are not."""
+    native = _load_native()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(64, 64), torch.nn.LayerNorm(64), torch.nn.Linear(64, 8)
+    )
+    model[2].requires_grad_(True)
+    model[0].requires_grad_(False)
+    model[1].requires_grad_(False)
+    assert native._frozen_dtype_mismatch(model, torch.float32) is None
+    assert native._frozen_dtype_mismatch(model, None) is None
+    assert native._frozen_dtype_mismatch(model, torch.float16) is torch.float32
+    model[0].half()
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None  # only the fp32 norm differs
+    assert native._frozen_dtype_mismatch(model, torch.bfloat16) is torch.float16
+    model[0].float()
+    model._keep_in_fp32_modules = ["0", "1"]
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None

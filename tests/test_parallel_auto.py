@@ -60,10 +60,10 @@ def _modules():
 
 
 def _architecture_skip_modules():
-    """vision.py's _architecture_skip_modules, taken verbatim from the source (vision.py needs the GPU package)."""
+    """_architecture_skip_modules, taken verbatim from its source file (no package import)."""
     import ast
 
-    path = os.path.join(REPO, "unsloth", "models", "vision.py")
+    path = os.path.join(REPO, "unsloth", "models", "_quantization_skip.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     fn = next(
         n
@@ -76,7 +76,7 @@ def _architecture_skip_modules():
 
 
 def _real_quant_skip_modules(model_types):
-    """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and vision.py's (from source)."""
+    """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and _quantization_skip.py's (from source)."""
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
     return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
 

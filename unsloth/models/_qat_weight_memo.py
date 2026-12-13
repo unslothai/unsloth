@@ -444,6 +444,36 @@ def _patch_quantizer_class(cls):
         return
     from ._qat_lora_merged import _no_autocast
 
+    # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
+    # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
+    def weight_forward(self, w):
+        if (
+            type(w) not in _PLAIN_TENSOR_TYPES
+            or w.requires_grad
+            or w.ndim != 2
+            or w.shape[0] < 32768
+            or w.numel() < 1 << 23
+            or w.is_meta
+            or not w.is_contiguous()
+            or not getattr(self, "enabled", True)  # torchao < 0.18 has no `enabled`
+        ):
+            return forward(self, w)
+        try:
+            from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+        except ImportError:
+            return forward(self, w)
+        if (
+            type(self) is not Int4WeightFakeQuantizer
+            or getattr(self.config, "activation_dtype", None) != torch.bfloat16
+        ):
+            return forward(self, w)
+        rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        out = torch.empty_like(w)
+        for start in range(0, w.shape[0], rows):
+            part = slice(start, start + rows)
+            out[part].copy_(forward(self, w[part]))
+        return out
+
     def memo_forward(self, w):
         if not self.__dict__.get(_BASE_WEIGHT, False):
             if torch.compiler.is_compiling():
@@ -453,7 +483,7 @@ def _patch_quantizer_class(cls):
         with _no_autocast(w):
             if torch.compiler.is_compiling():
                 return forward(self, w)
-            return _memo_forward(self, w, forward)
+            return _memo_forward(self, w, weight_forward)
 
     memo_forward._unsloth_qat_weight_memo = True
     memo_forward.__wrapped__ = forward

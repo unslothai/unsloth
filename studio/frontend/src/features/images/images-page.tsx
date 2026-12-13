@@ -46,6 +46,7 @@ import {
   UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
+import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -8151,7 +8152,7 @@ export function ImagesPage({
                         title="Full-resolution download failed. Retry downloading."
                         onClick={() => void ensureSrc(selected)}
                       >
-                        <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                        <HugeiconsIcon icon={ReloadIcon} className="size-4" />
                         Retry download
                       </Button>
                     </>

@@ -11,6 +11,7 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "characters",
   "personalization",
   "sandbox",
   "voice",
@@ -43,6 +44,7 @@ export type SettingsScrollTarget =
   | "appearance-sidebar-nav"
   | "appearance-profile-menu"
   | "chat-composer"
+  | "chat-menu"
   | "chat-memory"
   | "browser-html-network"
   | "general-hub"
@@ -193,6 +195,7 @@ function loadInitialTab(): SettingsTab {
 /** A navigation elsewhere abandons the scroll target. */
 const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
+  "chat-menu": "chat",
   "chat-memory": "personalization",
   "about-updates": "about",
   "agents-mcp": "agents",

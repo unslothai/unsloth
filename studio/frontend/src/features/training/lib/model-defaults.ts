@@ -212,6 +212,10 @@ export function mapBackendModelConfigToTrainingPatch(
     patch.loraBasePrecision = "default";
     patch.fullFinetuningPrecision = "default";
   }
+  const offloadExpertLoraLowerRank = toBoolean(training?.offload_expert_lora_lower_rank);
+  if (offloadExpertLoraLowerRank !== undefined) {
+    patch.offloadExpertLoraLowerRank = offloadExpertLoraLowerRank;
+  }
   const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
   if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
   const asyncCheckpoint = toBoolean(training?.async_checkpoint);

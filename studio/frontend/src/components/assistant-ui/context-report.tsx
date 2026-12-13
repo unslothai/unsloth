@@ -3,6 +3,7 @@
 
 import {
   type ContextView,
+  type RenderContextUsage,
   branchSignature,
   contextBreakdownKey,
   contextBreakdownScope,
@@ -21,7 +22,6 @@ import { useAui, useAuiState } from "@assistant-ui/react";
 import { XIcon } from "lucide-react";
 import {
   type FC,
-  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -58,11 +58,11 @@ export const ContextReport: FC = () => {
 
 export function ContextPanel({
   cloud,
-  usage,
+  renderUsage,
   memoryContextLength,
 }: {
   cloud: boolean;
-  usage: ReactNode;
+  renderUsage: RenderContextUsage;
   memoryContextLength: number;
 }) {
   const t = useT();
@@ -72,7 +72,7 @@ export function ContextPanel({
   const [memoryRevision, setMemoryRevision] = useState(0);
   return (
     <>
-      <PanelUsage key={memoryRevision} cloud={cloud} usage={usage} />
+      <PanelUsage key={memoryRevision} cloud={cloud} renderUsage={renderUsage} />
       {remoteId && !temporary ? (
         <ContextMemory
           key={remoteId}
@@ -94,9 +94,9 @@ export function ContextPanel({
   );
 }
 
-const PanelUsage: FC<{ cloud: boolean; usage: ReactNode }> = ({
+const PanelUsage: FC<{ cloud: boolean; renderUsage: RenderContextUsage }> = ({
   cloud,
-  usage,
+  renderUsage,
 }) => {
   const t = useT();
   const running = useChatRuntimeStore((s) =>
@@ -113,7 +113,7 @@ const PanelUsage: FC<{ cloud: boolean; usage: ReactNode }> = ({
   if (cloud || !loaded || running || !settled) {
     return (
       <ContextSummary>
-        {usage}
+        {renderUsage()}
         {!cloud && running ? (
           <p className="text-xs text-muted-foreground">
             {t("context.waitForResponse")}
@@ -125,14 +125,14 @@ const PanelUsage: FC<{ cloud: boolean; usage: ReactNode }> = ({
   return (
     <ContextCard
       key={JSON.stringify([threadKey, contextReportBranch(settled), epoch])}
-      usage={usage}
+      renderUsage={renderUsage}
     />
   );
 };
 
-const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
+const ContextCard: FC<{ onDismiss?: () => void; renderUsage?: RenderContextUsage }> = ({
   onDismiss,
-  usage,
+  renderUsage,
 }) => {
   const t = useT();
   const aui = useAui();
@@ -207,8 +207,8 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
   return (
     <ContextSummary
       ref={ref}
-      exactCounts={!usage}
-      technicalDetails={view ? usage : undefined}
+      exactCounts={!renderUsage}
+      technicalDetails={view ? renderUsage?.(false) : undefined}
       className={
         onDismiss &&
         "mx-auto mb-4 w-full max-w-(--thread-content-max-width) rounded-[16px] border border-border/70 bg-muted/20 px-5 py-3"
@@ -265,7 +265,7 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
         )
       }
     >
-      {!view && usage}
+      {!view && renderUsage?.()}
     </ContextSummary>
   );
 };

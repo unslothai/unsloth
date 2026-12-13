@@ -34,7 +34,10 @@ def test_the_embedded_head_context_bound():
     assert not pays(98816, 82944)
     assert not pays(8192, 4096)
     assert pays(floor + 4096, floor)
-    assert not pays(floor + 4096, floor - 256)
+    assert pays(floor + 4096, floor - 256)
+    trim_floor = lc._DRAFTER_TRIM_CTX_FLOOR
+    assert pays(trim_floor + 4096, trim_floor)
+    assert not pays(trim_floor + 4096, trim_floor - 256)
     assert not pays(8192, 7168)
     assert pays(8192, 8192)
     assert not pays(8192, 0)
@@ -217,6 +220,9 @@ def _spilled(
 @pytest.fixture
 def _raise_caps_the_context(monkeypatch):
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    # These cases price the reasoning floor against 4 default slots; the spilled MoE slot default
+    # (test_moe_spill_default_slots.py) would serve 2 before the floor is reached.
+    monkeypatch.setenv(lc._MOE_SPILL_SLOTS_ENV, "off")
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.5)
 
@@ -459,7 +465,11 @@ def test_the_drafter_file_context_floor():
     floor = lc._FAST_MTP_MIN_CTX
     assert pays(171008, 108288)
     assert pays(floor + 4096, floor)
-    assert not pays(floor + 4096, floor - 256)
+    assert pays(floor + 4096, floor - 256)
+    assert not pays(floor + 4096, int(floor * 0.8))
+    trim_floor = lc._DRAFTER_TRIM_CTX_FLOOR
+    assert pays(trim_floor + 4096, trim_floor)
+    assert not pays(trim_floor + 4096, trim_floor - 256)
     assert pays(8192, 8192) and not pays(8192, 7168)
     assert not pays(8192, 0)
 

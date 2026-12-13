@@ -191,7 +191,7 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
 
 /** One SSE frame from /linked-folder-jobs/{jobId}/events. */
 export interface FolderSyncJobEvent extends Partial<FolderSyncJob> {
-  type: "progress" | "complete" | "error";
+  type: "progress" | "complete" | "error" | "cancelled";
 }
 
 export function retainActiveFolderJobs(

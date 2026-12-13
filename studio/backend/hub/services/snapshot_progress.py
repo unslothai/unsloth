@@ -372,8 +372,9 @@ def compute_snapshot_progress(
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
-    """Synchronous: call it via ``asyncio.to_thread``."""
+    """Synchronous: call it via ``asyncio.to_thread``. ``manifest_before_transfer``: the worker writes its manifest before transfer, so a running job without one reads the blob tally only."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty
@@ -504,9 +505,13 @@ def compute_snapshot_progress(
             if manifest_matches_download(raw_manifest.get(), metadata)
             else None
         )
-        if variant is not None:
+        manifest = entry_manifest.get() if variant is not None else None
+        # Without the manifest, refs/main still names the old revision during an update, so its same-named snapshot files would read as the new download.
+        awaiting_manifest = (
+            manifest_before_transfer and force_active and manifest is None and bool(expected_hashes)
+        )
+        if variant is not None and not awaiting_manifest:
             # The best reading across every retained snapshot, since the variant can live in an older revision, and because huggingface_hub 1.18's Windows copy layout can move a completed file straight into the snapshot and leave a blob-only tally at zero.
-            manifest = entry_manifest.get()
             on_disk = max(
                 (
                     _variant_bytes_on_disk(
@@ -675,6 +680,7 @@ async def snapshot_progress_response(
     variant_file_matcher: Optional[VariantFileMatcher] = None,
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
+    manifest_before_transfer: bool = False,
 ) -> dict:
     """Async wrapper: offloads the blocking cache walk and never raises."""
     try:
@@ -691,6 +697,7 @@ async def snapshot_progress_response(
             variant_file_matcher = variant_file_matcher,
             expected_files_resolver = expected_files_resolver,
             manifest_accepts = manifest_accepts,
+            manifest_before_transfer = manifest_before_transfer,
         )
     except Exception as e:
         logger.warning(

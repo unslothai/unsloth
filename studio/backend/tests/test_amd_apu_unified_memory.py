@@ -110,11 +110,25 @@ _shortfall = LlamaCppBackend._apu_ram_shortfall_message
 class TestApuRamShortfall:
     """On a unified-memory APU, weights load into RAM, so an oversized model must be refused early."""
 
-    def test_field_case_wsl_cap_refuses(self):
+    def test_field_case_wsl_cap_refuses(self, monkeypatch):
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _shortfall(int(64.6 * _GB), 46 * _MIB_PER_GB)
         assert msg is not None
         assert "65 GB" in msg and "46 GB" in msg
         assert ".wslconfig" in msg
+
+    def test_native_linux_shortfall_has_no_wsl_hint(self, monkeypatch):
+        # #21554: a Radeon 780M on native Linux was told to edit .wslconfig.
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+        msg = _shortfall(int(64.6 * _GB), 46 * _MIB_PER_GB)
+        assert msg is not None
+        assert "65 GB" in msg and "46 GB" in msg
+        assert ".wslconfig" not in msg
+        assert "WSL" not in msg
 
     def test_bare_metal_fits_allows(self):
         assert _shortfall(int(64.6 * _GB), 92 * _MIB_PER_GB) is None

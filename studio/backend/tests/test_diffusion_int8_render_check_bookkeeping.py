@@ -59,6 +59,7 @@ def _plan():
     g8._CUT_PLAN[_IDX] = {_KEY: {4096: 5}}
     g8._CUT_DONE[_IDX] = {_KEY}
     g8._CUT_MIX[_IDX] = {_KEY: [10, 4096]}
+    g8._CUT_PLACE[_IDX] = "none"  # render vetoes hold per noted placement (``note_placement``)
 
 
 def _vetoed_by_render_check():

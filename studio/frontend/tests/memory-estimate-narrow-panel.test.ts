@@ -155,7 +155,7 @@ test("the title and figures occupy separate rows", () => {
   const html = render();
   const button = html.match(/<button\b[^>]*>([\s\S]*?)<\/button>/)?.[1];
   assert.ok(button);
-  assert.match(button, /Estimated Memory Usage/);
+  assert.match(button, /Max Memory Usage/);
   assert.doesNotMatch(button, /GiB/);
   assert.match(html, />GPU<\/span>/);
   assert.match(html, />GPU\+RAM<\/span>/);
@@ -303,7 +303,7 @@ test("the first fetch keeps the row's frame instead of rendering nothing", () =>
   for (const expanded of [false, true]) {
     const html = render({ estimate: null, loading: true, expanded });
     assert.match(html, /data-memory-estimate=""/);
-    assert.match(html, /Estimated Memory Usage/);
+    assert.match(html, /Max Memory Usage/);
     assert.match(html, /data-memory-placeholder=""/);
     assert.match(html, />GPU<\/span>/);
     // A split pool loads with GPU and Total, so both lines are held.

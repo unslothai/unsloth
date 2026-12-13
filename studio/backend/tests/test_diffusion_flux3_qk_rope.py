@@ -19,6 +19,7 @@ from core.inference import diffusion_flux3_qk_rope as qr  # noqa: E402
 def _clean(monkeypatch):
     monkeypatch.delenv(qr.QK_NORM_ROPE_ENV, raising = False)
     monkeypatch.delenv(qr.PATCH_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     qr.reset()
     qr.STATS.update(fused = 0, stock = 0)
     yield
@@ -168,6 +169,31 @@ def test_kill_switch(monkeypatch, value, env):
         qr.qk_norm_rope(attn, q, k, torch.float16, _rope(9), tf3.apply_rotary_emb)
     assert calls == [] and qr.STATS["stock"] == 1
     assert not qr.wanted("cuda")
+
+
+@pytest.mark.parametrize("hip", [None, "7.1"])
+def test_wanted_on_cuda_and_rocm_cards(monkeypatch, hip):
+    pytest.importorskip("triton")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    assert qr.wanted("cuda")
+    assert not qr.wanted("cpu")
+
+
+def test_rocm_install_swaps_processors_and_a_failed_probe_keeps_stock_math(monkeypatch):
+    pytest.importorskip("triton")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
+    model = _tiny()
+    pipe = SimpleNamespace(transformer = model)
+    assert qr.install_for_pipe(pipe, "cuda") > 0
+    attn = next(m for m in model.modules() if isinstance(m, tf3.Flux3Attention))
+    assert qr.is_qk_processor(attn.processor)
+    q, k = _qk(attn)
+    calls = _fake_card(monkeypatch, verdict = {"exact": False, "faster": False, "why": "mismatch"})
+    with torch.no_grad():
+        qr.qk_norm_rope(attn, q, k, torch.float32, _rope(9), tf3.apply_rotary_emb)
+    assert calls == [] and qr.STATS == {"fused": 0, "stock": 1}
 
 
 def test_compiling_frames_and_missing_rope_take_the_stock_lines(monkeypatch):
@@ -342,3 +368,79 @@ def test_registered_in_the_fused_dit_group():
     assert spec.group == ap.GROUP_FUSED_DIT
     assert spec.env == qr.QK_NORM_ROPE_ENV
     assert spec.backends == ("image",)
+
+
+@pytest.mark.parametrize("ptx", [True, False])
+def test_eps_add_uses_add_rn_only_where_libdevice_has_it(monkeypatch, ptx):
+    pytest.importorskip("triton")
+    from triton.language.extra import libdevice
+
+    monkeypatch.setattr(qr, "exact_rounding_ptx", lambda: ptx)
+    # the factory publishes closure names into the module; restore it so the real build is unaffected
+    before = dict(vars(qr))
+    try:
+        kernel = qr._kernel.__wrapped__()
+        add = kernel.fn.__globals__["_add"]
+    finally:
+        for name in set(vars(qr)) - set(before):
+            delattr(qr, name)
+        for name, value in before.items():
+            setattr(qr, name, value)
+    if ptx:
+        assert add is libdevice.add_rn
+    else:
+        assert add is not libdevice.add_rn and getattr(add, "fn", None) is not None
+
+
+def test_kernel_compiles_for_rdna_without_fma(monkeypatch):
+    triton = pytest.importorskip("triton")
+    try:
+        from triton.backends.compiler import GPUTarget
+        from triton.compiler import ASTSource
+    except Exception:  # noqa: BLE001
+        pytest.skip("this Triton has no cross-compile API")
+    if "amd" not in getattr(triton.backends, "backends", {}):
+        pytest.skip("this Triton ships no AMD backend")
+    monkeypatch.setattr(qr, "exact_rounding_ptx", lambda: False)
+    before = dict(vars(qr))
+    try:
+        kernel = qr._kernel.__wrapped__()
+        sig = {
+            "x_ptr": "*bf16",
+            "w_ptr": "*fp32",
+            "cos_ptr": "*fp32",
+            "sin_ptr": "*fp32",
+            "out_ptr": "*bf16",
+            "n_rows": "i32",
+            "n_heads": "i32",
+            "seq": "i32",
+            "stride_b": "i32",
+            "stride_s": "i32",
+            "stride_h": "i32",
+            "cos_stride": "i32",
+            "sin_stride": "i32",
+            "eps": "fp32",
+            "D": "constexpr",
+            "ROWS": "constexpr",
+            "G": "constexpr",
+            "TREE": "constexpr",
+            "RN": "constexpr",
+        }
+        const = {"D": 128, "ROWS": 16, "G": 1, "TREE": True, "RN": False}
+        try:
+            compiled = triton.compile(
+                ASTSource(kernel, sig, const),
+                target = GPUTarget("hip", "gfx1151", 32),
+                options = {"num_warps": 4, "enable_fp_fusion": False},
+            )
+        except Exception as exc:  # noqa: BLE001
+            if "AttributeError" in type(exc).__name__ or "has no attribute" in str(exc):
+                raise
+            pytest.skip(f"no HIP toolchain here: {type(exc).__name__}")
+    finally:
+        for name in set(vars(qr)) - set(before):
+            delattr(qr, name)
+        for name, value in before.items():
+            setattr(qr, name, value)
+    llir = compiled.asm.get("llir", "")
+    assert "fadd" in llir and "llvm.fma.f32" not in llir and "fmuladd" not in llir

@@ -989,12 +989,11 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _forward_rdna(self, x: Any) -> Any:
-            x2 = x.reshape(-1, self.in_features)
-            xq, xs = rdna.rotq(x2, self.rot_group)
-            out = rdna.w8a8_mm(
+            # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
+            xq, xs = rdna.rotq(x, self.rot_group)
+            return rdna.w8a8_mm(
                 xq, xs, self.weight_q, self.weight_scale.view(torch.float32), self.bias, x.dtype
             )
-            return out.reshape(*x.shape[:-1], self.out_features)
 
         def _rdna_on(self, x: Any) -> bool:
             if not (

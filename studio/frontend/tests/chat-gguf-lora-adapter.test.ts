@@ -147,3 +147,15 @@ test("a --lora-scaled comma list is one adapter per entry, and detaching keeps t
     ["--lora-scaled=/a.gguf:0.5"],
   );
 });
+
+test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  const row = page.slice(page.indexOf("function LoraAdapterRow("));
+  assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
+  assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
+  assert.match(row, /hasChoices \? "Other path to LoRA" : "Path to LoRA"/);
+  // The field no longer sits beside the dropdown; it replaces it.
+  assert.match(row, /\{pathMode \? \(/);
+});

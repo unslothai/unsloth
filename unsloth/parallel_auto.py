@@ -2000,7 +2000,27 @@ def _trainer_state_bytes(training_args, optimizer = None):
     )
 
 
-def _check_load_offload_credit(training_args, optimizer = None):
+def _adamw_4bit_embedding_bytes(
+    training_args,
+    model,
+    optim,
+    optimizer = None,
+):
+    """{element count: state bytes per element} of the embeddings adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    if optim != "adamw_4bit_unsloth" or optimizer is not None:
+        return {}
+    from .optimizers.state_size import _adamw_4bit_options
+
+    _, numels, bits = _adamw_4bit_options(training_args, model, None)
+    per = {8: 2 + 8 / 256, 32: 8.0}.get(bits)
+    return {n: per for n in numels} if per else {}
+
+
+def _check_load_offload_credit(
+    training_args,
+    optimizer = None,
+    model = None,
+):
     """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
     Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
     credit = _STATE.get("offload_credit")
@@ -2008,7 +2028,15 @@ def _check_load_offload_credit(training_args, optimizer = None):
         return
     optim = _trainer_optim(training_args, optimizer)
     per = _trainer_state_bytes(training_args, optimizer)
-    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    moments, largest = credit["trainable"] * per, credit["largest"] * per
+    if model is not None:
+        emb = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        for p in {
+            id(p): p for p in model.parameters() if p.requires_grad and p.numel() in emb
+        }.values():
+            moments += p.numel() * (emb[p.numel()] - per)
+            largest = max(largest, p.numel() * emb[p.numel()])
+    actual = _offloaded_state_bytes(moments, optim, largest)
     if actual - credit["charged"] <= credit["headroom"]:
         return
     raise ValueError(
@@ -2026,7 +2054,7 @@ def resolve_for_trainer(
 ):
     """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
     `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
-    _check_load_offload_credit(training_args, optimizer)
+    _check_load_offload_credit(training_args, optimizer, model)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
@@ -2042,6 +2070,7 @@ def resolve_for_trainer(
         bucket_copy = not full or _full_finetune_bucket_copy()
         optim = _trainer_optim(training_args, optimizer)
         per_param = _trainer_state_bytes(training_args, optimizer)
+        per_embedding = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
         moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
@@ -2052,6 +2081,7 @@ def resolve_for_trainer(
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
+                per = per_embedding.get(p.numel(), per_param)
                 trainable += (
                     training_state_bytes(
                         p.numel(),
@@ -2059,10 +2089,10 @@ def resolve_for_trainer(
                         "sgd",  # gradient + bucket only; the moments are per_param
                         bucket_copy = bucket_copy,
                     )
-                    + p.numel() * per_param
+                    + p.numel() * per
                 )
-                moments += p.numel() * per_param
-                largest = max(largest, p.numel() * per_param)
+                moments += p.numel() * per
+                largest = max(largest, p.numel() * per)
         state = _state_with_offload(trainable, moments, optim, largest)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights

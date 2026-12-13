@@ -4041,10 +4041,148 @@ def _primary_export_gguf(gguf_files):
     return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
 
 
+_HUB_UPLOAD_STAGING_PREFIX = "unsloth-hub-upload-"
+_EAGLE3_DIRNAME = "eagle3"
+_WEIGHT_SHARD_RE = re.compile(r".+-\d{5}-of-\d{5}\.(safetensors|bin)$")
+
+
+def _export_weight_files(directory: Path) -> List[Path]:
+    return [
+        f
+        for f in (*directory.glob("*.safetensors"), *directory.glob("*.bin"))
+        if own_entry(f) and not is_appledouble_metadata(f)
+    ]
+
+
+def _has_complete_merged_weights(directory: Path) -> bool:
+    """Every shard an index names is present; shards without their index are still being written
+    (transformers writes the index last)."""
+    # Loader order: a standalone file wins over an index, which a later unsharded save leaves behind.
+    for standalone, index_name in (
+        ("model.safetensors", "model.safetensors.index.json"),
+        ("pytorch_model.bin", "pytorch_model.bin.index.json"),
+    ):
+        weight_file = directory / standalone
+        if own_entry(weight_file) and weight_file.is_file():
+            return True
+        index_file = directory / index_name
+        if not index_file.exists():
+            continue
+        if not own_entry(index_file):
+            return False
+        try:
+            weight_map = json.loads(index_file.read_text(encoding = "utf-8-sig")).get("weight_map")
+        except Exception:
+            return False
+        if not isinstance(weight_map, dict) or not weight_map:
+            return False
+        shards = list(weight_map.values())
+        if not all(
+            isinstance(shard, str) and shard and Path(shard).name == shard for shard in shards
+        ):
+            return False
+        for shard in set(shards):
+            shard_path = directory / shard
+            if not own_entry(shard_path) or not shard_path.is_file():
+                return False
+            if is_appledouble_metadata(shard_path):
+                return False
+        return True
+    weights = _export_weight_files(directory)
+    return bool(weights) and not any(_WEIGHT_SHARD_RE.fullmatch(f.name) for f in weights)
+
+
+def _is_eagle3_drafter_child(child_dir: Path, parent_export_type: Optional[str]) -> bool:
+    # By name alone: package_merged copies eagle3/ before it writes drafter.json.
+    return parent_export_type == "merged" and child_dir.name == _EAGLE3_DIRNAME
+
+
+def _classify_export_dir(
+    directory: Path, *, require_complete_merged: bool = False
+) -> Tuple[Optional[str], Optional[str], Optional[List[Path]]]:
+    from core.inference.diffusion_lora import is_image_lora_file
+
+    if not directory.is_dir() or not within_account(directory):
+        return None, None, None
+
+    adapter_config = directory / "adapter_config.json"
+    if own_entry(adapter_config):
+        base_model = None
+        try:
+            cfg = json.loads(adapter_config.read_text(encoding = "utf-8-sig"))
+            base_model = cfg.get("base_model_name_or_path")
+        except Exception:
+            pass
+        return "lora", base_model, None
+
+    if own_entry(directory / "config.json") and (
+        _has_complete_merged_weights(directory)
+        if require_complete_merged
+        else _export_weight_files(directory)
+    ):
+        base_model = None
+        export_meta = directory / "export_metadata.json"
+        try:
+            if own_entry(export_meta):
+                meta = json.loads(export_meta.read_text(encoding = "utf-8-sig"))
+                base_model = meta.get("base_model")
+        except Exception:
+            pass
+        return "merged", base_model, None
+
+    # Same filter as the flat layout: mmproj and imatrix files are not main models.
+    gguf_list = [
+        f
+        for f in _iter_gguf_files(directory)
+        if not _is_mmproj(f.name) and not _is_imatrix_path(f.name) and not is_image_lora_file(f)
+    ]
+    if gguf_list:
+        return "gguf", None, gguf_list
+
+    return None, None, None
+
+
+def _holds_model_files(directory: Path) -> bool:
+    # Loose on purpose: an export still being written (weights before its config) counts too.
+    if own_entry(directory / "config.json") or own_entry(directory / "adapter_config.json"):
+        return True
+    return bool(_export_weight_files(directory)) or any(True for _ in _iter_gguf_files(directory))
+
+
+def has_nested_export(directory: Path, *, listable: bool = False) -> bool:
+    """A subfolder holds a model of its own (an EAGLE-3 drafter of a merged export does not count),
+    so removing ``directory`` would take it too. ``listable``: only a subfolder the scan lists."""
+    parent_type = _classify_export_dir(directory)[0]
+    try:
+        children = [c for c in directory.iterdir() if c.is_dir() and within_account(c)]
+    except OSError:
+        return False
+    for child in children:
+        if _is_eagle3_drafter_child(child, parent_type):
+            continue
+        if listable:
+            if not child.name.startswith(".") and _classify_export_dir(child)[0] is not None:
+                return True
+        elif _holds_model_files(child):
+            return True
+    return False
+
+
+def _fallback_export_base_model(run_name: str) -> Optional[str]:
+    try:
+        outputs_adapter_cfg = resolve_output_dir(run_name) / "adapter_config.json"
+        if own_entry(outputs_adapter_cfg):
+            cfg = json.loads(outputs_adapter_cfg.read_text(encoding = "utf-8-sig"))
+            return cfg.get("base_model_name_or_path")
+    except Exception:
+        pass
+    return None
+
+
 def scan_exported_models(
     exports_dir: Optional[str] = None,
 ) -> List[Tuple[str, str, str, Optional[str]]]:
-    """Scans run/checkpoint and flat *-finetune-gguf layouts; export_type is lora, merged, or gguf."""
+    """Scans run/checkpoint and flat exports; export_type is lora, merged, or gguf."""
     if exports_dir is None:
         exports_dir = str(exports_root())
 
@@ -4085,48 +4223,37 @@ def scan_exported_models(
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
 
+            # One-level: {name}/ merged or LoRA export; a folder holding other exports is not a row.
+            run_export_type = None
+            if not run_dir.name.startswith(_HUB_UPLOAD_STAGING_PREFIX):
+                run_export_type, base_model, _ = _classify_export_dir(
+                    run_dir, require_complete_merged = True
+                )
+                if run_export_type in ("lora", "merged") and not has_nested_export(
+                    run_dir, listable = True
+                ):
+                    results.append(
+                        (
+                            run_dir.name,
+                            str(run_dir),
+                            run_export_type,
+                            base_model or _fallback_export_base_model(run_dir.name),
+                        )
+                    )
+                    continue
+
             # Two-level: {run}/{checkpoint}/
             for checkpoint_dir in run_dir.iterdir():
                 if not checkpoint_dir.is_dir() or not within_account(checkpoint_dir):
                     continue
+                if _is_eagle3_drafter_child(checkpoint_dir, run_export_type):
+                    continue
 
-                adapter_config = checkpoint_dir / "adapter_config.json"
-                config_file = checkpoint_dir / "config.json"
-                has_weights = any(
-                    not is_appledouble_metadata(f)
-                    for f in (*checkpoint_dir.glob("*.safetensors"), *checkpoint_dir.glob("*.bin"))
-                )
-                # Same filter as the flat layout: mmproj and imatrix files are not main models.
-                gguf_list = [
-                    f
-                    for f in _iter_gguf_files(checkpoint_dir)
-                    if not _is_mmproj(f.name)
-                    and not _is_imatrix_path(f.name)
-                    and not is_image_lora_file(f)
-                ]
-                has_gguf = bool(gguf_list)
+                export_type, base_model, gguf_list = _classify_export_dir(checkpoint_dir)
+                if export_type is None:
+                    continue
 
-                base_model = None
-                export_type = None
-
-                if own_entry(adapter_config):
-                    export_type = "lora"
-                    try:
-                        cfg = json.loads(adapter_config.read_text(encoding = "utf-8-sig"))
-                        base_model = cfg.get("base_model_name_or_path")
-                    except Exception:
-                        pass
-                elif own_entry(config_file) and has_weights:
-                    export_type = "merged"
-                    export_meta = checkpoint_dir / "export_metadata.json"
-                    try:
-                        if own_entry(export_meta):
-                            meta = json.loads(export_meta.read_text(encoding = "utf-8-sig"))
-                            base_model = meta.get("base_model")
-                    except Exception:
-                        pass
-                elif has_gguf:
-                    export_type = "gguf"
+                if export_type == "gguf":
                     # checkpoint_dir first, then run_dir (export.py writes metadata to the top-level dir)
                     for meta_dir in (checkpoint_dir, run_dir):
                         export_meta = meta_dir / "export_metadata.json"
@@ -4144,18 +4271,10 @@ def scan_exported_models(
                     results.append((display_name, model_path, export_type, base_model))
                     logger.debug(f"Found GGUF export: {display_name}")
                     continue
-                else:
-                    continue
 
                 # Fallback: base model from ./outputs/{run_name}/adapter_config.json
                 if not base_model:
-                    outputs_adapter_cfg = resolve_output_dir(run_dir.name) / "adapter_config.json"
-                    try:
-                        if own_entry(outputs_adapter_cfg):
-                            cfg = json.loads(outputs_adapter_cfg.read_text(encoding = "utf-8-sig"))
-                            base_model = cfg.get("base_model_name_or_path")
-                    except Exception:
-                        pass
+                    base_model = _fallback_export_base_model(run_dir.name)
 
                 display_name = f"{run_dir.name} / {checkpoint_dir.name}"
                 model_path = str(checkpoint_dir)

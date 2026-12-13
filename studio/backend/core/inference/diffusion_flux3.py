@@ -244,6 +244,173 @@ def _bridge_reference_preprocess(mp: Any) -> bool:
     return True
 
 
+REFERENCE_REUSE_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_REUSE"
+# ``Flux3AutoVaeEncoderStep`` -> ``Flux3VaeEncoderSequentialStep`` -> ``Flux3VaeEncoderStep``
+FLUX3_VAE_ENCODE_STEP = ("vae_encoder", "image_conditioning", "encode")
+_REFERENCE_LATENTS = contextvars.ContextVar("unsloth_flux3_reference_latents", default = None)
+_REFERENCE_ENTRIES = 4
+REFERENCE_STATS = {"hits": 0, "misses": 0, "bypassed": 0}
+
+
+def reference_reuse_disabled() -> bool:
+    import os
+    return (os.environ.get(REFERENCE_REUSE_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+class _ReferenceLatents:
+    __slots__ = ("entries",)
+
+    def __init__(self) -> None:
+        self.entries: list = []
+
+    def get(self, key: tuple, images: list) -> Optional[list]:
+        import torch
+        for k, pixels, latents in self.entries:
+            if (
+                k == key
+                and len(pixels) == len(images)
+                and all(
+                    p.shape == i.shape
+                    and p.dtype == i.dtype
+                    and p.device == i.device
+                    and torch.equal(p, i)
+                    for p, i in zip(pixels, images)
+                )
+            ):
+                return latents
+        return None
+
+    def put(self, key: tuple, images: list, latents: list) -> None:
+        self.entries.append(
+            (
+                key,
+                [image.detach().clone() for image in images],
+                [latent.detach().clone() for latent in latents],
+            )
+        )
+        del self.entries[:-_REFERENCE_ENTRIES]
+
+
+def open_reference_scope() -> Any:
+    if _REFERENCE_LATENTS.get() is not None or reference_reuse_disabled():
+        return None
+    return _REFERENCE_LATENTS.set(_ReferenceLatents())
+
+
+def close_reference_scope(token: Any) -> None:
+    if token is not None:
+        _REFERENCE_LATENTS.reset(token)
+
+
+def flux3_reference_scope():
+    import contextlib
+
+    @contextlib.contextmanager
+    def _scope():
+        token = open_reference_scope()
+        try:
+            yield
+        finally:
+            close_reference_scope(token)
+
+    return _scope()
+
+
+def _reference_vae_key(components: Any) -> Optional[tuple]:
+    """What the encode's output depends on besides the pixels; None when unreadable (never reused)."""
+    import torch
+
+    from .diffusion_reference_cache import _vae_key
+
+    vae = getattr(components, "vae", None)
+    if vae is None:
+        return None
+    try:
+        device = torch.device(components._execution_device)
+        key = _vae_key(vae, torch.empty(0, device = device), None)
+    except Exception:  # noqa: BLE001
+        return None
+    if key is None:
+        return None
+    return (key, str(device), str(getattr(vae, "dtype", None)))
+
+
+def _reusing_encode_step(stock: type) -> type:
+    class _ReusingVaeEncoderStep(stock):
+        _unsloth_reference_reuse = True
+
+        def __call__(self, components: Any, state: Any) -> Any:
+            import torch
+
+            cache = _REFERENCE_LATENTS.get()
+            if cache is None or reference_reuse_disabled():
+                return super().__call__(components, state)
+            images = state.get("condition_images")
+            key = _reference_vae_key(components)
+            if (
+                key is None
+                or not isinstance(images, (list, tuple))
+                or not images
+                or not all(isinstance(image, torch.Tensor) for image in images)
+            ):
+                REFERENCE_STATS["bypassed"] += 1
+                return super().__call__(components, state)
+            hit = cache.get(key, list(images))
+            if hit is not None:
+                REFERENCE_STATS["hits"] += 1
+                block_state = self.get_block_state(state)
+                with torch.no_grad():
+                    block_state.image_cond_latents = [latent.clone() for latent in hit]
+                self.set_block_state(state, block_state)
+                return components, state
+            REFERENCE_STATS["misses"] += 1
+            components, state = super().__call__(components, state)
+            latents = state.get("image_cond_latents")
+            if isinstance(latents, list) and all(isinstance(t, torch.Tensor) for t in latents):
+                cache.put(key, list(images), latents)
+            return components, state
+
+    _ReusingVaeEncoderStep.__name__ = stock.__name__
+    _ReusingVaeEncoderStep.__qualname__ = stock.__qualname__
+    return _ReusingVaeEncoderStep
+
+
+def _bridge_reference_encode(mp: Any) -> bool:
+    """Bridge only a deterministic encode (posterior mode, no generator or sampling); anything else stays stock."""
+    import inspect
+
+    step = getattr(mp, "_blocks", None)
+    for name in FLUX3_VAE_ENCODE_STEP:
+        sub_blocks = getattr(step, "sub_blocks", None)
+        step = sub_blocks.get(name) if sub_blocks is not None else None
+        if step is None:
+            return False
+    if getattr(step, "_unsloth_reference_reuse", False):
+        return True
+    stock = type(step)
+    try:
+        inputs = {param.name for param in step.inputs}
+        outputs = {param.name for param in step.intermediate_outputs}
+        source = inspect.getsource(inspect.unwrap(stock.__call__))
+    except Exception:  # noqa: BLE001
+        return False
+    if (
+        inputs != {"condition_images"}
+        or outputs != {"image_cond_latents"}
+        or "latent_dist.mode()" not in source
+        or "generator" in source
+        or ".sample(" in source
+    ):
+        return False
+    step.__class__ = _reusing_encode_step(stock)
+    return True
+
+
 def flux3_blocks(blocks_class_name: str) -> Any:
     """The named FLUX.3 auto blocks without the prompt upsampler step (absent before diffusers#15058)."""
     import diffusers
@@ -556,6 +723,7 @@ class _Flux3KleinPipelineMixin:
             self._modular = flux3_blocks(self.config.blocks_class_name).init_pipeline()
             _bridge_text_step(self, self._modular)
             _bridge_reference_preprocess(self._modular)
+            _bridge_reference_encode(self._modular)
         mp = self._modular
         updates = {}
         for name in ("transformer", "vae", "text_encoder", "tokenizer", "scheduler"):
@@ -826,6 +994,7 @@ class _Flux3KleinPipelineMixin:
                 rewind_static_step_skip(self)
             trajectories[0] += 1
 
+        reference_scope = open_reference_scope()
         try:
             by_row: dict = {}
             for group_index, group in enumerate(groups):
@@ -846,6 +1015,8 @@ class _Flux3KleinPipelineMixin:
                 images.extend(by_row[i])
         except _Flux3Interrupted:
             images = []
+        finally:
+            close_reference_scope(reference_scope)
         if not return_dict:
             return (images,)
         return Flux3PipelineOutput(images = images)
@@ -1323,6 +1494,11 @@ def load_flux3_pipeline(
         raise RuntimeError("FLUX.3 needs a diffusers build with the FLUX.3 modular blocks.")
     import diffusers
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
 
     token = hf_token or None
     common: dict[str, Any] = {"local_files_only": local_files_only, "cache_dir": _live_cache_dir()}

@@ -164,10 +164,10 @@ def native(monkeypatch):
                     ],
                 },
             ]
-        chunks += [
-            {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-            {"id": "native-id", "choices": [], "usage": usage},
-        ]
+        last = {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
+        if getattr(backend, "native_timings", None):
+            last["timings"] = backend.native_timings
+        chunks += [last, {"id": "native-id", "choices": [], "usage": usage}]
         return httpx.Response(
             200,
             text = "".join("data: " + json.dumps(e) + "\n\n" for e in chunks) + "data: [DONE]\n\n",
@@ -335,7 +335,34 @@ def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch)
     assert api.active_generations.count() == 0
 
 
-def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
+def test_non_stream_tool_loop_rejects_empty_provider_error(native, monkeypatch):
+    from fastapi import HTTPException
+    from routes import managed_engine_chat
+
+    async def failed_stream(*args, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(managed_engine_chat, "stream_with_studio_tools", failed_stream)
+    payload = route_test._request(
+        stream = False, enable_tools = True, enabled_tools = ["python"], permission_mode = "off"
+    )
+    with pytest.raises(HTTPException) as exc:
+        run(payload)
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"error": {}}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, "", {}, {"message": "Engine connection lost."}, 503],
+    ids = ["done-only", "empty-string", "empty-object", "provider-error", "numeric-error"],
+)
+@pytest.mark.parametrize("monitor", [True, False], ids = ["monitored", "unmonitored"])
+def test_headerless_tool_stream_synthesizes_stop_only_on_success(
+    native, monkeypatch, error, monitor
+):
     from core.inference import studio_tool_loop
     from routes import managed_engine_chat
 
@@ -352,6 +379,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
                     "choices": [{"index": 0, "delta": {"content": "3973"}}],
                 }
             ]
+            if error is not None:
+                chunks.append({"error": error})
         else:
             call = '<tool_call>{"name": "python", "arguments": {"code": "print(3973)"}}</tool_call>'
             chunks = [
@@ -374,6 +403,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         lambda **kwargs: client(transport = httpx.MockTransport(handle), **kwargs),
     )
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **k: "3973")
+    if not monitor:
+        monkeypatch.setattr(api.api_monitor, "start", lambda **kwargs: "")
 
     class _Headerless(route_test._Request):
         headers: dict = {}
@@ -399,7 +430,10 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         for choice in event.get("choices", [])
         if choice.get("finish_reason")
     ]
-    assert finishes == ["stop"]
+    assert [event["error"] for event in result if "error" in event] == (
+        [error] if error is not None else []
+    )
+    assert finishes == (["stop"] if error in (None, "") else [])
 
 
 def test_run_automatically_streams_arm_the_no_sandbox_gate(native, monkeypatch):
@@ -744,6 +778,37 @@ def test_reaping_a_crashed_engine_drops_its_claim_and_sharers(monkeypatch):
     monkeypatch.setattr(gpu_arbiter, "current_owner", lambda: gpu_arbiter.CHAT)
     api.reap_dead_managed_engine(SimpleNamespace(reap_dead_managed_engine = lambda: True))
     assert calls == []
+
+
+def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
+    backend, _ = native
+    backend.native_timings = {"predicted_n": 3, "predicted_ms": 33.3, "predicted_per_second": 90.0}
+    history = [
+        {"role": "user", "content": "search cats"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "web_search", "arguments": '{"query":"cats"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "Cats are mammals."},
+    ]
+    events = run(
+        route_test._request(
+            messages = history,
+            stream = True,
+            stream_options = {"include_usage": True},
+            enable_tools = False,
+        )
+    )
+    usage = [e for e in events if e.get("usage")]
+    assert len(usage) == 1
+    assert usage[0]["timings"] == backend.native_timings
 
 
 @pytest.mark.parametrize("stream", [False, True])

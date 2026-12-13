@@ -242,6 +242,29 @@ def _free_bytes(torch: Any, device: Any) -> int:
     return int(free), int(total)
 
 
+def _hip_oom(exc: BaseException) -> bool:
+    """Transient HIP allocation refusal: no verdict, the shape stays retryable."""
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc).lower()
+    if any(
+        m in msg
+        for m in (
+            "illegal",
+            "code: 700",
+            "access fault",
+            "device-side assert",
+            "launch failure",
+        )
+    ):
+        return False
+    return (
+        "hiperroroutofmemory" in msg
+        or "hip error: out of memory" in msg
+        or ("triton error [hip]" in msg and "code: 2," in msg and "out of memory" in msg)
+    )
+
+
 def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
     """One small conv per route against F.conv3d in fp32, once per (device, dtype); a miss keeps MIOpen."""
     key = ("selfcheck", str(device), str(dtype), bool(getattr(mod, "ALLOW_WINOGRAD", False)))
@@ -276,6 +299,8 @@ def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
         except torch.OutOfMemoryError:
             raise
         except Exception as exc:  # noqa: BLE001 - no Triton HIP backend, compile failure, ...
+            if _hip_oom(exc):
+                raise torch.OutOfMemoryError(str(exc)[:500]) from exc
             ok = False
             _STATE["selfcheck_error"] = repr(exc)[:300]
     _STATE[key] = ok
@@ -335,7 +360,14 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         if gated and not _selfcheck_ready(mod, input):
             COUNTS["fallback_cold"] += 1
             return original(input, weight, bias)
-        if not _selfcheck(torch, mod, input.device, input.dtype):
+        try:
+            checked = _selfcheck(torch, mod, input.device, input.dtype)
+        except torch.OutOfMemoryError as exc:
+            if not _hip_oom(exc.__cause__):
+                raise
+            COUNTS["fallback_memory"] += 1
+            return original(input, weight, bias)
+        if not checked:
             return original(input, weight, bias)
         stride, padding, dilation = (
             tuple(module.stride),
@@ -384,6 +416,9 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except Exception as exc:  # noqa: BLE001 - MIOpen for this shape from now on
             if _reraise(torch, exc):
                 raise
+            if _hip_oom(exc):
+                COUNTS["fallback_memory"] += 1
+                return original(input, weight, bias)
             _FAILED.add(key)
             COUNTS["fallback_error"] += 1
             if logger is not None:
@@ -1189,13 +1224,13 @@ def _prebuild_child_run(job: dict) -> int:
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 del x, w, b
-            except torch.OutOfMemoryError:
-                torch.cuda.empty_cache()
-                report["oom"].append(spec["key"])
-                report["current"] = None
-                _write_child_report(rpath, report)
-                continue
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, torch.OutOfMemoryError) or _hip_oom(exc):
+                    torch.cuda.empty_cache()
+                    report["oom"].append(spec["key"])
+                    report["current"] = None
+                    _write_child_report(rpath, report)
+                    continue
                 if _is_gpu_fault(torch, exc) or not _context_ok(torch, dev):
                     # Refuse this variant; the rest go to a fresh child (later launches here would fail too).
                     reason = f"{type(exc).__name__}: {exc}"[:300]

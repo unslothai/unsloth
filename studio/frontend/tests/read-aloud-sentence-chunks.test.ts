@@ -67,6 +67,8 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": linuxVoice,
+      "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
       "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },

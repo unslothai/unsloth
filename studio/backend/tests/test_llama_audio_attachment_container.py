@@ -115,6 +115,27 @@ def test_wma_and_amr_decode_with_no_librosa(monkeypatch):
         assert np.max(np.abs(samples)) > 0
 
 
+def test_pyav_keeps_audio_past_a_sample_rate_change(monkeypatch):
+    av = pytest.importorskip("av")
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+
+    def adts(rate: int) -> bytes:
+        buf = io.BytesIO()
+        with av.open(buf, mode = "w", format = "adts") as out:
+            stream = out.add_stream("aac", rate = rate, layout = "mono")
+            tone = (0.3 * np.sin(np.arange(2 * rate) * 0.06)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "flt", layout = "mono")
+            frame.sample_rate = rate
+            for packet in [*stream.encode(frame), *stream.encode(None)]:
+                out.mux(packet)
+        return buf.getvalue()
+
+    samples, sample_rate = inference_route._decode_audio_mono(adts(44_100) + adts(48_000))
+    assert sample_rate == 44_100
+    assert len(samples) / sample_rate > 3.9
+
+
 def test_pyav_output_is_not_held_twice(monkeypatch):
     """Blocks are written into one output as decoded, since np.concatenate would hold two full copies."""
     raw = _encode_amr()

@@ -44,6 +44,7 @@ class SkillRecord(BaseModel):
     metadata: Optional[dict[str, str]] = None
     allowed_tools: Optional[str] = None
     user_invocable: Optional[bool] = None
+    disable_model_invocation: Optional[bool] = None
     path: Optional[str] = None
 
 

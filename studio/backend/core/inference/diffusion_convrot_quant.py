@@ -2274,9 +2274,11 @@ def prewarm_probe_kernels(
             return 0
         more = {"gelu": True} if gelu else {}
         jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
-        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs))
-        if workers < 2:
+        if not jobs:
             return 0
+        # One job still runs: the early warm-up is on its own thread, so even a lone kernel (an sm_89 card with no
+        # ConvRot: just the arch tile) compiles beside the load instead of on the load thread.
+        workers = max(1, min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs)))
         t0 = time.perf_counter()
 
         def run(job: Any) -> bool:

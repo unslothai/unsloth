@@ -881,6 +881,30 @@ def test_a_hybrid_packs_only_with_the_varlen_kernels(monkeypatch, varlen):
     assert mlt._packs(_base()) is True
 
 
+def test_a_mask_builder_without_position_ids_packs_with_the_hook():
+    # OPT builds its causal mask without position_ids: unhooked, the probe sees the whole row leak.
+    transformers = pytest.importorskip("transformers")
+    from unsloth.utils import packing
+
+    if not hasattr(packing, "install_packed_mask_position_ids"):
+        pytest.skip("this unsloth has no packed mask position_ids hook")
+    config = transformers.OPTConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        ffn_dim = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        word_embed_proj_dim = 32,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    model = transformers.OPTForCausalLM(config)
+    if not packing._blind_mask_builder_calls(type(model.model.decoder)):
+        pytest.skip("this transformers passes position_ids to OPT's mask builder")
+    assert mlt._packs(model) is True
+    assert model.model.decoder._unsloth_mask_position_ids_hooked
+
+
 def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
     rows = [([i] * n, [-100] + [i] * (n - 1)) for i, n in enumerate([5, 9, 3, 7, 4], start = 1)]
     packed, lengths = mlt._pack_rows(rows, 12)
@@ -1204,11 +1228,12 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     from unsloth.optimizers import muon
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    steps = []
+    steps, scales = [], set()
     original = muon.UnslothMuon._muon_group
 
     def counted(self, group):
         steps.append(len(self.param_groups))
+        scales.add(group["adjust_lr_fn"])
         return original(self, group)
 
     monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
@@ -1216,6 +1241,7 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
     # One Muon group per member, so each member's schedule still writes only its own rate.
     assert steps and set(steps) == {2}
+    assert scales == {"match_rms_adamw"}
     alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
     adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
     out = {}

@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
@@ -260,22 +261,30 @@ _BUSY_TIMEOUT_MS = 5000
 def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
     ensure_dir(DB_PATH.parent)
     conn = sqlite_gate.connect(DB_PATH, check_same_thread = check_same_thread)
+    file_stat = DB_PATH.stat()
     # sqlite3.connect would create the DB 0644 under a 022 umask, exposing identity secrets and password hashes.
+    # Checked on every connection, but chmod only on a wrong mode: chmod is a journaled metadata write even
+    # when nothing changes, and every authenticated poll lands here.
     for _path, _mode in ((DB_PATH.parent, 0o700), (DB_PATH, 0o600)):
         try:
+            if sqlite_gate.setup_once_enabled() and os.name != "nt":
+                _st = file_stat if _path == DB_PATH else os.stat(_path)
+                if stat.S_IMODE(_st.st_mode) == _mode:
+                    continue
             os.chmod(_path, _mode)
         except OSError:
             pass
+    file_key = sqlite_gate.file_identity(DB_PATH, file_stat)
     conn.row_factory = sqlite3.Row
     # busy_timeout before journal_mode=WAL, else the mode switch raises SQLITE_BUSY.
     try:
         conn.execute(f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_MS)}")
-        conn.execute("PRAGMA journal_mode=WAL")
+        if not sqlite_gate.is_set_up(file_key, "wal"):
+            conn.execute("PRAGMA journal_mode=WAL")
     except sqlite3.Error:
         pass
     # Per connection, so before the schema-cache return below.
-    sqlite_gate.apply_wal_synchronous(conn)
-    file_stat = DB_PATH.stat()
+    sqlite_gate.apply_wal_synchronous(conn, file_key)
     schema_key = (
         str(DB_PATH),
         file_stat.st_dev,
@@ -408,6 +417,9 @@ _ACCOUNT_COLUMNS = (
 
 
 _owner_id_repaired: set[str] = set()
+
+
+_get_connection = get_connection  # the real factory: only its connections are reused
 
 
 # Without a keeper each close is the last WAL participant and checkpoints under sqlite_gate's
@@ -619,10 +631,106 @@ def _fence_managed_credentials(conn: sqlite3.Connection) -> None:
     )
 
 
-def get_user_record(username: str) -> Optional[dict]:
-    conn = get_connection()
+# Idle read connections for get_user_record, which every authenticated request runs. Opening a connection
+# is disk work even on a warm database: SQLite opens the -wal file per connection and, running as root
+# (Colab, containers), fchowns it, a journaled metadata write that stalls behind a saturated disk. Reusing a
+# connection is not a cache: each call is its own autocommit read transaction and sees every committed write.
+_AUTH_READERS_MAX = 4
+_auth_readers: list[sqlite3.Connection] = []
+_auth_readers_key: Optional[tuple] = None
+_auth_readers_lock = threading.Lock()
+
+
+def _reset_auth_readers_after_fork() -> None:
+    # Never reuse or close the parent's handles in a child.
+    global _auth_readers, _auth_readers_key, _auth_readers_lock
+    _auth_readers = []
+    _auth_readers_key = None
+    _auth_readers_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child = _reset_auth_readers_after_fork)
+
+
+def _close_quietly(conns) -> None:
+    for conn in conns:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def close_auth_readers() -> None:
+    global _auth_readers_key
+    with _auth_readers_lock:
+        stale = list(_auth_readers)
+        _auth_readers.clear()
+        _auth_readers_key = None
+    _close_quietly(stale)
+
+
+def _auth_reader_key() -> Optional[tuple]:
+    """(path, dev, ino) of auth.db, with its modes enforced as get_connection does; None = no reuse."""
+    if not sqlite_gate.setup_once_enabled() or get_connection is not _get_connection:
+        return None
     try:
-        row = conn.execute(
+        file_stat = os.stat(DB_PATH)
+    except OSError:
+        return None
+    if not file_stat.st_ino:
+        return None  # no file id: a replaced database could not be told apart
+    if os.name != "nt":
+        # Same guarantee as a fresh connection: a widened mode is narrowed before the read.
+        for _path, _mode, _st in (
+            (DB_PATH, 0o600, file_stat),
+            (DB_PATH.parent, 0o700, None),
+        ):
+            try:
+                if _st is None:
+                    _st = os.stat(_path)
+                if stat.S_IMODE(_st.st_mode) != _mode:
+                    os.chmod(_path, _mode)
+            except OSError:
+                pass
+    return (str(DB_PATH), file_stat.st_dev, file_stat.st_ino)
+
+
+def _borrow_auth_reader() -> tuple[sqlite3.Connection, Optional[tuple]]:
+    global _auth_readers_key
+    key = _auth_reader_key()
+    stale: list = []
+    conn = None
+    if key is not None:
+        with _auth_readers_lock:
+            if _auth_readers_key != key:
+                stale = list(_auth_readers)
+                _auth_readers.clear()
+                _auth_readers_key = key
+            if _auth_readers:
+                conn = _auth_readers.pop()
+    _close_quietly(stale)
+    if conn is None:
+        # A substituted factory (key None) is called exactly as before.
+        conn = get_connection() if key is None else get_connection(check_same_thread = False)
+    return conn, key
+
+
+def _return_auth_reader(conn: sqlite3.Connection, key: Optional[tuple], healthy: bool) -> None:
+    if key is not None and healthy and not conn.in_transaction:
+        with _auth_readers_lock:
+            if _auth_readers_key == key and len(_auth_readers) < _AUTH_READERS_MAX:
+                _auth_readers.append(conn)
+                return
+    _close_quietly([conn])
+
+
+def get_user_record(username: str) -> Optional[dict]:
+    conn, key = _borrow_auth_reader()
+    healthy = False
+    try:
+        # fetchall: a pooled connection must not keep the statement, and so a read snapshot, open.
+        rows = conn.execute(
             f"""
             SELECT username, {_PASSWORD_SALT_SQL} AS password_salt,
                    {_PASSWORD_HASH_SQL} AS password_hash, {_SECRET_SQL} AS jwt_secret,
@@ -630,10 +738,11 @@ def get_user_record(username: str) -> Optional[dict]:
             FROM auth_user WHERE username = ?
             """,
             (username,),
-        ).fetchone()
-        return dict(row) if row else None
+        ).fetchall()
+        healthy = True
+        return dict(rows[0]) if rows else None
     finally:
-        conn.close()
+        _return_auth_reader(conn, key, healthy)
 
 
 def get_account(username: str):

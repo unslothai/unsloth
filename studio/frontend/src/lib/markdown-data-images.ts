@@ -83,11 +83,12 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
           const tag = HTML_TAG_NAME.exec(child.value)?.[1];
           if (!tag) return;
           if (
-            isSchemaTag(tag) ||
-            (unwrapFormatting &&
-              node.type === "root" &&
-              UNWRAPPED_TAGS.has(tag.toLowerCase())) ||
-            matched.has(`${index}:${child.value.indexOf("<")}`)
+            child.value.includes(">") &&
+            (isSchemaTag(tag) ||
+              (unwrapFormatting &&
+                node.type === "root" &&
+                UNWRAPPED_TAGS.has(tag.toLowerCase())) ||
+              matched.has(`${index}:${child.value.indexOf("<")}`))
           ) {
             child.value = child.value.replace(
               INNER_TAG,

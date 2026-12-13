@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Metal glue kernels for eager MPS FLUX.2 / Qwen-Image-2.1; fp32 inside, not bit-identical to eager."""
-
 from __future__ import annotations
 
 import inspect
@@ -17,13 +15,15 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
 # On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
+MPS_GLUE_FLUX3_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_FLUX3"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
 _Q21_MODULE = "diffusers.models.transformers.transformer_qwenimage21"
+_FLUX3_MODULE = "diffusers.models.transformers.transformer_flux3"
 _FLUX2_CLASS = "Flux2Transformer2DModel"
 _Q21_CLASS = "QwenImage21Transformer2DModel"
+_FLUX3_CLASS = "Flux3Transformer2DModel"
 
-# source_digest of the stock diffusers code these copies come from (diffusers 0.42.1; prepare also 0.41.0).
 _FINGERPRINTS: dict[str, frozenset] = {
     "flux2.apply_rotary_emb": frozenset({"bc906783c8746f59"}),
     "flux2.Flux2TransformerBlock.forward": frozenset({"a87cbb93bf2fd084"}),
@@ -33,6 +33,10 @@ _FINGERPRINTS: dict[str, frozenset] = {
     "q21.QwenImage21TransformerBlock._modulate": frozenset({"3bf1998487634f22"}),
     "q21.apply_rotary_emb_qwen": frozenset({"ba81dd3fc907c23a"}),
     "q21.RMSNorm.forward": frozenset({"2633294611ed3bdf"}),
+    "flux3.apply_rotary_emb": frozenset({"bc906783c8746f59"}),
+    "flux3.Flux3AttnProcessor.__call__": frozenset({"e3282b2e03be05d8"}),
+    "flux3.Flux3ModeTransformerBlock.forward": frozenset({"efcf2e51088ca685"}),
+    "flux3.Flux3SingleTransformerBlock.forward": frozenset({"513fde718187d7f2"}),
 }
 
 STATS = {"adaln": 0, "rope": 0, "qk_norm_rope": 0, "fallback": 0}
@@ -56,6 +60,15 @@ def disabled() -> bool:
 
 def q21_enabled() -> bool:
     return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def flux3_enabled() -> bool:
+    return (os.environ.get(MPS_GLUE_FLUX3_ENV) or "").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -315,6 +328,11 @@ def _self_check() -> Optional[str]:
         freqs = torch.polar(torch.ones_like(ang), ang).to(dev)
         w = (1 + 0.1 * torch.randn(32, generator = g)).to(dev)
         normed = qf * torch.rsqrt(qf.pow(2).mean(-1, keepdim = True) + 1e-6) * w
+        rot = torch.stack([-normed[..., 1::2], normed[..., 0::2]], -1).flatten(3)
+        ref = normed * cos[None, :, None, :] + rot * sin[None, :, None, :]
+        got = _launch_rope(q, cos, sin, cos.stride(0), sin.stride(0), 0, w, 2, 1e-6).float()
+        if not torch.allclose(got, ref, rtol = tol, atol = tol):
+            return f"norm+real rope self-check mismatch ({dtype}, max {float((got - ref).abs().max()):.3g})"
         ref = torch.view_as_real(
             torch.view_as_complex(normed.reshape(*normed.shape[:-1], -1, 2).contiguous())
             * freqs[None, :, None, :]
@@ -900,6 +918,176 @@ def _make_q21_block(mod: Any, prev: Callable) -> Callable:
     return forward
 
 
+def _torch_rmsnorm(norm: Any, x: Any) -> Optional[tuple]:
+    import torch
+
+    cls = getattr(torch.nn, "RMSNorm", None)
+    if cls is None or type(norm) is not cls or _hooked(norm):
+        return None
+    if getattr(cls.forward, "__module__", None) != cls.__module__:
+        return None
+    if tuple(norm.normalized_shape) != (x.shape[-1],):
+        return None
+    mode, weight = _rmsnorm_weight(norm, x)
+    if mode is None:
+        return None
+    eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
+    return mode, weight, float(eps)
+
+
+def _fused_norm_real_rope(x: Any, norm: Any, cos: Any, sin: Any) -> Optional[Any]:
+    if not _rope_input_ok(x):
+        return None
+    got = _torch_rmsnorm(norm, x)
+    if got is None:
+        return None
+    mode, weight, eps = got
+    try:
+        out = _launch_rope(x, cos, sin, cos.stride(0), sin.stride(0), 0, weight, mode, eps)
+    except Exception as exc:  # noqa: BLE001
+        _launch_failed("norm+rope", exc)
+        return None
+    STATS["qk_norm_rope"] += 1
+    return out
+
+
+def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
+    def __call__(
+        self,
+        attn,
+        hidden_states,
+        attention_mask = None,
+        image_rotary_emb = None,
+    ):
+        if image_rotary_emb is None or not _active(hidden_states):
+            return prev(self, attn, hidden_states, attention_mask, image_rotary_emb)
+        query, key, value = mod._get_qkv_projections(attn, hidden_states)
+        query = query.unflatten(-1, (attn.heads, -1))
+        key = key.unflatten(-1, (attn.heads, -1))
+        value = value.unflatten(-1, (attn.heads, -1))
+        rope = mod.apply_rotary_emb  # read per call: another layer may replace it
+        fused_q = fused_k = None
+        tables = _real_tables(query, image_rotary_emb)
+        if (
+            tables is not None
+            and query.dtype == value.dtype
+            and key.dtype == value.dtype
+            and _audited("flux3.apply_rotary_emb", rope)
+        ):
+            cos, sin = tables
+            fused_q = _fused_norm_real_rope(query, attn.norm_q, cos, sin)
+            if fused_q is not None:
+                fused_k = _fused_norm_real_rope(key, attn.norm_k, cos, sin)
+        if fused_k is None:
+            STATS["fallback"] += 1
+            query = attn.norm_q(query.float())
+            key = attn.norm_k(key.float())
+            query = rope(query, image_rotary_emb, sequence_dim = 1)
+            key = rope(key, image_rotary_emb, sequence_dim = 1)
+            query, key = query.to(value.dtype), key.to(value.dtype)
+        else:
+            query, key = fused_q, fused_k
+        hidden_states = mod.dispatch_attention_fn(
+            query,
+            key,
+            value,
+            attn_mask = attention_mask,
+            backend = self._attention_backend,
+            parallel_config = self._parallel_config,
+        )
+        hidden_states = hidden_states.flatten(2, 3)
+        hidden_states = hidden_states.to(query.dtype)
+        hidden_states = attn.to_out[0](hidden_states)
+        hidden_states = attn.to_out[1](hidden_states)
+        return hidden_states
+
+    __call__.__unsloth_mps_glue__ = True
+    __call__.__wrapped_original__ = prev
+    return __call__
+
+
+def _make_flux3_mode(prev: Callable) -> Callable:
+    def forward(self, hidden_states, temb_mod, image_rotary_emb):
+        if not _active(hidden_states):
+            return prev(self, hidden_states, temb_mod, image_rotary_emb)
+        import torch
+
+        mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
+        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        attn_output = self.attn(hidden_states = norm_hidden_states, image_rotary_emb = image_rotary_emb)
+        ff_output = self.ff(norm_hidden_states)
+        return hidden_states + mod_gate * (attn_output + ff_output)
+
+    forward.__unsloth_mps_glue__ = True
+    forward.__wrapped_original__ = prev
+    return forward
+
+
+def _make_flux3_single(prev: Callable) -> Callable:
+    def forward(
+        self,
+        hidden_states,
+        encoder_hidden_states,
+        temb_mod,
+        temb_mod_context,
+        image_rotary_emb,
+        unsloth_cond_mod = None,
+        unsloth_cond_span = None,
+    ):
+        spanned = unsloth_cond_mod is not None or unsloth_cond_span is not None
+        if spanned or not _active(hidden_states):
+            extra = (
+                {"unsloth_cond_mod": unsloth_cond_mod, "unsloth_cond_span": unsloth_cond_span}
+                if spanned
+                else {}
+            )
+            return prev(
+                self,
+                hidden_states = hidden_states,
+                encoder_hidden_states = encoder_hidden_states,
+                temb_mod = temb_mod,
+                temb_mod_context = temb_mod_context,
+                image_rotary_emb = image_rotary_emb,
+                **extra,
+            )
+        import torch
+
+        mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
+        c_mod_shift, c_mod_scale, c_mod_gate = torch.chunk(temb_mod_context, 3, dim = -1)
+        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        norm_encoder_hidden_states = _ln_mod(
+            self.norm, encoder_hidden_states, c_mod_scale, c_mod_shift, False
+        )
+        combined = torch.cat([norm_encoder_hidden_states, norm_hidden_states], dim = 1)
+        attn_output = self.attn(hidden_states = combined, image_rotary_emb = image_rotary_emb)
+        ff_output = self.ff(combined)
+        output = attn_output + ff_output
+        context_output, content_output = torch.split(
+            output, [encoder_hidden_states.shape[1], hidden_states.shape[1]], dim = 1
+        )
+        encoder_hidden_states = encoder_hidden_states + c_mod_gate * context_output
+        hidden_states = hidden_states + mod_gate * content_output
+        return encoder_hidden_states, hidden_states
+
+    forward.__unsloth_mps_glue__ = True
+    forward.__wrapped_original__ = prev
+    return forward
+
+
+def _span_stock(cls: type, current: Any) -> Optional[Any]:
+    try:
+        from . import diffusion_cond_blocks as cond
+    except Exception:  # noqa: BLE001
+        return None
+    if getattr(current, "__code__", None) is not cond._flux3_span_single_forward.__code__:
+        return None
+    for klass in cls.__mro__:
+        stock = cond._PATCHED_SINGLE.get(klass)
+        if stock is not None:
+            return stock
+    return None
+
+
 def _digest_ok(key: str, fn: Any) -> bool:
     return fn is not None and source_digest(fn) in _FINGERPRINTS[key]
 
@@ -982,6 +1170,49 @@ def _install_q21(logger: Any) -> dict:
     return got
 
 
+def _install_flux3(logger: Any) -> dict:
+    from diffusers.models.transformers import transformer_flux3 as mod
+
+    got = {"adaln": False, "qk_norm_rope": False}
+    proc = mod.Flux3AttnProcessor
+    if _ours(proc, "__call__"):
+        got["qk_norm_rope"] = True
+    elif _digest_ok(
+        "flux3.Flux3AttnProcessor.__call__", proc.__dict__.get("__call__")
+    ) and _digest_ok("flux3.apply_rotary_emb", mod.apply_rotary_emb):
+        _set(
+            "flux3.processor",
+            proc,
+            "__call__",
+            _make_flux3_processor(mod, proc.__dict__["__call__"]),
+        )
+        got["qk_norm_rope"] = True
+    elif logger is not None:
+        logger.info("diffusion.mps_glue: FLUX.3 attention differs from the audited source; kept")
+    cls = mod.Flux3ModeTransformerBlock
+    if _ours(cls, "forward"):
+        got["adaln"] = True
+    elif _digest_ok("flux3.Flux3ModeTransformerBlock.forward", cls.__dict__.get("forward")):
+        _set("flux3.mode", cls, "forward", _make_flux3_mode(cls.__dict__["forward"]))
+        got["adaln"] = True
+    elif logger is not None:
+        logger.info(
+            "diffusion.mps_glue: FLUX.3 per-mode block differs from the audited source; kept"
+        )
+    cls = mod.Flux3SingleTransformerBlock
+    current = cls.__dict__.get("forward")
+    if _ours(cls, "forward"):
+        got["adaln"] = True
+    elif _digest_ok("flux3.Flux3SingleTransformerBlock.forward", current) or _digest_ok(
+        "flux3.Flux3SingleTransformerBlock.forward", _span_stock(cls, current)
+    ):
+        _set("flux3.single", cls, "forward", _make_flux3_single(current))
+        got["adaln"] = True
+    elif logger is not None:
+        logger.info("diffusion.mps_glue: FLUX.3 joint block differs from the audited source; kept")
+    return got
+
+
 def _explicit_off(speed_mode: Optional[str], explicit_off: Optional[bool]) -> bool:
     if explicit_off is not None:
         return bool(explicit_off)
@@ -1000,16 +1231,15 @@ def install_for_pipe(
     transformer = getattr(pipe, "transformer", None)
     name = type(transformer).__name__
     module = type(transformer).__module__
-    family = (
-        "flux2"
-        if name == _FLUX2_CLASS and module == _FLUX2_MODULE
-        else "q21"
-        if name == _Q21_CLASS and module == _Q21_MODULE
-        else None
-    )
+    family = {
+        (_FLUX2_CLASS, _FLUX2_MODULE): "flux2",
+        (_Q21_CLASS, _Q21_MODULE): "q21",
+        (_FLUX3_CLASS, _FLUX3_MODULE): "flux3",
+    }.get((name, module))
     if (
         family is None
         or (family == "q21" and not q21_enabled())
+        or (family == "flux3" and not flux3_enabled())
         or disabled()
         or _explicit_off(speed_mode, explicit_off)
         or not str(device or "").startswith("mps")
@@ -1022,7 +1252,10 @@ def install_for_pipe(
         for key in [k for k in _INSTALLED if not k.startswith(family + ".")]:
             _restore(key)
         try:
-            got = _install_flux2(logger) if family == "flux2" else _install_q21(logger)
+            install = {"flux2": _install_flux2, "q21": _install_q21, "flux3": _install_flux3}[
+                family
+            ]
+            got = install(logger)
         except Exception as exc:  # noqa: BLE001
             uninstall()
             if logger is not None:
