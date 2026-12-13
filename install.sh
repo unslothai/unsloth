@@ -4631,12 +4631,22 @@ _nvidia_gpu_count() {
     printf '%s' "$_ngc"
 }
 
-# NVIDIA card usable and not hidden by a leading out-of-range CUDA_VISIBLE_DEVICES ordinal.
+# NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range ordinal,
+# or a GPU-/MIG- UUID prefix nvidia-smi lists. Anything else stays HIP's.
 _nvidia_gpu_visible() {
     _has_usable_nvidia_gpu || return 1
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
-    _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]')
-    case "$_ngv_first" in ''|*[!0-9]*) return 0 ;; esac
+    _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    case "$_ngv_first" in
+        gpu-*|mig-*)
+            [ -n "${_nvsmi:-}" ] || return 1
+            _run_bounded "$_nvsmi" -L 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+                | grep -o 'uuid: *[^ )]*' | sed 's/^uuid: *//' \
+                | awk -v t="$_ngv_first" 'index($0, t) == 1 { f = 1 } END { exit !f }'
+            return
+            ;;
+        ''|*[!0-9]*) return 1 ;;
+    esac
     _ngv_count=$(_nvidia_gpu_count)
     [ -z "$_ngv_count" ] || awk -v i="$_ngv_first" -v n="$_ngv_count" 'BEGIN { exit !(i + 0 < n + 0) }'
 }

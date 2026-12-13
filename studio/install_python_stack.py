@@ -3133,8 +3133,8 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
     return ver is None or _generic_tag_lacks_kernels(gfx, ver)
 
 
-def _nvidia_gpu_count() -> "int | None":
-    """Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES); None when nothing lists them."""
+def _nvidia_smi_listing() -> str:
+    """`nvidia-smi -L` from the first candidate that lists a GPU, or ""."""
     for _exe in _nvidia_smi_usable_candidates():
         try:
             _out = subprocess.run(
@@ -3148,9 +3148,16 @@ def _nvidia_gpu_count() -> "int | None":
             ).stdout
         except Exception:
             continue
-        _n = sum(1 for _line in _out.splitlines() if re.match(r"GPU \d+:", _line))
-        if _n:
-            return _n
+        if re.search(r"(?m)^GPU \d+:", _out):
+            return _out
+    return ""
+
+
+def _nvidia_gpu_count() -> "int | None":
+    """Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES); None when nothing lists them."""
+    _n = len(re.findall(r"(?m)^GPU \d+:", _nvidia_smi_listing()))
+    if _n:
+        return _n
     try:
         _n = len(os.listdir("/proc/driver/nvidia/gpus"))
     except OSError:
@@ -3165,14 +3172,23 @@ def _nvidia_gpu_count() -> "int | None":
 
 
 def _nvidia_gpu_visible() -> bool:
-    """NVIDIA card usable and not hidden by a leading out-of-range CUDA_VISIBLE_DEVICES ordinal."""
+    """NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range
+    ordinal, or a GPU-/MIG- UUID prefix the NVIDIA listing shows. Anything else stays HIP's."""
     if not _has_usable_nvidia_gpu():
         return False
-    _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip()
-    if not _first.isdigit():
+    if "CUDA_VISIBLE_DEVICES" not in os.environ:
         return True
-    _count = _nvidia_gpu_count()
-    return _count is None or int(_first) < _count
+    _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip().lower()
+    if _first.isdigit():
+        _count = _nvidia_gpu_count()
+        return _count is None or int(_first) < _count
+    if not _first.startswith(("gpu-", "mig-")):
+        return False
+    _uuids = [u.lower() for u in re.findall(r"UUID:\s*([^\s)]+)", _nvidia_smi_listing())]
+    _inv = _nvidia_library_inventory()
+    if _inv is not None and _inv.source == "nvml":
+        _uuids += [str(_row.get("uuid", "")).lower() for _row in _inv.devices]
+    return any(_u and _u.startswith(_first) for _u in _uuids)
 
 
 @contextlib.contextmanager

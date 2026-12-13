@@ -2659,3 +2659,40 @@ def test_the_python_count_falls_back_to_nvml_only(stack, monkeypatch, source, co
     inv = types.SimpleNamespace(source = source, devices = [{"index": "0"}, {"index": "1"}])
     monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: inv)
     assert stack._nvidia_gpu_count() == count
+
+
+_SMI_L = (
+    "GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-1a2b3c4d-0000-1111-2222-333344445555)\n"
+    "  MIG 1g.10gb     Device  0: (UUID: MIG-9f8e7d6c-0000-1111-2222-333344445555)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "cvd, visible",
+    [
+        ("GPU-1a2b3c4d-0000-1111-2222-333344445555", True),
+        ("gpu-1a2b3c4d", True),
+        ("MIG-9f8e7d6c-0000-1111-2222-333344445555", True),
+        ("GPU-deadbeef-0000-1111-2222-333344445555", False),
+        ("not-a-device", False),
+    ],
+)
+def test_a_cuda_mask_uuid_must_name_a_listed_nvidia_card(stack, monkeypatch, cvd, visible):
+    """A stale UUID exposes no CUDA device, so it must not be set aside as NVIDIA's mask."""
+    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(stack, "_nvidia_smi_listing", lambda: _SMI_L)
+    monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: None)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", cvd)
+    assert stack._nvidia_gpu_visible() is visible
+    script = "\n".join(
+        [
+            "_nvsmi=nvidia-smi",
+            "_has_usable_nvidia_gpu() { return 0; }",
+            f"_run_bounded() {{ printf '%s' '{_SMI_L}'; }}",
+            _shell_function("_nvidia_gpu_count"),
+            _shell_function("_nvidia_gpu_visible"),
+            f"export CUDA_VISIBLE_DEVICES={cvd}",
+            "_nvidia_gpu_visible && echo visible || echo hidden",
+        ]
+    )
+    assert _bash(script) == ("visible" if visible else "hidden")
