@@ -8327,6 +8327,87 @@ def _sync_replicated_reference(model, target_model, alpha):
         del value
 
 
+def _checkpoint_synced_reference(trainer, reference):
+    """Policy weights alone can't rebuild the mixed reference; one rank per mesh writes it, every rank holds a replica."""
+    from .fsdp2_save import _dist, _wait_for_writer
+    from .tp_native import _agree_write, _atomic_torch_save
+
+    save = trainer._save_optimizer_and_scheduler
+    load = trainer._load_optimizer_and_scheduler
+    if getattr(save, "_unsloth_synced_ref", False):
+        return
+    while hasattr(reference, "_orig_mod"):
+        reference = reference._orig_mod
+    filename = "unsloth_synced_ref.pt"
+
+    def native_root():
+        model = getattr(trainer, "model", None)
+        return _native_root(model) if is_native_fsdp2(model) else None
+
+    @functools.wraps(save)
+    def save_with_reference(output_dir, *args, **kwargs):
+        result = save(output_dir, *args, **kwargs)
+        path = os.path.join(output_dir, filename)
+        root = native_root()
+        if root is None:
+            # TP: the same world-wide agreement as its rank files and scheduler.
+            def write():
+                if trainer.args.should_save:
+                    _atomic_torch_save(reference.state_dict(), path)
+
+            _agree_write(write)
+            return result
+        # FSDP2: a sub-mesh without rank 0 writes from its own first rank; the store wait outlasts
+        # the collective timeout and keys per writer, so independent sub-meshes never block each other.
+        should_save, writer_rank = _trainer_save_writer(trainer, root)
+        dist = _dist()
+        failure = None
+        try:
+            if should_save:
+                _atomic_torch_save(reference.state_dict(), path)
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            if dist is not None:
+                _wait_for_writer(dist, should_save, writer_rank, failed = failure)
+        return result
+
+    @functools.wraps(load)
+    def load_with_reference(checkpoint, *args, **kwargs):
+        result = load(checkpoint, *args, **kwargs)
+        if checkpoint is None:
+            return result
+        path = os.path.join(checkpoint, filename)
+        present = os.path.isfile(path)
+        root = native_root()
+        group, agree = (None, _dist() is not None) if root is None else _dcp_group(root)
+        agree = agree and _dist() is not None
+        if agree:
+            present, missing = _all_ranks_agree([present, not present], group)
+            if not present and not missing:
+                raise RuntimeError(f"Unsloth: ranks disagree on the presence of {path}.")
+        if not present:
+            _print_rank0(
+                f"Unsloth: {path} is absent. Keeping the initial reference for this checkpoint."
+            )
+            return result
+        error = None
+        try:
+            reference.load_state_dict(_resume_torch_load(path, map_location = "cpu", mmap = True))
+        except Exception as exc:
+            error = exc
+        if agree and not _all_ranks_agree(error is None, group):
+            _raise_agreed_failure(error, group, "Unsloth: loading the synced reference")
+        if error is not None:
+            raise error
+        return result
+
+    save_with_reference._unsloth_synced_ref = True
+    trainer._save_optimizer_and_scheduler = save_with_reference
+    trainer._load_optimizer_and_scheduler = load_with_reference
+
+
 def _install_reference_sync(trainer):
     if not getattr(getattr(trainer, "args", None), "sync_ref_model", False):
         return
@@ -8336,10 +8417,24 @@ def _install_reference_sync(trainer):
         return
     from trl.trainer.callbacks import SyncRefModelCallback
 
+    references = []
     for callback in trainer.callback_handler.callbacks:
         if type(callback) is SyncRefModelCallback and callback.ref_model is not None:
             if not any(hasattr(p, "device_mesh") for p in callback.ref_model.parameters()):
                 callback.sync_target_model = _sync_replicated_reference
+                references.append(callback.ref_model)
+    if not references:
+        return
+
+    def unwrap(module):
+        while hasattr(module, "_orig_mod"):
+            module = module._orig_mod
+        return module
+
+    # Persist the reference the trainer scores with, not a caller-supplied callback's model.
+    scored = unwrap(getattr(trainer, "ref_model", None))
+    reference = next((r for r in references if unwrap(r) is scored), references[0])
+    _checkpoint_synced_reference(trainer, reference)
 
 
 def wrap_native_fsdp2_shard_reference(trainer_cls):
