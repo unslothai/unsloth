@@ -3,6 +3,7 @@
 
 import base64
 import io
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -199,11 +200,14 @@ def test_only_data_images_embed(tmp_path):
     [("RGBA", {"lossless": True}, "png"), ("RGB", {"quality": 80}, "jpeg")],
 )
 def test_webp_attachment_embeds_in_pdf(mode, options, embedded):
-    from PIL import Image
+    from PIL import Image, ImageCms
 
     size = (43, 29)
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB", 5000)).tobytes()
     webp = io.BytesIO()
-    Image.new(mode, size, (50, 100, 200, 180)[: len(mode)]).save(webp, "WEBP", **options)
+    Image.new(mode, size, (50, 100, 200, 180)[: len(mode)]).save(
+        webp, "WEBP", icc_profile = profile, **options
+    )
     encoded = base64.b64encode(webp.getvalue()).decode("ascii")
     body = (
         '<section class="message user"><h3 class="role">User</h3>'
@@ -213,12 +217,23 @@ def test_webp_attachment_embeds_in_pdf(mode, options, embedded):
     response = _client().post("/api/chat-export/pdf", json = {"title": "Route map", "html": body})
     assert response.status_code == 200
     with pymupdf.open("pdf", response.content) as document:
-        images = [
-            document.extract_image(image[0]) for page in document for image in page.get_images()
-        ]
-        assert (size[0], size[1], embedded) in [
-            (image["width"], image["height"], image["ext"]) for image in images
-        ]
+        xrefs = [image[0] for page in document for image in page.get_images()]
+        embedded_images = []
+        for xref in xrefs:
+            image = document.extract_image(xref)
+            kind, space = document.xref_get_key(xref, "ColorSpace")
+            if kind == "xref":
+                space = document.xref_object(int(space.split()[0]))
+            icc = re.search(r"/ICCBased (\d+) 0 R", space)
+            embedded_images.append(
+                (
+                    image["width"],
+                    image["height"],
+                    image["ext"],
+                    icc is not None and document.xref_stream(int(icc[1])) == profile,
+                )
+            )
+        assert (*size, embedded, True) in embedded_images
 
 
 def test_page_cap_returns_413(monkeypatch):

@@ -83,7 +83,7 @@ def _webp_to_supported(match: re.Match[str]) -> str:
             converted = io.BytesIO()
             if image.mode == "RGB" and _webp_is_lossy(webp):
                 kind = "jpeg"
-                image.save(converted, "JPEG", quality = 95)
+                image.save(converted, "JPEG", quality = 95, icc_profile = image.info.get("icc_profile"))
             else:
                 kind = "png"
                 image.save(converted, "PNG")
