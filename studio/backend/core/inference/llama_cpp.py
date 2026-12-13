@@ -40927,7 +40927,6 @@ class LlamaCppBackend:
                     )
                 ):
                     _moe_cache_candidate = False
-                    # Keep the earlier batch and KV decisions.
                     _thin_cache_cpu_experts = True
                     logger.info(
                         "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
