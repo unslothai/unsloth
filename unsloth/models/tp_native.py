@@ -1346,12 +1346,7 @@ def _zoo_tiled_inner(module):
     return functools.partial(inner, module) if isinstance(inner, types.FunctionType) else inner
 
 
-def _forward_source(module):
-    forward = module.forward
-    if _zoo_tiled(module):
-        forward = _zoo_tiled_inner(module)
-        while isinstance(forward, functools.partial):
-            forward = forward.func
+def _unwrap_forward(forward):
     for _ in range(4):
         forward = getattr(forward, "__func__", forward)
         forward = inspect.unwrap(forward)
@@ -1360,7 +1355,69 @@ def _forward_source(module):
         if inner is None:
             break
         forward = inner
-    return inspect.getsource(forward)
+    return forward
+
+
+def _delegate_target(forward, source):
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return None
+    if len(tree.body) != 1 or not isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    body = tree.body[0].body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(getattr(body[0], "value", None), ast.Constant)
+    ):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    call = body[0].value
+    if not (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.args
+        and isinstance(call.args[0], ast.Name)
+        and call.args[0].id == "self"
+    ):
+        return None
+    # Only pure forwarding of the forward's own parameters: computation in an argument would vanish from the source.
+    a = tree.body[0].args
+    params = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+    params.update(x.arg for x in (a.vararg, a.kwarg) if x is not None)
+    values = [x.value if isinstance(x, ast.Starred) else x for x in call.args[1:]]
+    values += [k.value for k in call.keywords]
+    if not all(isinstance(v, ast.Name) and v.id in params for v in values):
+        return None
+    code = getattr(forward, "__code__", None)
+    if code is not None and call.func.id in code.co_varnames + code.co_freevars:
+        return None  # a local or closure name, not the module-level function of that name
+    target = (getattr(forward, "__globals__", None) or {}).get(call.func.id)
+    return target if callable(target) and not isinstance(target, type) else None
+
+
+def _forward_source(module):
+    forward = module.forward
+    if _zoo_tiled(module):
+        forward = _zoo_tiled_inner(module)
+        while isinstance(forward, functools.partial):
+            forward = forward.func
+    forward = _unwrap_forward(forward)
+    source = inspect.getsource(forward)
+    # Compiled CUDA forwards only delegate; read the function that holds the math.
+    for _ in range(4):
+        target = _delegate_target(forward, source)
+        if target is None:
+            break
+        target = _unwrap_forward(target)
+        try:
+            source = inspect.getsource(target)
+        except (OSError, TypeError):
+            break
+        forward = target
+    return source
 
 
 def _drop_init(source):
@@ -8452,9 +8509,12 @@ def _refuse_tp_trainer_args(
         problems.append(
             "evaluation during training with context parallel x tensor parallel (set eval_strategy = 'no')"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     optim = _optim_name(args)
     if (
         any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
@@ -8847,6 +8907,7 @@ def tp_trainer_setup(
         ("_save_optimizer_and_scheduler", _tp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _tp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     sync = None
@@ -9305,6 +9366,15 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt
 
 
+def _load_payload_mapped(path):
+    try:
+        return _resume_torch_load(path, map_location = "cpu", mmap = True)
+    except RuntimeError as e:
+        if "mmap can only be used" not in str(e):
+            raise
+    return _resume_torch_load(path, map_location = "cpu")
+
+
 def _tp_resume_payload(self, checkpoint):
     """This rank's checkpoint state on the saved layout, or _PORTABLE when any rank's layout differs (or has no
     rank file) and the checkpoint has the 1-GPU adapter + optimizer.pt (collective: every rank decides alike)."""
@@ -9329,7 +9399,11 @@ def _tp_resume_payload(self, checkpoint):
         refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
         try:
             # Voted on below, never raised: raising here would leave the peers waiting in the vote.
-            payload = _resume_torch_load(path, map_location = "cpu")
+            if self.__dict__.get("_unsloth_tp_best_load"):
+                # Best model: only the trainables are read; map the file so the optimizer state stays on disk.
+                payload = _load_payload_mapped(path)
+            else:
+                payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
         except Exception as exc:
             payload, got = None, None
@@ -9415,6 +9489,30 @@ def _tp_load_from_checkpoint(
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
+
+
+def _tp_load_best_model(self):
+    import os
+
+    import torch.distributed as dist
+
+    best = self.state.best_model_checkpoint
+    if dist.is_initialized():
+        names = [None] * dist.get_world_size()
+        dist.all_gather_object(names, os.path.basename(os.path.normpath(best)))
+        if len(set(names)) != 1:
+            raise RuntimeError(
+                f"Unsloth: load_best_model_at_end: the ranks picked different best checkpoints {sorted(set(names))} "
+                "(their evaluation metrics differ), so no single checkpoint can be restored. Return the same "
+                "metric on every rank, or set load_best_model_at_end = False."
+            )
+    self.__dict__["_unsloth_tp_best_load"] = True
+    try:
+        self._load_from_checkpoint(best)
+    finally:
+        # No optimizer load follows (unlike a resume) to drop the cached rank payload.
+        self.__dict__.pop("_unsloth_tp_resume", None)
+        self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):

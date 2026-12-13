@@ -1043,6 +1043,11 @@ def _bnb_import(inner, state_dict):
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
+    # As in _LocalShardMixin.load_state_dict: resolve per-module overrides (FP32 embeddings) before init_state.
+    if not getattr(inner, "initialized", True) and callable(
+        getattr(inner, "check_overrides", None)
+    ):
+        inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
         for gindex, group in enumerate(inner.param_groups)
@@ -1424,6 +1429,28 @@ def _remap_embedding_bits(trainer, inner, state_dict):
     return dict(state_dict, param_groups = groups)
 
 
+def _adam_backend_switch(inner, state_dict):
+    # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
+    state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
+    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+        return False
+    if _is_bnb(inner):
+        return _is_bnb_adam(inner) and all(
+            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            for v in state.values()
+        )
+    return (
+        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        and not any(g.get("amsgrad") for g in inner.param_groups)
+        and all(
+            isinstance(v, dict)
+            and {"state1", "state2"}
+            <= (v.get(_BNB_WRAPPED) if isinstance(v.get(_BNB_WRAPPED), dict) else v).keys()
+            for v in state.values()
+        )
+    )
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1473,6 +1500,19 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                if _adam_backend_switch(inner, state_dict):
+                    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+                    if migrate is not None:
+                        state_dict = migrate(state_dict)
+                    state_dict = dict(
+                        state_dict,
+                        state = {k: v for k, v in state_dict["state"].items() if v},
+                    )
+                    return _load_named(
+                        trainer.model,
+                        inner,
+                        _named_from_positional(trainer.model, inner, state_dict),
+                    )
                 from ..optimizers.cpu_offload_step import float_moments_of
 
                 state = float_moments_of(

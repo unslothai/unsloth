@@ -724,7 +724,7 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert "activeLoadId: string | null;" in _read("features/chat/stores/chat-runtime-store.ts")
 
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
-    assert "activeLoadId: loadPath === modelId ? null : loadPath," in runtime
+    assert "activeLoadId: loadedPath === modelId ? null : loadedPath," in runtime
     assert "model_path: previousActiveLoadId || previousCheckpoint," in runtime
     assert "activeLoadId: previousActiveLoadId ?? null," in runtime
     assert "useChatRuntimeStore.setState({ activeLoadId: null });" in runtime
@@ -734,8 +734,9 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert (
         '(typeof selection === "string" ? null : selection.loadId) || modelId' in runtime
     ), "loadPath must fall back to the id, so an unpinned pick is unchanged"
-    # Staged metadata and every validate, revalidate or load request read the copy that loads.
-    assert runtime.count("model_path: loadPath,") == 2
+    # Staged metadata reads the picked copy; validate, revalidate and load name what loadPathForEngine picks.
+    assert runtime.count("model_path: loadPath,") == 1
+    assert runtime.count("model_path: loadPathForEngine(") == 1
     assert "...loadRequest()," in runtime
     assert "model_path: modelId," not in runtime
     # A rollback reads the approval under the snapshot path, so store it under both keys.
@@ -2562,9 +2563,9 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     src = _read("features/chat/hooks/use-chat-model-runtime.ts")
     branch = src[src.index("const confirmedStatus = await readPickStatus()") :]
     branch = branch[: branch.index("void refreshContextUsage(")]
-    assert "activeLoadId: loadPath === modelId ? null : loadPath," in branch
+    assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
-    assert branch.index("activeLoadId: loadPath === modelId ? null : loadPath,") < branch.index(
+    assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
         ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
     ), "the pin must be written before the checkpoint is adopted"
 
