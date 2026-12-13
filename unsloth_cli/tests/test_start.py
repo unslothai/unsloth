@@ -9593,6 +9593,8 @@ def test_agent_context_retry_names_a_typed_key_without_echoing_it(fake_studio, l
         ("opencode", ["--session", "ses_1", "--fork"], 32768),
         ("vibe", ["--continue"], 32768),
         ("vibe", ["--resume", "abc123"], 32768),
+        ("vibe", ["--session-id", "0b7c5f2e-1d3a-4b6c-9e8f-2a1b3c4d5e6f"], 32768),
+        ("vibe", ["--resume"], 32768),
     ],
 )
 def test_agent_context_check_refuses_a_resumed_session(
