@@ -351,6 +351,31 @@ def test_gemini_reimport_applies_batched_patch_and_order(monkeypatch, tmp_path):
     assert by_text["Complete answer"]["parentId"] == by_text["Hi"]["id"]
 
 
+def test_gemini_reimport_reparents_messages_moved_by_order(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+    records = [
+        _GEMINI_HEAD,
+        _turn("u1", "user", "Hi"),
+        _turn("g1", "gemini", "First answer"),
+        _turn("u2", "user", "More"),
+        _turn("g2", "gemini", "Second answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1"]}}])
+    run_import(gemini.SOURCE)
+    rows = _chat(gemini.SOURCE, _GEMINI_SID)[1]
+    by_text = {
+        next(part["text"] for part in row["content"] if part.get("type") == "text"): row
+        for row in rows
+    }
+    assert len(rows) == 4
+    assert by_text["More"]["parentId"] is None
+    assert by_text["Second answer"]["parentId"] == by_text["More"]["id"]
+    assert by_text["Hi"]["parentId"] == by_text["Second answer"]["id"]
+    assert by_text["First answer"]["parentId"] == by_text["Hi"]["id"]
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     _json(home / "projects.json", {"projects": {"/Users/me/app": "app"}})

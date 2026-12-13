@@ -127,9 +127,17 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
                     for target_id, message in messages.items()
                     if target_id not in ordered_ids
                 ]
-                if [target_id for target_id, _ in [*prefix, *ordered]] != list(messages):
-                    messages = dict([*prefix, *ordered])
-                    rewrite({target_id for target_id, _ in prefix})
+                reordered = [*prefix, *ordered]
+                reordered_ids = [target_id for target_id, _ in reordered]
+                current_ids = list(messages)
+                if reordered_ids != current_ids:
+                    unchanged = set()
+                    for current_id, reordered_id in zip(current_ids, reordered_ids):
+                        if current_id != reordered_id:
+                            break
+                        unchanged.add(current_id)
+                    messages = dict(reordered)
+                    rewrite(unchanged)
         elif "sessionId" in record:
             meta.update(record)
         elif record.get("id") is not None:
