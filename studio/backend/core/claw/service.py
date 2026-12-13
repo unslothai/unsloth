@@ -738,6 +738,12 @@ class ClawService:
     def _save_user_message(self, inbound: dict, thread_id: str) -> None:
         from storage import studio_db
 
+        # The Studio message takes the inbound message's id, so saving again (after a failure
+        # between the two writes below) finds it instead of adding a second copy.
+        message_id = inbound["id"]
+        if studio_db.get_chat_message(thread_id, message_id) is not None:
+            store.set_inbound_message(inbound["id"], message_id)
+            return
         previous = store.get_state(LAST_INBOUND_KEY)
         prefix = prompt.time_prefix(inbound["sentAt"], self.timezone, previous)
         store.set_state(LAST_INBOUND_KEY, inbound["sentAt"])
@@ -747,7 +753,6 @@ class ClawService:
             quoted = inbound["replyTo"]["text"].replace("\n", " ")[:600]
             body = f'(Replying to: "{quoted}")\n{body}'.strip()
         model_text = "\n\n".join(part for part in [body, *notes] if part)
-        message_id = str(uuid.uuid4())
         studio_db.sync_chat_messages(
             thread_id,
             [
@@ -1085,10 +1090,11 @@ class ClawService:
         self._turn_acked = False
         typing = asyncio.create_task(self._typing())
         progress = asyncio.create_task(self._progress_notices(self._turn_started))
-        context = self._context("chat")
         try:
+            # From here on every failure, setup included, settles the messages and ends the
+            # typing tasks (the handlers and the finally below).
+            context = self._context("chat")
             # Saved here, not on arrival: a message that lands mid-turn follows that turn's reply.
-            # Inside the try, so a failure to save marks the messages failed instead of stuck.
             for item in queued:
                 if not item.get("userMessageId"):
                     await asyncio.to_thread(self._save_user_message, item, thread_id)
@@ -1407,54 +1413,52 @@ class ClawService:
         from storage import studio_db
 
         kind = job["kind"]
-        if kind == "heartbeat":
-            tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
-            if not tasks and run["source"] == "schedule":
-                # Nothing open: no model call and no run in the history.
-                await asyncio.to_thread(store.delete_run, run["id"])
-                return
-        previous = await asyncio.to_thread(store.last_run, job["id"])
-        if previous is not None and previous["id"] == run["id"]:
-            previous = (await asyncio.to_thread(store.list_runs, job["id"], 2) + [None])[1]
-        run_number = len(await asyncio.to_thread(store.list_runs, job["id"], 1000))
-        thread_id = str(uuid.uuid4())
-        started = store.now_ms()
-        project_id = await asyncio.to_thread(store.get_state, workspace.PROJECT_STATE_KEY)
-        await asyncio.to_thread(
-            studio_db.upsert_chat_thread,
-            {
-                "id": thread_id,
-                "title": f"{job['slug']} {time.strftime('%Y-%m-%d %H:%M')}",
-                "modelType": "base",
-                "modelId": job.get("model") or self.config.get("model") or "claw",
-                "createdAt": started,
-                "updatedAt": started,
-                "projectId": project_id,
-                "archived": True,
-            },
-        )
-        await asyncio.to_thread(store.start_run, run["id"], thread_id)
-        self.emit("job_run", f"{job['slug']}: started", job = job["slug"], phase = "started")
-        context = self._context(kind, job["slug"])
-        cancel = threading.Event()
-        state_wait = None
-        outcome = None
-        message = ""
-        status = "succeeded"
-        error_code = None
-        error = None
-        if kind == "heartbeat":
-            user = jobs.heartbeat_user_message(
-                tasks,
-                started,
-                job["timezone"],
-                await asyncio.to_thread(store.last_delivered_message, job["id"]),
-            )
-        else:
-            user = await asyncio.to_thread(
-                jobs.run_user_message, job, run_number, started, previous
-            )
+        context, thread_id, cancel, state_wait = None, None, threading.Event(), None
+        outcome, message, status, error_code, error = None, "", "succeeded", None, None
+        # Everything after the run is claimed is inside the try: any failure, setup included,
+        # finishes the run as failed (with the usual notices) instead of leaving it queued.
         try:
+            if kind == "heartbeat":
+                tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
+                if not tasks and run["source"] == "schedule":
+                    # Nothing open: no model call and no run in the history.
+                    await asyncio.to_thread(store.delete_run, run["id"])
+                    return
+            previous = await asyncio.to_thread(store.last_run, job["id"])
+            if previous is not None and previous["id"] == run["id"]:
+                previous = (await asyncio.to_thread(store.list_runs, job["id"], 2) + [None])[1]
+            run_number = len(await asyncio.to_thread(store.list_runs, job["id"], 1000))
+            started = store.now_ms()
+            project_id = await asyncio.to_thread(store.get_state, workspace.PROJECT_STATE_KEY)
+            new_thread = str(uuid.uuid4())
+            await asyncio.to_thread(
+                studio_db.upsert_chat_thread,
+                {
+                    "id": new_thread,
+                    "title": f"{job['slug']} {time.strftime('%Y-%m-%d %H:%M')}",
+                    "modelType": "base",
+                    "modelId": job.get("model") or self.config.get("model") or "claw",
+                    "createdAt": started,
+                    "updatedAt": started,
+                    "projectId": project_id,
+                    "archived": True,
+                },
+            )
+            thread_id = new_thread
+            await asyncio.to_thread(store.start_run, run["id"], thread_id)
+            self.emit("job_run", f"{job['slug']}: started", job = job["slug"], phase = "started")
+            context = self._context(kind, job["slug"])
+            if kind == "heartbeat":
+                user = jobs.heartbeat_user_message(
+                    tasks,
+                    started,
+                    job["timezone"],
+                    await asyncio.to_thread(store.last_delivered_message, job["id"]),
+                )
+            else:
+                user = await asyncio.to_thread(
+                    jobs.run_user_message, job, run_number, started, previous
+                )
             state_wait = await self._wait_model_for_job(job, cancel)
             system = await asyncio.to_thread(
                 prompt.system_prompt,
@@ -1508,8 +1512,9 @@ class ClawService:
         except Exception as exc:
             logger.exception("claw: job %s crashed", job["slug"])
             status, error_code, error = "failed", "internal", str(exc)[:400]
+        files = context.files if context is not None else []
         await self._settle_job(
-            job, run, status, outcome, message, error_code, error, context.files, thread_id
+            job, run, status, outcome, message, error_code, error, files, thread_id
         )
 
     async def _wait_model_for_job(self, job: dict, cancel: threading.Event) -> dict:

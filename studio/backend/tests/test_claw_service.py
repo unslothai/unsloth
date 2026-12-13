@@ -1583,3 +1583,68 @@ async def test_a_start_cancelled_before_its_work_began_frees_the_lock_at_once(cl
     await other.stop()
     queued_work[0]()  # the pool gets to it at last: an abandoned start does no work
     assert len(prepared) == 1  # only the second start prepared
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_saving_the_message_does_not_duplicate_it(claw, monkeypatch):
+    """The Studio save succeeds, linking it to the queue fails, /retry: one Studio message."""
+    from storage import studio_db
+
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: "the answer"
+    real_link = store.set_inbound_message
+    failures = [RuntimeError("database is locked")]
+
+    def flaky_link(inbound_id, message_id):
+        if failures:
+            raise failures.pop()
+        real_link(inbound_id, message_id)
+
+    monkeypatch.setattr(store, "set_inbound_message", flaky_link)
+    fake.inject_text("make a plot")
+    assert await _wait_status(["failed"]) == ["failed"]
+    seq = len(fake.sent)
+    fake.inject_text("/retry")
+    await _sent(fake, seq, timeout = 20, predicate = lambda o: "the answer" in _texts(o))
+    thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    users = [m for m in studio_db.list_chat_messages(thread) if m["role"] == "user"]
+    assert len(users) == 1
+    assert sum("make a plot" in str(m.get("content")) for m in script.calls[-1]["messages"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_setup_failure_in_a_turn_or_a_job_settles_it(claw, monkeypatch):
+    """A failure while preparing a turn or a job run, after it was marked running, settles it:
+    the chat message can be retried and the job run is finished as failed."""
+    from core.claw import jobs
+
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: "ok"
+    real_context = claw_service.ClawService._context
+    failures = [RuntimeError("database is locked")]
+
+    def flaky_context(
+        self,
+        kind,
+        slug = None,
+    ):
+        if failures:
+            raise failures.pop()
+        return real_context(self, kind, slug)
+
+    monkeypatch.setattr(claw_service.ClawService, "_context", flaky_context)
+    fake.inject_text("question")
+    assert await _wait_status(["failed"]) == ["failed"]
+    assert service._turn_active is False
+    jobs.manage(
+        {"action": "add", "name": "q", "schedule": "daily 09:00", "goal": "x", "deliver": "always"},
+        "UTC",
+    )
+    failures.append(RuntimeError("database is locked"))
+    jobs.manage({"action": "run", "name": "q"}, "UTC")
+    service._jobs_wake.set()
+    finished = await _job_finished(service, "q", 1)
+    assert finished[-1]["status"] == "failed"
+    job_id = store.get_job("q")["id"]
+    assert store.last_run(job_id)["status"] == "failed"
+    assert store.request_run(job_id) is not None  # not blocked by a stuck run
