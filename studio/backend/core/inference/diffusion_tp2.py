@@ -1821,7 +1821,9 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
     return None
 
 
-def adapter_file_refusal(path: Any) -> Optional[str]:
+def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str]:
+    """Why the shards cannot run the adapter file at ``path``, from its safetensors header (None when they can).
+    ``unreadable_ok``: a header that does not parse is left to the loader instead of refused."""
     import json
     import struct
 
@@ -1830,7 +1832,7 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
             (n,) = struct.unpack("<Q", f.read(8))
             keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
     except Exception:  # noqa: BLE001
-        return "its file header could not be read"
+        return None if unreadable_ok else "its file header could not be read"
     for key in keys:
         if ".lokr_" in key:
             return "it is a LoKR adapter"

@@ -398,3 +398,50 @@ def test_fp16_autocast_row_adapter_partials_do_not_overflow_before_the_reduce():
     assert torch.isfinite(
         got
     ).all(), "a shard-local adapter partial overflowed fp16 before the reduce"
+
+
+def test_backend_request_path_refuses_a_dora_file_on_a_tp_load(monkeypatch, tmp_path):
+    """The diffusers Krea 2 loader drops ``dora_scale`` with a warning, so the layer check after loading sees a
+    plain LoRA: the file itself has to be refused before it reaches the loader."""
+    import threading
+
+    from diffusers.loaders.lora_pipeline import Krea2LoraLoaderMixin
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion as backend_mod
+    from core.inference import diffusion_lora as dl
+
+    class Pipe(Krea2LoraLoaderMixin):
+        def __init__(self, m):
+            self.transformer = m
+            self.hf_device_map = None
+            self.components = {"transformer": m}
+
+    ref, tp = _pair()
+    base = _run(tp)
+    stem = "transformer.transformer_blocks.0.attn.to_q."
+    sd = {k: v for k, v in _lora(ref, 9).items() if k.startswith(stem)}
+    sd[stem + "dora_scale"] = torch.full((len(sd[stem + "lora_B.weight"]),), 2.0)
+    path = str(tmp_path / "dora.safetensors")
+    save_file({k: v.contiguous() for k, v in sd.items()}, path)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_: [
+            dl.ResolvedLora(i, dl.sanitize_alias(i), path, "safetensors", w) for i, w in specs
+        ],
+    )
+    pipe = Pipe(tp)
+    state = SimpleNamespace(
+        pipe = pipe,
+        family = SimpleNamespace(name = "krea-2"),
+        kind = "pipeline",
+        transformer_quant = None,
+        hf_token = None,
+    )
+    backend = backend_mod.DiffusionBackend()
+    with pytest.raises(ValueError, match = "DoRA"):
+        backend._apply_loras_with_tp_view(state, [("style", 1.0)], threading.Event())
+    assert tp2.status(tp)["lora_layers"] == 0
+    assert getattr(pipe, "_unsloth_loras", ()) == ()
+    assert torch.equal(_run(tp), base)
