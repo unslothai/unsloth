@@ -5,8 +5,6 @@ import json
 import os
 import sys
 
-# Evaluates GRPO / RLOO on tp ranks: the eval batch each rank keeps and the groups its rewards see.
-
 out = sys.argv[1]
 os.environ["UNSLOTH_TP_SIZE"] = "2"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""

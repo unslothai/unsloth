@@ -8557,9 +8557,7 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
 
 
 def _tp_grpo_eval_batch(trainer, dp_size):
-    """TRL checks GRPO / RLOO eval batches against the world size, but tp peers read the same rows: each rank's
-    eval batch must hold whole groups, else a group pairs completions with their own tp copies (zero GRPO
-    std, RLOO's leave-one-out baseline fails)."""
+    """TRL checks eval batches against world size, but tp peers share rows: each rank's batch must hold whole groups."""
     args = trainer.args
     if (
         getattr(trainer, "_get_eval_sampler", None) is None
@@ -8581,8 +8579,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
     group = generations * dp_size if split else generations
     if args.per_device_eval_batch_size % group == 0:
         return
-    # The generated trainer shrinks a requested eval batch of 8 to the train batch, counting tp ranks as data
-    # ranks: keep the smallest whole-group batch that still fits the request.
+    # Trainer shrank a requested eval batch to the train batch; round up to whole groups if within the request.
     requested = trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
     whole = -(-args.per_device_eval_batch_size // group) * group
     if requested and whole <= requested:

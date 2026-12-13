@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO evaluation under tensor parallel keeps whole prompt groups on each rank (gloo CPU ranks)."""
-
 import json
 import os
 import socket
@@ -71,7 +69,6 @@ def test_grpo_rloo_tensor_parallel_eval_keeps_whole_groups(tmp_path):
     for algo in ("grpo", "rloo"):
         if f"{algo}_8" not in res:
             continue
-        # A requested batch of 8 (shrunk to the train batch of 1) keeps one whole group of 2 per rank.
         ok = res[f"{algo}_8"]
         assert ok["error"] is None, ok["error"]
         assert ok["eval_bs"] == 2, ok
@@ -81,7 +78,6 @@ def test_grpo_rloo_tensor_parallel_eval_keeps_whole_groups(tmp_path):
             assert draw["ids"][0] != draw["ids"][1], draw
         if algo == "grpo":
             assert ok["eval_logs"] and ok["eval_logs"][-1]["eval_frac_reward_zero_std"] == 0.0, ok
-        # An explicit batch of 1 cannot hold a group: refused before any rollout.
         bad = res[f"{algo}_1"]
         assert (
             bad["error"] is not None
@@ -123,7 +119,6 @@ def _eval_case(
 def test_eval_batch_restores_shrunk_request_and_refuses_partial_groups():
     assert _eval_case(1, requested = 8).args.per_device_eval_batch_size == 2
     assert _eval_case(4).args.per_device_eval_batch_size == 4
-    # split_batches deals the batch over dp: each replica needs a whole group.
     assert _eval_case(1, requested = 8, dp = 2, split = True).args.per_device_eval_batch_size == 4
     with pytest.raises(ValueError, match = "multiple of 4"):
         _eval_case(2, dp = 2, split = True)
@@ -131,7 +126,7 @@ def test_eval_batch_restores_shrunk_request_and_refuses_partial_groups():
         _eval_case(1)
     with pytest.raises(ValueError, match = "multiple of 2"):
         _eval_case(3, requested = 2)
-    # No planned evaluation: training proceeds, a later evaluate() is refused at the sampler.
+    # No planned eval: training runs, but a later evaluate() is refused at the sampler.
     trainer = _eval_case(1, strategy = "no", eval_dataset = False)
     with pytest.raises(ValueError, match = "multiple of 2"):
         trainer._get_eval_sampler()
