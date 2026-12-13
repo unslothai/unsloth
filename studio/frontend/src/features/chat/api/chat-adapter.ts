@@ -8451,11 +8451,11 @@ export function createOpenAIStreamAdapter(
                     }
                   }
                 } else if (toolEvent.type === "tool_end") {
-                  googleReviews.get(String(toolEvent.tool_call_id ?? ""))?.abort();
                   // The round boundary: the last pass's prompt and decode figures must not stand in for the next one's.
                   runtime.clearLiveGenerationForThread(liveThreadKey(serverCancel));
                   const backendToolCallId =
                     (toolEvent.tool_call_id as string) || "";
+                  googleReviews.get(backendToolCallId)?.abort();
                   const id = resolveToolPartId(backendToolCallId);
                   if (backendToolCallId) {
                     toolConfirmationIdsByBackendId.delete(backendToolCallId);
