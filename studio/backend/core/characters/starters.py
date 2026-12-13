@@ -20,11 +20,8 @@ STARTER_DIR = Path(__file__).resolve().parents[2] / "assets" / "characters"
 # Seeded in this order; the library lists newest first, so the last entry shows first.
 STARTERS = (
     "valentin-ashcombe",
-    "vivienne-hart",
-    "julian-cross",
     "ashvin-varendra",
     "brannoc-steele",
-    "sloane-mercer",
     "kael-ardent",
     "elowen",
     "leo",
