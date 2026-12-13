@@ -1018,7 +1018,7 @@ async def _warm_tool_cache(server: dict) -> None:
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
-            except Exception as exc:  # noqa: BLE001 - a probe failure reads as "nothing declared"
+            except Exception as exc:  # noqa: BLE001
                 tools, error = None, exc
             # A row edited mid-probe: the old endpoint's answer must neither authorize a read nor be cached.
             if not _row_still_matches(server_id, server):
