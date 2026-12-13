@@ -5291,8 +5291,6 @@ def _agree_on_optimizer_format(model, path, sharded):
 
 
 def _embedding_load_state(root, optimizer, state):
-    """Match the live AdamW4bit embedding split before torch distributes the named state.
-    Keep the original groups for the saved scheduler's indices."""
     if not getattr(optimizer, "_embedding_numels", ()):
         return state
     from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
