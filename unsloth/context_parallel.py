@@ -3863,6 +3863,8 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         return originals["evaluation_loop"](self, *args, **kwargs)
 
     def patched_get_train_dataloader(self, *args, **kwargs):
+        if kind != "grpo_trainer":  # GRPO's RepeatSampler is resized by patched_train_sampler
+            _share_rebalanced_batches(self)
         loader = originals["get_train_dataloader"](self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 

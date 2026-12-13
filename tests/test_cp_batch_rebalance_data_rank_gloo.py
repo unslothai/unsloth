@@ -48,7 +48,7 @@ def _collate(rows):
     return {"idx": torch.tensor([row["idx"] for row in rows])}
 
 
-def _worker(rank, world, port, out_dir):
+def _worker(rank, world, port, out_dir, kind):
     _accelerator_less_import()
     os.environ.update(
         RANK = str(rank),
@@ -71,8 +71,11 @@ def _worker(rank, world, port, out_dir):
         class Trainer(transformers.Trainer):
             pass
 
-        trl.SFTTrainer = Trainer
-        cp.patch_sft_trainer(install_cp_methods = True)
+        if kind == "sft":
+            trl.SFTTrainer = Trainer
+            cp.patch_sft_trainer(install_cp_methods = True)
+        else:
+            cp.patch_rl_trainer(Trainer, "dpo_trainer")
         trainer = cp._bind_cp_methods(object.__new__(Trainer))
         trainer._context_parallel_manager = manager
         trainer.args = transformers.TrainingArguments(
@@ -118,13 +121,14 @@ def _worker(rank, world, port, out_dir):
     not in getattr(transformers.TrainingArguments, "__dataclass_fields__", {}),
     reason = "this transformers has no train_sampling_strategy = 'batch_rebalance'",
 )
+@pytest.mark.parametrize("kind", ["sft", "dpo"])
 @pytest.mark.parametrize("world", [2, 4])
-def test_cp_peers_share_rebalanced_batches(tmp_path, world):
+def test_cp_peers_share_rebalanced_batches(tmp_path, world, kind):
     import torch.multiprocessing as mp
 
     from tests._rendezvous_port import free_port
 
-    mp.spawn(_worker, args = (world, free_port(), str(tmp_path)), nprocs = world, join = True)
+    mp.spawn(_worker, args = (world, free_port(), str(tmp_path), kind), nprocs = world, join = True)
     gathered = json.loads((tmp_path / "rows.json").read_text())
     dp = world // CP
     # Ranks [0, 1] are one cp group, [2, 3] the next: every peer reads its group's rows.
