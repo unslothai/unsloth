@@ -82,6 +82,7 @@ run_switch() {
         $FN_STRIP
         _probe_amd_gfx_arch() { printf '%s' \"\$G\"; }
         _amd_kfd_reachable_gfx() { return 1; }
+        _kfd_gfx_targets() { return 1; }
         $FN_EXTRA
         SKIP_TORCH=false; _PREV_TORCH_VER=\"$2\"; _torch_index_pinned=$3; UNSLOTH_TORCH_INDEX_URL=
         $SWITCH_BLOCK
@@ -102,6 +103,11 @@ assert_eq "NVIDIA wins the host: ignored"                "false|"   "$(run_switc
 assert_eq "gfx906 only: refused"                         "false|"   "$(run_switch rocm10.1 '' false 1 0 gfx906)"
 assert_contains "gfx906 only: names the card"            "$(cat "$_SW_ERR")" "no build for gfx906"
 assert_eq "gfx906 beside a built card: opts in"          "true|$W"  "$(run_switch rocm10.1 '' false 1 0 "$(printf 'gfx906\ngfx1100')")"
+assert_eq "gfx1033 (Van Gogh): refused"                  "false|"   "$(run_switch rocm10.1 '' false 1 0 gfx1033)"
+assert_contains "gfx1033: says it miscomputes"           "$(cat "$_SW_ERR")" "gfx1033 (Van Gogh) computes incorrect results"
+assert_eq "gfx1033 beside a built card: refused"         "false|"   "$(run_switch rocm10.1 '' false 1 0 "$(printf 'gfx1201\ngfx1033')")"
+assert_eq "installed +rocm10.1.0 on gfx1033: not kept"   "false|"   "$(run_switch '' 2.14.0+rocm10.1.0 false 1 0 gfx1033)"
+assert_eq "gfx1030 still opts in"                        "true|$W"  "$(run_switch rocm10.1 '' false 1 0 gfx1030)"
 assert_eq "nothing probed: opts in (device-all later)"   "true|$W"  "$(run_switch rocm10.1 '' false 1 0 ' ')"
 UNSLOTH_AMD_WHL_NEXT_MIRROR='https://u:secret@m.example/next/?token=abc' run_switch rocm10.1 '' false 1 0 >/dev/null
 assert_not_contains "mirror credentials stay out of the log" "$(cat "$_SW_ERR")" "secret"

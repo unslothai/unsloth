@@ -6638,7 +6638,18 @@ if [ "$_rocm_torch_whl_next" = true ]; then
     else
         _rtw_gfx=$(_probe_amd_gfx_arch 2>/dev/null || true)
         [ -n "$_rtw_gfx" ] || _rtw_gfx=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
-        if [ -n "$_rtw_gfx" ] && [ -z "$(_amd_whl_next_device_extra "$_rtw_gfx")" ]; then
+        # Same presence gate as get_torch_index_url, which this pin would bypass: unspoofed arches only.
+        _rtw_phys=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
+        [ -n "$_rtw_phys" ] || _rtw_phys=$(_kfd_gfx_targets 2>/dev/null || true)
+        if [ -z "$_rtw_phys" ] && [ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]; then
+            _rtw_skip="HSA_OVERRIDE_GFX_VERSION is set and the real arch cannot be read (gfx1033 computes incorrect results under ROCm)"
+        fi
+        case " $(printf '%s\n%s\n' "$_rtw_phys" "$_rtw_gfx" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | tr '\n' ' ') " in
+            *" gfx1033 "*) _rtw_skip="gfx1033 (Van Gogh) computes incorrect results under ROCm (studio/ROCM_RDNA2_APU.md)" ;;
+        esac
+        if [ -n "$_rtw_skip" ]; then
+            :
+        elif [ -n "$_rtw_gfx" ] && [ -z "$(_amd_whl_next_device_extra "$_rtw_gfx")" ]; then
             _rtw_skip="AMD's ROCm 10 index has no build for $(_amd_whl_next_missing_gfx "$_rtw_gfx" | sed 's/ $//')"
         fi
     fi
