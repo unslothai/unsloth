@@ -201,9 +201,6 @@ function TemplatePreview({ template, onBack, action }: { template: AssistantTemp
         <PreviewBlock label={t("characters.assistants.instructions")}>
           <p className="whitespace-pre-wrap text-ui-13 leading-relaxed text-foreground">{template.instructions}</p>
         </PreviewBlock>
-        <PreviewBlock label={t("characters.editor.greetings")}>
-          <p className="whitespace-pre-wrap text-ui-13 leading-relaxed text-foreground">{template.greeting}</p>
-        </PreviewBlock>
         {template.starters.length ? (
           <PreviewBlock label={t("characters.assistants.starters")}>
             <ul className="flex flex-wrap gap-1.5">

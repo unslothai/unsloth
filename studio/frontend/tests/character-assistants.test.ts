@@ -171,7 +171,6 @@ test("a model's draft is read from its JSON reply, thinking and fences ignored",
     emoji: "🧪",
     summary: "Chemistry help.",
     instructions: "You are a chemistry tutor.",
-    greeting: "Hi {{user}}!",
     starters: ["Balance H2 + O2"],
   });
   assert.equal(parseAssistantDraft("Sorry, I can't do that."), null);

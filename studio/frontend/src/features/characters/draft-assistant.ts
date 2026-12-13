@@ -8,7 +8,6 @@ export interface AssistantDraft {
   emoji: string;
   summary: string;
   instructions: string;
-  greeting: string;
   starters: string[];
 }
 
@@ -18,7 +17,7 @@ export const DRAFT_SYSTEM_PROMPT =
   '"name": 1 to 3 words; "emoji": one emoji; "summary": one sentence under 100 characters for the assistant\'s card; ' +
   '"instructions": 120 to 250 words written to the assistant ("You are ..."), ending with a "How you work:" list of ' +
   "4 to 6 short bullet points; for medical, legal or financial topics add one line saying it is not a professional and " +
-  'when to see one; "greeting": the assistant\'s first message, one or two sentences, addressing the user as {{user}}; ' +
+  'when to see one; ' +
   '"starters": 4 short example requests a user might send.';
 
 const text = (value: unknown, limit = 20_000) => (typeof value === "string" ? value.trim().slice(0, limit) : "");
@@ -41,7 +40,6 @@ export function parseAssistantDraft(reply: string): AssistantDraft | null {
     emoji: [...text(value.emoji, 64)].slice(0, 8).join(""),
     summary: text(value.summary, 300),
     instructions: text(value.instructions),
-    greeting: text(value.greeting),
     starters: (Array.isArray(value.starters) ? value.starters : [])
       .map((s) => text(s, MAX_STARTER_CHARS))
       .filter(Boolean)

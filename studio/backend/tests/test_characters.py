@@ -852,13 +852,16 @@ def test_assistant_templates_list_and_add_copies(client):
     templates = client.get("/api/characters/assistant-templates").json()["templates"]
     assert [t["id"] for t in templates] == list(TEMPLATES)
     assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
-    assert all(t["instructions"] and t["greeting"] for t in templates)
+    assert all(t["instructions"] and "greeting" not in t for t in templates)
     added = client.post("/api/characters/assistant-templates/budget-coach")
     assert added.status_code == 201, added.text
     character = added.json()
     assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
     budget = next(t for t in templates if t["id"] == "budget-coach")
     assert character["assistant"]["starters"] == budget["starters"]
+    # No opening message: the chat starts on its hidden opening turn alone.
+    chat = client.post("/api/characters/chats", json = {"characterIds": [character["id"]]}).json()
+    assert chat["greetingIds"] == []
     second = client.post("/api/characters/assistant-templates/budget-coach").json()
     assert second["id"] != character["id"]
     assert client.post("/api/characters/assistant-templates/nope").status_code == 404
@@ -1041,7 +1044,7 @@ def test_assistant_template_cards_are_clean(client):
         card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text(encoding = "utf-8"))
         data = card["data"]
         assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
-        assert data["first_mes"] and data["description"] and len(data["tags"]) == 1
+        assert not data["first_mes"] and data["description"] and len(data["tags"]) == 1
         assistant = data["extensions"]["unsloth_assistant"]
         assert assistant["emoji"] and 1 <= len(assistant["starters"]) <= 8
         text = json.dumps(data, ensure_ascii = False)

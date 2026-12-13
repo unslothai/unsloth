@@ -68,7 +68,6 @@ def list_templates() -> list[dict]:
                 "category": fields["tags"][0] if fields["tags"] else "",
                 "summary": fields["creatorNotes"],
                 "instructions": fields["description"],
-                "greeting": fields["firstMes"],
                 "emoji": assistant["emoji"],
                 "starters": assistant["starters"],
             }

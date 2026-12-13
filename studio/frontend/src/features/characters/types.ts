@@ -187,7 +187,6 @@ export interface AssistantTemplate {
   emoji: string;
   starters: string[];
   instructions: string;
-  greeting: string;
 }
 
 /** A persona as a chat uses it: a stored persona, or the account's own name when there is none. */

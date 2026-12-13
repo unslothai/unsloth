@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { CSSProperties, MouseEvent } from "react";
 import type { AvatarKind } from "../api";
 import { useAvatarUrl, useIsCutout } from "../images";
-import { initials, nameHue } from "./portrait-monogram";
+import { assistantPastel, initials, nameHue } from "./portrait-monogram";
 
 /** Whose avatar to show: a Character, Persona or ResolvedPersona fits as is. */
 export type PortraitSubject = {
@@ -50,8 +50,11 @@ export function Portrait({
   const cutout = useIsCutout(url, allowCutout);
   const hue = nameHue(name);
   const emoji = subject.assistant?.emoji?.trim();
+  const pastel = Boolean(subject.assistant);
   const style: CSSProperties = {
-    background: `linear-gradient(150deg, hsl(${hue} 42% 62%), hsl(${(hue + 28) % 360} 46% 40%))`,
+    background: pastel
+      ? assistantPastel(name)
+      : `linear-gradient(150deg, hsl(${hue} 42% 62%), hsl(${(hue + 28) % 360} 46% 40%))`,
   };
   const content = url ? (
     <img
@@ -68,7 +71,8 @@ export function Portrait({
     <span
       aria-hidden={true}
       className={cn(
-        "flex size-full select-none items-center justify-center font-heading font-semibold leading-none text-white/95",
+        "flex size-full select-none items-center justify-center font-heading font-semibold leading-none",
+        pastel ? "text-neutral-800/80" : "text-white/95",
         // Sized by the frame (a container), so a monogram fills a 20px dot and a full card alike.
         variant === "card" ? "text-[30cqw]" : "text-[40cqw]",
         emoji && liftEmoji && "pb-[32%]",

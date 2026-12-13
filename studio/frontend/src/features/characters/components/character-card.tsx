@@ -40,6 +40,8 @@ export function CharacterCard({
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
   const square = useCharacterPreferences((s) => s.cardShape === "square") || Boolean(character.assistant);
+  // Light pastel tiles take dark text and no scrim.
+  const pastel = Boolean(character.assistant) && !character.hasAvatar;
   const chats =
     character.chatCount === 0
       ? null
@@ -74,16 +76,30 @@ export function CharacterCard({
             square ? "aspect-square" : "aspect-[2/3]",
           )}
         />
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+        {pastel ? null : (
+          <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+        )}
       </button>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-4 pb-4 text-white">
-        {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
-        <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-4 pb-4",
+          pastel ? "text-neutral-900" : "text-white",
+        )}
+      >
+        {chats ? <span className={cn("text-ui-12", pastel ? "text-neutral-900/60" : "text-white/75")}>{chats}</span> : null}
+        <span
+          className={cn(
+            "line-clamp-2 font-heading text-ui-16 font-semibold leading-tight",
+            !pastel && "[text-shadow:0_1px_2px_rgb(0_0_0/0.35)]",
+          )}
+        >
           {character.name}
         </span>
         {character.assistant && character.creatorNotes.trim() ? (
-          <span className="line-clamp-2 text-ui-12 leading-snug text-white/80">{character.creatorNotes}</span>
+          <span className={cn("line-clamp-2 text-ui-12 leading-snug", pastel ? "text-neutral-900/70" : "text-white/80")}>
+            {character.creatorNotes}
+          </span>
         ) : null}
       </div>
       <Checkbox

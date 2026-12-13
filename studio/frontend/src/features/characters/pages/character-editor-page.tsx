@@ -82,6 +82,7 @@ export function CharacterEditorPage({
     note: !assistant || Boolean(draft.depthPrompt?.prompt.trim()),
     examples: !assistant || Boolean(draft.mesExample.trim()),
     lorebook: !assistant || Boolean(draft.characterBook?.entries.length),
+    greeting: !assistant || Boolean(draft.firstMes.trim() || draft.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
   const title = original
@@ -174,7 +175,6 @@ export function CharacterEditorPage({
                 if (next.name) set("name", next.name);
                 set("description", next.instructions);
                 if (next.summary) set("creatorNotes", next.summary);
-                if (next.greeting) set("firstMes", next.greeting);
                 set("assistant", {
                   ...assistant,
                   emoji: next.emoji || assistant.emoji,
@@ -219,13 +219,15 @@ export function CharacterEditorPage({
             </EditorCard>
           ) : null}
 
-          <GreetingsEditor
-            firstMes={draft.firstMes}
-            alternates={draft.alternateGreetings}
-            onFirstMes={(text) => set("firstMes", text)}
-            onAlternates={(alternates) => set("alternateGreetings", alternates)}
-            assistant={Boolean(assistant)}
-          />
+          {kept.greeting ? (
+            <GreetingsEditor
+              firstMes={draft.firstMes}
+              alternates={draft.alternateGreetings}
+              onFirstMes={(text) => set("firstMes", text)}
+              onAlternates={(alternates) => set("alternateGreetings", alternates)}
+              assistant={Boolean(assistant)}
+            />
+          ) : null}
 
           {assistant ? (
             <EditorSection

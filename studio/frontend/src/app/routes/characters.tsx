@@ -18,8 +18,8 @@ export const Route = createRoute({
   staticData: { titleKey: "shell.navigation.characters" },
   validateSearch: (search: Record<string, unknown>): CharactersSearch =>
     search.view === "personas" || search.view === "assistants" ? { view: search.view } : {},
-  beforeLoad: ({ search }) => {
-    requireAuth();
+  beforeLoad: async ({ search }) => {
+    await requireAuth();
     if (search.view === "assistants") throw redirect({ to: "/assistants", replace: true });
   },
   component: CharactersPage,
