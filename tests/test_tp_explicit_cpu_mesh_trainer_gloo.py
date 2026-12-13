@@ -7,7 +7,8 @@ The CPU loader does not install the Trainer integration the GPU loader does, and
 apply_tensor_parallel(model, init_device_mesh("cpu", ...)["tp"]) has no launch flag to install it at import.
 Accelerate then wrapped the tp ranks in DDP, whose state sync failed on the mixed Tensor / DTensor
 parameters before the first update. apply_tensor_parallel on a CPU mesh installs the wrapper itself; the
-losses equal one process. Nothing here patches the Trainer by hand: that is what the fix must do."""
+losses equal one process under the same integration. The tp ranks never patch the Trainer by hand: that
+is what the fix must do."""
 
 import multiprocessing
 import os
@@ -57,6 +58,10 @@ def _case(rank, world, tmp, tp):
     if tp > 1:
         mesh = init_device_mesh("cpu", (tp,), mesh_dim_names = ("tp",))
         tp_native.apply_tensor_parallel(model, mesh["tp"])
+    else:
+        # The reference trains under the same integration a FastLanguageModel load installs.
+        from unsloth.models._utils import patch_gradient_accumulation_fix
+        patch_gradient_accumulation_fix(transformers.Trainer)
     trainer = SequentialTrainer(model = model, args = _trainer_args(tmp, 2), train_dataset = data)
     out = {"wrapped_before": wrapped_before, "error": None, "losses": []}
     try:
@@ -115,7 +120,9 @@ def _spawn(world, **kwargs):
 def test_explicit_cpu_tp_mesh_trains_in_trainer_like_one_process():
     ref = _spawn(1, tp = 1)[0]
     if "skip" in ref:
-        pytest.skip(f"import unsloth failed on this host: {ref['skip']}")
+        pytest.skip(
+            reason = f"import unsloth failed on this host, so there is no checkout to train: {ref['skip']}"
+        )
     assert ref["error"] is None, ref["error"]
     assert len(ref["losses"]) == 3
     results = _spawn(2, tp = 2)
