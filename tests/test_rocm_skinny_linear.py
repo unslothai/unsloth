@@ -277,7 +277,13 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     )
     body = ast.unparse(fn)
     hook = body.index("_rocm_skinny_decode_linear(X, W, A, B, lora_S, out)")
-    assert body.index("if q_len != 1:") < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
+    # The prefill early return may carry more conditions (#21601 added forward AD), so find it by its q_len test.
+    prefill = [
+        n for n in ast.walk(fn) if isinstance(n, ast.If) and "q_len != 1" in ast.unparse(n.test)
+    ]
+    assert prefill, "fast_linear_forward lost its q_len != 1 prefill return"
+    early = body.index(f"if {ast.unparse(prefill[0].test)}:")
+    assert early < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
     assert (
         "if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and (not _is_compiling()):"
         in body
@@ -1109,12 +1115,13 @@ def test_function_dispatch_modes_and_tracing_keep_the_dispatched_ops(monkeypatch
         got = []
         make_fx(lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1)(X)
         assert got == [None]
-        torch.jit.trace(
-            lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
-            (X,),
-            check_trace = False,
-        )
-        assert got == [None, None]
+        if hasattr(torch.jit, "trace"):
+            torch.jit.trace(
+                lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
+                (X,),
+                check_trace = False,
+            )
+            assert got == [None, None]
         assert mod.skinny_decode_linear(X, W, A, B, 2.0, None) is not None
     assert len(ran) == 1
 

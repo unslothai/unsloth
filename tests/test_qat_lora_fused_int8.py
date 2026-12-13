@@ -62,7 +62,7 @@ def _model(
             torch.nn.init.normal_(p, std = 0.02)
     try:
         return _prepare_model_for_qat(model, scheme, lora_mode = "merged")
-    except (ImportError, NotImplementedError, RuntimeError) as exc:
+    except (ImportError, NotImplementedError) as exc:  # a RuntimeError is a setup regression
         pytest.skip(f"{scheme} QAT unavailable here: {exc}")
 
 

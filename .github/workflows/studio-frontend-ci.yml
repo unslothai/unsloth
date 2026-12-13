@@ -18,6 +18,7 @@ on:
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
+      - 'tests/studio/playwright_editor_preview_eof.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
@@ -92,6 +93,7 @@ on:
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
+      - 'tests/studio/playwright_editor_preview_eof.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
@@ -194,7 +196,7 @@ jobs:
           fi
           echo "All assistant-ui packages are pinned exactly."
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -493,7 +495,9 @@ jobs:
         run: |
           mkdir -p logs
           # For the pinned chat persistence check's in-process API.
-          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog
+          # fastapi held at Studio's pin: an unpinned one resolves to PyPI's newest (0.165.1 + opentelemetry-api 1.46 500s).
+          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog \
+            -c <(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)
           group_pids=()
           # Groups write to files, so output is printed here on every exit, including cancel.
           cleanup() {
@@ -567,6 +571,7 @@ jobs:
             trap 'exit 143' TERM
             export VITE_TEST_CACHE_DIR="$RUNNER_TEMP/vite-frontend-render"
             run_check chat_query 4m python3 tests/studio/playwright_chat_query.py
+            run_check editor_preview_eof 4m python3 tests/studio/playwright_editor_preview_eof.py
             run_check mcp_app_bridge 10m env PW_BROWSER=chromium \
               python3 tests/studio/playwright_mcp_app_bridge_smoke.py
             # Lost responses, spent grants, old backends: saved folder must match the choice.
@@ -838,7 +843,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -904,7 +909,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -966,7 +971,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -1045,7 +1050,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

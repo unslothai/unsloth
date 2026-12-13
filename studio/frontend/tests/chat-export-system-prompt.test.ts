@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "@typescript/typescript6";
 
@@ -39,6 +40,7 @@ import {
   composeChatInstructions,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
+import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 type Exporters = {
@@ -181,6 +183,7 @@ function loadExporters(
       });
     },
     composeChatInstructions,
+    systemPromptClock,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,
@@ -195,6 +198,7 @@ function loadExporters(
     ...liveThreadHead,
     savedBranchHead: () => undefined,
     orderByParentChain,
+    characterChatTranscript,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     toolCallReplayArguments,

@@ -63,10 +63,24 @@ export function lengthIncompleteReason(
   return cause === "context_window" ? "context_window" : "length";
 }
 
+/** The tokens a Studio-measured speed covers when it rated the answer alone, else null. */
+export function studioAnswerTokens(
+  timings: { predicted_n?: unknown; source?: unknown } | null | undefined,
+  replyTokens: number | undefined,
+): number | null {
+  if (timings?.source !== "studio" || replyTokens === undefined) return null;
+  const count = timings.predicted_n;
+  return typeof count === "number" && Number.isFinite(count) && count < replyTokens
+    ? count
+    : null;
+}
+
 /** llama.cpp counts include reasoning; usage may omit it, so usage cannot prove exhaustion. */
 export function windowEvidenceCount(
-  timings: { predicted_n?: unknown } | null | undefined,
+  timings: { predicted_n?: unknown; source?: unknown } | null | undefined,
 ): number | null {
+  // Studio-measured timings copy predicted_n from usage.
+  if (timings?.source === "studio") return null;
   const count = timings?.predicted_n;
   return typeof count === "number" && Number.isFinite(count) ? count : null;
 }

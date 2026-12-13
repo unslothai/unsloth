@@ -16,6 +16,7 @@ import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
+from .diffusion_batched import is_oom_error
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -264,6 +265,11 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_shared_qkv = False
         # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
         _unsloth_native_kernel = False
+        # no kernel picked (an fp16 card's auto): the strided layout still runs, native SDPA called unwrapped
+        _unsloth_native_default = False
+        # a backend with no SDPA kernel to pin (ROCm flash_attn, native): attention runs the stock processor's own
+        # dispatch, so the shared Q / K / V quant is the only change (ROCm RDNA W8A8 Q / K / V)
+        _unsloth_stock_dispatch = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -288,11 +294,19 @@ def _strided_processor_for(base: Any) -> Any:
             name = _backend_value(self._attention_backend)
             kernel = kernels.get(name)
             dispatch = None
-            if kernel is None and self._unsloth_sage and name in STRIDED_SAGE_BACKENDS:
+            if kernel is None and (
+                (self._unsloth_sage and name in STRIDED_SAGE_BACKENDS)
+                or self._unsloth_stock_dispatch
+            ):
                 dispatch = getattr(base_module, "dispatch_attention_fn", None)
             sage = dispatch is not None
             if (
-                (kernel is None and not sage and not self._unsloth_int8)
+                (
+                    kernel is None
+                    and not sage
+                    and not self._unsloth_int8
+                    and not self._unsloth_native_default
+                )
                 or attention_mask is not None
                 or self._parallel_config is not None
             ):
@@ -376,7 +390,8 @@ def _strided_processor_for(base: Any) -> Any:
                     )
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             elif sage:
-                # NHD in and out via guarded dispatch; calls Sage cannot take still run native.
+                # NHD in and out via guarded dispatch; calls Sage cannot take still run native. The stock dispatch
+                # (``_unsloth_stock_dispatch``) is this same call with the processor's own backend.
                 hidden_states = dispatch(
                     query,
                     key,
@@ -463,9 +478,15 @@ def install_strided_attention(
     logger: Any = None,
     qk_rope: Optional[bool] = None,
     qk_rope_rounding: str = "eager",
+    shared_qkv: Optional[bool] = None,
+    native_default: bool = False,
+    stock_dispatch: bool = False,
 ) -> int:
     """Swap every H3 attention processor for the strided one, keeping its backend. Returns the count.
     ``qk_rope=False`` keeps the stock q/k norm + rope; ``None`` follows UNSLOTH_H3_QK_ROPE.
+    ``shared_qkv=False`` keeps each projection's own forward (``None`` follows UNSLOTH_H3_SHARED_QKV_QUANT).
+    ``native_default``: no kernel is picked; the strided layout calls native SDPA unwrapped instead of the stock path.
+    ``stock_dispatch``: a backend with no SDPA kernel to pin runs the stock processor's own attention dispatch.
     ``qk_rope_rounding="once"``: the fused q/k norm + rope rounds the rotation once, as the reference kernel."""
     if not _enabled(STRIDED_ATTN_ENV):
         return 0
@@ -498,7 +519,9 @@ def install_strided_attention(
         new = cls()
         new._unsloth_qk_rope = qk_rope_on
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
-        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV)
+        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV) and shared_qkv is not False
+        new._unsloth_native_default = bool(native_default)
+        new._unsloth_stock_dispatch = bool(stock_dispatch)
         new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)
@@ -792,7 +815,7 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     """Engagement census: unfused attention modules whose Q / K / V take the shared rotation + act quant."""
-    from .diffusion_int8_gemm import _swapped_rec
+    from .diffusion_int8_gemm import _swapped_rec, rdna_native_rotated
 
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -801,6 +824,10 @@ def shared_qkv_count(transformer: Any) -> int:
         if not getattr(getattr(m, "processor", None), "_unsloth_shared_qkv", False):
             continue
         parts = [getattr(m, n, None) for n in ("to_q", "to_k", "to_v")]
+        if all(rdna_native_rotated(p) for p in parts):
+            # ROCm RDNA W8A8 (``_rdna_shared``): one rotation + act quant on the native Linears' own kernels
+            count += 1
+            continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
         if all(r is not None and r[2] for r in recs) and len({(r[0], r[1]) for r in recs}) == 1:
             count += 1
@@ -966,17 +993,45 @@ def _self_check(parts: tuple, fused: Any) -> bool:
 FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
 
 
+def _empty_cuda_cache() -> None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fuse_parts(to_q: Any, to_k: Any, to_v: Any, group: Optional[int], kind: str) -> Any:
+    from torch import nn
+
+    from .diffusion_convrot import _install_rotation
+
+    if kind == "fp8":
+        from . import diffusion_merged_quant_linear as mql
+
+        # the parts now read views of the merged codes: a refusal below leaves them valid
+        rec = mql.merge((to_q, to_k, to_v))
+        if rec is None:
+            raise ValueError("fp8 projections did not merge")
+        return rec.module
+    weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
+    linear = nn.Linear(int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta")
+    linear.weight = nn.Parameter(weight, requires_grad = False)
+    if group is not None:
+        _install_rotation(linear, group)
+    return linear
+
+
 def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     """Fuse ``to_q``/``to_k``/``to_v`` into ``to_qkv`` in place where ``_fusable_parts`` allows and ``_self_check``
     passes; one module at a time, so the transient extra memory is one block's QKV."""
     if not _enabled(FUSED_QKV_ENV):
         return 0
-    from torch import nn
-
-    from .diffusion_convrot import _install_rotation
-
     fused = 0
     for module in _h3_attention_modules(transformer):
+        # release what an unfused previous module still holds
+        spec = to_q = to_k = to_v = linear = part = None
         try:
             spec = _fusable_parts(module)
         except Exception:  # noqa: BLE001 -- not this layout
@@ -985,23 +1040,20 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
             continue
         to_q, to_k, to_v, group = spec
         kind = "int8" if _per_token_int8(getattr(to_q, "weight", None)) else "fp8"
+        for attempt in (0, 1):
+            try:
+                linear = _fuse_parts(to_q, to_k, to_v, group, kind)
+                break
+            except Exception as exc:  # noqa: BLE001
+                linear = None
+                if attempt or not is_oom_error(exc):
+                    if logger is not None:
+                        logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
+                    break
+            _empty_cuda_cache()
+        if linear is None:
+            continue
         try:
-            if kind == "fp8":
-                from . import diffusion_merged_quant_linear as mql
-
-                # the parts now read views of the merged codes: a refusal below leaves them valid
-                rec = mql.merge((to_q, to_k, to_v))
-                if rec is None:
-                    raise ValueError("fp8 projections did not merge")
-                linear = rec.module
-            else:
-                weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
-                linear = nn.Linear(
-                    int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
-                )
-                linear.weight = nn.Parameter(weight, requires_grad = False)
-                if group is not None:
-                    _install_rotation(linear, group)
             if not _self_check((to_q, to_k, to_v), linear):
                 FUSED_QKV_STATS["refused"] += 1
                 raise ValueError("fused output differs from the three projections")
@@ -1014,15 +1066,16 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
+        # torchao's quantize_ binds extra_repr to the module, a cycle only a full GC frees
+        for part in (to_q, to_k, to_v):
+            part.__dict__.pop("extra_repr", None)
         fused += 1
+        # free now: as allocator cache these blocks cannot hold the next, 3x larger fused weight (+3.5 GB peak)
+        spec = to_q = to_k = to_v = linear = part = None
+        _empty_cuda_cache()
     if fused:
         # The freed per-projection blocks are fragments the larger fused weights cannot reuse (~5.8 GB on G4).
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        _empty_cuda_cache()
         if logger is not None:
             logger.info("video.h3_attn: fused QKV on %d attention modules", fused)
     return fused

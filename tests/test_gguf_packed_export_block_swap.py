@@ -160,3 +160,187 @@ def test_densify_refused_under_offload(swapped):
     assert dict(model.named_parameters()).keys() == before.keys()
     assert all(p is before[k] for k, p in model.named_parameters())
     assert sw.fetches == 0
+
+
+class _Renamed(nn.Module):
+    def __init__(self, seed):
+        super().__init__()
+        g = torch.Generator().manual_seed(seed)
+        self.w = nn.Parameter(
+            torch.randn(_H, _H, generator = g).to(torch.bfloat16), requires_grad = False
+        )
+
+        def rename(module, state_dict, prefix, local_metadata):
+            state_dict[prefix + "w_blocks"] = state_dict.pop(prefix + "w")
+
+        self._register_state_dict_hook(rename)
+
+
+class _DiskLayer(_Layer):
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.norm_alias = self.norm  # a tied alias: one weight under two keys
+        self.renamed = _Renamed(seed + 300)
+
+
+class _DiskModel(_Model):
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.ModuleList([_DiskLayer(10 * i) for i in range(_LAYERS)])
+
+
+class _DiskBlock:
+    def __init__(self, layer, counter):
+        self.params = list(dict.fromkeys(layer.parameters()))
+        self.index = {id(p): k for k, p in enumerate(self.params)}
+        self.saved = [p.data.clone() for p in self.params]
+        self.sig = tuple((tuple(p.shape), p.dtype, "cpu", 0) for p in self.params)
+        self.empties = [torch.empty(0, dtype = p.dtype) for p in self.params]
+        self.host, self.disk, self.counter = None, object(), counter
+        self.resident = True
+        self.slot = [torch.empty_like(h) for h in self.saved]
+
+    def compressed(self):
+        return False
+
+    def host_views(self, target = "cpu"):
+        self.counter["host_views"] += 1
+        self.counter["bytes"] += sum(t.numel() * t.element_size() for t in self.saved)
+        return [t.clone() for t in self.saved]
+
+    def wait(self):
+        pass
+
+    def fetch(self):
+        self.counter["fetch"] += 1
+        self.counter["bytes"] += sum(t.numel() * t.element_size() for t in self.saved)
+        for p, s, h in zip(self.params, self.slot, self.saved):
+            s.copy_(h)
+            p.data = s
+        self.resident = True
+
+    def evict(self):
+        for p, e in zip(self.params, self.empties):
+            p.data = e
+        for s in self.slot:
+            s.view(torch.uint8).fill_(123)
+        self.resident = False
+
+
+def _disk_swap(layers, counter):
+    class Swap(block_swap.BlockSwap):
+        def _fetch(
+            self,
+            block,
+            steal = False,
+        ):
+            if not block.resident:
+                block.fetch()
+
+        def _release(self, block):
+            block.evict()
+
+    sw = Swap.__new__(Swap)
+    sw.blocks = [_DiskBlock(layer, counter) for layer in layers]
+    sw.handles = []
+    for i, layer in enumerate(layers):
+        layer._register_state_dict_hook(sw._state_dict(i))
+    for b in sw.blocks:
+        b.evict()
+    return sw
+
+
+@pytest.fixture
+def on_disk():
+    if not hasattr(block_swap, "deferred_swapped_state_dict"):
+        pytest.skip(reason = "unsloth_zoo without deferred_swapped_state_dict")
+    torch.manual_seed(0)
+    model = _DiskModel()
+    want = dict(gp._base_state_items(model, torch.bfloat16))
+    want = {k: v.clone() for k, v in want.items()}
+    counter = {"host_views": 0, "fetch": 0, "bytes": 0}
+    sw = _disk_swap(model.layers, counter)
+    block_swap._LIVE_SWAPS.add(sw)
+    try:
+        yield model, sw, want, counter
+    finally:
+        block_swap._LIVE_SWAPS.discard(sw)
+        block_swap._ADAPTER_SAVE.deferred = None
+
+
+def _layer_bytes(sw):
+    return sum(t.numel() * t.element_size() for t in sw.blocks[0].saved)
+
+
+def test_disk_layers_are_read_once_by_the_dense_export(on_disk):
+    model, sw, want, counter = on_disk
+    assert {"layers.0.norm_alias.weight", "layers.0.renamed.w_blocks"} <= set(want)
+    got = dict(gp._base_state_items(model, torch.bfloat16))
+    _same(got, want)
+    assert counter == {
+        "host_views": 0,
+        "fetch": _LAYERS,
+        "bytes": _LAYERS * _layer_bytes(sw),
+    }, counter
+    assert not any(b.resident for b in sw.blocks)
+    assert getattr(block_swap._ADAPTER_SAVE, "deferred", None) is None
+
+
+def test_disk_layers_hold_no_host_copy_before_the_first_tensor(on_disk):
+    model, sw, want, counter = on_disk
+    items = gp._base_state_items(model, torch.bfloat16)
+    name, value = next(items)
+    assert counter["host_views"] == 0 and counter["fetch"] == 1, counter
+    items.close()
+    assert not any(b.resident for b in sw.blocks)
+
+
+def test_disk_layers_dense_base_shards_are_identical(on_disk, tmp_path):
+    import json
+    from safetensors.torch import load_file
+
+    model, sw, want, counter = on_disk
+    gp.write_gguf_dense_base(model, tmp_path, max_shard_bytes = 3 * _H * _H)
+    index = json.load(open(tmp_path / "model.safetensors.index.json"))
+    got = {}
+    for name in sorted(set(index["weight_map"].values())):
+        shard = load_file(os.path.join(tmp_path, name))
+        assert all(index["weight_map"][k] == name for k in shard)
+        got.update(shard)
+    _same(got, want)
+    for key, value in want.items():
+        assert got[key].dtype == value.dtype and torch.equal(
+            got[key].view(torch.uint8), value.contiguous().view(torch.uint8)
+        ), key
+    assert counter["host_views"] == 0 and counter["fetch"] == _LAYERS, counter
+    assert not any(b.resident for b in sw.blocks)
+
+
+def test_failed_shard_write_releases_the_layers_and_the_deferred_scope(
+    on_disk, tmp_path, monkeypatch
+):
+    import safetensors.torch as st
+
+    model, sw, want, counter = on_disk
+    real, calls = st.save_file, [0]
+
+    def failing(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 2:
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(st, "save_file", failing)
+    with pytest.raises(OSError, match = "disk full"):
+        gp.write_gguf_dense_base(model, tmp_path, max_shard_bytes = 3 * _H * _H)
+    assert not any(b.resident for b in sw.blocks)
+    assert getattr(block_swap._ADAPTER_SAVE, "deferred", None) is None
+    assert counter["host_views"] == 0 and counter["fetch"] < _LAYERS + 1, counter
+    sd = model.state_dict()
+    assert all(not v.is_meta for v in sd.values())
+    assert torch.equal(sd["layers.1.renamed.w_blocks"], want["layers.1.renamed.w_blocks"])
+    monkeypatch.setattr(st, "save_file", real)
+    counter.update(host_views = 0, fetch = 0, bytes = 0)
+    got = dict(gp._base_state_items(model, torch.bfloat16))
+    _same(got, want)
+    assert counter["host_views"] == 0 and counter["fetch"] == _LAYERS, counter

@@ -55,6 +55,32 @@ test("a well-formed argument the binary knows says nothing", () => {
   assert.deepEqual(diagnoseExtraArgs("", CATALOG), []);
 });
 
+test("an unquoted Windows path warns with what will actually be passed", () => {
+  const catalog = {
+    ...CATALOG,
+    flags: { ...CATALOG.flags, "--model-draft": "draft" },
+  };
+  for (const c of [catalog, null]) {
+    const found = diagnoseExtraArgs("--model-draft C:\\Users\\me\\mtp.gguf", c);
+    assert.deepEqual(found, [
+      {
+        level: "warning",
+        message:
+          'A backslash outside quotes is dropped, so this passes "C:Usersmemtp.gguf". Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.',
+      },
+    ]);
+    assert.ok(extraArgsAreLoadable(found));
+    for (const fixed of [
+      '--model-draft "C:\\Users\\me\\mtp.gguf"',
+      "--model-draft 'C:\\Users\\me\\mtp.gguf'",
+      "--model-draft C:/Users/me/mtp.gguf",
+      "--model-draft C:\\\\Users\\\\me\\\\mtp.gguf",
+    ]) {
+      assert.deepEqual(diagnoseExtraArgs(fixed, c), [], fixed);
+    }
+  }
+});
+
 test("parallel aliases point at the supported control", () => {
   for (const catalog of [CATALOG, null]) {
     for (const input of [

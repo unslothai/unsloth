@@ -212,7 +212,11 @@ function SystemPromptEditorBody({
                   {["{{$date}}", "{{$time}}", "{{$now}}"].map((token) => (
                     <span
                       key={token}
-                      title={`${token} is replaced automatically when you send`}
+                      title={
+                        token === "{{$date}}"
+                          ? `${token} is replaced automatically when you send`
+                          : `${token} is replaced automatically when you send, and holds for up to an hour in a chat so its cached prompt is reused`
+                      }
                       className="rounded-full bg-muted px-2 py-0.5 font-mono text-ui-10 text-muted-foreground"
                     >
                       {token}

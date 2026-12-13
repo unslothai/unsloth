@@ -13,6 +13,7 @@ import json
 import math
 import shutil
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -794,11 +795,15 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
         pipe = _load(path, family)
         assert pipe.is_distilled == (family == DISTILLED_FAMILY)
         base = _render(pipe, "trtcrd, a red tile", **kw)
-        pipe.load_lora_weights(
-            str(out_dir), weight_name = DEFAULT_LORA_FILENAME, adapter_name = "trained"
-        )
+        with warnings.catch_warnings(record = True) as caught:
+            warnings.simplefilter("always")
+            pipe.load_lora_weights(
+                str(out_dir), weight_name = DEFAULT_LORA_FILENAME, adapter_name = "trained"
+            )
+        assert not [w for w in caught if "modules" in str(w.message)], family
         adapted = {n for n, m in pipe.transformer.named_modules() if hasattr(m, "lora_A")}
-        # One block each of image, image_cond, text and single on the tiny config, 6 linears apiece.
-        assert len(adapted) == 6 * 4, family
+        # One block each of image, text and single, 6 linears apiece; the image_cond layers are dropped.
+        assert len(adapted) == 6 * 3, family
+        assert not any(".image_cond." in n for n in adapted), family
         with_lora = _render(pipe, "trtcrd, a red tile", **kw)
         assert not torch.allclose(base, with_lora), family

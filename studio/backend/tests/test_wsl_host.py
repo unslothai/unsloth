@@ -512,9 +512,10 @@ def test_sglang_launcher_is_read_through_mnt(wsl, monkeypatch):
 def test_linux_launch_is_unchanged_without_wsl(monkeypatch):
     assert wsl_host.active() is (sys.platform == "win32")
     if sys.platform == "win32":
-        assert install._host_status()["host"] == "wsl"
+        assert install._host_status("vllm")["host"] == "wsl"
+        assert install._host_status("tabbyapi") == {"host": "local"}
     else:
-        assert install._host_status() == {"host": "local"}
+        assert install._host_status("vllm") == {"host": "local"}
 
 
 def test_a_failed_reset_never_deletes_the_disk_of_a_registered_distro(wsl, monkeypatch, tmp_path):

@@ -44,3 +44,7 @@ from ._fast_disable_adapter import patch_peft_disable_adapter as _patch_peft_dis
 
 _patch_peft_disable_adapter()
 del _patch_peft_disable_adapter
+from .lora_merge import patch_peft_lora_merge as _patch_peft_lora_merge
+
+_patch_peft_lora_merge()
+del _patch_peft_lora_merge

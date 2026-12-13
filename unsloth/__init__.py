@@ -54,6 +54,20 @@ from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 _apply_parallel_env()
 del _apply_parallel_env
 
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
+
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
 from .fsdp2_launch import apply_unsloth_fsdp2_launch_env as _apply_fsdp2_env
@@ -2393,6 +2407,14 @@ else:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
     except Exception:
         pass
     try:

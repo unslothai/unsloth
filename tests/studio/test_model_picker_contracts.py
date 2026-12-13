@@ -257,15 +257,15 @@ def test_model_config_page_floors_the_context_ceiling():
     assert "normalizeMaxSeqLength(modelMaxPosition.maxPositionEmbeddings)" not in src
 
 
-def test_auto_offload_context_matches_picker_custom_seed():
-    """Custom's safe seed must track the backend Auto offload context."""
+def test_the_auto_editor_seeds_no_guessed_offload_context():
+    """Before a load the backend has not fitted Auto, so the editor must not seed a stand-in like 8192."""
     frontend = _read("features/model-picker/components/model-config-page.tsx")
     backend = _read_backend("core/inference/llama_cpp.py")
-    frontend_value = re.search(r"\bAUTO_OFFLOAD_CONTEXT_LENGTH\s*=\s*(\d+)", frontend)
-    backend_value = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
-    assert frontend_value is not None
-    assert backend_value is not None
-    assert frontend_value.group(1) == backend_value.group(1)
+    offload = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
+    assert offload is not None
+    assert "AUTO_OFFLOAD_CONTEXT_LENGTH" not in frontend
+    assert not re.search(rf"\b{offload.group(1)}\b", frontend)
+    assert re.search(r"activeLoadedContext != null\s*\?[^:]*:\s*null", frontend)
 
 
 def test_ui_safe_zone_anchor_tracks_the_auto_offload_context():
@@ -629,7 +629,19 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "variantVisionHint," in picker
     assert "visionByRepo: ReadonlyMap<string, boolean>" in picker
     assert "pinnedQuantValidation.visionByRepo.get(entry.repoId) === false" in picker
-    assert picker.count("isVision: pinnedVisionHint") >= 2
+    # Both the pinned row's select and its configure carry the hint: as two literals, or (#22442) one shared
+    # configMeta that both calls pass.
+    shared = any(
+        "isVision: pinnedVisionHint," in body
+        for body in re.findall(
+            r"const configMeta: ModelSelectorChangeMeta = \{(.*?)\n    \};", picker, re.S
+        )
+    )
+    assert picker.count("isVision: pinnedVisionHint") >= 2 or (
+        shared
+        and "onSelect(entry.repoId, configMeta)" in picker
+        and "modelConfigTarget(entry.repoId, configMeta)" in picker
+    )
     assert "isVision: sole.hasVision === false ? false : undefined," in picker
     assert "cachedRepo?.has_vision === false" not in picker
 
@@ -641,7 +653,7 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "isVision: meta?.isVision" in page
     assert "isKnownTextOnlySelection(" in page
     assert "selection,\n                contextKey:" in page
-    assert "{ ...pending.selection, isDownloaded: true }" in page
+    assert "{ ...pending.selection, isDownloaded: true, engramStaged: true }" in page
 
 
 def test_local_picker_rows_require_chat_capability():
@@ -735,7 +747,8 @@ def test_a_local_quant_short_a_shard_is_not_selectable():
     """A local folder has no download to resume, so a partial quant is disabled and refused."""
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "const unusableLocal = isLocalPath && v.partial === true;" in picker
-    assert "disabled={unusableLocal}" in picker
+    # Other reasons may disable the row too (#22442's Strata lookup tables); a partial local quant always does.
+    assert re.search(r"disabled=\{unusableLocal(\s*\|\|[^}]*)?\}", picker)
     assert "incomplete" in picker
 
 

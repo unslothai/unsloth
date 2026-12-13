@@ -26,6 +26,33 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
+# Inherited with Studio's default, so a spawned worker that sees the value as preset still strips it (#20432).
+AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
+
+
+def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
+    """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
+    if env.pop(AMD_SERIALIZE_COPY_MARKER_ENV, None) != "1":
+        return False
+    if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:
+        return False
+    del env[AMD_SERIALIZE_COPY_ENV]
+    return True
+
+
+def training_worker_copy_serialize_env(environ: Optional[MutableMapping[str, str]] = None) -> dict:
+    """Explicit ``AMD_SERIALIZE_COPY=0``, not removal (core.inference re-applies it); 3 made a LoRA step 13% slower."""
+    env = os.environ if environ is None else environ
+    try:
+        if (
+            env.get(AMD_SERIALIZE_COPY_MARKER_ENV) == "1"
+            and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT
+        ):
+            return {AMD_SERIALIZE_COPY_ENV: "0"}
+    except Exception:  # noqa: BLE001 - a spawn default must never stop a training start
+        pass
+    return {}
+
 
 def _installed_torch_version() -> Optional[str]:
     """The installed torch distribution's version string, read from metadata (torch is not imported)."""
@@ -85,6 +112,8 @@ def apply_windows_rocm_copy_serialize_default(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+        if env is os.environ:
+            env[AMD_SERIALIZE_COPY_MARKER_ENV] = "1"
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None

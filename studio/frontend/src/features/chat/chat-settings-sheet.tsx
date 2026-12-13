@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -39,7 +43,7 @@ import {
   NumericValueInput,
   isServedByLlamaCpp,
   presetLoadSettingNames,
-  snapToStep,
+  snapSliderToStep,
 } from "@/features/model-picker";
 import { RetrievalSettingsSection } from "@/features/rag";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
@@ -78,6 +82,8 @@ import {
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
+import { ensureServedWindow } from "./served-window-refresh";
+import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import {
   type ExternalProviderConfig,
@@ -111,6 +117,7 @@ import {
 import {
   type ProviderCapabilities,
   externalMaxTokensUnboundedAtMax,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   getExternalMinOutputTokens,
   modelCatalogVersion,
@@ -136,6 +143,11 @@ import {
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
+
+// Only character chats show it, so ordinary chats do not load it.
+const CharacterChatPanel = lazy(() =>
+  import("@/features/characters/chat/character-chat-panel").then((m) => ({ default: m.CharacterChatPanel })),
+);
 
 const SamplingFooter = lazy(() => import("./components/sampling-footer"));
 const CHAT_SETTINGS_TOP =
@@ -178,7 +190,7 @@ export function ParamSlider({
   inline?: boolean;
   commitWhileDragging?: boolean;
 }) {
-  const commit = (v: number) => onChange(snapToStep(v, step, min, max));
+  const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
   const { draft, sliderProps: draftProps } = useSliderDraft(
     value,
     commit,
@@ -298,6 +310,8 @@ function CollapsibleSection({
   children,
   defaultOpen = false,
   first = false,
+  reveal = false,
+  onRevealed,
 }: {
   label: string;
   /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
@@ -307,11 +321,21 @@ function CollapsibleSection({
   children?: ReactNode;
   defaultOpen?: boolean;
   first?: boolean;
+  /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
+  reveal?: boolean;
+  onRevealed?: () => void;
 }) {
   const [open, setOpen] = useState(() => {
     const saved = loadCollapsibleState();
     return Object.hasOwn(saved, label) ? saved[label] : defaultOpen;
   });
+  if (reveal && !open) setOpen(true);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reveal) return;
+    sectionRef.current?.scrollIntoView({ block: "nearest" });
+    onRevealed?.();
+  }, [reveal, onRevealed]);
 
   const toggle = () => {
     const next = !open;
@@ -327,6 +351,7 @@ function CollapsibleSection({
 
   return (
     <div
+      ref={sectionRef}
       className={cn(
         !first && "border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]",
       )}
@@ -431,6 +456,8 @@ function specFallbackMessage({
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return `This model fits in VRAM but its ${drafter} drafter does not, so Auto kept your context window and turned ${drafter} off for this load. Choose ${drafter} in Settings to force it, at a smaller context.`;
+    case "drafter_moe_spill":
+      return `Part of this model's experts already run from system RAM, and the ${drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned ${drafter} off for this load. Choose ${drafter} in Settings to force it.`;
     case "runtime_error":
       return `${drafter} could not start for this model, so it is running without speculative decoding. Lowering the context length or Parallel Slots can give it room.`;
     case "drafter_unloadable":
@@ -472,6 +499,9 @@ export function ChatSettingsPanel({
   const t = useT();
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
+  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const characterChat = useIsCharacterChat(activeThreadId);
+  const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
     max: settingsMax,
@@ -628,7 +658,9 @@ export function ChatSettingsPanel({
     const result = await applyLlamaUpdate();
     if (result.ok) {
       const reloadHint = result.reloadRequired
-        ? ` Reload your model to enable ${speculativeDrafterLabel}.`
+        ? /reloaded/i.test(result.message ?? "")
+          ? " Your model was reloaded."
+          : ` Reload your model to enable ${speculativeDrafterLabel}.`
         : "";
       toast.success(
         `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,
@@ -852,11 +884,17 @@ export function ChatSettingsPanel({
     activeExternalProvider?.enablePromptCaching !== false;
   // The OpenRouter cap comes from the live catalog, which can land after this panel renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
+  useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
+  // The panel stays mounted, so re-read on open.
+  useEffect(() => {
+    if (open && isExternalModel) ensureServedWindow(activeExternalProvider);
+  }, [activeExternalProvider, isExternalModel, open]);
   const maxTokensMax = isExternalModel
     ? getExternalMaxOutputTokens(
         externalProviderType,
         externalSelection?.modelId,
         activeExternalProvider?.maxOutputTokens,
+        activeExternalProvider,
       )
     : localMaxTokensCeiling(baseContext, params.maxSeqLength);
   const maxTokensUnboundedAtMax =
@@ -880,7 +918,6 @@ export function ChatSettingsPanel({
       activeExternalProvider.providerType,
       externalSelection?.modelId,
     );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const openAiApiKeyForSection =
     activeExternalProvider && !activeExternalProvider.hasApiKey
       ? getExternalProviderApiKey(activeExternalProvider.id) || null
@@ -912,6 +949,14 @@ export function ChatSettingsPanel({
       isExternalModel,
       maxTokens: params.maxTokens,
       maxTokensMax,
+      windowPending:
+        isExternalModel &&
+        externalServedWindowPending(
+          externalProviderType,
+          externalSelection?.modelId,
+          activeExternalProvider?.maxOutputTokens,
+          activeExternalProvider,
+        ),
     });
     if (clampedMaxTokens == null) {
       return;
@@ -926,6 +971,8 @@ export function ChatSettingsPanel({
     activeExternalProvider,
     activePreset,
     activePresetBaseline,
+    externalProviderType,
+    externalSelection?.modelId,
     isExternalModel,
     maxTokensMax,
     setParams,
@@ -1181,8 +1228,15 @@ export function ChatSettingsPanel({
         )}
       >
       <div className="px-[calc(18px*var(--ui-space-scale,1))] pt-3">
+        {characterChat && activeThreadId ? (
+          <CollapsibleSection label={t("characters.panel.title")} defaultOpen={true} first={true} reveal={castReveal} onRevealed={consumeCastReveal}>
+            <Suspense fallback={null}>
+              <CharacterChatPanel key={activeThreadId} threadId={activeThreadId} />
+            </Suspense>
+          </CollapsibleSection>
+        ) : null}
         {(hasModelContent || modelConfig) && (
-              <CollapsibleSection label="Model" defaultOpen={true} first={true}>
+              <CollapsibleSection label="Model" defaultOpen={true} first={!characterChat}>
             <div className="flex flex-col gap-5">
               {modelConfig}
               {showSpecFallback && (
@@ -1554,7 +1608,7 @@ export function ChatSettingsPanel({
                 value={params.topP}
                 min={0}
                 max={1}
-                step={0.05}
+                step={0.01}
                 onChange={set("topP")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Nucleus sampling. Restricts choices to the smallest set of tokens whose cumulative probability reaches this threshold. 1.0 = off."
@@ -1619,7 +1673,7 @@ export function ChatSettingsPanel({
                 value={params.repetitionPenalty}
                 min={1}
                 max={2}
-                step={0.05}
+                step={0.01}
                 onChange={set("repetitionPenalty")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Down-weights tokens that have already appeared, reducing repetition. 1.0 = off; higher values penalize more strongly."
@@ -1631,7 +1685,7 @@ export function ChatSettingsPanel({
                 value={params.presencePenalty}
                 min={0}
                 max={2}
-                step={0.1}
+                step={0.01}
                 onChange={set("presencePenalty")}
                 format={(v) => (v === 0 ? "Off" : undefined)}
                 info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."
@@ -1887,7 +1941,7 @@ function ToolCallTimeoutSlider() {
         v >= 31 ? "Max" : v === 1 ? "1 minute" : `${v} minutes`
       }
       valueSize={10}
-      info="Per-call wall-clock limit. Long-running tool executions are terminated when this elapses; the model continues with what completed."
+      info="Per-call wall-clock limit. Python and Terminal calls still running when it elapses move to the background and keep running, and the model can check on or stop them. Other tools are stopped. Max waits for every call to finish."
     />
   );
 }

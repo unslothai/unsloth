@@ -221,6 +221,42 @@ class TestGgufRuntimeBytes:
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "pooling_type": pooling_type})
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch == priced_ubatch
 
+    @pytest.mark.parametrize("ctx_last_wins", [False, True])
+    def test_pooled_auto_context_stops_at_the_batch_ceiling(self, tmp_path, ctx_last_wins):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": 1}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(gguf, 0, ctx_last_wins = ctx_last_wins)
+        assert runtime.n_ctx == _POOLED_AUTO_MAX_CTX
+        assert runtime.n_ubatch == _POOLED_AUTO_MAX_CTX
+        assert runtime.compute_bytes < 2 * _GIB
+
+    @pytest.mark.parametrize(
+        "pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx",
+        [
+            (1, 32768, None, None, None, 32768),
+            (1, 0, ["-c", "32768"], None, None, 32768),
+            (1, 0, ["-c", "0"], None, None, 262144),
+            (1, 0, None, 4096, 4096, 262144),
+            (3, 0, None, None, None, 262144),
+        ],
+    )
+    def test_pooled_auto_ceiling_leaves_explicit_choices_alone(
+        self, tmp_path, pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx
+    ):
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": pooling_type}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(
+            gguf,
+            max_seq,
+            extras,
+            n_batch = n_batch,
+            n_ubatch = n_ubatch,
+            ctx_last_wins = True,
+        )
+        assert runtime.n_ctx == expected_ctx
+
     def test_undeclared_embedding_pooling_keeps_the_default_micro_batch(self, tmp_path):
         gguf = _write_gguf(tmp_path, "nomic-bert", _GQA_FIELDS)
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch is None
@@ -2504,6 +2540,20 @@ class TestBlankDraftDepth:
         assert (blank.total_bytes - zero.total_bytes) // per_copy in (2, 3)
         assert blank.gpu_bytes > zero.gpu_bytes
 
+    def test_target_share_goes_through_the_replay_aware_helper(self, config, hybrid, monkeypatch):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        calls = []
+        real = LlamaCppBackend._target_spec_state_bytes
+
+        def spy(self, n_parallel, n_max):
+            calls.append((sys._getframe(1).f_code.co_name, n_parallel, n_max))
+            return real(self, n_parallel, n_max)
+
+        monkeypatch.setattr(LlamaCppBackend, "_target_spec_state_bytes", spy)
+        self._priced(config, hybrid, spec_draft_n_max = 3)
+        assert ("_gguf_memory_breakdown", 4, 3) in calls
+
     def test_an_explicit_depth_still_wins(self, config, hybrid):
         zero = self._priced(config, hybrid, spec_draft_n_max = 0)
         one = self._priced(config, hybrid, spec_draft_n_max = 1)
@@ -4220,6 +4270,62 @@ class TestFourMoreLaunchNormalizations:
         else:
             assert priced.drafter_runtime_bytes == default.drafter_runtime_bytes
 
+    @pytest.mark.parametrize("managed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, tmp_path, monkeypatch, managed):
+        """With no draft type named, the launch mirrors the main KV type onto the draft cache."""
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        target = _write_gguf(
+            tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144}, name = "t3.gguf"
+        )
+        drafter = tmp_path / "mtp3.gguf"
+        drafter.write_bytes(Path(target).read_bytes())
+        drafter_bytes = drafter.stat().st_size
+
+        def _files(
+            cfg,
+            *,
+            llama_extra_args = None,
+            **kw,
+        ):
+            pinned = _draft_on_cpu(list(llama_extra_args or ()))
+            return 1.0 + (0.0 if pinned else drafter_bytes / 1024**3)
+
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", _files)
+        caps = {"found": True, "mtp_token": "draft-mtp"}
+        if managed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "probe_server_capabilities",
+            classmethod(lambda cls, *a, **k: caps),
+        )
+        config = SimpleNamespace(
+            identifier = "org/Qwen3-8B",
+            gguf_file = target,
+            is_gguf = True,
+            gguf_variant = None,
+            gguf_mmproj_file = None,
+            gguf_mtp_file = str(drafter),
+            gguf_dspark_file = None,
+            gguf_dflash_file = None,
+        )
+        f16 = ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "f16")
+
+        def q4_on(vulkan):
+            monkeypatch.setattr(
+                ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: vulkan)
+            )
+            return ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "q4_0")
+
+        assert f16.drafter_runtime_bytes > 0
+        # Mirrored only on Vulkan, where it was measured to help.
+        assert q4_on(False).drafter_runtime_bytes == f16.drafter_runtime_bytes
+        if managed:
+            assert q4_on(True).drafter_runtime_bytes < f16.drafter_runtime_bytes
+        else:
+            assert q4_on(True).drafter_runtime_bytes == f16.drafter_runtime_bytes
+
     def test_slots_are_clamped_on_a_build_without_kv_unified(self, basic, monkeypatch):
         """load_model drops to one slot there, before it sizes anything."""
         gguf, config = basic
@@ -5008,6 +5114,44 @@ def test_a_weightless_probe_never_runs_the_evaluations_its_model_asks_for(monkey
     assert elsewhere and all(elsewhere)
     mx.eval(mx.ones((64, 1024, 1024)))
     assert mx.get_peak_memory() >= 2**28
+
+
+@_NEEDS_MLX
+@pytest.mark.parametrize("first_out", [0, 1])
+def test_evaluation_is_mlxs_own_once_the_last_weightless_forward_ends(first_out):
+    import threading
+
+    import mlx.core as mx
+
+    originals = (mx.eval, mx.async_eval)
+    opened = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    deferred = [None, None]
+
+    def probe(i):
+        with mm.weightless_forward():
+            opened[i].set()
+            release[i].wait(5)
+            before, weights = mx.get_active_memory(), mx.ones((64, 1024, 1024))
+            mx.eval(weights)
+            deferred[i] = mx.get_active_memory() - before < weights.nbytes
+
+    def wrapped():
+        return mx.eval is not originals[0] and mx.async_eval is not originals[1]
+
+    threads = [threading.Thread(target = probe, args = (i,)) for i in range(2)]
+    for thread, event in zip(threads, opened):
+        thread.start()
+        assert event.wait(5)
+    assert wrapped()
+    for i in (first_out, 1 - first_out):
+        release[i].set()
+        threads[i].join(5)
+        assert not threads[i].is_alive() and wrapped() is (i == first_out)
+    assert deferred == [True, True]
+    with pytest.raises(RuntimeError), mm.weightless_forward():
+        raise RuntimeError
+    assert mx.eval is originals[0] and mx.async_eval is originals[1]
 
 
 @pytest.mark.skipif(not _HAVE_MLX, reason = "resolves an mlx-vlm architecture")

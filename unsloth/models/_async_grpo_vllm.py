@@ -60,24 +60,58 @@ def _tensor_request_builder():
     return _build_lora_request
 
 
+def _vllm_request_loader(model_ref, load_lora):
+    # Zoo's merged-rollout answer only loads via LLM.generate; this engine drives llm_engine, so rebuild vLLM's request.
+    def load(path, lora_request_id = None):
+        lora = load_lora(path, lora_request_id = lora_request_id)
+        if not getattr(lora, "_unsloth_merged", False):
+            return lora
+        build, model = _tensor_request_builder(), model_ref()
+        if build is None or model is None:
+            raise RuntimeError(
+                "Unsloth: load_lora returned a merged-rollout request the vLLM engine cannot load."
+            )
+        return build(model, path, False, lora_request_id)
+
+    return load
+
+
+# Caps the device staging per host transfer: an adapter can reach GBs (expert LoRA).
+_SNAPSHOT_PACK_BYTES = 64 << 20
+
+
 def _host_snapshot(tensors, dtype = None):
-    """Copies `tensors` to host memory with one device-to-host copy per dtype, so the version keeps its values
-    after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. Built outside
-    inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
+    """Snapshot built outside inference mode: vLLM scales LoRA B in place, which inference tensors refuse."""
     import torch
     with torch.inference_mode(False), torch.no_grad():
         groups = {}
         for name, tensor in tensors.items():
             tensor = tensor.detach()
-            if dtype is not None and tensor.is_floating_point():
-                tensor = tensor.to(dtype)
-            groups.setdefault((tensor.device, tensor.dtype), []).append((name, tensor))
+            target = dtype if dtype is not None and tensor.is_floating_point() else tensor.dtype
+            groups.setdefault((tensor.device, target), []).append((name, tensor))
         out = {}
-        for (device, _), items in groups.items():
-            # torch.cat already allocates a fresh buffer, so a CPU group needs no second copy.
-            flat = torch.cat([tensor.reshape(-1) for _, tensor in items])
-            if device.type != "cpu":
-                flat = flat.to("cpu")
+        for (device, target), items in groups.items():
+            if device.type == "cpu":
+                # torch.cat returns a fresh buffer, so the snapshot never aliases the live weights.
+                flat = torch.cat([tensor.reshape(-1).to(target) for _, tensor in items])
+            else:
+                total = sum(tensor.numel() for _, tensor in items)
+                limit = max(
+                    _SNAPSHOT_PACK_BYTES // target.itemsize,
+                    max(tensor.numel() for _, tensor in items),
+                )
+                flat = torch.empty(total, dtype = target, device = "cpu")
+                staging = torch.empty(min(limit, total), dtype = target, device = device)
+                start = size = 0
+                for _, tensor in items:
+                    if size + tensor.numel() > limit:
+                        flat[start : start + size].copy_(staging[:size])
+                        start, size = start + size, 0
+                    staging[size : size + tensor.numel()].view(tensor.shape).copy_(tensor)
+                    size += tensor.numel()
+                if size:
+                    flat[start : start + size].copy_(staging[:size])
+                del staging
             offset = 0
             for name, tensor in items:
                 size = tensor.numel()
@@ -101,6 +135,22 @@ def _upload_copy(lora):
 def _pause_on_sync():
     # Kill switch: 1 stops decoding from TRL's /pause to its /resume, as `vllm serve` does.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
+
+
+def _prefix_cache_syncs():
+    # Opt-in: share the prefix cache across this many slot syncs (1 = fresh per sync). Cached KV may then come from
+    # other adapter versions in the same epoch; the sampled logprobs carry that mix and the trainer reweights by them.
+    value = os.environ.get("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "1").strip()
+    try:
+        syncs = int(value)
+    except ValueError:
+        syncs = 0
+    if syncs < 1:
+        logger.warning(
+            f"Unsloth: UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS={value!r} is not a positive integer, using 1."
+        )
+        return 1
+    return syncs
 
 
 def _abort_disconnected():
@@ -227,6 +277,14 @@ class _Engine:
         # Allocated once here: the trainer thread stages under this id while the engine thread loads it.
         self.slot_id = next(_LORA_IDS) if self.inplace else None
         self.slot_version = 0
+        self.prefix_cache_syncs = _prefix_cache_syncs()
+        if self.prefix_cache_syncs > 1:
+            logger.info(
+                f"Unsloth: AsyncGRPO keeps the vLLM prefix cache for {self.prefix_cache_syncs} weight syncs."
+                if self.inplace
+                else "Unsloth: UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS has no effect with UNSLOTH_ASYNC_GRPO_INPLACE_LORA=0: "
+                "each adapter version has its own id, so vLLM keeps a separate prefix cache per version."
+            )
         self.aborted = None
         self.stats = {
             "requests": 0,
@@ -363,8 +421,9 @@ class _Engine:
         lora = self._lora_for(model)
         prompt = {"prompt_token_ids": prompt_ids}
         if lora is not None and lora.lora_int_id == self.slot_id:
-            # Prefix cache keys on adapter name; salt by version so old-weight KV is never reused.
-            prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{self.slot_version}"
+            # Prefix cache keys on adapter name; salt by version epoch so other-weight KV is not reused.
+            epoch = self.slot_version // self.prefix_cache_syncs
+            prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{epoch}"
         try:
             sampling = self.sampling_params(**{**self._default_kwargs(), **params})
             self.engine.add_request(request_id, prompt, sampling, lora_request = lora)
@@ -490,6 +549,11 @@ class _Engine:
         try:
             self.engine.add_lora(_upload_copy(lora))
         except BaseException:
+            # vLLM registers the id before writing layers; re-adding a registered id re-activates that adapter.
+            try:
+                self.engine.remove_lora(self.slot_id)
+            except Exception:
+                pass
             if loaded and previous is not None:
                 # Requests in flight still name the slot: put the previous version back.
                 self.engine.add_lora(_upload_copy(previous))
@@ -703,7 +767,7 @@ class UnslothAsyncVLLMServer:
         # needs; never a path derived from TRL's output directory, which other users may be able to write.
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
-        self.engine = _Engine(llm, load_lora, sampling_params)
+        self.engine = _Engine(llm, _vllm_request_loader(self._model, load_lora), sampling_params)
         self.stop_token_ids = []
         self.stopped = False
         self._token = secrets.token_urlsafe(32)

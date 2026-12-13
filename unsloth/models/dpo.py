@@ -20,6 +20,7 @@ __all__ = [
 
 import inspect
 import os
+import sys
 import weakref
 
 import torch
@@ -139,6 +140,34 @@ def _global_module_hooks():
     )
 
 
+def _vocab_parallel_head(unwrapped, head):
+    if head is None or not head.__dict__.get("_unsloth_vocab_parallel"):
+        return None
+    tp = sys.modules.get("unsloth.models.tp_native")
+    if tp is None or not tp._vocab_logprobs_enabled():
+        return None
+    weight = getattr(head, "weight", None)
+    if type(weight).__name__ != "DTensor" or _global_module_hooks():
+        return None
+    if (
+        head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    # FSDP2 swaps the head's parameter during unshard, so a weight captured before the forward goes stale.
+    is_fsdp2 = getattr(sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+    if callable(is_fsdp2) and is_fsdp2(unwrapped):
+        return None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None
+    return unwrapped, (weight, None)
+
+
 def _output_head(trainer, model):
     # FSDP1 frees or reshards the unwrapped head's parameter view outside its own forward.
     if isinstance(model, torch.nn.Module) and _uses_fsdp1(trainer, model):
@@ -150,10 +179,16 @@ def _output_head(trainer, model):
     get_head = getattr(unwrapped, "get_output_embeddings", None)
     if get_head is None:
         return None, None
+    # UNSLOTH_FSDP2_SHARD_REF: a held reference root keeps a DTensor head until gathered.
+    if getattr(unwrapped, "_unsloth_ref_hold_root", 0) and hasattr(unwrapped, "unshard"):
+        unwrapped.unshard()
     try:
         head = get_head()
     except Exception:
         return None, None
+    vocab_head = _vocab_parallel_head(unwrapped, head)
+    if vocab_head is not None:
+        return vocab_head
     # A LoRA / modules_to_save head computes more than weight @ h; leave it to its own forward.
     if head is None or hasattr(head, "base_layer") or hasattr(head, "modules_to_save"):
         return None, None
@@ -173,6 +208,11 @@ def _output_head(trainer, model):
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return None, None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None, None
     if weight.dtype not in _FLOAT_HEAD_DTYPES or hasattr(weight, "quant_state"):
         return None, None
     if type(weight).__name__ == "DTensor":
@@ -880,20 +920,28 @@ def unsloth_fused_dpo_compute_loss_v1(
                     ref_hidden, ref_is_hidden = _forward_hidden_states(
                         self.model, unwrapped, head[0], (), ref_model_kwargs
                     )
-                ref_head, ref_transforms = head, transforms
+                    # Inside use_adapter: a LoRA head (vocab-parallel) projects with the reference adapter state.
+                    ref_per_token_logps, _, _ = _token_logps(
+                        ref_hidden[..., :-1, :],
+                        ref_is_hidden,
+                        head,
+                        transforms,
+                        shift_labels,
+                        score_mask,
+                    )
             else:
                 ref_unwrapped, ref_head, ref_transforms = ref
                 ref_hidden, ref_is_hidden = _forward_hidden_states(
                     self.ref_model, ref_unwrapped, ref_head[0], (), ref_model_kwargs
                 )
-            ref_per_token_logps, _, _ = _token_logps(
-                ref_hidden[..., :-1, :],
-                ref_is_hidden,
-                ref_head,
-                ref_transforms,
-                shift_labels,
-                score_mask,
-            )
+                ref_per_token_logps, _, _ = _token_logps(
+                    ref_hidden[..., :-1, :],
+                    ref_is_hidden,
+                    ref_head,
+                    ref_transforms,
+                    shift_labels,
+                    score_mask,
+                )
             del ref_hidden
         if self.ld_alpha is None:
             ref_logps = ref_per_token_logps.sum(dim = 1)
@@ -991,10 +1039,17 @@ def unsloth_fused_dpo_compute_loss_v1(
             logits = delta_score * self.beta
             log_ratio_modulation = torch.sigmoid(logits / self.args.discopop_tau)
             logistic_component = -F.logsigmoid(logits)
-            exp_component = torch.exp(-logits)
+            # exp(-logits) overflows to inf * 0 = NaN; log space there, each where-branch fed a safe input (NaN grads).
+            overflow = logits < -0.9 * math.log(torch.finfo(logits.dtype).max)
+            direct = torch.where(overflow, torch.zeros_like(logits), logits)
+            log_space = torch.where(overflow, logits, torch.full_like(logits, -1.0))
+            modulated_exp_component = torch.where(
+                overflow,
+                torch.exp(F.logsigmoid(log_space / self.args.discopop_tau) - log_space),
+                torch.exp(-direct) * log_ratio_modulation,
+            )
             per_sequence_loss = (
-                logistic_component * (1 - log_ratio_modulation)
-                + exp_component * log_ratio_modulation
+                logistic_component * (1 - log_ratio_modulation) + modulated_exp_component
             )
         elif loss_type == "sft":
             # F.cross_entropy over the chosen completion tokens == -mean of their logps.
@@ -1017,7 +1072,8 @@ def unsloth_fused_dpo_compute_loss_v1(
             mean_logps = aligned_logps.sum(dim = 1) / completion_lengths
             weights = torch.exp(mean_logps)
             chosen_weights, rejected_weights = weights.chunk(2, dim = 0)
-            per_sequence_loss *= chosen_weights * rejected_weights
+            # SFT expands a scalar, and hinge backward needs the original ReLU output.
+            per_sequence_loss = per_sequence_loss * (chosen_weights * rejected_weights)
 
         loss += per_sequence_loss.mean() * loss_weight
 

@@ -45,6 +45,7 @@ _BNB_AUX = (
     "new_max2",
     "gnorm_vec",
     "unorm_vec",
+    "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
 _ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index, exact in float64
@@ -138,11 +139,29 @@ def _tree_keys(model):
     return keys
 
 
-def _full_value(model, p, value):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value` (`p` itself, a state tensor of `p`, or
-    an id map), laid out as `p` is (tensor parallel DTensor, expert parallel shard, or whole)."""
+def _layouts_of(model):
+    """Caches tp_native._param_layouts(model) for one save / load; layouts change only in apply_tensor_parallel."""
+    cache = []
+
+    def get():
+        if not cache:
+            from .tp_native import _param_layouts
+            cache.append(_param_layouts(model))
+        return cache[0]
+
+    return get
+
+
+def _full_value(
+    model,
+    p,
+    value,
+    layouts = None,
+    dst = None,
+):
+    """Collective over `p`'s group: `value` as a 1-GPU tensor laid out as `p`; for EP `p`, only `dst` receives it."""
     if _is_dtensor(p):
-        from .tp_native import _dtensor_api, _full, _param_layouts
+        from .tp_native import _dtensor_api, _full
 
         device = _local(p).device
         if _is_dtensor(value) and _local(value).device != device:
@@ -158,23 +177,35 @@ def _full_value(model, p, value):
                 shape = p.shape,
                 stride = p.stride(),
             )
-        return _full(value, p, _param_layouts(model).get(id(p))).detach()
+        layouts = _layouts_of(model) if layouts is None else layouts
+        return _full(value, p, layouts().get(id(p))).detach()
     if _ep_layout(p) is not None:
         from .ep_native import _gather_expert, _mesh
-        return _gather_expert(p, _mesh(model).get_group(), value = value.to(p.device))
+
+        group = _mesh(model).get_group()
+        if dst is not None and dst not in _dist().get_process_group_ranks(group):
+            return None
+        return _gather_expert(p, group, value = value.to(p.device), dst = dst)
     return value.detach()
 
 
-def _slice_map(model, p):
+def _slice_map(
+    model,
+    p,
+    layouts = None,
+):
     """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
+    direct = _shard_runs(p, layouts)
+    if direct is not None:
+        return direct
     local = _local(p)
     rank = _rank()
     ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
         rank * _ID_BASE
     )
-    full = _full_value(model, p, ids.reshape(local.shape)).cpu()
+    full = _full_value(model, p, ids.reshape(local.shape), layouts).cpu()
     del ids
     shape = tuple(full.shape)
     flat = full.reshape(-1)
@@ -185,6 +216,58 @@ def _slice_map(model, p):
     dst = (flat[mine] - low).long()
     del flat, mine
     return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _shard_runs(p, layouts = None):
+    """Eligibility is rank-shared: all ranks gather or none."""
+    if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return None
+    placement = p.placements[0]
+    shape = tuple(p.shape)
+    if type(placement).__name__ != "Shard" or not shape:  # not _StridedShard
+        return None
+    dim = placement.dim % len(shape)
+    tp = p.device_mesh.size()
+    layout = None if layouts is None else layouts().get(id(p))
+    if layout is None:
+        tag = getattr(p, "_unsloth_tp_parts", None)
+        layout = None if tag is None else (*tag[:2], tp, *tag[2:])
+    if layout is None:
+        parts = (shape[dim],)
+    elif len(layout) == 3 and layout[0] % len(shape) == dim and layout[2] == tp:
+        parts = tuple(int(n) for n in layout[1])
+    else:
+        return None
+    if sum(parts) != shape[dim] or any(n <= 0 or n % tp for n in parts):
+        return None
+    local_shape = (*shape[:dim], shape[dim] // tp, *shape[dim + 1 :])
+    if tuple(_local(p).shape) != local_shape:
+        return None
+    rank = p.device_mesh.get_local_rank()
+    outer = int(torch.Size(shape[:dim]).numel())
+    inner = int(torch.Size(shape[dim + 1 :]).numel())
+    sizes = torch.tensor(parts, dtype = torch.long)
+    steps = sizes // tp
+    o = torch.arange(outer, dtype = torch.long).unsqueeze(1)
+    src = (
+        o * (shape[dim] * inner) + (torch.cumsum(sizes, 0) - sizes + rank * steps) * inner
+    ).reshape(-1)
+    dst = (o * (local_shape[dim] * inner) + (torch.cumsum(steps, 0) - steps) * inner).reshape(-1)
+    lengths = (steps * inner).repeat(outer)
+    if src.numel() > 1:  # same merge as _as_runs so direct and id-gather maps are identical
+        joined = (src[1:] == src[:-1] + lengths[:-1]) & (dst[1:] == dst[:-1] + lengths[:-1])
+        if bool(joined.any()):
+            starts = torch.cat(
+                (torch.zeros(1, dtype = torch.long), (~joined).nonzero().squeeze(1) + 1)
+            )
+            ends = torch.cat((starts[1:], torch.tensor([src.numel()])))
+            total = torch.cat((torch.zeros(1, dtype = torch.long), torch.cumsum(lengths, 0)))
+            src, dst, lengths = src[starts], dst[starts], total[ends] - total[starts]
+    runs = torch.stack((src, dst, lengths))
+    n = int(lengths.sum())
+    if n < 2 or 3 * runs.shape[1] >= 2 * n:
+        return (shape, *_from_runs(runs), local_shape)
+    return (shape, runs, None, local_shape)
 
 
 def _as_runs(src, dst):
@@ -212,7 +295,8 @@ def _from_runs(runs):
 
 
 def _slice_maps(model):
-    return {n: _slice_map(model, p) for n, p in _trainables(model)}
+    layouts = _layouts_of(model)
+    return {n: _slice_map(model, p, layouts) for n, p in _trainables(model)}
 
 
 def _to_local(name, full, smap, like):
@@ -318,9 +402,69 @@ def _requantize(inner, key, value, local):
     return buffer
 
 
-def _normalize_entry(entry):
+_ADAMW_4BIT = []
+
+
+def _adamw_4bit():
+    """unsloth/optimizers/adamw_4bit.py (only math / os / torch at import), by path if the package is not loaded."""
+    if not _ADAMW_4BIT:
+        try:
+            from ..optimizers import adamw_4bit as module
+        except Exception:
+            import importlib.util
+
+            path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "optimizers",
+                "adamw_4bit.py",
+            )
+            spec = importlib.util.spec_from_file_location("_unsloth_adamw_4bit_for_resume", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        _ADAMW_4BIT.append(module)
+    return _ADAMW_4BIT[0]
+
+
+def _dense_4bit(entry, eps):
+    """Unsloth AdamW4bit's 4-bit m / v codes as float32 exp_avg / exp_avg_sq (flat: the codes do not keep the
+    shape; callers reshape them like the parameter)."""
+    A = _adamw_4bit()
+    raw = {k: (v.to_local() if _is_dtensor(v) else v) for k, v in entry.items()}
+    m, v = A._dequantize_4bit(raw, raw["m_codes"].numel() * 2, A._table(), eps)
+    out = {k: v_ for k, v_ in entry.items() if k not in _ADAMW_4BIT_KEYS}
+    out["exp_avg"], out["exp_avg_sq"] = m, v
+    return out
+
+
+_ADAMW_4BIT_KEYS = ("m_codes", "m_scale", "v_codes", "v_scale", "v_col")
+
+
+def _like(value, shape):
+    """A flat dense moment (from 4-bit codes) in the parameter's shape; anything else as is."""
+    if (
+        torch.is_tensor(value)
+        and not _is_dtensor(value)
+        and value.ndim == 1
+        and tuple(value.shape) != tuple(shape)
+    ):
+        n = 1
+        for d in shape:
+            n *= d
+        if value.numel() == n:
+            return value.reshape(shape)
+    return value
+
+
+def _normalize_entry(
+    entry,
+    eps = 1e-8,
+    adam = True,
+    stepped_on = None,
+):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
-    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
+    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state).
+    adam = False (bitsandbytes Lion / AdEMAMix resumed as such): float32 state1 / state2 under their own keys.
+    stepped_on: the device the 8-bit codes were stepped on (AdEMAMix's absmax1 layout), default their own."""
     from .fsdp2_bnb_optim import _dequantize
 
     wrapped = entry.get(_BNB_WRAPPED)
@@ -328,8 +472,13 @@ def _normalize_entry(entry):
         wrapped, dict
     ):  # bitsandbytes >= 0.48 nests the quantized state (FSDP compatibility)
         entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **wrapped}
-    if ("state1" in entry) != ("state2" in entry):
+    if adam and ("state1" in entry) != ("state2" in entry):
         return None
+    if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
+        from ..optimizers.cpu_offload_step import float_moments
+        entry = float_moments(entry)
+    if "m_codes" in entry and "v_codes" in entry:
+        entry = _dense_4bit(entry, eps)
     out = {}
     for key, value in entry.items():
         if key in _BNB_AUX:
@@ -344,10 +493,11 @@ def _normalize_entry(entry):
             elif torch.is_tensor(value) and value.dtype == torch.uint8:
                 if f"qmap{key[-1]}" not in entry or f"absmax{key[-1]}" not in entry:
                     return None
-                value = _dequantize(entry, key, value.device)
+                value = _dequantize(entry, key, value.device, stepped_on = stepped_on)
             else:
                 value = value.float()
-            key = _TORCH_ADAM_KEYS[key]
+            if adam:
+                key = _TORCH_ADAM_KEYS[key]
         elif key == "step":
             if _is_dtensor(value):
                 value = value.to_local()
@@ -361,20 +511,22 @@ def _normalize_entry(entry):
     return out
 
 
-def _local_state(optimizer):
-    """{parameter: normalised state} of this rank's optimizer, or (None, why)."""
+def _local_state(optimizer, raw = None):
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
         return None, f"{type(inner).__name__} (only bitsandbytes Adam / AdamW state is converted)"
-    raw = inner.state_dict()
+    if raw is None:
+        raw = inner.state_dict()
     flat = [p for group in inner.param_groups for p in group["params"]]
+    eps_of = [group.get("eps", 1e-8) for group in inner.param_groups for _ in group["params"]]
     out = {}
     for index, entry in raw["state"].items():
         p = flat[index]
-        entry = _normalize_entry(entry)
+        entry = _normalize_entry(entry, eps_of[index])
         if entry is None:
             return None, f"{type(inner).__name__} keeps state that is not two Adam moments"
         local = _local(p)
+        entry = {k: _like(v, tuple(local.shape)) for k, v in entry.items()}
         for key, value in entry.items():
             if torch.is_tensor(value) and value.ndim > 0:
                 shape = tuple(_local(value).shape) if _is_dtensor(value) else tuple(value.shape)
@@ -495,7 +647,11 @@ def portable_size_decision(model):
     )
 
 
-def portable_optimizer_state(model, optimizer):
+def portable_optimizer_state(
+    model,
+    optimizer,
+    state_dict = None,
+):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
     write, why = portable_size_decision(model)
@@ -504,7 +660,7 @@ def portable_optimizer_state(model, optimizer):
     dist = _dist()
     inner = _inner(optimizer)
     names = {id(p): n for n, p in _named_parameters(model)}
-    state, why = _local_state(optimizer)
+    state, why = _local_state(optimizer, state_dict)
     why = (
         None
         if _agree(why is None)
@@ -551,8 +707,10 @@ def portable_optimizer_state(model, optimizer):
         )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
-    # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
+    # keeps only its own, then sends them one parameter at a time.
+    # An expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
+    layouts = _layouts_of(model)
     for n, p in _trainables(model):
         keys = union.get(n)
         if keys is None:
@@ -566,7 +724,13 @@ def portable_optimizer_state(model, optimizer):
                     value = torch.zeros(
                         _local(p).shape, dtype = torch.float32, device = _local(p).device
                     )
-                value = _full_value(model, p, value)
+                value = _full_value(
+                    model,
+                    p,
+                    value,
+                    layouts,
+                    dst = owner[n] if dist is not None and _ep_layout(p) is not None else None,
+                )
             else:
                 value = entry.get(key)
                 if value is None:
@@ -690,10 +854,11 @@ def portable_load_weights(model, checkpoint):
     from .fsdp2_native import _persistent_buffers
 
     buffers = [(n, b) for n, b in _persistent_buffers(model) if n in mapped]
+    layouts = _layouts_of(model)
     with torch.no_grad():
         for n, p in targets:
             local = _local(p)
-            smap = _slice_map(model, p)
+            smap = _slice_map(model, p, layouts)
             local.copy_(
                 _to_local(n, mapped[n], smap, local).to(device = local.device, dtype = local.dtype)
             )
@@ -810,17 +975,53 @@ def _named_from_positional(model, inner, state_dict):
     return {"state": state, "param_groups": param_groups}
 
 
-def as_named_state(model, inner, state_dict):
+def as_named_state(
+    model,
+    inner,
+    state_dict,
+    *,
+    packed_out = None,
+):
     """Collective: `state_dict` keyed by parameter name. A name-keyed one is returned as is; one GPU's int-keyed
-    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments)."""
+    one is mapped through the 1-GPU parameter order into torch Adam form (float32 moments)."""
     if _is_named(state_dict) or not (state_dict.get("state") or state_dict.get("param_groups")):
         return state_dict
     named = _named_from_positional(model, inner, state_dict)
+    shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
+    eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+
+    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    adam = not (
+        is_local_shard_bnb_optimizer(inner)
+        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+    )
+    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
+    stepped_on = next(
+        (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
+        None,
+    )
+    keep_packed = packed_out is not None and _torchao_low_bit(inner)
     state = {}
     for name, entry in named["state"].items():
-        entry = _normalize_entry(entry)
+        if keep_packed and isinstance(entry, dict):
+            # Keep the packed moments before _normalize_entry makes them float32: requantizing moves the block scales.
+            whole = {
+                k: v
+                for k, v in entry.items()
+                if k in _TORCHAO_MOMENTS
+                and type(v) is not torch.Tensor
+                and type(v).__module__.startswith("torchao.optim.")
+                and hasattr(v, "__tensor_flatten__")
+                and tuple(v.shape) == shapes.get(name)
+            }
+            if whole:
+                packed_out[name] = whole
+        entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
+        if name in shapes:
+            entry = {k: _like(v, shapes[name]) for k, v in entry.items()}
         state[name] = entry
     named["state"] = state
     return named
@@ -983,13 +1184,15 @@ def _load_named(
         for p, n in zip(group["params"], group_names):
             entry = named["state"].get(n)
             if entry is not None:
-                entry = _normalize_entry(entry)
+                entry = _normalize_entry(entry, (saved or {}).get("eps", 1e-8))
                 if entry is None:
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
                     )
                 local = _local(p)
                 smap = None if maps is None else maps.get(n)
+                full_shape = tuple(local.shape) if smap is None else tuple(smap[0])
+                entry = {k: _like(v, full_shape) for k, v in entry.items()}
                 out = {}
                 for key, value in entry.items():
                     if torch.is_tensor(value) and value.ndim > 0:
@@ -1162,6 +1365,18 @@ def install_portable_resume(trainer):
                     f"Unsloth: {checkpoint}'s {PORTABLE_OPTIMIZER} holds expert parallel rank 0's experts only "
                     "(written by an older Unsloth); its optimizer state only resumes on the layout it was saved on."
                 )
+            step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
+            if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                from ..optimizers.adamw_4bit import AdamW4bit
+                from ..optimizers.cpu_offload_step import float_moments_of
+
+                state = float_moments_of(
+                    inner,
+                    state_dict,
+                    keep_4bit = isinstance(inner, AdamW4bit),
+                    dense_8bit = not isinstance(inner, AdamW4bit) and not _is_bnb(inner),
+                )
+                state_dict = dict(state_dict, state = state)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 
         scheduler = getattr(trainer, "lr_scheduler", None)

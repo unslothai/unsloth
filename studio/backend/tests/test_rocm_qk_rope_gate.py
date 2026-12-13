@@ -32,10 +32,15 @@ def _fake_x():
     )
 
 
-def test_h3_triton_stays_off_on_rocm(monkeypatch):
+@pytest.mark.parametrize("env, want", [(None, True), ("0", False)])
+def test_h3_triton_on_rocm_follows_its_switch(monkeypatch, env, want):
     pytest.importorskip("triton")
+    if env is None:
+        monkeypatch.delenv(H3.QK_ROPE_ROCM_ENV, raising = False)
+    else:
+        monkeypatch.setenv(H3.QK_ROPE_ROCM_ENV, env)
     _rocm(monkeypatch, True)
-    assert H3._triton_ok(_fake_x()) is False
+    assert H3._triton_ok(_fake_x()) is want
     _rocm(monkeypatch, False)
     assert H3._triton_ok(_fake_x()) is True
 
@@ -43,9 +48,10 @@ def test_h3_triton_stays_off_on_rocm(monkeypatch):
 def test_rocm_eligibility_follows_the_kernel_source():
     import inspect
 
-    h3 = inspect.getsource(H3._kernel)
+    h3 = inspect.getsource(H3._kernels)
     ltx = inspect.getsource(L._kernel)
-    assert "inline_asm_elementwise" in h3 and "_rn(" in h3
+    # H3: the inline PTX / libdevice *_rn only behind the NVIDIA build (RN, exact_rounding_ptx)
+    assert "inline_asm_elementwise" in h3 and "if RN:" in h3 and "if exact_rounding_ptx():" in h3
     assert "inline_asm" not in ltx and "libdevice" not in ltx and "_rn(" not in ltx
 
 

@@ -559,3 +559,25 @@ def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_reference
     assert dropped == [True], "release() left the tile graphs (and their pools) alive"
     assert "_unsloth_canvas_races" not in outside.__dict__
     assert race.graphs is None and race.reference is None
+
+
+def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip(reason = "needs CUDA: records a real CUDA graph")
+    import core.inference.diffusion_cuda_graph as cg
+
+    calls = []
+    monkeypatch.setattr(cg, "settle_after_failed_capture", lambda device = None: calls.append(device))
+
+    def begin(self, *args, **kwargs):
+        raise RuntimeError("operation failed due to a previous error during capture")
+
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_begin", begin)
+    device = torch.device("cuda", torch.cuda.current_device())
+    sample = torch.randn(1, 4, 8, 8, device = device)
+    tg = C.TileGraphs(lambda t: t * 2, sample.shape, sample.dtype, device)
+    try:
+        assert tg.grow(1, sample, sample * 2) is False
+        assert tg.failed and calls == [device]
+    finally:
+        tg.drop()

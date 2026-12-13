@@ -201,6 +201,7 @@ def shard_fused_lists(block, mesh, rank, ep):
             setattr(p, epn._EP, (LIST, E, ep))
     exchange = tpn._ExpertShard(block, leaf, lo, hi, per_rank, E, mesh.get_group())
     exchange.ep, exchange.calls = ep, 0
+    exchange.idle_skips_experts, exchange.idle_skips = True, 0
     exchange.full_attrs.append((leaf, "num_experts", E))
     leaf.num_experts = per_rank
     prior = leaf.__dict__.get("forward", leaf.forward)
@@ -707,6 +708,8 @@ def _grouped_locals(shard, lst, got_x, perm, counts):
         x, offsets, lambda: zoo._build_gate_up_stack(experts, spec, dtype, projs), True
     )
     gate, up = gate_up.chunk(2, dim = -1)
+    # With gate and up LoRA both active the sums below replace both views, so the packed rows can go before down.
+    del gate_up
     if lora["gate"] is not None:
         gate = gate + zoo._lora_delta(x, offsets, projs.gate, lora["gate"], dtype)
     if lora["up"] is not None:
@@ -966,6 +969,8 @@ def gather_list_state(
                 else:
                     local.append(torch.zeros(meta.numel(), dtype = dtype, device = device))
             flat = torch.cat(local) if local else torch.zeros(0, dtype = dtype, device = device)
+            if dtype in epn._BYTE_GATHER_DTYPES:
+                flat = flat.view(torch.uint8)
             if dst is None:
                 parts = [torch.empty_like(flat) for _ in range(shard.ep)]
                 dist.all_gather(parts, flat, group = group)
@@ -974,6 +979,7 @@ def gather_list_state(
                 dist.gather(flat, parts, dst = dst, group = group)
             if not receives:
                 continue
+            parts = [part.view(dtype) for part in parts]
             for s, part in enumerate(parts):
                 offset = 0
                 for j, suffix, meta in items:

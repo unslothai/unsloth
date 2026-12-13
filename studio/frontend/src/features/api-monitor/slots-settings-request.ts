@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStandaloneGgufPath, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import {
+  isNativeFileLabel,
+  isStandaloneGgufPath,
+  modelIdsMatch,
+  publicModelId,
+  withoutNamedQuant,
+} from "@/features/hub/lib/model-identity";
 import { cachedRepoConfigId } from "@/features/model-picker/model-config/model-identity";
 // eslint-disable-next-line no-restricted-imports -- The barrel pulls in React components, which node tests cannot load.
 import {
@@ -30,12 +36,11 @@ export function residentHasRunSettings(
   if (!resident) {
     return false;
   }
-  // An expired file token cannot reload the model, so there is nothing to apply the change to.
-  return !(
-    resident.nativePathToken &&
-    resident.nativePathExpiresAtMs != null &&
-    nowMs >= resident.nativePathExpiresAtMs
-  );
+  // A file-picked model reloads only through a live file token, so there is nothing to apply the change to.
+  if (!resident.nativePathToken) {
+    return !isNativeFileLabel(resident.checkpoint);
+  }
+  return !(resident.nativePathExpiresAtMs != null && nowMs >= resident.nativePathExpiresAtMs);
 }
 
 /** Only a llama-server load reports slots to the monitor; the diffusion runner gets no --parallel. */
@@ -68,7 +73,10 @@ export function runSettingsRequest(
       source: "local",
       isLora: resident.isLora,
       loadId: resident.loadId,
-      ggufVariant: resident.ggufVariant ?? undefined,
+      // Keyed by bare path, as Chat keys it (residentModelConfigTarget).
+      ggufVariant: isStandaloneGgufPath(resident.checkpoint)
+        ? undefined
+        : (resident.ggufVariant ?? undefined),
       nativePathToken: resident.nativePathToken ?? undefined,
       nativePathExpiresAtMs: resident.nativePathExpiresAtMs,
       isGguf: resident.isGguf,
@@ -115,19 +123,50 @@ export function slotsSettingsRequest(
     : null;
 }
 
-/** Residency test; a file-picked GGUF or a stale quant fails it and opens on stored settings. */
+/** The monitor names a local load by its public id, never its path (`_monitor_active_model`). */
+export function checkpointNamesMonitor(
+  checkpoint: string | null | undefined,
+  monitorId: string,
+): checkpoint is string {
+  return Boolean(checkpoint?.trim()) && modelIdsMatch(publicModelId(checkpoint ?? ""), monitorId);
+}
+
+/** Residency test; a stale quant fails it. A local load matches through the server's resident checkpoint. */
 export function residentMatchesMonitor(
   resident: ResidentRunTarget | null,
-  monitor: { id: string; ggufVariant: string | null },
+  monitor: {
+    id: string;
+    ggufVariant: string | null;
+    /** The server's resident checkpoint: the path Chat holds for a local load. */
+    checkpoint?: string | null;
+    /** Every loaded model; the resident one can be a kept slot, so a name two models share is ambiguous. */
+    served?: readonly { id: string; checkpoint?: string }[];
+  },
   nowMs: number = Date.now(),
 ): boolean {
   const request = runSettingsRequest(resident, "", nowMs);
-  return (
-    request !== null &&
+  if (request === null) {
+    return false;
+  }
+  // The settings key drops a standalone file's quant; residency still compares the loaded one.
+  const target = modelConfigTarget(request.id, {
+    ...request.meta,
+    ggufVariant: resident?.ggufVariant ?? undefined,
+  });
+  const isResident = (selectedId: string): boolean =>
     modelConfigTargetIsResident({
-      target: modelConfigTarget(request.id, request.meta),
-      selectedId: monitor.id,
+      target,
+      selectedId,
       activeGgufVariant: monitor.ggufVariant,
-    })
+    });
+  return (
+    isResident(monitor.id) ||
+    (checkpointNamesMonitor(monitor.checkpoint, monitor.id) &&
+      (monitor.served ?? []).filter(
+        (served) =>
+          modelIdsMatch(served.id, monitor.id) ||
+          checkpointNamesMonitor(served.checkpoint ?? served.id, monitor.id),
+      ).length <= 1 &&
+      isResident(monitor.checkpoint))
   );
 }

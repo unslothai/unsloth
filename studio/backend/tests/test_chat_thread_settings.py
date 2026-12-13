@@ -155,6 +155,40 @@ def test_fork_inherits_the_snapshot(tmp_path, monkeypatch):
     assert studio_db.get_chat_thread("thread-1")["settings"] == SETTINGS
 
 
+@pytest.mark.parametrize("memory_disabled", [True, False])
+def test_fork_keeps_the_chat_memory_choice(tmp_path, monkeypatch, memory_disabled):
+    from core import chat_memory
+
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    studio_db.upsert_chat_message(
+        {
+            "id": "message-1",
+            "threadId": "thread-1",
+            "parentId": None,
+            "role": "user",
+            "content": "hello",
+            "createdAt": 1_700_000_000_001,
+        }
+    )
+    studio_db.upsert_app_settings(
+        {"learned_memory_enabled": True, "memory_disabled:thread-1": memory_disabled}
+    )
+
+    studio_db.fork_chat_thread(
+        source_thread_id = "thread-1",
+        branch_message_id = "message-1",
+        new_thread_id = "thread-2",
+        created_at = 1_700_000_000_002,
+        id_factory = lambda: "message-2",
+    )
+
+    expected = "thread_disabled" if memory_disabled else "enabled"
+    assert chat_memory.context("thread-2")["status"] == expected
+    assert chat_memory.context("thread-1")["status"] == expected
+    assert bool(chat_memory.offer("thread-2")) is not memory_disabled
+
+
 def test_settings_column_is_added_to_an_existing_database(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     # a database created before this change has no settings_json, and the CREATE TABLE in

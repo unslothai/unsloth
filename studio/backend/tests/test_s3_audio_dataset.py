@@ -992,16 +992,23 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
         monkeypatch, ["datasets/metadata.jsonl", *keys], {"datasets/metadata.jsonl": "{}\n"}
     )
     later_failed = threading.Event()
+    earliest_failed = threading.Event()
     original = client.download_file
 
     def download_file(bucket, key, local_path, **kwargs):
         if key == keys[3]:
             later_failed.wait(5)
             time.sleep(0.05)
+            earliest_failed.set()
             raise OSError(f"boom {key}")
         if key == keys[10]:
             later_failed.set()
             raise OSError(f"boom {key}")
+        if key in keys[11:]:
+            # Keys after keys[10] hold their slot until keys[3] fails, so only earlier keys free
+            # slots before the pool sees an error: keys[-1] starts only if the pool keeps
+            # submitting after seeing one, however slow the box.
+            earliest_failed.wait(5)
         original(bucket, key, local_path, **kwargs)
 
     client.download_file = download_file
@@ -1022,20 +1029,27 @@ def test_parallel_audio_cancel_stops_new_downloads(monkeypatch, tmp_path):
     monkeypatch.setattr(s3_dataset.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "owned"))
     cancelled = threading.Event()
     lock = threading.Lock()
+    started_before_cancel = []
     started_after_cancel = []
     original = client.download_file
 
     def download_file(bucket, key, local_path, **kwargs):
+        # Cancel on the sixth download to start, whichever key it is: keyed to keys[5], a descheduled worker let the
+        # others start later keys first and the bound below failed with cancellation working (15 < 6 + 8).
         with lock:
             if cancelled.is_set():
                 started_after_cancel.append(key)
-            if key == keys[5]:
-                cancelled.set()
+            else:
+                started_before_cancel.append(key)
+                if len(started_before_cancel) == 6:
+                    cancelled.set()
         original(bucket, key, local_path, **kwargs)
 
     client.download_file = download_file
     with pytest.raises(s3_dataset.S3DownloadCancelled):
         s3_dataset.prepare_s3_dataset_download(_cfg(), cancel_callback = cancelled.is_set)
+    assert len(started_before_cancel) == 6
+    # Nothing is submitted once cancelled: only futures already queued can still start.
     assert len(started_after_cancel) < s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert len(client.downloaded) < 6 + s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert not (tmp_path / "owned").exists()

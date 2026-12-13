@@ -1100,3 +1100,42 @@ def test_a_root_run_server_hides_root_only_system_entries_from_managed_tools(tmp
     # A non-root server is unchanged: DAC already hides these entries.
     monkeypatch.setattr(tool_confinement, "_ROOT_UID", os.geteuid() + 1)
     assert tool_confinement._root_only_children() == []
+
+
+@pytest.mark.skipif(
+    not LANDLOCK
+    and not (sys.platform == "darwin" and tool_confinement.shutil.which("sandbox-exec")),
+    reason = "needs Landlock or macOS sandbox-exec",
+)
+def test_a_managed_python_tool_cannot_reach_the_blender_bridge(tmp_path):
+    import base64
+    import socket
+
+    _seed(tmp_path)
+    bridge, other = socket.socket(), socket.socket()
+    try:
+        try:
+            bridge.bind(("127.0.0.1", 9876))
+        except OSError:
+            pytest.skip("port 9876 is in use on this host")
+        other.bind(("127.0.0.1", 0))
+        bridge.listen(1)
+        other.listen(1)
+        code = (
+            "import socket\n"
+            f"for port in (9876, {other.getsockname()[1]}):\n"
+            "    s = socket.socket()\n"
+            "    try:\n"
+            "        s.connect(('127.0.0.1', port)); print('PORT', port, 'CONNECTED')\n"
+            "    except OSError:\n"
+            "        print('PORT', port, 'REFUSED')\n"
+        )
+        # base64 keeps the static code screen out of it: the OS layer is what is under test.
+        command = f"echo {base64.b64encode(code.encode()).decode()} | base64 -d | {shlex.quote(sys.executable)}"
+        out = run_as(BOB, tools._bash_exec, command, session_id = "chat")
+        assert "PORT 9876 REFUSED" in out, out
+        assert f"PORT {other.getsockname()[1]} CONNECTED" in out, out
+        assert "PORT 9876 CONNECTED" in run_as(OWNER, tools._bash_exec, command, session_id = "chat")
+    finally:
+        bridge.close()
+        other.close()

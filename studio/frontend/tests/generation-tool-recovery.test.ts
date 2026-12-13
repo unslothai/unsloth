@@ -245,7 +245,7 @@ test("sandbox results retain files, images and the run's session", () => {
   });
 });
 
-test("an edit_file result is wrapped only when it created a file", () => {
+test("edit_file records its session for both creates and edits, with a file chip only for creates", () => {
   const carried: Carried[] = [];
   const replay = createGenerationToolRecovery(carried, "run").apply;
   replay(start("a"), 0, 1);
@@ -259,17 +259,19 @@ test("an edit_file result is wrapped only when it created a file", () => {
     "saved-session",
   );
   replay(start("b"), 0, 3);
-  replay({ ...end("b"), result: "Edited index.html (1 replacement)" }, 0, 4, "saved-session");
+  replay({ ...end("b"), result: "Edited ./site/index.html (1 replacement)" }, 0, 4, "saved-session");
   assert.deepEqual((carried[0].part as Record<string, unknown>).result, {
     text: "Created index.html (2 lines)",
     files: [{ name: "index.html", size: 12 }],
     images: [],
     sessionId: "saved-session",
   });
-  assert.equal(
-    (carried[1].part as Record<string, unknown>).result,
-    "Edited index.html (1 replacement)",
-  );
+  assert.deepEqual((carried[1].part as Record<string, unknown>).result, {
+    text: "Edited ./site/index.html (1 replacement)",
+    files: [],
+    images: [],
+    sessionId: "saved-session",
+  });
 });
 
 test("MCP image results remain structured and malformed envelopes remain readable", () => {
@@ -387,6 +389,9 @@ test("the live adapter saves identities for ordinary, approval and provider card
       const confirmed: string[] = [];
       const confirmedThreads: string[] = [];
       const confirmedRuns: string[] = [];
+      const automatic: string[] = [];
+      const runSignal = { aborted: false };
+      let authEpoch = 0;
       const context = vm.createContext({
         toolCallParts: parts,
         toolPartIdByBackendId: new Map(
@@ -403,6 +408,10 @@ test("the live adapter saves identities for ordinary, approval and provider card
         cancelId: "cancel-1",
         computerUseAsk: () => undefined,
         sandboxPathsFrom: () => undefined,
+        runSignal,
+        authEpoch: 0,
+        getAuthSessionEpoch: () => authEpoch,
+        applyRememberedToolApproval: (id: string) => automatic.push(id),
         generationRunId,
         generationSeq: 7,
         cumulativeText: "",
@@ -469,11 +478,21 @@ test("the live adapter saves identities for ordinary, approval and provider card
         kind === "approval" ? ["thread-live"] : [],
       );
       assert.deepEqual(confirmedRuns, kind === "approval" ? ["cancel-1"] : []);
+      assert.deepEqual(automatic, kind === "approval" ? [saved.toolCallId] : []);
       const carried = [{ at: 0, part: saved }];
       const replay = createGenerationToolRecovery(carried, "run", 7);
       assert.equal(replay.replayFrom, 7);
       replay.apply(end(), 0, 8);
       assert.equal(carried[0].part.result, "ok");
+      if (kind === "approval") {
+        automatic.length = 0;
+        authEpoch++;
+        context.receive(event);
+        authEpoch--;
+        runSignal.aborted = true;
+        context.receive(event);
+        assert.deepEqual(automatic, []);
+      }
     }
   }
 });

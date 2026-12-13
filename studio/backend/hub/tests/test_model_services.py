@@ -7827,6 +7827,98 @@ def test_a_stale_revisions_filenames_do_not_settle_the_resolved_one(monkeypatch,
     assert result["complete_on_disk"] is False, result
 
 
+_SHARD1 = "Q4_K_M/m-Q4_K_M-00001-of-00002.gguf"
+_SHARD2 = "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf"
+_NEW_SHARD1 = "1" * 64
+
+
+@pytest.mark.parametrize(
+    "cached, files, baseline, new_bytes, partial",
+    [
+        pytest.param(
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            600,
+            400,
+            None,
+            id = "changed-shard",
+        ),
+        pytest.param(
+            # An empty partial of the new shard, left before the job was claimed, is no sign this job's transfer has started.
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            600,
+            400,
+            _NEW_SHARD1,
+            id = "leftover-partial",
+        ),
+        pytest.param(
+            ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-BF16.gguf", "bf16", 100)),
+            ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
+            900,
+            100,
+            None,
+            id = "changed-companion",
+        ),
+    ],
+)
+def test_update_before_its_manifest_does_not_count_the_old_revision(
+    monkeypatch, tmp_path, cached, files, baseline, new_bytes, partial
+):
+    """refs/main names the old revision until the update is verified, so it cannot date snapshots in the window before the worker writes the manifest."""
+    entry = tmp_path / "models--Org--Model-GGUF"
+    blobs = entry / "blobs"
+    old = entry / "snapshots" / ("a" * 40)
+    (old / "Q4_K_M").mkdir(parents = True)
+    blobs.mkdir()
+    for path, blob, size in cached:
+        (blobs / blob).write_bytes(b"x" * size)
+        os.symlink(os.path.relpath(blobs / blob, (old / path).parent), old / path)
+    if partial is not None:
+        (blobs / f"{partial}.incomplete").write_bytes(b"")
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    expected = tuple(download_manifest.ExpectedFile(path, size, blob) for path, blob, size in files)
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        # The unchanged files are the baseline the POST records.
+        registry = _running_registry(baseline),
+        metadata_resolver = lambda *_a: (1000, frozenset(f.sha256 for f in expected)),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path or path.startswith("mmproj"),
+        expected_files_resolver = lambda *_a: expected,
+        manifest_before_transfer = True,
+    )
+
+    assert result["downloaded_bytes"] == 0, result
+    assert result["expected_bytes"] == new_bytes, result
+    assert result["progress"] == 0, result
+    assert result["target_present"] is True, result
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory
@@ -8238,6 +8330,41 @@ def _gguf_with_architecture(path: Path, architecture: str) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     metadata = string("general.architecture") + struct.pack("<I", 8) + string(architecture)
     path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 1) + metadata)
+
+
+@pytest.mark.parametrize("architecture, is_table", [("strata-ple", True), ("qwen3", False)])
+@pytest.mark.parametrize("filename", ["Qwen4-35B-A3B-PLE-Q4.gguf", "Qwen4-35B-A3B-PLE-Q8_0.gguf"])
+def test_strata_table_name_requires_matching_gguf_header(
+    tmp_path, filename, architecture, is_table
+):
+    from hub.services.models.common import _classify_local_path
+
+    path = tmp_path / filename
+    _gguf_with_architecture(path, architecture)
+    assert _classify_local_path(path, "custom")[0].is_strata_ple is is_table
+    answer = asyncio.run(
+        gguf_variants.get_gguf_variants_answer(str(tmp_path), prefer_local_cache = True, offline = True)
+    )
+    assert [(v.filename, v.is_strata_ple) for v in answer.response.variants] == [
+        (filename, is_table)
+    ]
+
+
+def test_cached_strata_table_uses_the_selected_snapshot_header(tmp_path):
+    repo_id = "strata-engine/Qwen4-35B-A3B-Strata"
+    snapshots = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots"
+    filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf"
+    for revision, architecture in [("a" * 40, "strata-ple"), ("b" * 40, "qwen3")]:
+        snapshot = snapshots / revision
+        _gguf_with_architecture(snapshot / filename, architecture)
+        response = asyncio.run(
+            gguf_variants.get_gguf_variants_response(
+                repo_id, local_path = str(snapshot), prefer_local_cache = True, offline = True
+            )
+        )
+        assert [(v.filename, v.is_strata_ple) for v in response.variants] == [
+            (filename, architecture == "strata-ple")
+        ]
 
 
 def test_cached_gguf_task_describes_the_revision_the_load_id_resolves_to(tmp_path):

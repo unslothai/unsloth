@@ -478,6 +478,12 @@ def _local_path_can_chat(path: str | Path, base_model: Optional[str] = None) -> 
 LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", "hermes", "omlx"})
 
 
+def _nested_training_gguf(folder: Path) -> Optional[str]:
+    from utils.models.model_config import _main_gguf_rel_files, _pick_best_gguf, detect_gguf_model
+    best = _pick_best_gguf(_main_gguf_rel_files(folder))
+    return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
+
+
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
@@ -487,6 +493,8 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
         path = Path(gguf_path)
         # The row's own folder is the root: no custom-folder registry lookup while listing.
         found = str(path) if path.is_file() else detect_gguf_model(str(path), model_root = str(path))
+        if not found and path.is_dir():
+            found = _nested_training_gguf(path)
         # Never open a cloud placeholder: reading its header recalls the whole file.
         if not found or not file_contents_available_locally(found):
             return "This GGUF could not be read."
@@ -881,6 +889,17 @@ def _base_model_source(value: Optional[str], adapter_dir: Path) -> Optional[str]
     return "unknown"
 
 
+_STRATA_PLE_FILENAMES = {"qwen4-35b-a3b-ple-q4.gguf", "qwen4-35b-a3b-ple-q8_0.gguf"}
+
+
+def _has_strata_ple_header(path: Path) -> bool:
+    from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.paths.path_utils import file_contents_available_locally
+    return (
+        file_contents_available_locally(path) and read_gguf_architecture(str(path)) == "strata-ple"
+    )
+
+
 def _local_model_info(
     *,
     scan_path: Path,
@@ -935,6 +954,12 @@ def _local_model_info(
         partial = partial,
         model_format = model_format,
         artifact_kind = artifact_kind,
+        is_strata_ple = (
+            model_format == "gguf"
+            and scan_path.name.lower() in _STRATA_PLE_FILENAMES
+            and not requires_variant
+            and _has_strata_ple_header(scan_path)
+        ),
         runtime = _runtime_for_format(model_format),
         format_variant = format_variant,
         capabilities = _capabilities_for_format(

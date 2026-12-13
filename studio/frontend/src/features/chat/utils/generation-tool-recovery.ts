@@ -4,6 +4,7 @@
 import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedSandboxReceiptPath,
   extractCreatedFiles,
 } from "@/components/assistant-ui/sandbox-files";
 import {
@@ -112,7 +113,11 @@ function recoveredToolResult(
       // Keep malformed envelopes as text.
     }
   }
-  if (sandbox && (SANDBOX_RUN_TOOLS.has(toolName as string) || files.length > 0)) {
+  if (sandbox && (
+    SANDBOX_RUN_TOOLS.has(toolName as string) ||
+    editedSandboxReceiptPath(toolName, text) ||
+    files.length > 0
+  )) {
     return { text, images: [], sessionId, files };
   }
   if (toolName === SEARCH_IMAGE_TOOL) {

@@ -48,9 +48,7 @@ import {
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  PlayIcon,
-} from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { SortablePromptItems } from "./sortable-prompt-items";
 import {
@@ -89,7 +87,8 @@ import {
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "../utils/chat-history-storage";
-import { notifyChatHistoryUpdated } from "../api/chat-api";
+import { listChatProjects, notifyChatHistoryUpdated } from "../api/chat-api";
+import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
@@ -99,6 +98,8 @@ import {
 } from "../stores/chat-runtime-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { characterChatTranscript } from "@/features/characters/export-transcript";
 import {
   buildNamedConversationsMarkdown,
   conversationExportBasename,
@@ -270,6 +271,8 @@ async function loadConversationMessages(
     includeSiblings?: boolean;
     includeInstructions?: boolean;
     liveBranch?: string[] | null;
+    /** Training formats: a chat template must see user and assistant turns alternate. */
+    alternating?: boolean;
   } = {},
 ) {
   const {
@@ -277,6 +280,7 @@ async function loadConversationMessages(
     includeSiblings = true,
     includeInstructions = true,
     liveBranch = liveThreadBranch(threadId),
+    alternating = false,
   } = options;
   const [raw, instructions] = await Promise.all([
     listStoredChatMessages(threadId),
@@ -288,12 +292,14 @@ async function loadConversationMessages(
   }
   // preserve DB order for legacy flat threads because parent-chain traversal would reverse it
   const hasParentIds = raw.some((m) => (m as { parentId?: unknown }).parentId != null);
-  if (!hasParentIds) return [...instructions, ...raw];
-  const headId = branchHeadId(threadId, liveBranch, raw);
-  return [
-    ...instructions,
-    ...orderByParentChain(raw, { includeSiblings, headId }),
-  ] as typeof raw;
+  const ordered = hasParentIds
+    ? (orderByParentChain(raw, {
+        includeSiblings,
+        headId: branchHeadId(threadId, liveBranch, raw),
+      }) as typeof raw)
+    : raw;
+  // A character chat never sent the chat's instructions: its prompt was built from the cards.
+  return characterChatTranscript(ordered, alternating) ?? [...instructions, ...ordered];
 }
 
 async function chatInstructionsTurn(threadId: string): Promise<MessageRecord[]> {
@@ -513,6 +519,7 @@ export async function exportConversationShareGPT(
   const messages = await loadConversationMessages(threadId, {
     includeSiblings: exportFormatIncludesSiblings("sharegpt"),
     liveBranch,
+    alternating: true,
   });
   if (!messages) return;
 
@@ -557,6 +564,7 @@ async function exportConversationJsonl(
       layout === "training" ? "jsonl-raw" : "jsonl-messages",
     ),
     liveBranch,
+    alternating: true,
   });
   if (!messages) return;
 
@@ -1047,6 +1055,32 @@ async function titledConversations(
   return conversations;
 }
 
+async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<string, string>> {
+  const conversations = await titledConversations(threadIds);
+  const projectOf = new Map<string, string | null>();
+  for (const { id } of conversations) {
+    projectOf.set(id, (await getStoredChatThread(id))?.projectId ?? null);
+  }
+  const places = new Set(projectOf.values());
+  const names = new Map<string, string>();
+  if (places.size > 1) {
+    for (const project of await listChatProjects({ includeArchived: true }).catch(() => [])) {
+      names.set(project.id, project.name);
+    }
+  }
+  return zipEntryPaths(
+    conversations.map(({ id, title }) => {
+      const project = projectOf.get(id);
+      return {
+        id,
+        title,
+        folder: places.size > 1 && project ? (names.get(project) ?? project) : null,
+      };
+    }),
+    ext,
+  );
+}
+
 export async function exportBulkConversationsSeparate(
   threadIds: string[],
   format: ConvExportFormat,
@@ -1058,13 +1092,15 @@ export async function exportBulkConversationsSeparate(
   const ext = exportExt(format);
   const header = csvHeader(format);
   const files: Record<string, Uint8Array> = {};
+  const paths = await zipPathsByChat(threadIds, ext);
 
   for (const id of threadIds) {
+    const path = paths.get(id) ?? `${id}.${ext}`;
     if (format === "html" || format === "pdf") {
       const conversation = await loadConversationForHtml(id, format);
       const body = conversation ? buildConversationHtmlBody([conversation]) : "";
       if (!conversation || !body) continue;
-      files[`${id}.${ext}`] =
+      files[path] =
         format === "html"
           ? strToU8(buildConversationHtmlDocument(conversation.title, body))
           : await pdfBytes(conversation.title, body, conversation.model);
@@ -1073,7 +1109,7 @@ export async function exportBulkConversationsSeparate(
     const content = await buildThreadContent(id, format);
     if (!content) continue;
     const body = header ? csvDocument([header, content]) : ndjsonBody([content]);
-    files[`${id}.${ext}`] = strToU8(body);
+    files[path] = strToU8(body);
   }
 
   if (Object.keys(files).length === 0) { toast.info("No exportable content."); return; }
@@ -1307,6 +1343,11 @@ export async function buildFineTuneJsonl(
       listStoredChatMessages(id),
       chatInstructionsTurn(id),
     ]);
+    // A character chat's turns only make sense with its cards and hidden turns, which this format lacks.
+    if (characterChatTranscript(raw)) {
+      skipped += 1;
+      continue;
+    }
     const hasParentIds = raw.some(
       (m) => (m as { parentId?: unknown }).parentId != null,
     );

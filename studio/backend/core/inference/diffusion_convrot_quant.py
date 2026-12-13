@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ROTQUANT_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT"
 INT8_ROTQUANT_H16_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16"
@@ -2269,13 +2270,15 @@ def prewarm_probe_kernels(
 
         import torch
 
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return 0
         more = {"gelu": True} if gelu else {}
         jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
-        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs))
-        if workers < 2:
+        if not jobs:
             return 0
+        # One job still runs: the early warm-up is on its own thread, so even a lone kernel (an sm_89 card with no
+        # ConvRot: just the arch tile) compiles beside the load instead of on the load thread.
+        workers = max(1, min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs)))
         t0 = time.perf_counter()
 
         def run(job: Any) -> bool:
@@ -2620,7 +2623,7 @@ def convrot_act_quant(
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
         return None
-    if exact and not torch.compiler.is_compiling():
+    if exact and not _thread_compiling():
         cfg = rotq_tile_for(x2d.device.index, x2d.shape[-1], group)
         if not rotquant_supported(x2d, group, cfg):
             return None

@@ -226,12 +226,7 @@ notes on permute_y:
 - since we are writing out dW, there is no need to permute on store
 
 notes on TMA loading:
-- if we're TMA loading both X and dY, then we need to mask along the M dimension
-to account for expert boundaries
-- we can either
-    - define TMA descriptors within the outer for loop to predicate loads
-    or
-    - mask along M after loading
+- TMA descriptors span every row; a partial tile at an expert's end loads dY masked and zeroes X's extra rows
 """
 
 
@@ -263,26 +258,28 @@ def _grouped_gemm_dW_kernel(
     # an fp32 dW adds at the end, the same single fp32 add autograd would do.
 ) -> None:
     TOTAL_TOKENS = NUM_TOKENS * TOPK
-    TMA_LOAD_BOTH: tl.constexpr = USE_TMA_LOAD_X and USE_TMA_LOAD_dY
 
     tidx = tl.program_id(0)
     output_dtype = dW_ptr.dtype.element_ty
 
-    if USE_TMA_LOAD_dY and not TMA_LOAD_BOTH:
+    # Descriptors span every row, so a partial M tile must not take the next expert's rows (an Inf / NaN
+    # there turns 0 * Inf into NaN in this expert's dW): dY uses the masked load for it, X selects those
+    # rows to zero after the load (faster than a branch on the X side).
+    if USE_TMA_LOAD_dY:
         dY_desc = tl.make_tensor_descriptor(
             dY_ptr,
             shape = [TOTAL_TOKENS, N],
             strides = [N, 1],
             block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_N],
         )
-
-    if USE_TMA_LOAD_X and not TMA_LOAD_BOTH:
+    if USE_TMA_LOAD_X:
         x_desc = tl.make_tensor_descriptor(
             x_ptr,
             shape = [TOTAL_TOKENS, K],
             strides = [K, 1],
             block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_K],
         )
+
     num_n_tiles = tl.cdiv(N, BLOCK_SIZE_N)
     num_k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
     output_tiles_per_expert = num_n_tiles * num_k_tiles
@@ -324,21 +321,6 @@ def _grouped_gemm_dW_kernel(
             store_row_offs = n_start + n_offset + block_range_n
 
             if m_size > 0:
-                if TMA_LOAD_BOTH:
-                    dY_desc = tl.make_tensor_descriptor(
-                        dY_ptr,
-                        shape = [m_end, N],
-                        strides = [N, 1],
-                        block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_N],
-                    )
-
-                    x_desc = tl.make_tensor_descriptor(
-                        x_ptr,
-                        shape = [m_end, K],
-                        strides = [K, 1],
-                        block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_K],
-                    )
-
                 for tile_m_idx in range(0, m_size, BLOCK_SIZE_M):
                     m_block_size = tl.minimum(BLOCK_SIZE_M, m_size - tile_m_idx)
 
@@ -376,20 +358,23 @@ def _grouped_gemm_dW_kernel(
                         mk_mask = row_load_mask[:, None] & k_mask[None, :]
                         mn_mask = row_load_mask[:, None] & n_mask[None, :]
 
+                        in_expert = (block_range_m < m_block_size)[:, None]
                         if USE_TMA_LOAD_X:
-                            x = x_desc.load([m_global_offset, k_offset])
+                            x = tl.where(in_expert, x_desc.load([m_global_offset, k_offset]), 0.0)
                         else:
                             x = tl.load(
                                 x_ptr + x_row_load_idx + (k_offset + block_range_k)[None, :],
                                 mask = mk_mask,
+                                other = 0.0,
                             )
 
-                        if USE_TMA_LOAD_dY:
+                        if USE_TMA_LOAD_dY and m_block_size == BLOCK_SIZE_M:
                             dY = dY_desc.load([m_global_offset, n_offset])
                         else:
                             dY = tl.load(
                                 dY_ptr + dY_row_load_idx + (n_offset + block_range_n)[None, :],
                                 mask = mn_mask,
+                                other = 0.0,
                             )
 
                         # float32: IEEE, not Triton's TF32 default.

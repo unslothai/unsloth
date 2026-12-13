@@ -653,9 +653,14 @@ def _registered_custom_hf_cache(model) -> bool:
 def local_folder_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     entries = []
     for model in _local_catalog_rows():
+        ollama_tag = model.source == "ollama" and model.model_format == "gguf"
         if (
-            model.source not in LOCAL_SOURCES and not _registered_custom_hf_cache(model)
+            model.source not in LOCAL_SOURCES
+            and not ollama_tag
+            and not _registered_custom_hf_cache(model)
         ) or model.partial:
+            continue
+        if ollama_tag and (gguf_variant or _ollama_tag_embeds(model)):
             continue
         is_gguf = model.model_format == "gguf" or model.path.lower().endswith(".gguf")
         # No format gate: _dir_model_format yields only gguf or None, so a safetensors literal would drop every non-GGUF model.
@@ -689,6 +694,54 @@ def local_folder_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]
             )
         )
     return entries
+
+
+def _ollama_tag_embeds(model) -> bool:
+    from utils.models.gguf_metadata import is_gguf_embedding_model
+    try:
+        return is_gguf_embedding_model(model.path, model.model_id)
+    except Exception:
+        return False
+
+
+def _installed_ollama_ref(model_id: str) -> Optional[str]:
+    if ":" not in model_id.rsplit("/", 1)[-1]:
+        model_id += ":latest"
+    for row in _local_catalog_rows():
+        if row.source == "ollama" and row.model_format == "gguf" and row.model_id == model_id:
+            return row.load_id
+    return None
+
+
+def ollama_load_target(model: str) -> str:
+    if not model.startswith(("ollama/", "ollama-manifest:")):
+        return model
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from hub.services.models.ollama import is_ollama_manifest_ref, materialize_ollama_model_ref
+
+    ref = model if is_ollama_manifest_ref(model) else _installed_ollama_ref(model)
+    if ref is None:
+        return model
+    try:
+        return materialize_ollama_model_ref(ref)
+    except (OSError, ValueError) as error:
+        import typer
+        typer.echo(f"Could not open the Ollama model {model}: {error}", err = True)
+        raise typer.Exit(code = 1)
+
+
+def ollama_system_prompt(path: str) -> str:
+    from hub.services.models.ollama import (
+        ollama_manifest_ref_for_path,
+        ollama_model_ref_system_prompt,
+    )
+    try:
+        ref = ollama_manifest_ref_for_path(path)
+        return ollama_model_ref_system_prompt(ref) if ref else ""
+    except (OSError, ValueError):
+        return ""
 
 
 def _safe(fn, **kwargs) -> List[ModelEntry]:

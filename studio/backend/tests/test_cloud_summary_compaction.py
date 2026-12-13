@@ -176,6 +176,13 @@ def _bodies(
     return chunks, summaries, chats
 
 
+def _client_stays(monkeypatch) -> None:
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+
+
 def _saved_thread(thread_id: str) -> str:
     studio_db.upsert_chat_thread(
         {"id": thread_id, "title": "t", "modelType": "base", "modelId": "a-model", "createdAt": 1}
@@ -593,7 +600,8 @@ def _fork(thread_id: str, message_id: str) -> str:
     return fork_id
 
 
-def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off():
+def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off(monkeypatch):
+    _client_stays(monkeypatch)
     chat = _long_chat()
     ids = _saved_chat("thread-fork-compacted", chat)
     _, [_], _ = _bodies(
@@ -1215,7 +1223,11 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
     assert truncation["summarized"] is True and truncation["recalled_chunks"] > 0
 
 
-def test_a_reused_summary_still_recalls_for_the_newest_turn(rag_home, rag_conn, stub_embeddings):
+def test_a_reused_summary_still_recalls_for_the_newest_turn(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    # An archived thread runs the recall loop, which stops early on a client that reads as gone.
+    _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
@@ -1257,8 +1269,9 @@ def test_a_summary_that_still_needs_trimming_recalls_the_summarised_wording(
 
 
 def test_a_saved_summary_trimmed_after_a_failed_one_recalls_the_summarised_wording(
-    rag_home, rag_conn, stub_embeddings
+    rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
+    _client_stays(monkeypatch)
     thread = "thread-summary-trim-recall-after-failure"
     chat = _long_system_prompt_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)

@@ -35,6 +35,9 @@ from core.inference.runtime_context import (
     runtime_context_length,
 )
 from core.inference.chat_template_helpers import (
+    _ATEM_CLOSE,
+    _ATEM_GENERATED_THOUGHT_OPENER,
+    _ATEM_REASONING_RECIPIENT,
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
     coalesce_consecutive_user_turns,
@@ -2328,6 +2331,23 @@ def _resumes_thought(messages, continue_final_message) -> bool:
     )
 
 
+def _keeps_prefilled_think_close(tokenizer, prompt, reasoning_channel_markers) -> bool:
+    """Whether a plain reply must keep a special ``</think>`` to close the ``<think>`` its prompt opened."""
+    from core.inference.chat_template_helpers import detect_think_prefill
+
+    if not isinstance(prompt, str) or not detect_think_prefill(prompt, preserves_think_close = True):
+        return False
+    try:
+        ids = tokenizer.encode("</think>", add_special_tokens = False)
+        if "</think>" in tokenizer.decode(ids, skip_special_tokens = True):
+            return False
+    except Exception:  # noqa: BLE001 -- an unusable tokenizer keeps the stock decode
+        return False
+    return decoder_preserves_token(
+        tokenizer, "</think>", reasoning_control_tokens(reasoning_channel_markers)
+    )
+
+
 def _think_prefix(prompt, special_tokens, messages, continue_final_message, **kwargs) -> str:
     """``detect_think_prefill``; refuses a resumed thought whose ``</think>`` decoding would strip."""
     from core.inference.chat_template_helpers import detect_think_prefill
@@ -2824,11 +2844,80 @@ def _mlx_stop_token_ids(tokenizer, model = None):
     return ()
 
 
-def _mlx_stop_sequences(stop):
+class _StopSequences(list):
+    """Stop strings, plus the reasoning block a reply may open with: they never match inside it."""
+
+    thought = None
+    # The longest text searched for the closer, and where the closer ended in it (None: not there).
+    seen = ""
+    seen_answer = None
+
+
+def _mlx_stop_sequences(stop, thought = None):
     """The sequences a request asked to stop on, as a list. An empty one is dropped rather than
     matched: it is found at position 0 of every reply and would end each turn before its first
     token."""
-    return [x for x in ([stop] if isinstance(stop, str) else stop or []) if x]
+    sequences = _StopSequences(x for x in ([stop] if isinstance(stop, str) else stop or []) if x)
+    sequences.thought = thought
+    return sequences
+
+
+def _mlx_reply_thought(
+    think_prefix = "",
+    markers = None,
+    prompt = None,
+    continued = False,
+    opened = None,
+):
+    """(opener, closer, already open) of the reasoning a reply may start with, where stops never match."""
+    if think_prefix and think_prefix.rfind("<think>") > think_prefix.rfind("</think>"):
+        return "<think>", "</think>", True
+    if markers:
+        if markers[0] == _ATEM_REASONING_RECIPIENT:
+            return _ATEM_GENERATED_THOUGHT_OPENER, _ATEM_CLOSE, False
+        if opened is None:
+            opened = isinstance(prompt, str) and prompt_opens_reasoning_channel(
+                prompt, markers, continued
+            )
+        return markers[0], markers[1], opened
+    return "<think>", "</think>", False
+
+
+def _mlx_answer_start(text: str, stops) -> Optional[int]:
+    """Where the answer starts: past a leading reasoning block (a later literal tag is answer), None inside one."""
+    thought = getattr(stops, "thought", None)
+    if not thought:
+        return 0
+    opener, closer, opened = thought
+    position = 0
+    if not opened:
+        lead = 0
+        while lead < len(text) and text[lead].isspace():
+            lead += 1
+        if not text.startswith(opener, lead):
+            partial = lead < len(text) and len(text) - lead < len(opener)
+            return None if partial and opener.startswith(text[lead:]) else 0
+        position = lead + len(opener)
+    if not isinstance(stops, _StopSequences):
+        end = text.find(closer, position)
+        return None if end < 0 else end + len(closer)
+    seen, answer = stops.seen, stops.seen_answer
+    shared = min(len(text), len(seen))
+    check = max(shared - _SEEN_CHECK_CHARS, 0)
+    # A re-decoded or cleaned-up reply no longer agrees with what was searched: search it whole.
+    if seen and text[check:shared] == seen[check:shared]:
+        if answer is not None:
+            return answer if answer <= len(text) else None
+        if len(text) <= len(seen):
+            return None
+        # A closer straddling the old end is found again: the check span outlasts any marker.
+        position = max(position, check)
+    end = text.find(closer, position)
+    stops.seen, stops.seen_answer = text, None if end < 0 else end + len(closer)
+    return stops.seen_answer
+
+
+_SEEN_CHECK_CHARS = 64
 
 
 def _rebuilt_detokenizer(detokenizer):
@@ -3054,7 +3143,7 @@ class _ReplyText:
         if decoder is None:
             self._text = IncrementalDecode(self._tokenizer, self._decode_kwargs)
         elif callable(getattr(decoder, "incremental", None)):
-            self._text = decoder.incremental()
+            self._text = decoder.incremental(**(self._decode_kwargs or {}))
         else:
             self._text = IncrementalDecode(None, fallback = decoder.decode)
         self._count = 0
@@ -3072,7 +3161,7 @@ class _ReplyText:
 
     @property
     def stable_text(self):
-        return self._text.stable_text if self._decoder is None else ""
+        return getattr(self._text, "stable_text", "")
 
     def __call__(self, ids) -> str:
         if len(ids) == self._count + 1:
@@ -3091,6 +3180,10 @@ def _mlx_stop_cut(
     start: int = 0,
 ) -> tuple[int, bool]:
     resolved = text.rstrip("\ufffd")
+    answer = _mlx_answer_start(resolved, stops)
+    if answer is None:
+        return len(resolved), False
+    start = max(start, answer)
     cut = len(resolved)
     for sequence in stops:
         found = resolved.find(sequence, start)
@@ -3098,13 +3191,17 @@ def _mlx_stop_cut(
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
-    return _mlx_partial_stop_cut(resolved, stops), False
+    return _mlx_partial_stop_cut(resolved, stops, answer), False
 
 
-def _mlx_partial_stop_cut(text: str, stops) -> int:
+def _mlx_partial_stop_cut(
+    text: str,
+    stops,
+    start: int = 0,
+) -> int:
     held = 0
     for sequence in stops:
-        for size in range(min(len(sequence) - 1, len(text)), held, -1):
+        for size in range(min(len(sequence) - 1, len(text) - start), held, -1):
             if text.endswith(sequence[:size]):
                 held = size
                 break
@@ -3114,7 +3211,11 @@ def _mlx_partial_stop_cut(text: str, stops) -> int:
 def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
     if stopped:
         return _mlx_stop_cut(text, stops)[0]
-    return _mlx_partial_stop_cut(text.rstrip("\ufffd"), stops)
+    text = text.rstrip("\ufffd")
+    answer = _mlx_answer_start(text, stops)
+    if answer is None:
+        return len(text)
+    return _mlx_partial_stop_cut(text, stops, answer)
 
 
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):
@@ -3715,6 +3816,14 @@ def _template_render_targets(tokenizer, processor):
 def _usable_template(value):
     """Whether a chat_template value is one this override can replace."""
     return isinstance(value, str) and value.strip() != ""
+
+
+def _python_renderer_flags(tokenizer) -> dict:
+    from core.inference.chat_template_helpers import renderer_reasoning_flags, renderer_tool_flags
+    return {
+        "renderer_reasoning": renderer_reasoning_flags(tokenizer),
+        "renderer_tools": renderer_tool_flags(tokenizer),
+    }
 
 
 def _native_template_source(tokenizer, processor):
@@ -7492,6 +7601,9 @@ class MLXInferenceBackend:
                 "before distributed inference."
             )
 
+        from core.inference.mlx_model_support import install_mlx_model_aliases
+
+        install_mlx_model_aliases()
         try:
             from unsloth_zoo.mlx.loader import FastMLXModel
         except ImportError as e:
@@ -7574,6 +7686,9 @@ class MLXInferenceBackend:
 
         # Freed before the replacement weights are allocated, for headroom.
         self._model_fusion.close()
+        import gc
+
+        gc.unfreeze()
         self._prompt_cache_mib = (
             prompt_cache_mib if prompt_cache_mib is not None and prompt_cache_mib >= 0 else None
         )
@@ -7861,6 +7976,8 @@ class MLXInferenceBackend:
         # Captured before install so the shipped template is kept, from the render target, not the nested tokenizer, which would overwrite the processor template
         native_source = _native_template_source(self._tokenizer, self._processor)
         native_template = getattr(native_source, "chat_template", None)
+        # Also before install: probed afterwards, an override on a template-less tokenizer reads as its renderer.
+        renderer_flags = None if native_template else _python_renderer_flags(self._tokenizer)
         native_marks_audio = bool(
             chat_template_override
             and is_audio_input_type(_audio_type)
@@ -7975,7 +8092,7 @@ class MLXInferenceBackend:
             "cache_ram": self._prompt_cache_mib,
         }
         # Capture chat_template_info for the worker IPC reply and route capability classification.
-        self._populate_chat_template_info(model_name, native_template)
+        self._populate_chat_template_info(model_name, native_template, renderer_flags)
 
         # The worker owns fixed base weights until unload; adapter requests stay scoped.
         if not is_lora:
@@ -7997,6 +8114,9 @@ class MLXInferenceBackend:
         self._media_splices = bool(use_vlm and is_vision and not is_distributed) and (
             self._measure_media_splice()
         )
+        # Frozen out of full collections, which stall a reply ~100 ms; unload or the next load unfreezes.
+        gc.collect()
+        gc.freeze()
         logger.info("Model %s loaded successfully", model_name)
         return True
 
@@ -8156,6 +8276,7 @@ class MLXInferenceBackend:
         self,
         model_name: str,
         native_template = _TEMPLATE_NOT_CAPTURED,
+        renderer_flags = None,
     ) -> None:
         """Records the shipped template, not an override, since capability classification reads this one."""
         entry = self.models.get(model_name)
@@ -8175,6 +8296,9 @@ class MLXInferenceBackend:
             "processor_template": None,
             "renders_image": False,
             "accepts_multiple_images": False,
+            # Reasoning and tool flags probed from a renderer with no template text.
+            "renderer_reasoning": None,
+            "renderer_tools": None,
         }
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
@@ -8218,6 +8342,10 @@ class MLXInferenceBackend:
                     if val:
                         special[attr] = val
                 info["special_tokens"] = special
+            elif tok is not None:
+                info.update(
+                    _python_renderer_flags(tok) if renderer_flags is None else renderer_flags
+                )
         except Exception as exc:
             logger.warning("MLX chat_template_info capture failed: %s", exc)
         entry["chat_template_info"] = info
@@ -8257,6 +8385,7 @@ class MLXInferenceBackend:
         if self.active_model_name == model_name:
             self.active_model_name = None
         self._clear_prompt_cache()
+        gc.unfreeze()
         gc.collect()
         _drain_generation_streams(mx)
         mx.clear_cache()
@@ -8720,6 +8849,7 @@ class MLXInferenceBackend:
             # A raw completion prompt: no template, so no prefill or reasoning channel.
             prompt, reasoning_channel_markers, think_prefix = list(prompt_ids), None, ""
             preserve_native_channels = False
+            keeps_think_close = False
             constraint = _raw_prompt_constraint(grammar, self._tokenizer)
         else:
             render_result = self._render_text_prompt(
@@ -8737,8 +8867,14 @@ class MLXInferenceBackend:
             # An open <think> prefilled by the template lives in the prompt, not the generated tokens; re-emit it so the
             # frontend renders the block.
             # Matches native_token_decoder below: when it runs </think> survives, so re-emit the opener.
+            keeps_think_close = _keeps_prefilled_think_close(
+                self._tokenizer, prompt, reasoning_channel_markers
+            )
             think_close_survives = (
-                bool(tools) or tool_protocol_active or reasoning_channel_markers is not None
+                bool(tools)
+                or tool_protocol_active
+                or reasoning_channel_markers is not None
+                or keeps_think_close
             ) and decoder_preserves_token(
                 self._tokenizer, "</think>", reasoning_control_tokens(reasoning_channel_markers)
             )
@@ -8761,6 +8897,7 @@ class MLXInferenceBackend:
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
                 preserve_native_channels = False
+                keeps_think_close = False
         # Not the request flag: a later tool-loop pass keeps it but renders an ordinary post-tool prompt.
         _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
         if seed is None:
@@ -8799,7 +8936,7 @@ class MLXInferenceBackend:
                 self._tokenizer,
                 preserved_tokens = reasoning_control_tokens(reasoning_channel_markers),
             )
-            if tools or preserve_native_channels or tool_protocol_active
+            if tools or preserve_native_channels or tool_protocol_active or keeps_think_close
             else None
         )
         if constraint is not None:
@@ -8827,7 +8964,12 @@ class MLXInferenceBackend:
             reply_text = None
         elif native_token_decoder is not None:
             reply_text = _ReplyText(
-                decoder = native_token_decoder, stop_ids = stop_token_ids, prefix = think_prefix
+                decoder = native_token_decoder,
+                stop_ids = stop_token_ids,
+                prefix = think_prefix,
+                decode_kwargs = {"clean_up_tokenization_spaces": False}
+                if constraint is not None
+                else None,
             )
         else:
             reply_text = _ReplyText(
@@ -8855,7 +8997,15 @@ class MLXInferenceBackend:
             else None
         )
         # Match sampled text, ahead of prefill and think rewriting: delivered markup would end turns the model never wrote, and never find a requested native marker
-        sequences = _mlx_stop_sequences(stop)
+        sequences = _mlx_stop_sequences(
+            stop,
+            _mlx_reply_thought(
+                think_prefix,
+                reasoning_channel_markers if preserve_native_channels else None,
+                prompt,
+                _resumed_partial,
+            ),
+        )
         stopped = False
         sampled = ""
         released = 0
@@ -9085,6 +9235,7 @@ class MLXInferenceBackend:
             prompt, reasoning_channel_markers, think_prefix = list(prompt_ids), None, ""
             _resumed_partial = False
             preserve_native_channels = False
+            keeps_think_close = False
             constraint = _raw_prompt_constraint(grammar, self._tokenizer)
         else:
             render_result = self._render_text_prompt(
@@ -9100,8 +9251,11 @@ class MLXInferenceBackend:
             _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
 
             preserve_native_channels = reasoning_channel_markers is not None
+            keeps_think_close = _keeps_prefilled_think_close(
+                self._tokenizer, prompt, reasoning_channel_markers
+            )
             think_close_survives = (
-                bool(tools) or tool_protocol_active or preserve_native_channels
+                bool(tools) or tool_protocol_active or preserve_native_channels or keeps_think_close
             ) and decoder_preserves_token(
                 self._tokenizer, "</think>", reasoning_control_tokens(reasoning_channel_markers)
             )
@@ -9123,6 +9277,7 @@ class MLXInferenceBackend:
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
                 preserve_native_channels = False
+                keeps_think_close = False
         if seed is None:
             sampler = make_sampler(
                 temp = temperature,
@@ -9166,7 +9321,7 @@ class MLXInferenceBackend:
                 self._tokenizer,
                 preserved_tokens = reasoning_control_tokens(reasoning_channel_markers),
             )
-            if tools or preserve_native_channels or tool_protocol_active
+            if tools or preserve_native_channels or tool_protocol_active or keeps_think_close
             else None
         )
         if constraint is not None:
@@ -9193,7 +9348,12 @@ class MLXInferenceBackend:
             decode = None
         elif native_token_decoder is not None:
             decode = _ReplyText(
-                decoder = native_token_decoder, stop_ids = stop_token_ids, prefix = think_prefix
+                decoder = native_token_decoder,
+                stop_ids = stop_token_ids,
+                prefix = think_prefix,
+                decode_kwargs = {"clean_up_tokenization_spaces": False}
+                if constraint is not None
+                else None,
             )
         else:
             decode = _ReplyText(
@@ -9214,7 +9374,15 @@ class MLXInferenceBackend:
             max_tokens = max_new_tokens
         row = _RowStream(
             prefix = think_prefix,
-            sequences = _mlx_stop_sequences(stop),
+            sequences = _mlx_stop_sequences(
+                stop,
+                _mlx_reply_thought(
+                    think_prefix,
+                    reasoning_channel_markers if preserve_native_channels else None,
+                    prompt,
+                    _resumed_partial,
+                ),
+            ),
             normalizer = normalizer,
             decode = decode,
         )
@@ -9539,7 +9707,12 @@ class MLXInferenceBackend:
         )
         row = _RowStream(
             prefix = think_prefix,
-            sequences = _mlx_stop_sequences(stop),
+            sequences = _mlx_stop_sequences(
+                stop,
+                _mlx_reply_thought(
+                    think_prefix, markers if normalizer is not None else None, prompt, _continued
+                ),
+            ),
             normalizer = normalizer,
         )
         budget_kwargs = dict(
@@ -9754,6 +9927,10 @@ class MLXInferenceBackend:
         elif constraint is not None:
             # The grammar lets a kept </think> close the block: re-emit the opener or it all reads as content.
             prefill = detect_think_prefill(prompt, preserves_think_close = True)
+        if not document_only:
+            sequences.thought = _mlx_reply_thought(
+                prefill, vlm_reasoning_markers, prompt, vlm_continued
+            )
         if constraint is not None and _vlm_generation_is_diffusion(self._model):
             from core.inference.grammar_constraint import ResponseFormatError
             raise ResponseFormatError(_DIFFUSION_RESPONSE_FORMAT)

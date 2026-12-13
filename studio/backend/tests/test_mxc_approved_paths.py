@@ -91,6 +91,29 @@ def test_empty_approvals_change_nothing(tmp_path, as_windows):
     assert legacy["policyHash"] == request["policyHash"]
 
 
+def test_only_the_launch_owned_project_temp_dir_is_writable(tmp_path, as_windows):
+    plan = _plan(tmp_path)
+    parent = _folder(tmp_path, "studio-temp", files = ())
+    scratch = _folder(parent, "call-one", files = ())
+    other_call = _folder(parent, "call-two", files = ())
+    plan = replace(
+        plan,
+        private_temp_dir = str(scratch),
+        env = {key: str(scratch) for key in ("TEMP", "TMP", "TMPDIR")},
+    )
+    request = mxc_policy.build_launch_request(plan, run_id = "r")
+    assert _filesystem(request)["readwritePaths"] == [os.path.realpath(plan.workdir), str(scratch)]
+    assert [grant["path"] for grant in request["approvedGrants"]] == [str(scratch)]
+    assert {f"{key}={scratch}" for key in ("TEMP", "TMP", "TMPDIR")} <= set(
+        request["config"]["process"]["env"]
+    )
+    mxc_policy.verify_launch_identities(request)
+    scratch.rename(parent / "finished-call")
+    other_call.rename(scratch)
+    with pytest.raises(mxc_policy.MxcPolicyError, match = "changed before WXC dispatch"):
+        mxc_policy.verify_launch_identities(request)
+
+
 def test_exactly_the_approved_folders_appear_with_their_access(tmp_path, as_windows):
     baseline = _baseline(tmp_path)
     reads = _folder(tmp_path, "reads")

@@ -26,6 +26,8 @@ STEPS = 3
 def _bf16_moments(monkeypatch):
     # Unsloth's route keeps bfloat16 moments; zoo #3187 defaults its own AdamW to float32 ones.
     monkeypatch.setenv("UNSLOTH_CPU_SR_BF16_MOMENTS", "1")
+    # Parity with zoo's step, which rounds bfloat16 moments to nearest.
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NEAREST_MOMENTS", "1")
 
 
 def _zoo():
@@ -159,6 +161,57 @@ def _train_nearest(amsgrad, maximize, weight_decay):
     return params
 
 
+@pytest.mark.parametrize("nearest", ["0", "1"])
+def test_bf16_moments_decay_on_the_cpu_route(monkeypatch, nearest):
+    """Bfloat16 moments must decay on the CPU route; zoo's round-to-nearest step freezes them (nearest=1 uses it)."""
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NEAREST_MOMENTS", nearest)
+    monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED", raising = False)
+    sr = _load()
+    n, steps = 1 << 14, 300
+    p = torch.nn.Parameter(
+        (torch.randn(n, generator = torch.Generator().manual_seed(0)) * 0.05).to(torch.bfloat16)
+    )
+    opt = torch.optim.AdamW([p], lr = 1e-6, weight_decay = 0.0, fused = True)
+    opt.state[p] = {
+        "step": torch.zeros((), dtype = torch.float32),
+        "exp_avg": torch.zeros_like(p),
+        "exp_avg_sq": torch.ones_like(p),
+    }
+    assert sr.enable_bf16_stochastic_rounding(opt, seed = SEED, verbose = False) == 1
+    with monkeypatch.context() as m:
+        _no_randint(m)
+        for _ in range(steps):
+            p.grad = torch.zeros_like(p)
+            opt.step()
+    v = opt.state[p]["exp_avg_sq"]
+    assert v.dtype == torch.bfloat16 and int(opt.state[p]["step"].item()) == steps
+    lowmem = opt.__dict__.get("_unsloth_sr_cpu_lowmem_weights", 0)
+    if nearest == "1":
+        assert lowmem == 0 and bool((v == 1).all())
+    else:
+        assert lowmem == steps
+        assert abs(v.float().mean().item() - 0.999**steps) < 2e-3, v.float().mean().item()
+    q = torch.nn.Parameter(p.detach().float().clone())
+    ref = torch.optim.AdamW([q], lr = 1e-3, weight_decay = 0.01)
+    opt.param_groups[0]["lr"], opt.param_groups[0]["weight_decay"] = 1e-3, 0.01
+    (
+        opt.state[p]["exp_avg"].zero_(),
+        opt.state[p]["exp_avg_sq"].zero_(),
+        opt.state[p]["step"].zero_(),
+    )
+    g = torch.Generator().manual_seed(1)
+    for i in range(40):
+        grad = torch.randn(n, generator = g) * (1.0 if i == 0 else 1e-2)
+        p.grad, q.grad = grad.to(torch.bfloat16), grad.to(torch.bfloat16).float()
+        opt.step(), ref.step()
+    if nearest == "0":
+        drift = (p.detach().float() - q.detach()).abs().mean().item()
+        assert drift < 2e-3, drift
+        v_ref = ref.state[q]["exp_avg_sq"]
+        assert torch.allclose(opt.state[p]["exp_avg_sq"].float().mean(), v_ref.mean(), rtol = 0.02)
+
+
 def test_native_and_eager_agree(monkeypatch):
     _zoo()
     from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available
@@ -215,6 +268,7 @@ def _dtensor_worker(rank, world, port, out, root):
         )
         os.environ.pop("UNSLOTH_BF16_SR_FUSED", None)
         os.environ["UNSLOTH_CPU_SR_BF16_MOMENTS"] = "1"
+        os.environ["UNSLOTH_CPU_SR_NEAREST_MOMENTS"] = "1"
         # Spawned ranks import unsloth_zoo under the same CPU spoof as this suite.
         os.environ["UNSLOTH_ALLOW_CPU"] = "1"
         dist.init_process_group(

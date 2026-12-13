@@ -209,7 +209,7 @@ def test_an_out_of_memory_first_frame_batch_renders_each_clip_with_its_own_frame
 def test_a_first_frame_batches_only_on_the_families_that_take_one_per_clip():
     frame = object()
     assert video_batch.request_decline_reason(first_frame = frame, family = "wan2.2-ti2v-5b") is None
-    for family in ("wan2.2-t2v-a14b", "ltx-2.5", None):
+    for family in ("wan2.2-t2v-a14b", None):
         assert video_batch.request_decline_reason(first_frame = frame, family = family) is not None
     # A last frame (first-last-frame) still renders alone everywhere.
     assert (

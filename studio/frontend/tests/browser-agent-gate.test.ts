@@ -117,6 +117,8 @@ test("non-web schemes and the website policy are refused outright", () => {
   assert.match(policyBlocks("https://attacker.example.com/", www) ?? "", /only allows/);
   // A trailing dot is the same host to DNS.
   assert.match(policyBlocks("https://evil.example./", { allowedDomains: [], blockedDomains: ["evil.example"] }) ?? "", /blocks/);
+  assert.match(policyBlocks("http://[fd00::20]:8080/", { allowedDomains: [], blockedDomains: ["fd00::20"] }) ?? "", /blocks/);
+  assert.equal(policyBlocks("http://[fd00::20]/", { allowedDomains: ["fd00::20"], blockedDomains: [] }), null);
   const never = permissions({ "never.example": rule("block") });
   assert.equal(gateNavigation("https://never.example./", navigation({ permissions: never })).kind, "block");
 });

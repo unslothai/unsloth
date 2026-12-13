@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,12 +38,27 @@ _HELP = (
 )
 
 
+def _names_a_file(path: str) -> bool:
+    # Not Path.exists: it raises on names over 255 bytes, ending the chat.
+    return os.path.exists(os.path.expanduser(path))
+
+
 def _image_path(argument: str) -> str:
     # A path dragged into a terminal arrives quoted when it has spaces.
     argument = argument.strip()
-    if len(argument) >= 2 and argument[0] == argument[-1] and argument[0] in "\"'":
-        argument = argument[1:-1]
-    return argument
+    path = argument
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if _names_a_file(path):
+        return path
+    # Or shell-escaped (Terminal.app / iTerm2 `\ `, GNOME `'\''`), which input() leaves in place.
+    try:
+        words = shlex.split(argument)
+    except ValueError:
+        return path
+    if len(words) == 1 and _names_a_file(words[0]):
+        return words[0]
+    return path
 
 
 def _you_prompt(colors: bool) -> str:
@@ -311,6 +328,12 @@ def chat(
                 )
             raise typer.Exit(code = 1)
         model = _pick_model(console)
+    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+
+    target = ollama_load_target(model)
+    if target != model and not system_prompt:
+        system_prompt = ollama_system_prompt(target)
+    model = target
 
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
@@ -484,7 +507,7 @@ def chat(
         while True:
             if should_print:
                 try:
-                    user = input(you_prompt).strip()
+                    user = input(you_prompt)
                 except (EOFError, KeyboardInterrupt):
                     if should_print:
                         console.print()
@@ -508,7 +531,8 @@ def chat(
                     raise typer.Exit(code = 1)
             if not turn:
                 continue
-            user = str(turn.get("text", "")).strip()
+            text = str(turn.get("text", ""))
+            user = text.strip()
 
             if not user:
                 continue
@@ -570,7 +594,7 @@ def chat(
                     console.print(_HELP, style = "bright_black")
                 continue
 
-            messages.append(user_turn(user, pending_images))
+            messages.append(user_turn(text, pending_images))
             sent_images, pending_images = pending_images, []
 
             try:

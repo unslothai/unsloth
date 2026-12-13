@@ -437,6 +437,21 @@ def _probe(device: Any, C: int, heads: int, table_dtype: Any, has_w: bool) -> bo
     return ok
 
 
+# Bump when the probe changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore(
+        "ltx25_qk_rope", ("video_ltx25_qk_rope.py",), extra = lambda: {"version": _PERSIST_VERSION}
+    )
+
+
+# Probe verdicts per card across processes (card, driver, torch, Triton, env and this file in the key).
+_STORE = _store()
+
+
 def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
     """Probe cached per (device, C, heads, table dtype, weight); None while capturing a CUDA graph before it ran."""
     import torch
@@ -451,15 +466,21 @@ def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
             return None
     with _LOCK:
         if key not in _VERDICTS:
-            try:
-                with torch.cuda.device(q.device):
-                    passed = _probe(
-                        q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w)
-                    )
-            except torch.OutOfMemoryError:
-                raise
-            except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
-                passed = False
+            slot = f"{int(q.shape[-1])}:{int(heads)}:{str(table.dtype).replace('torch.', '')}:{int(bool(has_w))}"
+            passed = _STORE.get(index, slot)
+            if not isinstance(passed, bool):
+                try:
+                    with torch.cuda.device(q.device):
+                        passed = bool(
+                            _probe(q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w))
+                        )
+                    _STORE.put(
+                        index, slot, passed
+                    )  # a finished probe only; an error below is never stored
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
+                    passed = False
             if not passed:
                 STATS["probe_failed"] += 1
             _VERDICTS[key] = passed

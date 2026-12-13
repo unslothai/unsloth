@@ -329,6 +329,11 @@ class _StackSources(ConversionOps):
 
 
 def _inkling2(config):
+    # Packed weight loads only (GPU and CPU; the tokenizer reads the config builder alone): older transformers
+    # lack the 5.24 layout and would fail later on shape mismatches.
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()
     text = _text(config)
     renamings = [
         WeightRenaming(r"^token_embd_norm\.", "model.embed_tokens.embed_norm."),
@@ -404,6 +409,9 @@ def _inkling2(config):
 
 
 def _inkling2_loop(config):
+    from .inkling2 import raise_if_inkling2_unsupported
+
+    raise_if_inkling2_unsupported()  # before reading the 5.24 loop config fields
     text = _text(config)
     renamings = []
     for gguf_leaf, hf_leaf in (("q", "q"), ("k", "k"), ("v", "v"), ("ffn", "mlp")):
@@ -1805,10 +1813,17 @@ _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# Qwen3.5's tokenizer.json split; llama.cpp maps both `qwen35` and `qwen4` to it, transformers lacks `qwen4`.
+_QWEN35_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
+    r"|\s+(?!\S)|\s+"
+)
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "glm4": _LLAMA3_SPLIT,
     "glm5": _LLAMA3_SPLIT,
     "inkling2": _GPT4O_SPLIT,
+    "qwen35": _QWEN35_SPLIT,
+    "qwen4": _QWEN35_SPLIT,
 }
 # `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
