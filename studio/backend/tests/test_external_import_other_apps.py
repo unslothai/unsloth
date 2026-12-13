@@ -303,7 +303,10 @@ def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch,
     def old_reader(path, thread_id, session_id):
         transcript = pi.read_transcript(path, thread_id, session_id)
         transcript.messages = [transcript.messages[0], transcript.messages[2]]
-        transcript.messages[1] = {**transcript.messages[1], "parentId": transcript.messages[0]["id"]}
+        transcript.messages[1] = {
+            **transcript.messages[1],
+            "parentId": transcript.messages[0]["id"],
+        }
         transcript.revision = transcript.revision.partition(":")[0]
         transcript.reread = frozenset()
         return transcript
