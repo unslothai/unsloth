@@ -5201,6 +5201,10 @@ export const cs = {
       drafterRetrainMtp: "Znovu natrénuje hlavu MTP tohoto modelu",
       drafterEagle3:
         "Natrénuje návrhový model EAGLE-3 (tento model nemá hlavu MTP)",
+      drafterDspark: "Trénuje drafter DSpark pro llama.cpp (modely Qwen3)",
+      drafterStrategy: "Typ drafteru",
+      drafterStrategyAuto: "Automaticky (hlava MTP nebo EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Trénovací data",
       drafterDataSourceDataset: "Odpovědi z datové sady",
       drafterDataSourceRegenerate: "Vlastní odpovědi modelu (pomalejší, lepší)",

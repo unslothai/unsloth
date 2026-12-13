@@ -136,7 +136,8 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    strategy: Literal["auto", "mtp", "eagle3"] = "auto"
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
+    strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
     epochs: float = Field(1.0, ge = 0.1, le = 20)
@@ -268,7 +269,7 @@ class TrainingStartRequest(BaseModel):
     )
     drafter: Optional[DrafterTrainingConfig] = Field(
         None,
-        description = "Train a speculative-decoding drafter (MTP head or EAGLE-3) after the fine-tune",
+        description = "Train a speculative-decoding drafter (MTP head, EAGLE-3 or DSpark) after the fine-tune",
     )
     dataset_slice_start: Optional[int] = Field(
         None,

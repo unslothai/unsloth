@@ -5180,6 +5180,10 @@ export const vi = {
       drafterRetrainMtp: "Huấn luyện lại đầu MTP của mô hình này",
       drafterEagle3:
         "Huấn luyện mô hình nháp EAGLE-3 (mô hình này không có đầu MTP)",
+      drafterDspark: "Huấn luyện drafter DSpark cho llama.cpp (mô hình Qwen3)",
+      drafterStrategy: "Loại drafter",
+      drafterStrategyAuto: "Tự động (đầu MTP hoặc EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Dữ liệu huấn luyện",
       drafterDataSourceDataset: "Câu trả lời trong tập dữ liệu",
       drafterDataSourceRegenerate:

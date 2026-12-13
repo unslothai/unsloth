@@ -68,7 +68,7 @@ export interface TrainingMethodProvenance {
 export type DatasetManualMapping = Record<string, string>;
 
 /** "auto" retrains a native MTP head when the model has one, else trains an EAGLE-3 drafter. */
-export type DrafterStrategy = "auto" | "mtp" | "eagle3";
+export type DrafterStrategy = "auto" | "mtp" | "eagle3" | "dspark";
 /** "dataset" trains on the dataset's answers; "regenerate" on the fine-tuned model's own answers. */
 export type DrafterDataSource = "dataset" | "regenerate";
 

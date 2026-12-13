@@ -5230,6 +5230,10 @@ export const nl = {
       drafterRetrainMtp: "Traint de MTP-head van dit model opnieuw",
       drafterEagle3:
         "Traint een EAGLE-3-drafter (dit model heeft geen MTP-head)",
+      drafterDspark: "Traint een DSpark-drafter voor llama.cpp (Qwen3-modellen)",
+      drafterStrategy: "Type drafter",
+      drafterStrategyAuto: "Automatisch (MTP-kop of EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Trainingsgegevens",
       drafterDataSourceDataset: "Antwoorden uit de dataset",
       drafterDataSourceRegenerate:

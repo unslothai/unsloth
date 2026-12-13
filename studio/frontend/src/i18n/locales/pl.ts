@@ -5234,6 +5234,10 @@ export const pl = {
       drafterRetrainMtp: "Ponownie trenuje głowicę MTP tego modelu",
       drafterEagle3:
         "Trenuje model szkicujący EAGLE-3 (ten model nie ma głowicy MTP)",
+      drafterDspark: "Trenuje drafter DSpark dla llama.cpp (modele Qwen3)",
+      drafterStrategy: "Typ draftera",
+      drafterStrategyAuto: "Automatycznie (głowica MTP lub EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Dane treningowe",
       drafterDataSourceDataset: "Odpowiedzi ze zbioru danych",
       drafterDataSourceRegenerate: "Własne odpowiedzi modelu (wolniej, lepiej)",

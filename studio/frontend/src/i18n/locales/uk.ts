@@ -5222,6 +5222,10 @@ export const uk = {
       drafterRetrainMtp: "Перенавчає голову MTP цієї моделі",
       drafterEagle3:
         "Навчає чорнову модель EAGLE-3 (ця модель не має голови MTP)",
+      drafterDspark: "Навчає драфтер DSpark для llama.cpp (моделі Qwen3)",
+      drafterStrategy: "Тип драфтера",
+      drafterStrategyAuto: "Авто (голова MTP або EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Дані для навчання",
       drafterDataSourceDataset: "Відповіді з набору даних",
       drafterDataSourceRegenerate:

@@ -5255,6 +5255,10 @@ export const es419 = {
       drafterRetrainMtp: "Vuelve a entrenar la cabeza MTP de este modelo",
       drafterEagle3:
         "Entrena un modelo de borrador EAGLE-3 (este modelo no tiene cabeza MTP)",
+      drafterDspark: "Entrena un drafter DSpark para llama.cpp (modelos Qwen3)",
+      drafterStrategy: "Tipo de drafter",
+      drafterStrategyAuto: "Automático (cabeza MTP o EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Datos de entrenamiento",
       drafterDataSourceDataset: "Respuestas del conjunto de datos",
       drafterDataSourceRegenerate:
