@@ -154,6 +154,8 @@ export interface TrainingConfigState {
   ggufInt8Base: GgufInt8Base;
   loraBasePrecision: LoraBasePrecision;
   qatScheme: QatScheme;
+  /** QAT distillation weight (0 = off): (1 - w) * CE + w * KD from the 16-bit base. LoRA with a QAT scheme only. */
+  qatDistill: number;
   fullFinetuningPrecision: FullFinetuningPrecision;
   offloadOptimizerState: boolean;
   asyncCheckpoint: boolean;
@@ -316,6 +318,7 @@ export interface TrainingConfigActions {
   setGgufInt8Base: (value: GgufInt8Base) => void;
   setLoraBasePrecision: (value: LoraBasePrecision) => void;
   setQatScheme: (value: QatScheme) => void;
+  setQatDistill: (value: number) => void;
   setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
   setOffloadOptimizerState: (value: boolean) => void;
   setAsyncCheckpoint: (value: boolean) => void;

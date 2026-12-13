@@ -5061,6 +5061,8 @@ export const de = {
       loraBasePrecisionTooltip: "Quantisiert die eingefrorenen Basisgewichte beim Laden des 16-Bit-Modells, statt 4-Bit-QLoRA. FP8 LoRA behält eine 16-Bit-Basis und rechnet die Matrixmultiplikationen in FP8 (NVIDIA L4 / RTX 40 oder neuer). FP8 und FP8 block speichern die Gewichte in FP8 (H100 oder neuer). NVFP4 und MXFP4 speichern sie in 4 Bit. Nur LoRA; schaltet QAT aus.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Quantisierungsbewusstes Training: simuliert dieses Quantisierungsformat beim Training, damit das Modell nach dem Export darin genau bleibt. Trainiert auf einer 16-Bit-Basis und braucht daher mehr VRAM als QLoRA.",
+      qatDistill: "QAT-Destillation",
+      qatDistillTooltip: "Destilliert das QAT-Modell aus seiner eigenen 16-Bit-Basis: Der Verlust mischt (1 - Gewicht) × Kreuzentropie mit Gewicht × Destillation vom selben Modell ohne Adapter und Fake-Quantisierer. 0 ist aus (normales QAT), 1 ist reine Destillation. Benötigt ein QAT-Schema und LoRA.",
       fullFinetuningPrecision: "Präzision des vollständigen Fine-Tunings",
       fullFinetuningPrecisionTooltip: "Nur vollständiges Fine-Tuning. INT8 führt die meisten Matrixmultiplikationen der linearen Schichten in INT8 statt 16 Bit aus; Gewichte, Optimizer und gespeichertes Modell bleiben 16 Bit, der Speicherbedarf bleibt gleich. Gemessen etwa 1,3x schneller pro Schritt auf RTX 3090 und RTX 5090, Eval-Loss innerhalb von etwa 0,2 %; andere GPUs noch nicht gemessen. Am nützlichsten auf GPUs ohne FP8, etwa RTX 30. Nur NVIDIA; schaltet QAT aus.",
       precisionDefault: "Standard",

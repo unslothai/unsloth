@@ -82,6 +82,7 @@ export interface TrainingStartRequest {
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;
   qat_scheme: Exclude<QatScheme, "none"> | null;
+  qat_distill: number | null;
   full_finetuning_precision: FullFinetuningPrecision;
   offload_optimizer_state: boolean;
   async_checkpoint: boolean;

@@ -4933,6 +4933,8 @@ export const ja = {
       loraBasePrecisionTooltip: "16 ビットモデルの読み込み中に、凍結したベース重みを 4 ビット QLoRA の代わりに量子化します。FP8 LoRA は 16 ビットのベースを保ち、行列積を FP8 で実行します (NVIDIA L4 / RTX 40 以降)。FP8 と FP8 block は重みを FP8 で保持します (H100 以降)。NVFP4 と MXFP4 は 4 ビットで保持します。LoRA のみ。QAT はオフになります。",
       qatScheme: "QAT",
       qatSchemeTooltip: "量子化を考慮した学習: 学習中にこの量子化形式を模擬し、その形式でエクスポートした後もモデルの精度を保ちます。16 ビットのベースで学習するため、QLoRA より多くの VRAM を使います。",
+      qatDistill: "QAT 蒸留",
+      qatDistillTooltip: "QAT モデルを自身の 16 ビットのベースから蒸留します。損失は (1 - 重み) × 交差エントロピーと、アダプターと疑似量子化を無効にした同じモデルからの 重み × 蒸留を混ぜたものです。0 はオフ (通常の QAT)、1 は蒸留のみです。QAT 方式と LoRA が必要です。",
       fullFinetuningPrecision: "フルファインチューニングの精度",
       fullFinetuningPrecisionTooltip: "フルファインチューニング専用です。INT8 は線形層の行列積の大部分を 16 ビットではなく INT8 で実行します。重み、オプティマイザ、保存されるモデルは 16 ビットのままで、メモリ使用量は変わりません。RTX 3090 と RTX 5090 で 1 ステップあたり約 1.3 倍高速、評価損失の差は約 0.2% 以内と測定されています。その他の GPU は未測定です。RTX 30 など FP8 のない GPU で特に有効です。NVIDIA のみ。QAT はオフになります。",
       precisionDefault: "デフォルト",
