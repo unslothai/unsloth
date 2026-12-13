@@ -184,7 +184,8 @@ import {
 } from "./api/prompts-api";
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
-import { McpComposerButton } from "./mcp-composer-button";
+import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
+import { ChatSkillsDialog } from "./components/chat-skills-dialog";
 import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
@@ -2530,6 +2531,9 @@ export function SharedComposer({
   const search = usePlusMenuSearch(plusOpen, () => textRef.current, setCurrentText);
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
+  // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
+  const mcpMenu = useMcpMenu({ watch: false });
+  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) void refreshRecentPrompts();
@@ -2651,8 +2655,15 @@ export function SharedComposer({
         />
       </DropdownMenuItem>
     ),
-    mcp: <PlusMcpSubmenu disabled={!supportsTools} disabledHint={NEEDS_TOOL_MODEL} />,
-    skills: <PlusSkillsSubmenu />,
+    mcp: (
+      <PlusMcpSubmenu
+        mcp={mcpMenu}
+        onClose={() => setPlusMenuOpen(false)}
+        disabled={!supportsTools}
+        disabledHint={NEEDS_TOOL_MODEL}
+      />
+    ),
+    skills: <PlusSkillsSubmenu onManage={() => setSkillsDialogOpen(true)} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -2717,7 +2728,7 @@ export function SharedComposer({
         >
           <ExportFormatItems
             options={composerExportFormats().map(({ label }) => ({ key: label, label }))}
-            subContentClassName="unsloth-plus-menu w-[calc(176px*var(--ui-space-scale,1))]"
+            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu w-[calc(176px*var(--ui-space-scale,1))]"
             onSelect={(label) => {
               const fn = composerExportFormats().find((f) => f.label === label)?.fn;
               if (!fn) return;
@@ -2914,6 +2925,8 @@ export function SharedComposer({
               open={newProjectOpen}
               onOpenChange={setNewProjectOpen}
             />
+            {mcpMenu.dialogs}
+            <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen}>

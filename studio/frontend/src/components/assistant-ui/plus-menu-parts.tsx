@@ -9,6 +9,7 @@ import {
 import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -48,7 +49,7 @@ export function PlusMenuSection({ children }: { children: ReactNode }) {
 
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
-export function PlusSubContent({ style, ...props }: ComponentProps<typeof DropdownMenuSubContent>) {
+export function PlusSubContent({ style, className, ...props }: ComponentProps<typeof DropdownMenuSubContent>) {
   const [offset, setOffset] = useState<number | null>(null);
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element?.id) return;
@@ -63,6 +64,8 @@ export function PlusSubContent({ style, ...props }: ComponentProps<typeof Dropdo
   return (
     <DropdownMenuSubContent
       ref={ref}
+      // Styled like the chat list's right-click menu; callers pass only a width.
+      className={cn("unsloth-plus-menu sidebar-row-menu sidebar-menu", className)}
       sideOffset={offset ?? 0}
       // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}

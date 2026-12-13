@@ -94,11 +94,12 @@ const MCP_PRESETS: readonly McpPreset[] = [
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
 
-export function McpComposerButton({
-  side = "bottom",
-}: {
-  side?: "top" | "bottom";
-} = {}) {
+/** The MCP dropdown's state, rows and setup dialogs, shared by the composer pill and the + panel's
+ *  MCP submenu so both show the same menu. `watch` is off for the second copy: one instance
+ *  refreshing after each reply (and warning about refused servers) is enough. */
+export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
+  // Rows that open a dialog close the menu first; the host sets how when it renders the body.
+  const closeRef = useRef<() => void>(() => {});
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -112,7 +113,6 @@ export function McpComposerButton({
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const dialogOpen = useMcpServersDialogStore((s) => s.open);
   const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [blenderOpen, setBlenderOpen] = useState(false);
   const [blenderBusy, setBlenderBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
@@ -210,6 +210,7 @@ export function McpComposerButton({
   );
   const repliedRef = useRef(false);
   useEffect(() => {
+    if (!watch) return;
     if (replying) {
       repliedRef.current = true;
       return;
@@ -229,12 +230,12 @@ export function McpComposerButton({
         }
       }
     });
-  }, [replying, refresh]);
+  }, [replying, refresh, watch]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
   // chord as well as from this menu.
   useEffect(() => {
-    if (dialogOpen) return;
+    if (!watch || dialogOpen) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) void refresh();
@@ -242,7 +243,7 @@ export function McpComposerButton({
     return () => {
       cancelled = true;
     };
-  }, [refresh, dialogOpen]);
+  }, [refresh, dialogOpen, watch]);
 
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
@@ -280,7 +281,7 @@ export function McpComposerButton({
       <DropdownMenuItem
         key={id}
         onSelect={() => {
-          setMenuOpen(false);
+          closeRef.current();
           setEditorShown(id);
           setEditorOpen(id);
         }}
@@ -395,6 +396,145 @@ export function McpComposerButton({
     </DropdownMenuItem>
   );
 
+  const renderBody = (onClose: () => void) => {
+    closeRef.current = onClose;
+    return (
+      <>
+          <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
+          {usable ? null : (
+            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+              The loaded model cannot use MCP tools
+            </DropdownMenuLabel>
+          )}
+          {presets.map((preset) => {
+            const norm = normalizeMcpUrl(preset.url);
+            return renderRow({
+              key: preset.id,
+              label: preset.label ?? preset.displayName,
+              url: preset.url,
+              displayName: preset.displayName,
+              enabled: enabledUrls.has(norm),
+              existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
+              hint: preset.hint,
+              disablesWebSearch: preset.disablesWebSearch,
+            });
+          })}
+          <DropdownMenuItem
+            onSelect={() => {
+              closeRef.current();
+              setBlenderOpen(true);
+            }}
+            className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
+          >
+            <span className="truncate">Blender</span>
+            {blenderEnabled ? (
+              <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+            ) : null}
+          </DropdownMenuItem>
+          {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+            .filter((id) => !EDITOR_MCP[id].more)
+            .map(renderEditorRow)}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="unsloth-plus-menu mcp-menu">
+              {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+                .filter((id) => EDITOR_MCP[id].more)
+                .map(renderEditorRow)}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
+          {customServers.map((server) =>
+            renderRow({
+              key: server.id,
+              label: server.display_name,
+              url: server.url,
+              displayName: server.display_name,
+              enabled: server.is_enabled,
+              existing: server,
+              hint: server.probe_error ?? undefined,
+            }),
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => {
+              closeRef.current();
+              setDialogOpen(true);
+            }}
+          >
+            Manage MCP servers
+          </DropdownMenuItem>
+      </>
+    );
+  };
+  const dialogs = (
+    <>
+      <Dialog
+        open={blenderOpen}
+        onOpenChange={(open) => {
+          if (!open && blenderBusy) return;
+          setBlenderOpen(open);
+        }}
+      >
+        <DialogContent
+          className="max-w-lg max-h-[85dvh] overflow-y-auto"
+          showCloseButton={!blenderBusy}
+        >
+          <DialogHeader>
+            <DialogTitle>Blender MCP</DialogTitle>
+            <DialogDescription>
+              Let the model control Blender through MCP.
+            </DialogDescription>
+          </DialogHeader>
+          {blenderOpen && (
+            <BlenderMcpSetup
+              servers={servers}
+              disabled={false}
+              onBusyChange={setBlenderBusy}
+              onClose={() => setBlenderOpen(false)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={editorOpen !== null}
+        onOpenChange={(open) => {
+          if (!open && editorBusy) return;
+          if (!open) setEditorOpen(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-lg max-h-[85dvh] overflow-y-auto"
+          showCloseButton={!editorBusy}
+        >
+          <DialogHeader>
+            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
+            <DialogDescription>
+              Let the model control {EDITOR_MCP[editorShown].name} through MCP.
+            </DialogDescription>
+          </DialogHeader>
+          {editorOpen && (
+            <EditorMcpSetup
+              key={editorOpen}
+              editorId={editorOpen}
+              servers={servers}
+              onBusyChange={setEditorBusy}
+              onClose={() => setEditorOpen(null)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+  return { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs };
+}
+
+export function McpComposerButton({
+  side = "bottom",
+}: {
+  side?: "top" | "bottom";
+} = {}) {
+  const { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs } = useMcpMenu();
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <>
       <DropdownMenu
@@ -451,126 +591,10 @@ export function McpComposerButton({
           avoidCollisions={true}
           className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
         >
-          <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
-          {usable ? null : (
-            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              The loaded model cannot use MCP tools
-            </DropdownMenuLabel>
-          )}
-          {presets.map((preset) => {
-            const norm = normalizeMcpUrl(preset.url);
-            return renderRow({
-              key: preset.id,
-              label: preset.label ?? preset.displayName,
-              url: preset.url,
-              displayName: preset.displayName,
-              enabled: enabledUrls.has(norm),
-              existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
-              hint: preset.hint,
-              disablesWebSearch: preset.disablesWebSearch,
-            });
-          })}
-          <DropdownMenuItem
-            onSelect={() => {
-              setMenuOpen(false);
-              setBlenderOpen(true);
-            }}
-            className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
-          >
-            <span className="truncate">Blender</span>
-            {blenderEnabled ? (
-              <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-            ) : null}
-          </DropdownMenuItem>
-          {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-            .filter((id) => !EDITOR_MCP[id].more)
-            .map(renderEditorRow)}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="unsloth-plus-menu mcp-menu">
-              {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-                .filter((id) => EDITOR_MCP[id].more)
-                .map(renderEditorRow)}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
-          {customServers.map((server) =>
-            renderRow({
-              key: server.id,
-              label: server.display_name,
-              url: server.url,
-              displayName: server.display_name,
-              enabled: server.is_enabled,
-              existing: server,
-              hint: server.probe_error ?? undefined,
-            }),
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() => {
-              setMenuOpen(false);
-              setDialogOpen(true);
-            }}
-          >
-            Manage MCP servers
-          </DropdownMenuItem>
+          {renderBody(() => setMenuOpen(false))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog
-        open={blenderOpen}
-        onOpenChange={(open) => {
-          if (!open && blenderBusy) return;
-          setBlenderOpen(open);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!blenderBusy}
-        >
-          <DialogHeader>
-            <DialogTitle>Blender MCP</DialogTitle>
-            <DialogDescription>
-              Let the model control Blender through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {blenderOpen && (
-            <BlenderMcpSetup
-              servers={servers}
-              disabled={false}
-              onBusyChange={setBlenderBusy}
-              onClose={() => setBlenderOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={editorOpen !== null}
-        onOpenChange={(open) => {
-          if (!open && editorBusy) return;
-          if (!open) setEditorOpen(null);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!editorBusy}
-        >
-          <DialogHeader>
-            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
-            <DialogDescription>
-              Let the model control {EDITOR_MCP[editorShown].name} through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {editorOpen && (
-            <EditorMcpSetup
-              key={editorOpen}
-              editorId={editorOpen}
-              servers={servers}
-              onBusyChange={setEditorBusy}
-              onClose={() => setEditorOpen(null)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      {dialogs}
     </>
   );
 }

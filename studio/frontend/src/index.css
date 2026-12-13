@@ -4096,12 +4096,6 @@ html[data-chat-font] .aui-root {
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
 	}
-	.unsloth-plus-menu.composer-plus-menu .plus-menu-sub-label {
-		padding: calc(8px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(4px * var(--plus-s, 1));
-		font-size: calc(12px * var(--plus-s, 1));
-		font-weight: 400;
-		color: color-mix(in oklab, var(--foreground) 49%, transparent);
-	}
 	.plus-menu-empty {
 		padding: calc(6px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1));
 		font-size: calc(13px * var(--plus-s, 1));
@@ -4158,11 +4152,26 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) .plus-item-desc {
 		color: color-mix(in oklab, var(--popover-foreground) 53%, transparent) !important;
 	}
+	/* ChatGPT's chip: 14px tall, 12px medium text at the label's ink, on a faint wash. */
 	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		flex-shrink: 0;
-		height: calc(13px * var(--plus-s));
-		padding-inline: calc(8.5px * var(--plus-s));
-		font-size: calc(11px * var(--plus-s)) !important;
+		height: calc(14px * var(--plus-s));
+		padding-inline: calc(8px * var(--plus-s));
+		border-radius: 9999px;
+		font-size: calc(12px * var(--plus-s)) !important;
+		font-weight: 500;
+		line-height: calc(14px * var(--plus-s));
+		letter-spacing: 0.02em;
+		color: inherit !important;
+		background: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1)));
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
+		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
+	}
+	/* A green (on) row keeps a neutral chevron. */
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) > svg:last-child {
+		color: var(--popover-foreground) !important;
 	}
 	/* ChatGPT's hint line: muted, in line with the section labels, the last thing in the list. */
 	.plus-menu-footer {

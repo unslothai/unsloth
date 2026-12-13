@@ -325,7 +325,7 @@ import {
   holdAutoContinueRun,
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
-import { McpComposerButton } from "@/features/chat/mcp-composer-button";
+import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
 import {
   SkillsComposerButton,
   useSkillsSwitch,
@@ -7433,6 +7433,9 @@ const ComposerToolsMenu: FC<{
   );
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
+  // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
+  const mcpMenu = useMcpMenu({ watch: false });
+  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -7581,8 +7584,15 @@ const ComposerToolsMenu: FC<{
         />
       </DropdownMenuItem>
     ),
-    mcp: <PlusMcpSubmenu disabled={mcpDisabled} disabledHint={NEEDS_TOOL_MODEL} />,
-    skills: <PlusSkillsSubmenu />,
+    mcp: (
+      <PlusMcpSubmenu
+        mcp={mcpMenu}
+        onClose={() => setPlusMenuOpen(false)}
+        disabled={mcpDisabled}
+        disabledHint={NEEDS_TOOL_MODEL}
+      />
+    ),
+    skills: <PlusSkillsSubmenu onManage={() => setSkillsDialogOpen(true)} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
@@ -7652,7 +7662,7 @@ const ComposerToolsMenu: FC<{
               { key: "html", label: CONVERSATION_HTML_LABEL },
               { key: "pdf", label: CONVERSATION_PDF_LABEL },
             ]}
-            subContentClassName="unsloth-plus-menu w-[calc(176px*var(--ui-space-scale,1))]"
+            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu w-[calc(176px*var(--ui-space-scale,1))]"
             onSelect={(key) => {
               if (!activeThreadId) return;
               const exporters = {
@@ -7916,6 +7926,8 @@ const ComposerToolsMenu: FC<{
         open={newProjectOpen}
         onOpenChange={setNewProjectOpen}
       />
+      {mcpMenu.dialogs}
+      <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
     </>
   );
 };
