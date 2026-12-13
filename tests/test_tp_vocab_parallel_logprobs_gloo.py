@@ -676,7 +676,6 @@ def _case_full_weight(rank, world, tmp, head):
 
 
 def _case_masked_rows(rank, world, tmp, head):
-    """DPO-style mask (prompt / padding rows off): only the kept rows are scored, outputs and grads unchanged."""
     from torch.distributed.device_mesh import init_device_mesh
 
     model = _build(head)
@@ -684,7 +683,7 @@ def _case_masked_rows(rank, world, tmp, head):
     tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
     lm_head = _head(model)
     h, t, w_logp, w_ent = _inputs(model, rows = 2, cols = 6)
-    t[1, 5] = -100  # an invalid target inside the mask stays masked
+    t[1, 5] = -100
     masks = {
         "prompt": torch.tensor(
             [[False, False, False, True, True, True], [False, False, True, True, True, True]]

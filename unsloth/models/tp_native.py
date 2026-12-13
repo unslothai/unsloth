@@ -5150,9 +5150,7 @@ def vocab_parallel_masked_logprobs(
         and _vocab_ce_compact()
         and hidden.shape[:-1] == keep.shape
     ):
-        # Score only the kept rows (DPO / KTO prompt and padding rows are masked): masked rows were projected as
-        # zero hidden states, so this only drops work. tp ranks share the batch and mask, so they drop the same
-        # rows, as in vocab_parallel_cross_entropy. All-masked keeps every row for its collectives and grads.
+        # tp ranks share the mask, so they drop the same rows; all-masked keeps every row for collectives and grads.
         flat = keep.reshape(-1)
         kept = int(flat.sum())
         if 0 < kept < flat.numel():
