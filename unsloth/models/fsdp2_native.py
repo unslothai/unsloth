@@ -5415,6 +5415,9 @@ def _regroup_positional_embeddings(trainer, inner, state, numels):
 
     if signature(saved) == signature(live):
         return state, None
+    # Only an embedding split change: other layouts (custom groups) keep the size based positional path.
+    if _marks_32(saved) == _marks_32(live) and not _dropped_empty_group(saved, live):
+        return state, None
     if any("param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *live)):
         return state, None
     decay = set(trainer.get_decay_parameter_names(trainer.model))
