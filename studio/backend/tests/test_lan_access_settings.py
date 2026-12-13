@@ -1928,7 +1928,7 @@ def test_automatic_refresh_restarts_only_when_a_new_address_appears(monkeypatch)
     monkeypatch.setattr(
         lan_settings,
         "_restart_lan_access_locked",
-        lambda _app: restarts.append(True) or {"state": "online"},
+        lambda _app, **_kw: restarts.append(True) or {"state": "online"},
     )
     monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
 
@@ -1964,7 +1964,7 @@ def test_automatic_refresh_leaves_chosen_addresses_and_wildcard_launches_alone(
     monkeypatch.setattr(
         lan_settings,
         "_restart_lan_access_locked",
-        lambda _app: restarts.append(True) or {"state": "online"},
+        lambda _app, **_kw: restarts.append(True) or {"state": "online"},
     )
 
     lan_settings.set_lan_access_addresses(["10.0.0.7"])
@@ -1997,7 +1997,7 @@ def test_automatic_refresh_leaves_a_healthy_listener_when_the_new_port_is_busy(m
     monkeypatch.setattr(
         lan_settings,
         "_restart_lan_access_locked",
-        lambda _app: restarts.append(True) or {"state": "online"},
+        lambda _app, **_kw: restarts.append(True) or {"state": "online"},
     )
     monkeypatch.setattr(
         lan_access, "_already_served", lambda address, port: address == "100.64.1.8"
@@ -2029,7 +2029,7 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
     monkeypatch.setattr(
         lan_settings,
         "_restart_lan_access_locked",
-        lambda _app: restarts.append(True) or {"state": "online"},
+        lambda _app, **_kw: restarts.append(True) or {"state": "online"},
     )
     monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
 
@@ -2042,6 +2042,53 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
     detected.append("100.64.1.8")
     assert lan_settings.refresh_automatic_lan_access(app) is True
     assert restarts == [True, True]
+
+
+def test_automatic_refresh_keeps_the_port_the_listener_already_uses(monkeypatch):
+    # Wi-Fi fell back to 8889; restarting from 8888 would let the new VPN address alone take 8888.
+    app = _app()
+    listener = {"running": True, "addresses": ["10.0.0.7"], "port": 8889, "error": None}
+    starts = []
+
+    def start_listener(_app, _loop, port, fallback_ports, _selected):
+        starts.append((port, fallback_ports))
+        listener.update(running = True, addresses = ["10.0.0.7", "100.64.1.8"], port = port)
+        return tuple(listener["addresses"])
+
+    def stop_listener():
+        listener.update(running = False, addresses = [], port = None)
+        return True
+
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: ["10.0.0.7", "100.64.1.8"] if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(lan_access, "lan_listener_status", lambda: dict(listener))
+    monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
+    monkeypatch.setattr(lan_access, "start_lan_listener", start_listener)
+    monkeypatch.setattr(lan_access, "stop_lan_listener", stop_listener)
+    monkeypatch.setattr(lan_settings, "_server_loop", lambda _state: object())
+    monkeypatch.setattr(lan_settings, "_read_lan_access_port", lambda strict = False: None)
+    monkeypatch.setattr(lan_settings, "_read_lan_access_addresses", lambda strict = False: None)
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {
+            "state": "online" if listener["running"] else "off",
+            "managed_by": "settings" if listener["running"] else None,
+            "can_start": not listener["running"],
+            "can_stop": listener["running"],
+            "block_reason": None,
+            "error": None,
+        },
+    )
+
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    port, fallback = starts[0]
+    assert port == 8889
+    assert 8888 in fallback and 8889 not in fallback
+    assert listener["port"] == 8889
 
 
 def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):

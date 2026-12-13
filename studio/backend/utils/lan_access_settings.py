@@ -630,7 +630,7 @@ def start_lan_access(app) -> dict:
     return status
 
 
-def _start_lan_access_locked(app) -> dict:
+def _start_lan_access_locked(app, prefer_port: int | None = None) -> dict:
     from lan_access import start_lan_listener
 
     status = lan_access_status(app)
@@ -640,6 +640,9 @@ def _start_lan_access_locked(app) -> dict:
         raise RuntimeError(status["block_reason"] or "operation_in_progress")
 
     ports = lan_access_port_candidates()
+    # the first port that binds any address wins, so a refresh from 8888 could keep only the new address
+    if prefer_port in ports:
+        ports = (prefer_port, *(p for p in ports if p != prefer_port))
     selected = _read_lan_access_addresses(strict = True)
     addresses = start_lan_listener(
         app,
@@ -687,7 +690,7 @@ def restart_lan_access(app) -> dict:
     return status
 
 
-def _restart_lan_access_locked(app) -> dict:
+def _restart_lan_access_locked(app, prefer_port: int | None = None) -> dict:
     from lan_access import clear_lan_listener_error, stop_lan_listener
 
     status = lan_access_status(app)
@@ -707,7 +710,7 @@ def _restart_lan_access_locked(app) -> dict:
     # the shutdown hook closes the listener without this lock, and must not be undone
     if is_process_shutting_down():
         raise RuntimeError("server_shutting_down")
-    return _start_lan_access_locked(app)
+    return _start_lan_access_locked(app, prefer_port)
 
 
 # Binds each detected address, not 0.0.0.0 (collides with loopback); new addresses need a restart.
@@ -790,7 +793,7 @@ def refresh_automatic_lan_access(app, stop: threading.Event | None = None) -> bo
             "LAN access found new addresses after start (%s); restarting to bind them",
             ", ".join(bindable),
         )
-        _restart_lan_access_locked(app)
+        _restart_lan_access_locked(app, prefer_port = port)
         now_bound = set(lan_listener_status().get("addresses") or [])
     _unbindable_addresses.update(a for a in bindable if a not in now_bound)
     return True
