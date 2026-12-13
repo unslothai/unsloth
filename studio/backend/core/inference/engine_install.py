@@ -919,6 +919,14 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
     )
 
 
+def _hsa_override_unmappable() -> bool:
+    """A per-node override, or one ROCr accepts with no gfx name; a rejected value leaves the real target."""
+    if any(key.startswith("HSA_OVERRIDE_GFX_VERSION_") for key in os.environ):
+        return True
+    value = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").lstrip()
+    return bool(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value)) and int(value.split(".")[0]) <= 63
+
+
 def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets, hsa_override_gfx_target
@@ -927,9 +935,7 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     if not arches:
         kernel = amd_kfd_gpu_gfx_targets()
         override = hsa_override_gfx_target()
-        if override is None and any(
-            key.startswith("HSA_OVERRIDE_GFX_VERSION") for key in os.environ
-        ):
+        if override is None and _hsa_override_unmappable():
             return None
         if kernel is not None:
             # ROCr presents a global override for every GPU KFD lists; the kernel's target ignores it.
