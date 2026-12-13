@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { PlusItemText, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
+import { PLUS_ITEM_DESCRIPTIONS, PlusItemText, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuSub, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { McpServerIcon, Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -20,7 +20,7 @@ export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
     <DropdownMenuSub onOpenChange={(open) => open && refreshSkillsCatalog()}>
       <DropdownMenuSubTrigger className={skillsOn ? "text-primary font-medium" : undefined}>
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        <PlusItemText label="Skills" description="Choose which skills load" />
+        <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
       </DropdownMenuSubTrigger>
       <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
         {/* Switching a skill on here also turns Skills on, which the pill never needs to. */}
@@ -47,7 +47,7 @@ export function PlusMcpSubmenu({
     <DropdownMenuSub onOpenChange={(open) => open && void mcp.refresh()}>
       <DropdownMenuSubTrigger disabled={disabled} className={mcp.active ? "text-primary font-medium" : undefined}>
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        <PlusItemText label="MCP" description={disabled ? disabledHint : "Choose servers"} />
+        <PlusItemText label="MCP" description={disabled ? disabledHint : PLUS_ITEM_DESCRIPTIONS.mcp} />
       </DropdownMenuSubTrigger>
       <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
         {mcp.renderBody(onClose)}
