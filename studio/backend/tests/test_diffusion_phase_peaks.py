@@ -770,3 +770,37 @@ def test_decode_release_does_not_count_split_cache_and_returns_the_released_segm
     monkeypatch.setitem(sys.modules, "torch", fake)
     assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is None
     assert calls == [] and fake.emptied == 0
+
+
+def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blocks(monkeypatch):
+    """Split blocks of a partly used fixed segment and graph pools never back the decode; on the expandable
+    segments streamed NVIDIA loads use, the OOM retry unmaps free blocks, so they count."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    G = 1 << 30
+    segments = [
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": 4 * G, "active_size": 3 * G},
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": G, "active_size": 0},
+        {"device": 0, "segment_pool_id": (1, 0), "total_size": 2 * G, "active_size": 0},
+        {"device": 1, "segment_pool_id": (0, 0), "total_size": 8 * G, "active_size": 0},
+        {
+            "device": 0,
+            "segment_pool_id": (0, 0),
+            "is_expandable": True,
+            "total_size": 6 * G,
+            "active_size": 3 * G,
+            "blocks": [
+                {"size": 2 * G, "state": "inactive"},
+                {"size": 3 * G, "state": "active_allocated"},
+                {"size": G, "state": "inactive"},
+            ],
+        },
+    ]
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: segments)
+    assert dm._decode_usable_cache_bytes(0) == G + 3 * G
+
+    def _broken():
+        raise RuntimeError("no snapshot")
+
+    monkeypatch.setattr(cg, "_allocator_segments", _broken)
+    assert dm._decode_usable_cache_bytes(0) is None

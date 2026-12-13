@@ -7135,6 +7135,33 @@ def decode_need_mib(
     return int(math.ceil(float(decode_mib) * scale * _MEASURED_PEAK_MARGIN))
 
 
+def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
+    """Default-pool cache one large allocation can use once the allocator's OOM retry releases it: whole free
+    fixed segments and every free block of an expandable one. Split blocks of a partly used fixed segment
+    (7900 XTX, Qwen-Image 1024^2: 5 GiB decode OOM on every queued request) and graph pools are excluded.
+    None if the snapshot is unreadable."""
+    try:
+        from .diffusion_cuda_graph import _allocator_segments
+
+        usable = 0
+        for seg in _allocator_segments():
+            if device is not None and seg.get("device", device) != device:
+                continue
+            if tuple(seg.get("segment_pool_id") or (0, 0)) != (0, 0):
+                continue
+            if seg.get("is_expandable"):
+                usable += sum(
+                    int(b.get("size", 0))
+                    for b in seg.get("blocks", ())
+                    if b.get("state") == "inactive"
+                )
+            elif int(seg.get("active_size", 1)) == 0:
+                usable += int(seg.get("total_size", 0))
+        return usable
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def release_for_decode(
     pipe: Any,
     *,
@@ -7162,20 +7189,20 @@ def release_for_decode(
         free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
         # keep the VRAM Budget reserve free, like every other decode-time check
         free -= user_budget_reserve_bytes(dev, total)
-        # only the cache an ordinary decode allocation can reuse: a CUDA graph pool's free blocks are not
-        cached = max(
-            0,
-            int(torch.cuda.memory_reserved(dev))
-            - int(torch.cuda.memory_allocated(dev))
-            - _graph_held_cache_bytes(dev.index),
-        )
-        # A free block inside a segment still partly in use cannot back the decode's one large allocation (5 GiB at
-        # Qwen-Image 1024^2): counting it let a 7900 XTX release too little and OOM on every queued request.
-        stats = getattr(torch.cuda, "memory_stats", None)
-        split = int(
-            (stats(dev) if callable(stats) else {}).get("inactive_split_bytes.all.current", 0) or 0
-        )
-        cached = max(0, cached - split)
+        cached = _decode_usable_cache_bytes(dev.index)
+        if cached is None:
+            stats = getattr(torch.cuda, "memory_stats", None)
+            split = int(
+                (stats(dev) if callable(stats) else {}).get("inactive_split_bytes.all.current", 0)
+                or 0
+            )
+            cached = max(
+                0,
+                int(torch.cuda.memory_reserved(dev))
+                - int(torch.cuda.memory_allocated(dev))
+                - _graph_held_cache_bytes(dev.index)
+                - split,
+            )
         short = need + _DECODE_SLACK_MIB - ((free + cached) >> 20)
     except Exception as exc:  # noqa: BLE001 - unreadable: the decode's OOM retry still frees the card
         if logger is not None:
@@ -7185,8 +7212,7 @@ def release_for_decode(
         return None
     restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
     if restore is not None:
-        # The released weights sit in the allocator cache; hand whole segments back to the driver so the decode's
-        # largest allocation can map them instead of failing next to cache it cannot use.
+        # hand the released segments back so the decode's largest allocation can map them
         empty_cache = getattr(torch.cuda, "empty_cache", None)
         if callable(empty_cache):
             try:
