@@ -313,6 +313,10 @@ import {
   providerSupportsFastMode,
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
+import {
+  enabledCodeToolNames,
+  useCodeToolSelectionStore,
+} from "../stores/code-tool-selection-store";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
@@ -2548,7 +2552,7 @@ export async function buildLocalTokenCountExtras(
     enabled_tools: [
       ...(ragOn ? ["search_knowledge_base"] : []),
       ...(toolsEnabled ? ["web_search"] : []),
-      ...(codeToolsEnabled ? ["python", "terminal", "edit_file", "view_image"] : []),
+      ...(codeToolsEnabled ? [...enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled)] : []),
       // match the request gate so token pricing includes only sent skill tools.
       ...skillTools,
       ...browserTools,
@@ -5676,6 +5680,9 @@ export function createOpenAIStreamAdapter(
         hosted: hostedCodeToolsForThisTurn,
       } = selectCodeToolNames({
         codeToolsEnabled,
+        allowedLocalTools: enabledCodeToolNames(
+          useCodeToolSelectionStore.getState().enabled,
+        ),
         hostedCodeExecutionForThisTurn: codeExecEnabledForThisTurn,
         providerHostsCodeExecution: providerHostsCodeExecution(
           externalProvider?.providerType,
@@ -7631,7 +7638,7 @@ export function createOpenAIStreamAdapter(
                     ...(toolsEnabled ? ["web_search"] : []),
                     ...skillTools,
                     ...(codeToolsEnabled
-                      ? ["python", "terminal", "edit_file", "view_image"]
+                      ? [...enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled)]
                       : []),
                     ...browserTools,
                     ...computerTools,

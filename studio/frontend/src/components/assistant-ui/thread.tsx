@@ -485,6 +485,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
+import { CodeToolsPill } from "@/features/chat/code-tools-picker";
 import {
   BranchNextIcon,
   BranchPrevIcon,
@@ -7046,26 +7047,11 @@ const CodeToolsToggle: FC = () => {
   const disabled = modelLoaded && !(supportsTools || supportsBuiltinCodeExecution);
 
   return (
-    <button
-      type="button"
+    <CodeToolsPill
+      active={codeToolsEnabled}
       disabled={disabled}
-      onClick={() => setCodeToolsEnabled(!codeToolsEnabled)}
-      className="composer-pill-btn"
-      data-pill-label="Tools"
-      data-active={codeToolsEnabled && !disabled ? "true" : "false"}
-      aria-label={
-        codeToolsEnabled ? t("chatComposer.disableTools") : t("chatComposer.enableTools")
-      }
-    >
-      <PillGlyph>
-        <HugeiconsIcon
-          icon={CodeIcon}
-          className="size-[calc(18.5px*var(--ui-space-scale,1))]"
-          strokeWidth={2}
-        />
-      </PillGlyph>
-      <span>{t("settings.chat.menu.tools")}</span>
-    </button>
+      onToggle={() => setCodeToolsEnabled(!codeToolsEnabled)}
+    />
   );
 };
 
