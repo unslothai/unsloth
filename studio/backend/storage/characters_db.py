@@ -242,6 +242,32 @@ def seeded_starters() -> set[str]:
         return {row[0] for row in conn.execute("SELECT starter_id FROM character_starters")}
 
 
+def retire_starter(starter_id: str, name: str) -> int:
+    """Once per account: deletes never-edited, never-cast copies of a starter no longer bundled. Returns how many."""
+    with _connect("BEGIN IMMEDIATE") as conn:
+        # The marker shares the seeding table, so a card the user makes later under this name is never touched.
+        claimed = conn.execute(
+            "INSERT OR IGNORE INTO character_starters (starter_id, seeded_at) VALUES (?, ?)",
+            (f"retired:{starter_id}", now_ms()),
+        ).rowcount
+        if not claimed:
+            return 0
+        # Any edit, avatar change or favorite bumps updated_at.
+        ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM characters WHERE name = ? AND creator = 'Unsloth'"
+                " AND updated_at = created_at AND tags_json LIKE '%\"Starter\"%'"
+                " AND NOT EXISTS (SELECT 1 FROM chat_cast c WHERE c.character_id = characters.id)",
+                (name,),
+            )
+        ]
+        conn.executemany("DELETE FROM characters WHERE id = ?", [(i,) for i in ids])
+    for character_id in ids:
+        delete_avatar("characters", character_id)
+    return len(ids)
+
+
 def update_character(
     character_id: str,
     fields: dict,

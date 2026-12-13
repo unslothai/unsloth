@@ -29,6 +29,12 @@ STARTERS = (
     "kip",
     "rin-takeda",
 )
+# No longer bundled: copies an account never edited or chatted with are removed once.
+RETIRED_STARTERS = {
+    "sloane-mercer": "Sloane Mercer",
+    "vivienne-hart": "Dr. Vivienne Hart",
+    "julian-cross": "Julian Cross",
+}
 # Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()
 
@@ -43,6 +49,12 @@ def seed_starters() -> None:
     except Exception:  # noqa: BLE001
         logger.warning("Could not read which starter characters were seeded", exc_info = True)
         return
+    for starter, name in RETIRED_STARTERS.items():
+        if starter in seeded and f"retired:{starter}" not in seeded:
+            try:
+                db.retire_starter(starter, name)
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not remove the retired starter %s", starter, exc_info = True)
     if all(s in seeded for s in STARTERS):
         _fully_seeded_db_paths.add(db_path)
         return
