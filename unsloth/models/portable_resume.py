@@ -1039,6 +1039,11 @@ def _bnb_import(inner, state_dict):
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
+    # As in _LocalShardMixin.load_state_dict: resolve per-module overrides (FP32 embeddings) before init_state.
+    if not getattr(inner, "initialized", True) and callable(
+        getattr(inner, "check_overrides", None)
+    ):
+        inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
         for gindex, group in enumerate(inner.param_groups)
