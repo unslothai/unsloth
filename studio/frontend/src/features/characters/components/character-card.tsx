@@ -140,8 +140,7 @@ export function CharacterCard({
             variant="primary"
             onClick={onChat}
             // Not on touch: with no hover it would be an invisible button over the card.
-            // An opaque hover: the shared bg-primary/80 would let the name show through.
-            className="absolute bottom-3 left-3 rounded-full opacity-0 shadow-md transition-opacity hover:bg-[color-mix(in_oklab,var(--primary),black_12%)] focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden dark:hover:bg-[color-mix(in_oklab,var(--primary),white_12%)]"
+            className="absolute bottom-3 left-3 rounded-full opacity-0 shadow-md transition-opacity focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden"
           >
             {t("characters.chatAction")}
           </Button>

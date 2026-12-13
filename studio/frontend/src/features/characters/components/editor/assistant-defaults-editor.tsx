@@ -13,6 +13,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { MAX_CONTEXT_MESSAGES } from "../../draft";
 import { useLoadedModel } from "../../hooks/use-loaded-model";
 import type { AssistantSettings } from "../../types";
+import { NumericValueInput, snapSliderToStep } from "@/features/model-picker/components/numeric-value-input";
 import { ClampedNumberInput } from "../clamped-number-input";
 
 const NO_KNOWLEDGE = "__none__";
@@ -54,20 +55,6 @@ export function AssistantDefaultsEditor({
   return (
     <div className="flex flex-col gap-5" data-testid="assistant-defaults">
       <p className="text-ui-13 text-muted-foreground">{t("characters.assistants.defaultsHint")}</p>
-      <Row label={t("characters.assistants.temperature")} hint={t("characters.assistants.modelDefaultHint")}
-        on={assistant.temperature !== undefined} onToggle={(on) => optional("temperature", on)}>
-        {assistant.temperature === undefined ? null : (
-          <SliderValue value={assistant.temperature} min={0} max={2} step={0.05} label={t("characters.assistants.temperature")}
-            onChange={(temperature) => set({ temperature })} />
-        )}
-      </Row>
-      <Row label={t("characters.assistants.topP")} hint={t("characters.assistants.modelDefaultHint")}
-        on={assistant.topP !== undefined} onToggle={(on) => optional("topP", on)}>
-        {assistant.topP === undefined ? null : (
-          <SliderValue value={assistant.topP} min={0} max={1} step={0.01} label={t("characters.assistants.topP")}
-            onChange={(topP) => set({ topP })} />
-        )}
-      </Row>
       <Row label={t("characters.assistants.webSearch")} hint={t("characters.assistants.webSearchHint")}
         on={Boolean(assistant.webSearch)} onToggle={(webSearch) => set({ webSearch })} />
       <Row label={t("characters.assistants.codeTools")} hint={t("characters.assistants.codeToolsHint")}
@@ -186,6 +173,26 @@ export function AssistantDefaultsEditor({
           </Button>
         </div>
       </div>
+      <SamplingRow
+        label={t("characters.assistants.temperature")}
+        hint={t("characters.assistants.modelDefaultHint")}
+        value={assistant.temperature}
+        min={0}
+        max={2}
+        step={0.01}
+        onToggle={(on) => optional("temperature", on)}
+        onChange={(temperature) => set({ temperature })}
+      />
+      <SamplingRow
+        label={t("characters.assistants.topP")}
+        hint={t("characters.assistants.modelDefaultHint")}
+        value={assistant.topP}
+        min={0}
+        max={1}
+        step={0.01}
+        onToggle={(on) => optional("topP", on)}
+        onChange={(topP) => set({ topP })}
+      />
     </div>
   );
 }
@@ -217,25 +224,50 @@ function Row({
   );
 }
 
-function SliderValue({
+/** Label, slider and a typeable value on one row, like Run settings; off leaves the chat's own value. */
+function SamplingRow({
+  label,
+  hint,
   value,
   min,
   max,
   step,
-  label,
+  onToggle,
   onChange,
 }: {
-  value: number;
+  label: string;
+  hint: string;
+  value: number | undefined;
   min: number;
   max: number;
   step: number;
-  label: string;
+  onToggle: (on: boolean) => void;
   onChange: (value: number) => void;
 }) {
+  const on = value !== undefined;
   return (
-    <div className="flex items-center gap-3">
-      <Slider value={[value]} min={min} max={max} step={step} className="flex-1" aria-label={label} onValueChange={([next]) => onChange(next)} />
-      <span className="w-10 text-right text-ui-13 tabular-nums text-muted-foreground">{value.toFixed(2)}</span>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <span className="flex min-w-48 flex-col gap-0.5">
+        <span className="text-ui-14 font-semibold text-foreground">{label}</span>
+        <span className="text-ui-13 text-muted-foreground">{hint}</span>
+      </span>
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-3">
+        {on ? (
+          <>
+            <Slider
+              value={[value]}
+              min={min}
+              max={max}
+              step={step}
+              className="min-w-24 max-w-72 flex-1"
+              aria-label={label}
+              onValueChange={([next]) => onChange(snapSliderToStep(next, step, min, max))}
+            />
+            <NumericValueInput value={value} min={min} max={max} step={step} onChange={onChange} ariaLabel={label} size={4} className="panel-number-input" />
+          </>
+        ) : null}
+        <Switch checked={on} onCheckedChange={onToggle} aria-label={label} />
+      </div>
     </div>
   );
 }

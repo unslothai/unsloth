@@ -205,3 +205,24 @@ test("thinking off drops the effort, and new defaults save only when set", () =>
     thinkingEffort: "low",
   });
 });
+
+test("editor sections remember their last state per editor, not per card", async () => {
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    },
+  };
+  const { rememberSectionOpen, rememberedSectionOpen } = await import("../src/features/characters/section-memory.ts");
+  assert.equal(rememberedSectionOpen("assistant", "defaults"), undefined);
+  rememberSectionOpen("assistant", "defaults", false);
+  rememberSectionOpen("character", "defaults", true);
+  rememberSectionOpen("assistant", "voice", true);
+  assert.equal(rememberedSectionOpen("assistant", "defaults"), false);
+  assert.equal(rememberedSectionOpen("character", "defaults"), true);
+  assert.equal(store.size, 2, "one small map per editor");
+  store.set("unsloth_assistant_editor_sections", "not json");
+  assert.equal(rememberedSectionOpen("assistant", "voice"), undefined);
+  delete (globalThis as { window?: unknown }).window;
+});
