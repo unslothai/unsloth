@@ -268,19 +268,19 @@ def _cap_compile_workers(
 ) -> Optional[int]:
     global _capped_to, _original_threads
     try:
-        if _env_off(COMPILE_POOL_HOST_RAM_ENV):
-            return None
-        if (os.environ.get("TORCHINDUCTOR_COMPILE_THREADS") or "").strip():
-            return None
         from . import diffusion_compile_config
         from . import diffusion_small_host as small_host
 
         if _capped_to is not None:
-            # Inductor's own count again before it is re-judged.
+            # Inductor's own count again before it is re-judged, or kept when the cap is switched off.
             diffusion_compile_config.set_knob(
                 "torch._inductor.config", "compile_threads", _original_threads
             )
             _capped_to = None
+        if _env_off(COMPILE_POOL_HOST_RAM_ENV):
+            return None
+        if (os.environ.get("TORCHINDUCTOR_COMPILE_THREADS") or "").strip():
+            return None
         current = _inductor_default_threads()
         total, available = small_host.host_ram_mib()
         components = getattr(pipe, "components", None)

@@ -189,6 +189,18 @@ def test_kill_switch_and_explicit_threads_keep_inductors_count(monkeypatch, env)
     assert knobs.sets == []
 
 
+@pytest.mark.parametrize(
+    "env", [(H.COMPILE_POOL_HOST_RAM_ENV, "0"), ("TORCHINDUCTOR_COMPILE_THREADS", "8")]
+)
+def test_kill_switch_lifts_a_cap_an_earlier_load_set(monkeypatch, env):
+    """Before: the switch returned before the earlier load's cap was restored, so it stayed in effect."""
+    knobs = _patch(monkeypatch, available = 4_000, pending = 0)
+    assert H.cap_compile_workers(object(), _Log()) == 2
+    monkeypatch.setenv(*env)
+    assert H.cap_compile_workers(object(), _Log()) is None
+    assert knobs.value == 32 and H._capped_to is None
+
+
 def test_mapped_host_mib_counts_only_file_mapped_weights(tmp_path):
     import sys
 
