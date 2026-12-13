@@ -1238,11 +1238,15 @@ def _stance_mark() -> tuple:
 
 # Every armed denoiser, image or video, so a process-wide set_stance can stay off while any of them compiles.
 _INSTANCES: "weakref.WeakSet[BackgroundCompile]" = weakref.WeakSet()
+# A load arms one while a render scans: a WeakSet iterates in Python, so an unlocked add raises mid-scan.
+_INSTANCES_LOCK = threading.Lock()
 
 
 def any_compiling() -> bool:
     """A background compile thread (any backend) is compiling now: set_stance is process wide."""
-    for bg in list(_INSTANCES):
+    with _INSTANCES_LOCK:
+        armed = list(_INSTANCES)
+    for bg in armed:
         try:
             if getattr(bg, "stopped_while_held", False) and bg._pause_depth:
                 continue
@@ -1315,7 +1319,8 @@ class BackgroundCompile:
         self._stopped_how = ""
         # A frozen compile holds dynamo's compile_lock: freeze only once the proxy that thaws it is in place.
         self._lock_proxy = False
-        _INSTANCES.add(self)
+        with _INSTANCES_LOCK:
+            _INSTANCES.add(self)
 
     def yields(self) -> bool:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()

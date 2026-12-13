@@ -835,6 +835,53 @@ def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(mo
         torch._dynamo.reset()
 
 
+def test_any_compiling_survives_a_load_arming_a_compile_mid_scan(monkeypatch):
+    """A load on another thread arms a background compile while a render scans for one: the scan must not raise
+    "Set changed size during iteration" (a WeakSet iterates in Python, between bytecodes)."""
+    pytest.importorskip("torch")
+    import threading
+    import weakref
+
+    from core.inference import diffusion_bg_compile
+
+    keep: list = []
+    errors: list = []
+
+    class _Racing(weakref.WeakSet):
+        def __iter__(self):
+            first = True
+            for item in super().__iter__():
+                if first:
+                    first = False
+
+                    def _load():
+                        try:
+                            keep.append(
+                                diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            errors.append(exc)
+
+                    loader = threading.Thread(target = _load)
+                    loader.start()
+                    loader.join(
+                        0.5
+                    )  # unlocked: the load lands mid-scan; locked: it waits for the scan
+                    keep.append(loader)
+                yield item
+
+    racing = _Racing()
+    monkeypatch.setattr(diffusion_bg_compile, "_INSTANCES", racing)
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    assert not diffusion_bg_compile.any_compiling()
+    for item in keep:
+        if isinstance(item, threading.Thread):
+            item.join(5)
+    assert not errors
+    assert len(racing) == 3
+
+
 def test_any_compiling_sees_every_armed_background_compile():
     pytest.importorskip("torch")
     from core.inference import diffusion_bg_compile
