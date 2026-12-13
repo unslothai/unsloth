@@ -1550,7 +1550,13 @@ class _ClockedAttention:
         self.calls += 1
 
 
-def _clocked_race(monkeypatch, step: int, after: float, kernel: bool):
+def _clocked_race(
+    monkeypatch,
+    step: int,
+    after: float,
+    kernel: bool,
+    kernel_pair = False,
+):
     H = _h3_image()
     attn = _ClockedAttention(step, after, kernel)
 
@@ -1571,8 +1577,17 @@ def _clocked_race(monkeypatch, step: int, after: float, kernel: bool):
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
     block = types.SimpleNamespace(attn = attn, norm1 = types.SimpleNamespace(normalized_shape = (8,)))
     transformer = types.SimpleNamespace(transformer_blocks = [block], rope = lambda pos: None)
-    found = H.race_checkpoint_attention(transformer, {attn: "native"}, torch.float32, kernel = kernel)
+    found = H.race_checkpoint_attention(
+        transformer, {attn: "native"}, torch.float32, kernel = kernel, kernel_pair = kernel_pair
+    )
     return found, attn.calls
+
+
+def test_gfx1151_times_only_two_arms_at_2k(monkeypatch):
+    result, calls = _clocked_race(monkeypatch, 10**6, 1.0, True, kernel_pair = True)
+    assert calls == 2 * (2 + _h3_image()._RACE_ROUNDS)
+    assert result["ms"] == pytest.approx([10.0, 8.8])
+    assert result["ratio"] == pytest.approx(0.88)
 
 
 @pytest.mark.parametrize("after", [0.85, 1.15])
@@ -2890,3 +2905,90 @@ def test_torchscript_tracing_records_the_op(monkeypatch):
     traced = torch.jit.trace(Attend(), (q, q, q), check_trace = False)
     assert "int8_attention_nhd" in str(traced.graph), traced.graph
     assert not I._tracing()
+
+
+def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
+    import logging
+
+    from core.inference import diffusion_minimax_h3_image_rdna as rdna
+
+    H = _h3_image()
+    model = types.SimpleNamespace()
+    log = logging.getLogger(__name__)
+    proc = types.SimpleNamespace(_unsloth_int8 = False, _unsloth_stock_dispatch = True)
+    mods = [types.SimpleNamespace(heads = 56, head_dim = 128, processor = proc)]
+    monkeypatch.setattr(H.sys, "platform", "linux")
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", "gfx1151")[i])
+    monkeypatch.setattr(rdna, "rdna_native_qkv", lambda model: True)
+    monkeypatch.delenv(I.INT8_ATTENTION_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_GFX1151_RACE", raising = False)
+    calls = []
+
+    def check(*args, **kwargs):
+        calls.append(True)
+        proc._unsloth_int8 = True
+        proc._unsloth_int8_impl = "triton"
+        return 1
+
+    def run(dev = "cuda:1", sage = False):
+        return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
+
+    monkeypatch.setattr(I, "install_int8_attention", check)
+    monkeypatch.setenv(H.GFX1151_RACE_ENV, "0")
+    assert not run()
+    monkeypatch.delenv(H.GFX1151_RACE_ENV)
+    monkeypatch.setattr(H.sys, "platform", "win32")
+    assert not run()
+    monkeypatch.setattr(H.sys, "platform", "linux")
+    assert not run("cuda:0") and not run(sage = None) and not run(sage = True)
+    assert not calls
+    monkeypatch.setattr(H, "race_checkpoint_attention", lambda *a, **kw: None)
+    assert not run() and len(calls) == 1 and not proc._unsloth_int8
+    times = [10.0, 9.5]
+    monkeypatch.setattr(
+        H,
+        "race_checkpoint_attention",
+        lambda *a, **kw: {"ms": times, "ratio": times[1] / times[0]},
+    )
+    assert not run() and not proc._unsloth_int8
+    times[1] = 8.8
+    assert run() == 1 and proc._unsloth_int8 and proc._unsloth_int8_image_2k
+    assert proc._unsloth_int8_min_tokens == 4096
+
+
+def test_h3_image_gfx1151_race_only_routes_the_measured_bucket(monkeypatch, _active_backend):
+    h3, A = _h3()
+    model = _tiny_h3(h3)
+    model.set_attention_backend("_native_math")
+    assert A.install_strided_attention(model) == 3
+    attn = I.int8_processors(model)[0]
+    proc = attn.processor
+    proc._unsloth_int8 = proc._unsloth_int8_image_2k = True
+    proc._unsloth_int8_min_tokens = 4096
+    calls = []
+    monkeypatch.setattr(I, "int8_attention_call", lambda q, k, v: calls.append(q.shape[:2]) or q)
+    monkeypatch.setattr(F, "scaled_dot_product_attention", lambda q, k, v, **kw: q)
+    with torch.no_grad():
+        for batch, rows in ((1, 4095), (1, 4113), (1, 4608), (1, 4609), (2, 4113)):
+            attn(torch.zeros(batch, rows, attn.to_q.in_features), None, None)
+    assert calls == [(1, 4113), (1, 4608)]
+
+
+def test_gfx1151_solo_win_needs_its_own_exact_batch_verdict(monkeypatch):
+    from core.inference import diffusion_batch_race as base
+    from core.inference import diffusion_minimax_h3_image_batch_race as batch
+
+    H = _h3_image()
+    dit = types.SimpleNamespace()
+    state = types.SimpleNamespace(pipe = types.SimpleNamespace(transformer = dit))
+    monkeypatch.setattr(base, "load_key", lambda state: "same-load")
+    stock = batch.verdict_key(state, 2048, 2048, 6, 2)
+    attn = torch.nn.Module()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = True, _unsloth_int8_image_2k = True)
+    setattr(state.pipe, H.ATTENTION_SAVED_ATTR, ({attn: None}, None))
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) != stock
+    attn.processor._unsloth_int8 = False
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
+    setattr(state.pipe, H.ATTENTION_SAVED_ATTR, None)
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
