@@ -1498,3 +1498,34 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_without_kerne
         assert impl in ("eager", "sdpa") or impl in ALL_ATTENTION_FUNCTIONS, impl
         with torch.no_grad():
             packed(torch.tensor([[1, 2, 3, 4]]))
+
+
+def test_repeated_default_packed_loads_keep_a_registered_attention_when_kernels_cannot_load(
+    tmp_path, monkeypatch
+):
+    # `kernels` installed but the hub kernel unusable (offline, no build for the device): same stale name.
+    _new_gguf_path()
+    import transformers.integrations.hub_kernels as hub_kernels
+    import transformers.modeling_flash_attention_utils as flash_utils
+    import transformers.quantizers.quantizer_gguf as quantizer_module
+    from transformers import AutoModelForCausalLM
+
+    def unreachable(*args, **kwargs):
+        raise RuntimeError("no hub access")
+
+    monkeypatch.setattr(hub_kernels, "is_kernels_available", lambda: True)
+    monkeypatch.setattr(quantizer_module, "is_kernels_available", lambda: True, raising = False)
+    monkeypatch.setattr(hub_kernels, "get_kernel", unreachable)
+    monkeypatch.setattr(flash_utils, "_loaded_implementation", None)
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    for _ in range(2):
+        with gp.gguf_packed_load():
+            packed = AutoModelForCausalLM.from_pretrained(
+                tmp_path,
+                gguf_file = "tiny.gguf",
+                dtype = torch.float32,
+                quantization_config = gp.gguf_packed_quantization_config(),
+            )
+        assert packed.config._attn_implementation == "sdpa"
+        with torch.no_grad():
+            packed(torch.tensor([[1, 2, 3, 4]]))

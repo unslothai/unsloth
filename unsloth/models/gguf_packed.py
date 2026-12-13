@@ -3987,6 +3987,23 @@ def _weight_scale_targets(quantizer):
     return targets, converters
 
 
+def _keep_registered_attention(model, before):
+    # transformers marks a hub attention kernel as loaded before importing it, so after one failed `ggml-attn`
+    # attempt (no `kernels`, offline, no build for the device) the next default load selects that name without
+    # registering it, and the first forward raises a KeyError from the attention registry.
+    after = getattr(getattr(model, "config", None), "_attn_implementation", None)
+    if (
+        not isinstance(before, str)
+        or not isinstance(after, str)
+        or after in (before, "eager", "sdpa")
+    ):
+        return
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    if after not in ALL_ATTENTION_FUNCTIONS:
+        model.set_attn_implementation(before)
+
+
 def _apply_weight_scales(quantizer, model):
     """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
     scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
@@ -5356,21 +5373,9 @@ def _gguf_packed_patches():
             if hooks is not None and hooks[3] is not None:
                 hooks[3](model)
             _apply_weight_scales(self, model)
-            # Transformers can cache a failed ggml-attn import and select the unregistered
-            # backend on the next packed load. Keep the model's chosen attention in that case.
-            available = getattr(quantizer_module, "is_kernels_available", None)
-            keep_attention = (
-                getattr(self, "attn_requested", True) is False
-                and available is not None
-                and not available()
-            )
-            if keep_attention:
-                self.attn_requested = True
-            try:
-                model = saved_after(self, model, **kwargs)
-            finally:
-                if keep_attention:
-                    self.attn_requested = False
+            attention = getattr(getattr(model, "config", None), "_attn_implementation", None)
+            model = saved_after(self, model, **kwargs)
+            _keep_registered_attention(model, attention)
             convert_gguf_packed_model(model, self.dtype)
             _record_gguf_base(
                 model,
