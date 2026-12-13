@@ -169,6 +169,9 @@ def test_rows_survive_a_positional_parameter_swap(monkeypatch):
         swapped.update({id(p): q for p, q in zip(group["params"], fresh)})
         group["params"] = fresh
     del model
+    from unsloth.models.fsdp2 import _localize_or_refuse_bnb
+
+    _localize_or_refuse_bnb([optimizer])  # Unsloth's hook after accelerate's _prepare_fsdp2
     for group in optimizer.param_groups:
         for p in group["params"]:
             p.grad = torch.randn_like(p)
@@ -209,3 +212,25 @@ def test_rows_keep_their_bits_in_subset_steps(monkeypatch):
     assert all(_state_bits(optimizer, p) == 8 for p in rows)
     lora = [p for p in others if p.numel() == ROWS * HIDDEN]
     assert lora and all(_state_bits(optimizer, p) == 4 for p in lora)
+
+
+def test_rows_after_a_tiled_weight_keep_their_bits(monkeypatch):
+    # State offload replaces a float32-state weight in its group with element-range views (_tile_in).
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    model = _model()
+    _, rows, others, optimizer = _build(model, "embedding_bits=8")
+    big = others[0]
+    optimizer.param_groups[1]["params"] = [big] + rows
+    optimizer.param_groups[0]["params"] = others[1:]
+    for p in rows + others:
+        p.grad = torch.randn_like(p)
+    flat_p, flat_g = big.detach().view(-1), big.grad.view(-1)
+    views = []
+    for a, b in ((0, big.numel() // 2), (big.numel() // 2, big.numel())):
+        v = flat_p[a:b]
+        v.grad = flat_g[a:b]
+        v._unsloth_flat_offset, v._unsloth_flat_origin = a, big
+        views.append(v)
+    optimizer.param_groups[1]["params"] = views + rows
+    optimizer.step()
+    assert all(_state_bits(optimizer, p) == 8 for p in rows)
