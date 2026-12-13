@@ -1754,7 +1754,8 @@ def _restore_requested_spec_mode(
         lambda test: "_pv_suppressed_spec_extra_args" in _names(test),
     )
     backend = backend or llama_cpp.LlamaCppBackend()
-    backend._requested_spec_mode = "auto"
+    # The gemma drop builds its flags as "off", so the restore must be what brings Auto back.
+    backend._requested_spec_mode = "off" if gemma_mtp_dropped else "auto"
     scope = {
         "self": backend,
         "_pv_suppressed_spec_extra_args": requested_extras,
