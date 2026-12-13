@@ -119,6 +119,7 @@ from core.inference.mcp_client import (
     tool_ui_resource_uri,
     tool_visible_to,
     disabled_tool_names,
+    tool_enabled,
     sign_in_required,
 )
 from storage import mcp_servers_db
@@ -14689,7 +14690,7 @@ def _mcp_summary(description: str, limit: int = _MCP_SUMMARY_CHARS) -> str:
 
 
 def _mcp_cached_tool(server: dict, tool_name: str) -> dict | None:
-    if tool_name in disabled_tool_names(server):
+    if not tool_enabled(server, tool_name):
         return None
     for tool in get_cached_tools(server["id"]) or []:
         if tool.get("name") == tool_name and tool_visible_to(tool, "model"):
@@ -15320,7 +15321,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources:
+    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
         return []
     if any(
         isinstance(tool, dict)
@@ -16035,8 +16036,8 @@ def execute_tool(
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
-        if tool_name in disabled_tool_names(server):
-            return f"Error: the user turned off the '{tool_name}' tool of MCP server '{display}'"
+        if not tool_enabled(server, tool_name):
+            return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,
@@ -16105,6 +16106,8 @@ def execute_tool(
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth
+                and tool_enabled(row, tool_name)
+                and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )

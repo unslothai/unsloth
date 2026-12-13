@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { McpServerIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -102,6 +103,7 @@ export function McpComposerButton({
 }: {
   side?: "top" | "bottom";
 } = {}) {
+  const t = useT();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -374,7 +376,7 @@ export function McpComposerButton({
     >
       <span className="truncate">{opts.label}</span>
       {signIn ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">Sign in</span>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
       ) : opts.enabled ? (
         <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
       ) : null}
@@ -504,7 +506,7 @@ export function McpComposerButton({
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
-            Connectors
+            {t("settings.tabs.connectors")}
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
@@ -512,7 +514,7 @@ export function McpComposerButton({
               setDialogOpen(true);
             }}
           >
-            Manage MCP servers
+            {t("shell.commandPalette.manageMcpServers")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

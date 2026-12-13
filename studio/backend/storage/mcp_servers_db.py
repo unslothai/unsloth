@@ -43,6 +43,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_callback_host",
         "connector_id",
         "oauth_flow",
+        "oauth_session",
         "disabled_tools_json",
     ):
         if column not in cols:
@@ -166,6 +167,21 @@ def update_server(id: str, changes: dict) -> bool:
         conn.close()
 
 
+def replace_google_client(server_ids: list[str], client_id: str, secret: str) -> None:
+    """Rotate the shared Google app and detach the old grants in one transaction."""
+    conn = get_connection()
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.executemany(
+                """UPDATE mcp_servers SET oauth_client_id = ?, oauth_client_secret = ?,
+                   oauth_session = NULL, updated_at = ? WHERE id = ?""",
+                [(client_id, secret, now, server_id) for server_id in server_ids],
+            )
+    finally:
+        conn.close()
+
+
 def delete_server(id: str) -> bool:
     conn = get_connection()
     try:
@@ -205,6 +221,12 @@ def get_server_for_tool(key: str) -> Optional[dict]:
 
 
 def _effective_row(row: dict) -> dict:
+    if row.get("connector_id"):
+        from core.inference.mcp_connectors import connector_for_row
+        if not connector_for_row(row):
+            # A row edited by an older version must never inherit catalog credentials.
+            row.update(connector_id = None, oauth_client_id = None, oauth_client_secret = None,
+                       headers_json = None, oauth_session = None)
     if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
         return resolve_server(row)

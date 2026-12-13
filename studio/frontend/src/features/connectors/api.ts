@@ -3,9 +3,9 @@
 
 import {
   mcpRequest,
+  trackMcpServerMutation,
   type McpServerConfig,
-} from "@/features/chat/api/mcp-servers-api";
-import { trackMcpServerMutation } from "@/features/chat/api/mcp-server-mutation-tracker";
+} from "@/features/chat";
 
 export type ConnectorAuth = "oauth" | "token" | "none";
 export type ConnectorCategory = "popular" | "google" | "developer" | "work";
@@ -86,5 +86,14 @@ export function cancelConnectorSignIn(flowId: string): Promise<void> {
 export function signOutConnector(serverId: string): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}/oauth/sign-out`, { method: "POST" }),
+  );
+}
+
+export function replaceGoogleClient(previous: string, clientId: string, secret: string): Promise<void> {
+  return trackMcpServerMutation(
+    mcpRequest("/connectors/google-client", {
+      method: "PUT",
+      body: { previous_client_id: previous, client_id: clientId, client_secret: secret },
+    }),
   );
 }

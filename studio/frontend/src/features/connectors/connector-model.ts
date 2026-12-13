@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { McpServerConfig } from "../chat/api/mcp-servers-api.ts";
+import type { useT } from "@/i18n";
+import type { McpServerConfig } from "@/features/chat";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
   ConnectorAuthState,
@@ -10,13 +11,6 @@ import type {
 } from "./api.ts";
 
 export const CONNECTOR_CALLBACK_PATH = "/api/mcp/servers/oauth/callback";
-
-export const CONNECTOR_CATEGORY_LABELS: Record<ConnectorCategory, string> = {
-  popular: "Popular",
-  google: "Google",
-  developer: "Developer tools",
-  work: "Work and business",
-};
 
 const CATEGORY_ORDER: ConnectorCategory[] = ["popular", "developer", "work"];
 
@@ -31,12 +25,23 @@ export function connectorForServer(
   server: McpServerConfig,
   catalog: readonly ConnectorEntry[],
 ): ConnectorEntry | undefined {
-  if (server.connector_id) {
-    const byId = catalog.find((entry) => entry.id === server.connector_id);
-    if (byId) return byId;
-  }
-  const url = normalizeMcpUrl(server.url);
-  return catalog.find((entry) => normalizeMcpUrl(entry.url) === url);
+  // Legacy presets can match by address. Never give a repointed row the provider's identity.
+  const address = (value: string) => {
+    try {
+      return new URL(value).href.replace(/\/+$/, "");
+    } catch {
+      return "";
+    }
+  };
+  return catalog.find((entry) =>
+    (!server.connector_id || server.connector_id === entry.id) &&
+    (entry.category !== "google" || server.connector_id === entry.id) &&
+    (entry.auth === "oauth") === server.use_oauth &&
+    (entry.auth !== "token" || Object.keys(server.headers).some(
+      (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
+    )) &&
+    (server.connector_id ? server.url === entry.url : address(server.url) === address(entry.url))
+  );
 }
 
 export function serverHost(url: string): string {
@@ -59,7 +64,6 @@ export function isSafeAuthorizationUrl(url: string | null | undefined): url is s
 
 export interface ConnectorGalleryGroup {
   id: ConnectorCategory;
-  label: string;
   items: ConnectorEntry[];
 }
 
@@ -89,7 +93,6 @@ export function buildConnectorGallery(
   };
   return CATEGORY_ORDER.map((id) => ({
     id,
-    label: CONNECTOR_CATEGORY_LABELS[id],
     items: catalog.filter((entry) => entry.category === id && matches(entry)),
   })).filter((group) => group.items.length > 0);
 }
@@ -114,6 +117,7 @@ export interface ConnectorStatus {
 const SIGN_IN_REQUIRED = /sign in to this connector/i;
 
 export function connectorStatus(
+  t: ReturnType<typeof useT>,
   server: McpServerConfig,
   options: {
     authState?: ConnectorAuthState;
@@ -122,16 +126,14 @@ export function connectorStatus(
     signingIn?: boolean;
   },
 ): ConnectorStatus {
-  if (options.signingIn) return { tone: "muted", label: "Signing in" };
-  if (!server.is_enabled) return { tone: "muted", label: "Off" };
-  if (options.checking) return { tone: "muted", label: "Checking" };
+  if (options.signingIn) return { tone: "muted", label: t("settings.connectors.signingIn") };
+  if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
   const probe = options.probe;
   if (server.use_oauth) {
     if (options.authState === "expired") {
       return {
         tone: "warn",
-        label: "Sign in again",
-        detail: "The sign-in expired.",
+        label: t("settings.connectors.expired"),
         action: "reconnect",
       };
     }
@@ -141,17 +143,17 @@ export function connectorStatus(
     ) {
       return {
         tone: "warn",
-        label: "Needs sign-in",
-        detail: "Sign in to use it in chat.",
+        label: t("settings.connectors.signedOut"),
         action: "sign-in",
       };
     }
   }
+  if (!server.is_enabled) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {
-    const message = (probe.error ?? "").trim() || "The server did not answer.";
+    const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
     return {
       tone: "error",
-      label: "Can't connect",
+      label: t("settings.connectors.failed"),
       detail: message,
       full: message,
       action: "check",
@@ -160,13 +162,13 @@ export function connectorStatus(
   if (probe) {
     return {
       tone: "ok",
-      label: "Connected",
-      detail: toolsSummary(probe.toolCount, offToolCount(server, probe.toolCount)),
+      label: t("settings.connectors.connected"),
+      detail: toolsSummary(t, probe.toolCount, offToolCount(server, probe.toolCount)),
     };
   }
   return {
     tone: "muted",
-    label: server.use_oauth ? "Signed in" : "Ready",
+    label: server.use_oauth ? t("settings.connectors.signedIn") : t("studio.preview.ready"),
   };
 }
 
@@ -174,14 +176,9 @@ function offToolCount(server: McpServerConfig, total: number): number {
   return Math.min(total, server.disabled_tools?.length ?? 0);
 }
 
-export function toolsSummary(total: number, disabled: number): string {
+export function toolsSummary(t: ReturnType<typeof useT>, total: number, disabled: number): string {
   const on = Math.max(0, total - disabled);
-  if (disabled === 0) return `${total} ${total === 1 ? "tool" : "tools"}`;
-  return `${on} of ${total} tools on`;
-}
-
-export function signInErrorText(error: string | null | undefined): string {
-  return (error ?? "").trim() || "Sign-in failed. Try again.";
+  return t("settings.mcp.tools.count", { on, total });
 }
 
 export function tokenHeaders(
@@ -192,4 +189,56 @@ export function tokenHeaders(
   const header = entry.token_header || "Authorization";
   const prefix = entry.token_prefix ?? "";
   return { [header]: value.startsWith(prefix.trim()) && prefix ? value : `${prefix}${value}` };
+}
+
+// The simple editor represents one credential. Preserve advanced headers and callback settings
+// on unrelated edits. Cross-origin changes deliberately leave header cleanup to the server.
+export function connectorEdits(
+  server: McpServerConfig,
+  input: {
+    name: string;
+    url: string;
+    auth: "oauth" | "token" | "none";
+    headers?: Record<string, string>;
+    clientId: string | null;
+    clientSecret?: string;
+    catalog: boolean;
+  },
+) {
+  const previous = Object.keys(server.headers);
+  const oauth = input.auth === "oauth";
+  const patch: {
+    displayName?: string;
+    url?: string;
+    useOauth?: boolean;
+    oauthFlow?: "web";
+    oauthClientId?: string | null;
+    oauthClientSecret?: string;
+    headers?: Record<string, string> | null;
+  } = {};
+  if (!input.catalog) {
+    if (server.display_name !== input.name) patch.displayName = input.name;
+    if (server.url !== input.url) patch.url = input.url;
+  }
+  if (oauth !== server.use_oauth) {
+    patch.useOauth = oauth;
+    if (oauth) patch.oauthFlow = "web";
+  }
+  if (oauth) {
+    if ((server.oauth_client_id ?? null) !== input.clientId) patch.oauthClientId = input.clientId;
+    if (input.clientSecret) patch.oauthClientSecret = input.clientSecret;
+  }
+  if (input.headers) {
+    const name = Object.keys(input.headers)[0];
+    const replaced = input.catalog
+      ? previous.find((key) => key.toLowerCase() === name.toLowerCase())
+      : previous[0];
+    const sameOrigin = new URL(input.url).origin === new URL(server.url).origin;
+    const headers = sameOrigin ? { ...server.headers } : {};
+    if (replaced) delete headers[replaced];
+    patch.headers = { ...headers, ...input.headers };
+  } else if (!server.use_oauth && input.auth !== "token" && previous.length) {
+    patch.headers = null;
+  }
+  return patch;
 }

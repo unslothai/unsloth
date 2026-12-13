@@ -235,6 +235,12 @@ class McpConnectorResponse(BaseModel):
     unavailable_reason: Optional[str] = None
 
 
+class McpGoogleClientUpdate(BaseModel):
+    previous_client_id: StrictStr = Field(min_length = 1)
+    client_id: StrictStr = Field(min_length = 1)
+    client_secret: StrictStr = Field(min_length = 1)
+
+
 class McpOAuthStart(BaseModel):
     callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
     fresh: bool = False

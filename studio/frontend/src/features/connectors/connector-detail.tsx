@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { ConnectionStatusLine } from "@/features/chat/connection-row";
+import { ConnectionStatusLine } from "@/features/chat";
 import type {
   McpServerConfig,
   McpServerToolInfo,
-} from "@/features/chat/api/mcp-servers-api";
-import { SettingsSection } from "@/features/settings/components/settings-section";
+} from "@/features/chat";
+import { SettingsSection } from "@/features/settings";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -31,6 +32,7 @@ function ToolRow({
   disabled: boolean;
   onChange: (enabled: boolean) => void;
 }) {
+  const t = useT();
   const label = tool.title?.trim() || tool.name;
   return (
     <div className="flex items-start justify-between gap-4 py-2.5" data-connector-tool={tool.name}>
@@ -44,11 +46,11 @@ function ToolRow({
           ) : null}
           {tool.destructive ? (
             <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-ui-10 leading-none text-amber-700 dark:text-amber-400">
-              Can delete data
+              {t("settings.connectors.destructive")}
             </span>
           ) : tool.readOnly ? (
             <span className="shrink-0 rounded-full border border-border/70 px-1.5 py-0.5 text-ui-10 leading-none text-muted-foreground">
-              Read-only
+              {t("settings.connectors.readOnly")}
             </span>
           ) : null}
         </div>
@@ -63,7 +65,7 @@ function ToolRow({
         checked={enabled}
         disabled={disabled}
         onCheckedChange={onChange}
-        aria-label={`${enabled ? "Turn off" : "Turn on"} ${label}`}
+        aria-label={label}
       />
     </div>
   );
@@ -112,11 +114,13 @@ export function ConnectorDetail({
   onReopen: () => void;
   onCancelSignIn: () => void;
 }) {
+  const t = useT();
   const disabled = new Set(server.disabled_tools ?? []);
   const signedIn = authState === "signed_in";
   const waiting = signIn && signIn.status !== "failed";
   const allOff = tools !== null && tools.length > 0 && tools.every((tool) => disabled.has(tool.name));
-  const tokenHeader = Object.keys(server.headers ?? {})[0];
+  const headers = Object.keys(server.headers);
+  const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
 
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-2" data-connector-detail={server.id}>
@@ -139,7 +143,7 @@ export function ConnectorDetail({
                   onClick={() => openExternalLink(entry.docs_url ?? "")}
                   className="inline-flex items-center gap-0.5 rounded-sm text-control-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
-                  Docs
+                  {t("settings.agents.docs")}
                   <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                 </button>
               ) : null}
@@ -163,8 +167,8 @@ export function ConnectorDetail({
         <section className="flex flex-col">
           <FieldRow
             id="connector-enabled"
-            label="Use in chat"
-            description="When on, pick it from the MCP menu in the composer."
+            label={t("settings.connectors.use")}
+            description={t("settings.connectors.scope")}
           >
             <div className="flex justify-end">
               <Switch
@@ -172,19 +176,19 @@ export function ConnectorDetail({
                 checked={server.is_enabled}
                 disabled={busy}
                 onCheckedChange={onEnabledChange}
-                aria-label="Use in chat"
+                aria-label={t("settings.connectors.use")}
               />
             </div>
           </FieldRow>
           {server.use_oauth ? (
             <FieldRow
-              label="Account"
+              label={t("settings.tabs.profile")}
               description={
                 signedIn
-                  ? "Signed in. Sign out to remove the saved sign-in from this server."
+                  ? t("settings.connectors.signedIn")
                   : authState === "expired"
-                    ? "The sign-in expired. Sign in again to keep using it."
-                    : "Not signed in yet."
+                    ? t("settings.connectors.expired")
+                    : t("settings.connectors.signedOut")
               }
             >
               <div className="flex flex-wrap justify-end gap-2">
@@ -197,7 +201,7 @@ export function ConnectorDetail({
                       disabled={busy || Boolean(waiting)}
                       onClick={() => onSignIn(true)}
                     >
-                      Switch account
+                      {t("settings.connectors.switchAccount")}
                     </Button>
                     <Button
                       type="button"
@@ -206,7 +210,7 @@ export function ConnectorDetail({
                       disabled={busy || Boolean(waiting)}
                       onClick={onSignOut}
                     >
-                      Sign out
+                      {t("settings.connectors.signOut")}
                     </Button>
                   </>
                 ) : (
@@ -218,47 +222,50 @@ export function ConnectorDetail({
                     onClick={() => onSignIn(false)}
                     data-connector-sign-in-button=""
                   >
-                    {authState === "expired" ? "Sign in again" : "Sign in"}
+                    {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
                   </Button>
                 )}
               </div>
             </FieldRow>
-          ) : tokenHeader ? (
-            <FieldRow label="Access token" description={`Sent as the ${tokenHeader} header.`}>
+          ) : tokenHeader && (!entry || entry.auth === "token") ? (
+            <FieldRow label={t("settings.connectors.token")} description={tokenHeader}>
               <div className="flex justify-end">
                 <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onEdit}>
-                  Replace token
+                  {t("settings.connectors.replace")}
                 </Button>
               </div>
             </FieldRow>
           ) : null}
-          <FieldRow label="Connection" description="Check that it works and load its tools.">
+          {headers.length > 1 ? (
+            <p className="text-xs text-muted-foreground">{t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}</p>
+          ) : null}
+          <FieldRow label={t("settings.voice.dictation.connectionLabel")}>
             <div className="flex justify-end gap-2">
               {entry ? null : (
                 <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
-                  Edit
+                  {t("settings.apiKeys.audioApi.edit")}
                 </Button>
               )}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy || checking || !server.is_enabled}
+                disabled={busy || checking || (server.use_oauth && !signedIn)}
                 onClick={onCheck}
               >
                 {checking ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
-                Check connection
+                {t("settings.connectors.check")}
               </Button>
             </div>
           </FieldRow>
         </section>
 
         <SettingsSection
-          title="Tools"
+          title={t("settings.mcp.tools.title")}
           description={
             tools && tools.length > 0
-              ? `${toolsSummary(tools.length, tools.filter((tool) => disabled.has(tool.name)).length)}. Chat can only call tools that are on.`
-              : "What chat can do with this connector."
+              ? toolsSummary(t, tools.length, tools.filter((tool) => disabled.has(tool.name)).length)
+              : undefined
           }
           action={
             tools && tools.length > 1 ? (
@@ -270,7 +277,7 @@ export function ConnectorDetail({
                 disabled={busy}
                 onClick={() => onToolsChange(allOff ? [] : tools.map((tool) => tool.name))}
               >
-                {allOff ? "Turn all on" : "Turn all off"}
+                {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
               </Button>
             ) : undefined
           }
@@ -278,16 +285,16 @@ export function ConnectorDetail({
           {toolsLoading ? (
             <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
               <Spinner className="size-3.5" />
-              Loading tools
+              {t("decisions.modelLoading")}
             </div>
           ) : tools === null ? (
             <p className="py-3 text-xs text-muted-foreground">
               {status.action === "sign-in" || status.action === "reconnect"
-                ? "Sign in to see its tools."
-                : (toolsError ?? "Check the connection to load its tools.")}
+                ? t("settings.connectors.signIn")
+                : (toolsError ?? t("settings.connectors.check"))}
             </p>
           ) : tools.length === 0 ? (
-            <p className="py-3 text-xs text-muted-foreground">This server has no tools.</p>
+            <p className="py-3 text-xs text-muted-foreground">{t("shell.commandPalette.noResults")}</p>
           ) : (
             <div className="flex flex-col divide-y divide-border/50">
               {tools.map((tool) => (
@@ -317,7 +324,7 @@ export function ConnectorDetail({
             disabled={busy}
             onClick={onDelete}
           >
-            Remove connector
+            {t("settings.connectors.remove")}
           </Button>
         </div>
       </div>

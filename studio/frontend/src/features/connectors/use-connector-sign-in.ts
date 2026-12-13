@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { openExternalLink } from "@/lib/open-link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,7 +14,6 @@ import {
 import {
   CONNECTOR_CALLBACK_PATH,
   isSafeAuthorizationUrl,
-  signInErrorText,
 } from "./connector-model";
 
 export interface SignInState {
@@ -42,19 +42,19 @@ export function connectorCallbackUrl(): string {
   return new URL(apiUrl(CONNECTOR_CALLBACK_PATH), window.location.href).href;
 }
 
-function openPlaceholderPopup(): Window | null {
+function openPlaceholderPopup(title: string, key: string): Window | null {
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
   const popup = window.open(
     "about:blank",
-    "unsloth-connector-sign-in",
+    `unsloth-connector-sign-in-${key}`,
     `popup=yes,width=${POPUP_WIDTH},height=${POPUP_HEIGHT},left=${Math.round(left)},top=${Math.round(top)}`,
   );
   if (!popup) return null;
   try {
-    popup.document.title = "Signing in";
-    popup.document.body.textContent = "Opening the sign-in page...";
+    popup.document.title = title;
+    popup.document.body.textContent = title;
   } catch {
     // already navigated cross-origin
   }
@@ -66,6 +66,7 @@ function isTerminal(status: SignInFlow["status"]): boolean {
 }
 
 export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
+  const t = useT();
   const [states, setStates] = useState<Record<string, SignInState>>({});
   const popups = useRef(new Map<string, Window>());
   const flows = useRef(new Map<string, string>());
@@ -104,20 +105,24 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     }
   }, []);
 
-  const serverIds = useRef(new Map<string, string>());
+  // An attempt exists before either HTTP request starts. A cancelled create can
+  // still commit a provisional row and must clean up only its own response.
+  const attempts = useRef(new Map<string, { target?: string }>());
 
   const settle = useCallback(
     (serverId: string, flow: SignInFlow) => {
       stopPolling(serverId);
       flows.current.delete(serverId);
-      if (flow.status === "connected") closePopup(serverId);
+      closePopup(serverId);
+      const attempt = attempts.current.get(serverId);
+      attempts.current.delete(serverId);
       const result: SignInResult = {
         key: serverId,
-        serverId: flow.server_id || serverIds.current.get(serverId) || null,
+        serverId: flow.server_id || attempt?.target || null,
         ok: flow.status === "connected",
         cancelled: flow.status === "cancelled",
         toolCount: flow.tool_count,
-        error: flow.status === "failed" ? signInErrorText(flow.error) : null,
+        error: flow.status === "failed" ? (flow.error?.trim() || t("settings.connectors.failed")) : null,
       };
       update(
         serverId,
@@ -133,7 +138,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       );
       if (mounted.current) finished.current(result);
     },
-    [closePopup, stopPolling, update],
+    [closePopup, stopPolling, t, update],
   );
 
   const poll = useCallback(
@@ -155,9 +160,10 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
           });
         } catch (error) {
           if (flows.current.get(serverId) !== flowId) return;
+          void cancelConnectorSignIn(flowId).catch(() => undefined);
           settle(serverId, {
             flow_id: flowId,
-            server_id: serverIds.current.get(serverId) ?? "",
+            server_id: attempts.current.get(serverId)?.target ?? "",
             status: "failed",
             authorization_url: null,
             tool_count: null,
@@ -175,6 +181,25 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   useEffect(() => {
     pollRef.current = poll;
   }, [poll]);
+
+  const cancel = useCallback(
+    async (key: string) => {
+      const attempt = attempts.current.get(key);
+      const flowId = flows.current.get(key);
+      attempts.current.delete(key);
+      stopPolling(key);
+      closePopup(key);
+      flows.current.delete(key);
+      update(key, null);
+      if (flowId) await cancelConnectorSignIn(flowId).catch(() => undefined);
+      if (attempt?.target) {
+        finished.current({
+          key, serverId: attempt.target, ok: false, cancelled: true, toolCount: null, error: null,
+        });
+      }
+    },
+    [closePopup, stopPolling, update],
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -198,21 +223,26 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     };
     window.addEventListener("message", onMessage);
     const allTimers = timers.current;
+    const active = attempts.current;
     return () => {
       mounted.current = false;
+      for (const key of active.keys()) void cancel(key);
       channel?.close();
       window.removeEventListener("message", onMessage);
       for (const timer of allTimers.values()) window.clearTimeout(timer);
       allTimers.clear();
     };
-  }, [poll]);
+  }, [cancel, poll]);
 
   const start = useCallback(
     async (
       serverId: string,
       options: { fresh?: boolean; create?: () => Promise<string> } = {},
     ) => {
-      const popup = openPlaceholderPopup();
+      if (attempts.current.has(serverId)) return;
+      const attempt: { target?: string } = {};
+      attempts.current.set(serverId, attempt);
+      const popup = openPlaceholderPopup(t("settings.connectors.signingIn"), serverId);
       if (popup) popups.current.set(serverId, popup);
       update(serverId, {
         flowId: null,
@@ -224,17 +254,28 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       let flow: SignInFlow;
       try {
         const target = options.create ? await options.create() : serverId;
-        serverIds.current.set(serverId, target);
+        if (attempts.current.get(serverId) !== attempt) {
+          finished.current({
+            key: serverId, serverId: target, ok: false, cancelled: true, toolCount: null, error: null,
+          });
+          return;
+        }
+        attempt.target = target;
         flow = await startConnectorSignIn(
           target,
           connectorCallbackUrl(),
           options.fresh ?? false,
         );
+        if (attempts.current.get(serverId) !== attempt) {
+          await cancelConnectorSignIn(flow.flow_id).catch(() => undefined);
+          return;
+        }
       } catch (error) {
+        if (attempts.current.get(serverId) !== attempt) return;
         closePopup(serverId);
         settle(serverId, {
           flow_id: "",
-          server_id: serverIds.current.get(serverId) ?? "",
+          server_id: attempts.current.get(serverId)?.target ?? "",
           status: "failed",
           authorization_url: null,
           tool_count: null,
@@ -254,7 +295,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         settle(serverId, {
           ...flow,
           status: "failed",
-          error: "The sign-in page address was not valid.",
+          error: t("settings.connectors.failed"),
         });
         return;
       }
@@ -276,7 +317,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       });
       poll(serverId, flow.flow_id);
     },
-    [closePopup, poll, settle, update],
+    [closePopup, poll, settle, t, update],
   );
 
   const reopen = useCallback(
@@ -289,7 +330,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       }
       const popup = window.open(
         url,
-        "unsloth-connector-sign-in",
+        `unsloth-connector-sign-in-${serverId}`,
         `popup=yes,width=${POPUP_WIDTH},height=${POPUP_HEIGHT}`,
       );
       if (popup) {
@@ -304,27 +345,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     [states],
   );
 
-  const cancel = useCallback(
-    async (serverId: string) => {
-      const flowId = flows.current.get(serverId);
-      stopPolling(serverId);
-      closePopup(serverId);
-      flows.current.delete(serverId);
-      if (flowId) await cancelConnectorSignIn(flowId).catch(() => undefined);
-      update(serverId, null);
-      finished.current({
-        key: serverId,
-        serverId: serverIds.current.get(serverId) ?? null,
-        ok: false,
-        cancelled: true,
-        toolCount: null,
-        error: null,
-      });
-    },
-    [closePopup, stopPolling, update],
-  );
-
-  const dismiss = useCallback((serverId: string) => update(serverId, null), [update]);
+  const dismiss = useCallback((serverId: string) => void cancel(serverId), [cancel]);
 
   return { states, start, reopen, cancel, dismiss };
 }

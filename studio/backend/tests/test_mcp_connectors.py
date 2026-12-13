@@ -69,7 +69,7 @@ def _create(url: str, **extra) -> str:
     row = asyncio.run(
         routes.create_mcp_server(
             McpServerCreate(
-                display_name = "Acme", url = url, use_oauth = True, oauth_flow = "web", **extra
+                display_name = "Acme", url = url, use_oauth = True, oauth_flow = "web", is_enabled = True, **extra
             ),
             current_subject = "u",
         )
@@ -142,6 +142,7 @@ def test_google_needs_a_client_unless_the_operator_set_one(monkeypatch):
         {
             "use_oauth": 1,
             "connector_id": "gmail",
+            "url": gmail["url"],
             "oauth_client_id": "mine",
             "oauth_client_secret": "s",
         }
@@ -444,25 +445,15 @@ def test_a_secret_the_server_issued_is_sent_the_way_it_accepts():
     assert no_secret.token_endpoint_auth_method == "none"
 
 
-def test_only_a_read_only_tool_is_used_to_ask_for_a_sign_in():
-    def tool(
-        name,
-        read_only = None,
-        required = (),
-    ):
-        notes = {} if read_only is None else {"readOnlyHint": read_only}
-        return {"name": name, "annotations": notes, "inputSchema": {"required": list(required)}}
+def test_anonymous_tool_listing_never_runs_a_tool_for_consent(studio, monkeypatch):
+    async def listing(**kwargs):
+        return [{"name": "lookup", "annotations": {"readOnlyHint": True}}]
 
-    tools = [
-        tool("delete_everything"),
-        tool("update_values", read_only = False),
-        tool("get_values", read_only = True, required = ("spreadsheetId", "range")),
-        tool("get_spreadsheet", read_only = True, required = ("spreadsheetId",)),
-    ]
-    assert mcp_connectors.read_only_probe(tools) == "get_spreadsheet"
-    assert mcp_connectors.read_only_probe([tool("delete_everything")]) is None
-    snake = [{"name": "list", "annotations": {"read_only_hint": True}}]
-    assert mcp_connectors.read_only_probe(snake) == "list"
+    monkeypatch.setattr(mcp_client, "list_tools_async", listing)
+    monkeypatch.setattr(mcp_client, "_client", lambda *a, **k: pytest.fail("unexpected tool call"))
+    flow = mcp_connectors.SignInFlow("s", CALLBACK, "Example")
+    with pytest.raises(mcp_connectors.SignInError, match = "without asking"):
+        asyncio.run(mcp_connectors._list_signed_in({"url": "https://example.com/mcp"}, flow, {}))
 
 
 def test_one_google_client_is_entered_once_for_every_google_app(studio):
@@ -507,3 +498,282 @@ def test_one_google_client_is_entered_once_for_every_google_app(studio):
         )
     )
     assert not other.has_oauth_client_secret
+
+
+def _google_row(app = "gmail"):
+    entry = mcp_connectors.get_connector(app)
+    return asyncio.run(
+        routes.create_mcp_server(
+            McpServerCreate(
+                display_name = entry.name, url = entry.url, connector_id = app,
+                use_oauth = True, oauth_flow = "web",
+                oauth_client_id = "client", oauth_client_secret = "secret",
+            ),
+            current_subject = "u",
+        )
+    )
+
+
+@pytest.mark.parametrize("app", [c.id for c in mcp_connectors.CONNECTORS if c.category == "google"])
+def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
+    from mcp.client.auth import oauth2
+    from contextlib import asynccontextmanager
+
+    http = getattr(oauth2, "httpx2", None) or oauth2.httpx
+    row = _google_row(app)
+    assert not row.is_enabled
+    config = mcp_servers_db.get_server(row.id)
+    kwargs = mcp_client.oauth_client_kwargs(config)
+    flow = mcp_connectors.SignInFlow(row.id, CALLBACK, row.display_name)
+    real_oauth = mcp_client._oauth
+    requests = []
+
+    async def authorize(auth, url):
+        query = parse_qs(urlsplit(url).query)
+        assert urlsplit(url).hostname == "accounts.google.com"
+        assert query["access_type"] == ["offline"] and query["prompt"] == ["consent"]
+        assert query["redirect_uri"] == [CALLBACK] and query["code_challenge_method"] == ["S256"]
+        scopes = query["scope"][0].split()
+        assert scopes == list(mcp_connectors.get_connector(app).scopes)
+        assert "https://mail.google.com/" not in scopes
+        assert "https://www.googleapis.com/auth/drive" not in scopes
+        assert "https://www.googleapis.com/auth/calendar" not in scopes
+        flow.callback = asyncio.get_running_loop().create_future()
+        mcp_connectors.complete_callback(
+            flow, {"code": "test-code", "state": query["state"][0], "iss": "https://accounts.google.com"}
+        )
+
+    class Exchange:
+        async def send(self, request, **options):
+            requests.append(request)
+            assert str(request.url) == "https://oauth2.googleapis.com/token"
+            assert options["follow_redirects"] is False
+            return http.Response(
+                200, request = request,
+                json = {"access_token": "a", "refresh_token": "r", "expires_in": 3600, "token_type": "Bearer"},
+            )
+
+    @asynccontextmanager
+    async def factory():
+        yield Exchange()
+
+    def oauth(*args, **kw):
+        auth = real_oauth(*args, **kw)
+        auth.httpx_client_factory = factory
+        return auth
+
+    monkeypatch.setattr(mcp_client, "_oauth", oauth)
+    monkeypatch.setattr(flow, "authorize", authorize)
+
+    async def exercise():
+        await mcp_connectors._google_sign_in(row.url, flow, kwargs)
+        assert len(requests) == 1
+        assert parse_qs(requests[0].content.decode())["code"] == ["test-code"]
+        auth = real_oauth(row.url, **kwargs)
+        await auth._initialize()
+        refresh = await auth._refresh_token()
+        assert str(refresh.url) == "https://oauth2.googleapis.com/token"
+        assert parse_qs(refresh.content.decode())["refresh_token"] == ["r"]
+
+    asyncio.run(exercise())
+
+
+def test_google_credentials_follow_only_matching_catalog_rows(studio, monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "operator")
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_SECRET", "private")
+    other = "https://example.com/mcp"
+    assert not mcp_connectors.connector_oauth_kwargs(
+        {"connector_id": "gmail", "url": other, "use_oauth": True}
+    )
+    row = _google_row()
+    with pytest.raises(HTTPException, match = "mismatch"):
+        _create(other, connector_id = "gmail", oauth_client_id = "client")
+    with pytest.raises(HTTPException, match = "mismatch"):
+        asyncio.run(routes.create_mcp_server(
+            McpServerCreate(display_name = "Gmail", connector_id = "gmail", url = row.url),
+            current_subject = "u",
+        ))
+    changed = asyncio.run(routes.update_mcp_server(
+        row.id, McpServerUpdate(url = other), current_subject = "u"
+    ))
+    assert changed.connector_id is None and not changed.has_oauth_client_secret
+    assert "oauth_client_id" not in mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
+
+
+def test_google_app_change_updates_every_saved_app_and_retires_sessions(studio):
+    from models.mcp_servers import McpGoogleClientUpdate
+    from fastapi import HTTPException
+
+    rows = [_google_row(), _google_row("google-docs")]
+    for row in rows:
+        mcp_servers_db.update_server(row.id, {"oauth_session": "previous-" + row.id})
+        mcp_client.cache_tools(row.id, [{"name": "old"}])
+    change = McpGoogleClientUpdate(previous_client_id = "client", client_id = "new", client_secret = "new-secret")
+    with pytest.raises(HTTPException):
+        asyncio.run(routes.replace_google_client(change, current_subject = "u", via_api_key = True))
+    asyncio.run(routes.replace_google_client(change, current_subject = "u"))
+    for row in rows:
+        stored = mcp_servers_db.get_server(row.id)
+        assert stored["oauth_client_id"] == "new" and stored["oauth_client_secret"] == "new-secret"
+        assert stored["oauth_session"] is None and mcp_client.get_cached_tools(row.id) is None
+
+
+def test_web_logins_at_same_url_are_independent(studio, oauth_server):
+    a, b = [_create(f"{oauth_server}/mcp") for _ in range(2)]
+    asyncio.run(_sign_in(a, oauth_server))
+    states = lambda: {s.server_id: s.state for s in asyncio.run(routes.list_auth_state(current_subject = "u"))}
+    assert states() == {a: "signed_in", b: "signed_out"}
+    asyncio.run(_sign_in(b, oauth_server))
+    asyncio.run(routes.sign_out_mcp_server(a, current_subject = "u"))
+    assert states() == {a: "signed_out", b: "signed_in"}
+
+
+def test_disabling_oauth_while_waiting_cancels_the_grant(studio, oauth_server):
+    server = _create(f"{oauth_server}/mcp")
+
+    async def run():
+        result = await routes.start_oauth_sign_in(server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u")
+        flow = mcp_connectors.get_flow(result["flow_id"])
+        await routes.update_mcp_server(server, McpServerUpdate(use_oauth = False), current_subject = "u")
+        assert flow.status == "cancelled"
+        with pytest.raises(mcp_connectors.SignInError):
+            mcp_connectors.complete_callback(flow, {"code": "late"})
+        assert mcp_client.get_cached_tools(server) is None
+        assert not mcp_servers_db.get_server(server)["oauth_flow"]
+
+    asyncio.run(run())
+
+
+def test_manage_server_test_uses_saved_connector_without_opening_a_browser(studio, monkeypatch):
+    from models.mcp_servers import McpServerTestRequest
+    row = _google_row()
+    seen = {}
+
+    async def list_tools(**kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(routes, "list_tools_async", list_tools)
+    asyncio.run(routes.test_mcp_server(
+        McpServerTestRequest(url = row.url, server_id = row.id, use_oauth = True, oauth_client_id = "client"),
+        current_subject = "u",
+    ))
+    assert seen["oauth_flow"] == "web" and seen["timeout"] < 30
+    assert seen["oauth_client_secret"] == "secret" and seen["oauth_scopes"]
+
+
+def test_cancel_only_discards_unchanged_provisional_rows(studio):
+    from fastapi import HTTPException
+
+    server = _create("https://example.test/mcp")
+    original = mcp_servers_db.get_server(server)["updated_at"]
+    mcp_servers_db.update_server(server, {"display_name": "Keep"})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(routes.delete_mcp_server(server, current_subject = "u", if_updated_at = original))
+    assert exc.value.status_code == 412
+    row = mcp_servers_db.get_server(server)
+    assert row["display_name"] == "Keep"
+    asyncio.run(routes.delete_mcp_server(server, current_subject = "u", if_updated_at = row["updated_at"]))
+    assert mcp_servers_db.get_server(server) is None
+
+
+@pytest.mark.parametrize(
+    ("app", "allowed", "blocked"),
+    [
+        ("gmail", "create_draft", "send_message"),
+        ("google-calendar", "list_events", "delete_event"),
+        ("google-drive", "search_files", "share_file"),
+    ],
+)
+def test_google_anonymous_tool_catalog_respects_granted_scope(studio, monkeypatch, app, allowed, blocked):
+    from contextlib import asynccontextmanager
+    from mcp.types import Tool
+    from core.inference import tools
+
+    row = _google_row(app)
+    mcp_servers_db.update_server(row.id, {"is_enabled": True})
+    server = mcp_servers_db.get_server(row.id)
+
+    class Client:
+        async def list_tools(self):
+            return [Tool(name = name, inputSchema = {"type": "object"}) for name in (allowed, blocked)]
+
+    @asynccontextmanager
+    async def client(*args, **kwargs):
+        yield Client()
+
+    monkeypatch.setattr(mcp_client, "_client", client)
+    listed = asyncio.run(
+        mcp_client.list_tools_async(row.url, use_oauth = True, **mcp_client.oauth_client_kwargs(server))
+    )
+    assert [t["name"] for t in listed] == [allowed]
+    assert mcp_client.tool_enabled(server, allowed)
+    assert not mcp_client.tool_enabled(server, blocked)
+    assert "turned off" in tools.execute_tool(f"mcp__{row.id}__{blocked}", {})
+    assert not routes._row_still_matches(row.id, server, blocked)
+    assert not mcp_client.tool_enabled({**server, "disabled_tools_json": json.dumps([allowed])}, allowed)
+
+
+def test_scope_denial_keeps_the_saved_web_login(studio):
+    from mcp.client.auth import oauth2
+    from mcp.shared.auth import OAuthToken
+
+    http = getattr(oauth2, "httpx2", None) or oauth2.httpx
+    row = _google_row()
+    kwargs = mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
+
+    async def exercise():
+        auth = mcp_client._oauth(row.url, **kwargs)
+        await auth.token_storage_adapter.set_tokens(
+            OAuthToken(access_token = "read-only", token_type = "Bearer", expires_in = 3600)
+        )
+        request = http.Request("POST", row.url)
+        flow = auth.async_auth_flow(request)
+        assert await anext(flow) is request
+        denied = http.Response(
+            403, request = request, headers = {"WWW-Authenticate": 'Bearer error="insufficient_scope"'}
+        )
+        with pytest.raises(StopAsyncIteration):
+            await flow.asend(denied)
+        assert await mcp_client.oauth_sign_in_state(row.url, **kwargs) == "signed_in"
+
+    asyncio.run(exercise())
+
+
+def test_connector_chat_access_is_opt_in_and_respects_selection(studio):
+    from core.inference import tools
+
+    connector = _google_row()
+    legacy = asyncio.run(
+        routes.create_mcp_server(
+            McpServerCreate(display_name = "Existing", url = "https://example.test/mcp"),
+            current_subject = "u",
+        )
+    )
+    assert legacy.is_enabled
+
+    def enabled(selection):
+        token = tools._MCP_SERVER_IDS.set(selection)
+        try:
+            return {r["id"] for r in tools._enabled_mcp_servers(mcp_servers_db.list_servers())}
+        finally:
+            tools._MCP_SERVER_IDS.reset(token)
+
+    assert enabled(None) == {legacy.id}
+    assert not enabled(frozenset({connector.id}))
+    asyncio.run(routes.update_mcp_server(connector.id, McpServerUpdate(is_enabled = True), current_subject = "u"))
+    assert enabled(None) == {legacy.id, connector.id}
+    assert enabled(frozenset({legacy.id})) == {legacy.id}
+    assert not enabled(frozenset())
+
+
+def test_failed_account_switch_preserves_existing_session(studio, oauth_server):
+    server = _create(f"{oauth_server}/mcp")
+    asyncio.run(_sign_in(server, oauth_server))
+    before = mcp_servers_db.get_server(server)["oauth_session"]
+    failed = asyncio.run(_sign_in(server, oauth_server, allow = False))
+    assert failed.status == "failed"
+    assert mcp_servers_db.get_server(server)["oauth_session"] == before
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok

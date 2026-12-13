@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -11,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import type { McpServerConfig } from "@/features/chat/api/mcp-servers-api";
+import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -45,6 +46,7 @@ function SecretInput({
   placeholder?: string;
   onChange: (value: string) => void;
 }) {
+  const t = useT();
   const [shown, setShown] = useState(false);
   return (
     <div className="relative">
@@ -62,7 +64,7 @@ function SecretInput({
         type="button"
         onClick={() => setShown((open) => !open)}
         className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        aria-label={shown ? "Hide" : "Show"}
+        aria-label={t("settings.connectors.token")} aria-pressed={shown}
       >
         <HugeiconsIcon icon={shown ? ViewOffSlashIcon : ViewIcon} className="size-3.5" />
       </button>
@@ -81,6 +83,7 @@ export function SignInWaiting({
   onReopen: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const finishing = state.status === "finishing";
   return (
     <div
@@ -92,19 +95,11 @@ export function SignInWaiting({
         <Spinner className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="text-sm font-medium">
-            {state.status === "starting"
-              ? `Opening ${name} sign-in`
-              : finishing
-                ? `Finishing sign-in to ${name}`
-                : state.popupBlocked
-                  ? "Your browser blocked the sign-in window"
-                  : `Finish signing in to ${name} in the window that opened`}
+            {name} · {state.popupBlocked ? t("settings.connectors.blocked") : t("settings.connectors.signingIn")}
           </span>
-          <span className="text-xs leading-snug text-muted-foreground">
-            {state.popupBlocked
-              ? "Open the sign-in page to continue. This page updates when you're done."
-              : "This page updates when you're done. Unsloth never sees your password."}
-          </span>
+          {state.status === "waiting" ? (
+            <span className="text-xs leading-snug text-muted-foreground">{t("settings.connectors.finish")}</span>
+          ) : null}
         </div>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
@@ -116,34 +111,15 @@ export function SignInWaiting({
             onClick={onReopen}
           >
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-start" />
-            Open sign-in page
+            {t("shell.search.footer.open")} · {t("settings.connectors.signIn")}
           </Button>
         ) : null}
         <Button type="button" size="sm" variant="outline" onClick={onCancel} disabled={finishing}>
-          Cancel
+          {t("common.cancel")}
         </Button>
       </div>
     </div>
   );
-}
-
-function howItWorks(entry: ConnectorEntry): string[] {
-  const use = `Chat can use ${entry.name} tools once you turn it on from the MCP menu in the composer.`;
-  if (entry.auth === "none") {
-    return ["No sign-in needed. It is a public server.", use];
-  }
-  if (entry.auth === "token") {
-    return [
-      `Paste a token from ${entry.name}. It is stored on this Unsloth server and sent only to ${serverHost(entry.url)}.`,
-      use,
-      "Tools that change data ask before they run unless you allow them.",
-    ];
-  }
-  return [
-    `You sign in to ${entry.name} in a new window and choose what Unsloth may access. Unsloth never sees your password.`,
-    use,
-    "Tools that change data ask before they run unless you allow them.",
-  ];
 }
 
 export function ConnectorConnect({
@@ -169,9 +145,10 @@ export function ConnectorConnect({
   onReopen: () => void;
   onCancelSignIn: () => void;
 }) {
-  const editingHeader = editing
-    ? Object.entries(editing.headers ?? {})[0]
-    : undefined;
+  const t = useT();
+  const editingHeader = Object.entries(editing?.headers ?? {}).find(
+    ([key]) => !entry || key.toLowerCase() === entry.token_header?.toLowerCase(),
+  );
   const [values, setValues] = useState<ConnectValues>(() => ({
     name: editing?.display_name ?? entry?.name ?? "",
     url: editing?.url ?? entry?.url ?? "",
@@ -190,18 +167,20 @@ export function ConnectorConnect({
   const [showAdvanced, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
   const set = (patch: Partial<ConnectValues>) => setValues((current) => ({ ...current, ...patch }));
   const custom = entry === null;
-  const name = custom ? values.name.trim() || "this server" : entry.name;
+  const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
+  const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const needsClient = entry?.needs_client ?? false;
-  const urlOk = /^https?:\/\/[^\s/]+/i.test(values.url.trim());
-  const keepsSavedToken = Boolean(editing && editingHeader && values.auth === "token");
+  const urlOk = /^https?:\/\//i.test(values.url.trim()) && URL.canParse(values.url.trim());
+  const keepsSavedToken = Boolean(custom && editing && editingHeader && values.auth === "token"
+    && values.tokenHeader === editingHeader[0] && values.url.trim() === editing.url);
   const canSubmit =
     !busy &&
     !waiting &&
     (custom ? values.name.trim().length > 0 && urlOk : true) &&
     (values.auth !== "token" || values.token.trim().length > 0 || keepsSavedToken) &&
     (!needsClient || (values.clientId.trim().length > 0 && values.clientSecret.length > 0));
-  const title = editing ? `Edit ${editing.display_name}` : custom ? "Custom connector" : entry.name;
+  const title = editing ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}` : custom ? t("settings.connectors.custom") : entry.name;
 
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-2" data-connector-connect={entry?.id ?? "custom"}>
@@ -223,7 +202,7 @@ export function ConnectorConnect({
                     onClick={() => openExternalLink(entry.docs_url ?? "")}
                     className="inline-flex items-center gap-0.5 rounded-sm text-control-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
-                    Docs
+                    {t("settings.agents.docs")}
                     <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                   </button>
                 ) : null}
@@ -233,41 +212,34 @@ export function ConnectorConnect({
         ) : (
           <div className="flex flex-col gap-1 pt-2 pb-1">
             <h1 className="text-xl font-semibold font-heading">
-              {editing ? `Edit ${editing.display_name}` : "Custom connector"}
+              {title}
             </h1>
             <p className="text-sm text-muted-foreground">
-              Connect any remote MCP server by its URL. For a local command, use Manage MCP servers in
-              chat.
+              MCP · HTTP(S) · {t("shell.commandPalette.manageMcpServers")}
             </p>
           </div>
         )}
 
-        {entry ? (
-          <ul className="flex flex-col gap-1.5 py-1 text-sm text-muted-foreground">
-            {howItWorks(entry).map((line) => (
-              <li key={line} className="flex gap-2">
-                <span aria-hidden={true} className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/50" />
-                <span>{line}</span>
-              </li>
-            ))}
-          </ul>
+        {!editing ? (
+          <p className="text-sm text-muted-foreground">{t("settings.connectors.off")}</p>
         ) : null}
 
         <section className="flex flex-col">
           {custom ? (
             <>
-              <FieldRow id="connector-name" label="Name" description="How it shows in the MCP menu.">
+              <FieldRow id="connector-name" label={t("settings.apiKeys.columnName")}>
                 <Input
                   id="connector-name"
                   value={values.name}
-                  placeholder="My server"
+                  placeholder="MCP"
                   onChange={(event) => set({ name: event.target.value })}
                   className="h-9 text-sm"
                 />
               </FieldRow>
-              <FieldRow id="connector-url" label="Server URL" description="The server's MCP endpoint.">
+              <FieldRow id="connector-url" label="MCP URL">
                 <Input
                   id="connector-url"
+                  disabled={advancedHeaders}
                   value={values.url}
                   placeholder="https://example.com/mcp"
                   spellCheck={false}
@@ -275,26 +247,26 @@ export function ConnectorConnect({
                   className="h-9 font-mono text-sm"
                 />
                 {values.url.trim() && !urlOk ? (
-                  <p className="mt-1 text-xs text-destructive">Use an http:// or https:// address.</p>
+                  <p className="mt-1 text-xs text-destructive">http://… · https://…</p>
                 ) : null}
               </FieldRow>
-              <FieldRow id="connector-auth" label="Sign-in" description="How Unsloth proves who you are.">
-                <Select value={values.auth} onValueChange={(value) => set({ auth: value as CustomAuth })}>
+              <FieldRow id="connector-auth" label={t("settings.connectors.signIn")} description={advancedHeaders ? t("shell.commandPalette.manageMcpServers") : undefined}>
+                <Select disabled={advancedHeaders} value={values.auth} onValueChange={(value) => set({ auth: value as CustomAuth })}>
                   <SelectTrigger id="connector-auth" className="h-9 w-full text-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="oauth">Sign in with OAuth</SelectItem>
-                    <SelectItem value="token">API key or token</SelectItem>
-                    <SelectItem value="none">None</SelectItem>
+                    <SelectItem value="oauth">OAuth 2.0</SelectItem>
+                    <SelectItem value="token">API · {t("settings.connectors.token")}</SelectItem>
+                    <SelectItem value="none">{t("settings.profile.noneLabel")}</SelectItem>
                   </SelectContent>
                 </Select>
               </FieldRow>
-              {values.auth === "token" ? (
+              {values.auth === "token" && !advancedHeaders ? (
                 <FieldRow
                   id="connector-header"
-                  label="Header"
-                  description="Sent with every request, usually Authorization."
+                  label={t("settings.connectors.header")}
+                  description="Authorization"
                 >
                   <Input
                     id="connector-header"
@@ -308,15 +280,15 @@ export function ConnectorConnect({
             </>
           ) : null}
 
-          {values.auth === "token" ? (
+          {values.auth === "token" && !advancedHeaders ? (
             <FieldRow
               id="connector-token"
-              label={custom ? "Value" : "Access token"}
+              label={t("settings.connectors.token")}
               description={
                 <>
                   {custom
-                    ? "For example: Bearer sk-..."
-                    : (entry?.token_hint ?? "A token from your account.")}
+                    ? "Bearer sk-…"
+                    : (entry?.token_hint ?? "")}
                   {entry?.token_url ? (
                     <>
                       {" "}
@@ -325,7 +297,7 @@ export function ConnectorConnect({
                         onClick={() => openExternalLink(entry.token_url ?? "")}
                         className="inline-flex items-center gap-0.5 rounded-sm text-control-accent underline-offset-2 hover:underline"
                       >
-                        Create a token
+                        {t("settings.connectors.create")}
                         <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                       </button>
                     </>
@@ -336,7 +308,7 @@ export function ConnectorConnect({
               <SecretInput
                 id="connector-token"
                 value={values.token}
-                placeholder={keepsSavedToken ? "Saved. Type to replace" : "Paste token"}
+                placeholder={keepsSavedToken ? t("settings.connectors.saved") : t("settings.connectors.token")}
                 onChange={(token) => set({ token })}
               />
             </FieldRow>
@@ -351,7 +323,7 @@ export function ConnectorConnect({
                   onClick={() => setShowAdvanced((open) => !open)}
                   className="self-start rounded-md py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
-                  {showAdvanced ? "Hide OAuth app settings" : "Use your own OAuth app"}
+                  OAuth 2.0 · Client ID {showAdvanced ? "−" : "+"}
                 </button>
               ) : null}
               {needsClient || showAdvanced ? (
@@ -361,8 +333,7 @@ export function ConnectorConnect({
                   ) : null}
                   <FieldRow
                     id="connector-redirect"
-                    label="Redirect URL"
-                    description="Add this to your OAuth app's allowed redirect URLs."
+                    label={t("settings.connectors.redirect")}
                   >
                     <CopyField id="connector-redirect" value={callbackUrl} />
                   </FieldRow>
@@ -377,9 +348,9 @@ export function ConnectorConnect({
                   </FieldRow>
                   <FieldRow
                     id="connector-client-secret"
-                    label="Client secret"
+                    label={t("settings.connectors.secret")}
                     description={
-                      editing?.has_oauth_client_secret ? "Saved. Leave empty to keep it." : undefined
+                      editing?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined
                     }
                   >
                     <SecretInput
@@ -405,7 +376,7 @@ export function ConnectorConnect({
         ) : (
           <div className="-mb-3 flex flex-wrap items-center justify-end gap-2">
             <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={busy}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -417,12 +388,10 @@ export function ConnectorConnect({
             >
               {busy ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
               {editing
-                ? "Save"
+                ? t("common.save")
                 : values.auth === "oauth"
-                  ? custom
-                    ? "Connect and sign in"
-                    : `Sign in with ${entry.name}`
-                  : "Connect"}
+                  ? t("settings.connectors.signIn")
+                  : t("settings.connectors.connect")}
             </Button>
           </div>
         )}

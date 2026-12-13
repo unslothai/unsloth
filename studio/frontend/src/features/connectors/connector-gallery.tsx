@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { Input } from "@/components/ui/input";
-import { SettingsSection } from "@/features/settings/components/settings-section";
+import { SettingsSection } from "@/features/settings";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { DashboardSquare01Icon, PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
@@ -28,6 +29,7 @@ function Tile({
   onClick: () => void;
   testId: string;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
@@ -50,7 +52,7 @@ function Tile({
         )}
       >
         <HugeiconsIcon icon={added ? Tick02Icon : PlusSignIcon} className="size-3.5" />
-        {added ? "Added" : null}
+        {added ? t("studio.preview.saved") : null}
       </span>
     </button>
   );
@@ -73,15 +75,16 @@ export function ConnectorGallery({
   onGoogle: () => void;
   googleConnected: number;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const groups = useMemo(() => buildConnectorGallery(catalog, query), [catalog, query]);
-  const showCustom = !query.trim() || "custom connector url mcp server".includes(query.trim().toLowerCase());
+  const showCustom = !query.trim() || `${t("settings.connectors.custom")} custom connector url mcp server`.toLowerCase().includes(query.trim().toLowerCase());
   const showGoogle = googleWorkspaceMatches(catalog, query);
   const googleTile = (
     <Tile
       testId={GOOGLE_WORKSPACE_ID}
       label="Google Workspace"
-      description="Gmail, Drive, Calendar, Sheets, Docs and Slides."
+      description="Gmail · Drive · Calendar · Sheets · Docs · Slides"
       added={googleConnected > 0}
       logo={<ConnectorLogo connectorId={GOOGLE_WORKSPACE_ID} name="Google Workspace" />}
       onClick={onGoogle}
@@ -89,7 +92,7 @@ export function ConnectorGallery({
   );
   return (
     <SettingsSection
-      title="Add a connector"
+      title={t("settings.connectors.add")}
       action={
         <div className="relative w-80 max-sm:w-44">
           <HugeiconsIcon
@@ -100,8 +103,8 @@ export function ConnectorGallery({
           <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search connectors"
-            aria-label="Search connectors"
+            placeholder={t("common.search")}
+            aria-label={t("common.search")}
             className="h-control pl-9"
           />
         </div>
@@ -110,8 +113,8 @@ export function ConnectorGallery({
       {groups.length === 0 && !showCustom && !showGoogle ? (
         <p className="py-3 text-xs text-muted-foreground">
           {loading
-            ? "Loading connectors"
-            : "No connector matches. Custom connector works with any remote MCP server."}
+            ? t("decisions.modelLoading")
+            : t("shell.commandPalette.noResults")}
         </p>
       ) : (
         <div className="-mx-3 flex flex-col gap-4 pt-3">
@@ -119,7 +122,7 @@ export function ConnectorGallery({
             <div key={group.id} className="flex flex-col gap-0.5">
               {index === 0 && group.id === "popular" ? null : (
                 <span className="px-3 pb-1 text-ui-11 font-medium text-muted-foreground/80">
-                  {group.label}
+                  {group.id === "developer" ? t("settings.connectors.developer") : t("settings.connectors.work")}
                 </span>
               )}
               <div className="grid grid-cols-2 gap-x-2 gap-y-1 max-sm:grid-cols-1">
@@ -138,8 +141,8 @@ export function ConnectorGallery({
                 {group.id === "popular" && showCustom ? (
                   <Tile
                     testId="custom"
-                    label="Custom connector"
-                    description="Any remote MCP server by URL."
+                    label={t("settings.connectors.custom")}
+                    description="MCP · HTTP(S)"
                     added={false}
                     logo={
                       <HugeiconsIcon
@@ -159,8 +162,8 @@ export function ConnectorGallery({
               {showCustom ? (
               <Tile
                 testId="custom"
-                label="Custom connector"
-                description="Any remote MCP server by URL."
+                label={t("settings.connectors.custom")}
+                description="MCP · HTTP(S)"
                 added={false}
                 logo={
                   <HugeiconsIcon icon={DashboardSquare01Icon} className="size-5 text-muted-foreground" />

@@ -300,9 +300,10 @@ export function updateMcpServer(
   );
 }
 
-export function deleteMcpServer(serverId: string): Promise<void> {
+export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise<void> {
+  const condition = ifUpdatedAt ? `?if_updated_at=${encodeURIComponent(ifUpdatedAt)}` : "";
   return trackMcpServerMutation(
-    mcpRequest(`/${serverId}`, { method: "DELETE" }),
+    mcpRequest(`/${serverId}${condition}`, { method: "DELETE" }),
   );
 }
 

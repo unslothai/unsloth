@@ -16,7 +16,20 @@ export {
   type BackgroundTask,
   type BackgroundTaskLookup,
 } from "./background-tasks";
-export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
+export {
+  createMcpServer,
+  deleteMcpServer,
+  listMcpServers,
+  listMcpServerTools,
+  mcpRequest,
+  refreshMcpServerTools,
+  testMcpServer,
+  updateMcpServer,
+  type McpServerConfig,
+  type McpServerToolInfo,
+} from "./api/mcp-servers-api";
+export { subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
+export { ConnectionStatusLine } from "./connection-row";
 export {
   loadChatPage,
   loadedChatPage,

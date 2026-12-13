@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,6 +12,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 export function SubpageHeader({ title, onBack }: { title: string; onBack: () => void }) {
+  const t = useT();
   return (
     <header className="flex items-center gap-2 pr-8">
       <Button
@@ -19,13 +21,13 @@ export function SubpageHeader({ title, onBack }: { title: string; onBack: () => 
         size="icon-sm"
         className="-ml-2 size-8"
         onClick={onBack}
-        aria-label="Back to connectors"
-        title="Back to connectors"
+        aria-label={t("tour.back")}
+        title={t("tour.back")}
       >
         <ArrowLeftIcon className="size-4" />
       </Button>
       <div className="flex min-w-0 items-center gap-2 leading-none">
-        <span className="text-xs font-medium text-muted-foreground">Connectors</span>
+        <span className="text-xs font-medium text-muted-foreground">{t("settings.tabs.connectors")}</span>
         <span className="size-1 rounded-full bg-muted-foreground/35" />
         <span className="truncate text-xs font-medium text-muted-foreground" title={title}>
           {title}
@@ -62,6 +64,7 @@ export function FieldRow({
 }
 
 export function CopyField({ id, value }: { id: string; value: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <div className="relative">
@@ -75,8 +78,8 @@ export function CopyField({ id, value }: { id: string; value: string }) {
           });
         }}
         className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        aria-label={copied ? "Copied" : "Copy"}
-        title={copied ? "Copied" : "Copy"}
+        aria-label={copied ? t("settings.agents.copied") : t("settings.agents.copy")}
+        title={copied ? t("settings.agents.copied") : t("settings.agents.copy")}
       >
         <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
       </button>

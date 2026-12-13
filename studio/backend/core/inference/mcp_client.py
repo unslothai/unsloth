@@ -878,6 +878,17 @@ def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
     )
 
 
+def tool_enabled(row: Optional[dict], name: str) -> bool:
+    if not row or name in disabled_tool_names(row):
+        return False
+    if row.get("connector_id"):
+        from core.inference.mcp_connectors import connector_for_row
+
+        entry = connector_for_row(row)
+        return bool(entry and (entry.allowed_tools is None or name in entry.allowed_tools))
+    return True
+
+
 class _QuietSignInRequired(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         error = record.exc_info[1] if record.exc_info else None
@@ -917,6 +928,10 @@ def _refuse_interactive_sign_in(auth) -> None:
                 except StopAsyncIteration:
                     return
                 response = yield sent
+                # A scope denial is not a revoked login. Do not let the SDK
+                # start a broader grant or erase a working read-only token.
+                if response.status_code == 403:
+                    return
 
     auth.async_auth_flow = async_auth_flow
 
@@ -947,6 +962,7 @@ def _oauth(
     oauth_flow: Optional[str] = None,
     oauth_web = None,
     oauth_scopes: Optional[list[str]] = None,
+    oauth_session: Optional[str] = None,
 ):
     from fastmcp.client.auth import OAuth
 
@@ -955,6 +971,10 @@ def _oauth(
         store = MemoryStore()
     else:
         store = _oauth_store()
+        if oauth_session:
+            # Interactive FastMCP credentials otherwise share a key across all rows at a URL.
+            from key_value.aio.wrappers.prefix_keys import PrefixKeysWrapper
+            store = PrefixKeysWrapper(store, prefix = oauth_session)
     # A pre-registered client skips Dynamic Client Registration (Google's MCP servers have no /register).
     auth = OAuth(
         mcp_url = url,
@@ -999,10 +1019,10 @@ async def oauth_sign_in_state(url: str, **oauth) -> str:
         return "signed_out"
 
 
-async def clear_oauth_tokens_async(url: str) -> None:
+async def clear_oauth_tokens_async(url: str, *, oauth_session: Optional[str] = None) -> None:
     """Must clear tokens on delete, URL change or OAuth disable: fastmcp keys them by URL, so a re-register reuses the old token; errors must not 500."""
     try:
-        await _oauth(url).token_storage_adapter.clear()
+        await _oauth(url, oauth_session = oauth_session).token_storage_adapter.clear()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to clear OAuth tokens for %s: %s", url, exc)
 
@@ -1237,9 +1257,19 @@ def _client(
     )
 
 
+def oauth_storage_kwargs(row: dict) -> dict:
+    if row.get("oauth_flow") == OAUTH_FLOW_WEB and row.get("id"):
+        return {"oauth_session": row.get("oauth_session") or row["id"]}
+    return {}
+
+
 def oauth_client_kwargs(row: dict) -> dict:
     # Empty unless configured, so test doubles of _client without these kwargs keep working.
     kwargs = {}
+    if row.get("connector_id"):
+        from core.inference.mcp_connectors import connector_for_row
+        if not connector_for_row(row):
+            raise ValueError("This connector no longer matches its configured provider.")
     if row.get("oauth_client_id"):
         kwargs["oauth_client_id"] = row["oauth_client_id"]
         kwargs["oauth_client_secret"] = row.get("oauth_client_secret")
@@ -1247,6 +1277,7 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
         kwargs["oauth_flow"] = OAUTH_FLOW_WEB
+        kwargs.update(oauth_storage_kwargs(row))
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_oauth_kwargs
         kwargs.update(connector_oauth_kwargs(row))
@@ -2168,6 +2199,12 @@ async def list_tools_async(
                 ):
                     raise
                 raw_tools = []
+            if oauth.get("oauth_scopes"):
+                from core.inference.mcp_connectors import scoped_tools
+
+                allowed = scoped_tools(url)
+                if allowed is not None:
+                    raw_tools = [tool for tool in raw_tools if tool.name in allowed]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
             tools.use_oauth = use_oauth
             listed.append(tools)
@@ -2230,6 +2267,9 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_client_id",
         "oauth_client_secret",
         "oauth_callback_host",
+        "oauth_flow",
+        "oauth_session",
+        "connector_id",
         "is_enabled",
     }
 )

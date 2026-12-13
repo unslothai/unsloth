@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,11 +22,11 @@ import {
   type McpServerConfig,
   type McpServerToolInfo,
   refreshMcpServerTools,
+  subscribeToMcpServerMutationSettlements,
   testMcpServer,
   updateMcpServer,
-} from "@/features/chat/api/mcp-servers-api";
-import { subscribeToMcpServerMutationSettlements } from "@/features/chat/api/mcp-server-mutation-tracker";
-import { SettingsSection } from "@/features/settings/components/settings-section";
+} from "@/features/chat";
+import { SettingsSection } from "@/features/settings";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -44,6 +45,7 @@ import {
   listConnectorAuthState,
   listConnectorCatalog,
   signOutConnector,
+  replaceGoogleClient,
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
@@ -51,6 +53,7 @@ import { ConnectorGallery } from "./connector-gallery";
 import {
   type ConnectorProbe,
   connectorForServer,
+  connectorEdits,
   connectorStatus,
   isRemoteServer,
   serverHost,
@@ -84,6 +87,7 @@ function errorText(error: unknown): string {
 }
 
 export function ConnectorsPage() {
+  const t = useT();
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [servers, setServers] = useState<McpServerConfig[]>([]);
@@ -99,7 +103,7 @@ export function ConnectorsPage() {
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
   const [toolsLoading, setToolsLoading] = useState<ReadonlySet<string>>(() => new Set());
   const [toolsError, setToolsError] = useState<Record<string, string>>({});
-  const newServers = useRef(new Set<string>());
+  const newServers = useRef(new Map<string, string>());
   const autoChecked = useRef(new Set<string>());
   const mounted = useRef(true);
   const topRef = useRef<HTMLDivElement>(null);
@@ -112,7 +116,9 @@ export function ConnectorsPage() {
     };
   }, []);
 
+  const revision = useRef(0);
   const reload = useCallback(async (minimumMutationEpoch?: number) => {
+    const currentRevision = ++revision.current;
     try {
       const [rows, states] = await Promise.all([
         listMcpServers(
@@ -122,25 +128,26 @@ export function ConnectorsPage() {
         ),
         listConnectorAuthState().catch(() => null),
       ]);
-      if (!mounted.current) return;
+      if (!mounted.current || revision.current !== currentRevision) return rows;
       setServers(rows);
       if (states) setAuthState(states);
       setLoaded(true);
+      return rows;
     } catch (error) {
       if (!mounted.current) return;
       setLoaded(true);
-      toast.error("Couldn't load connectors", { description: errorText(error) });
+      toast.error(t("settings.tabs.connectors"), { description: errorText(error) });
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void reload();
     listConnectorCatalog()
       .then((entries) => mounted.current && setCatalog(entries))
-      .catch((error) => toast.error("Couldn't load the connector list", { description: errorText(error) }))
+      .catch((error) => toast.error(t("settings.connectors.failed"), { description: errorText(error) }))
       .finally(() => mounted.current && setCatalogLoading(false));
     return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
-  }, [reload]);
+  }, [reload, t]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = useCallback(
@@ -207,7 +214,7 @@ export function ConnectorsPage() {
         });
         if (result.ok) void loadTools(server.id);
         if (!quiet && !result.ok) {
-          toast.error(`${server.display_name} didn't connect`, {
+          toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
             description: result.error ?? undefined,
           });
         }
@@ -222,13 +229,13 @@ export function ConnectorsPage() {
         if (mounted.current) setFlag(setChecking, server.id, false);
       }
     },
-    [loadTools, recordProbe],
+    [loadTools, recordProbe, t],
   );
 
   const onSignInFinished = useCallback(
     async (result: SignInResult) => {
       const serverId = result.serverId;
-      const isNew = serverId !== null && newServers.current.has(serverId);
+      const initialRevision = serverId && newServers.current.get(serverId);
       if (serverId) newServers.current.delete(serverId);
       if (result.ok && serverId) {
         recordProbe(serverId, {
@@ -237,13 +244,11 @@ export function ConnectorsPage() {
           error: null,
           checkedAt: Date.now(),
         });
-        await reload();
-        const server = await listMcpServers().then((rows) => rows.find((row) => row.id === serverId));
-        toast.success(`${server?.display_name ?? "Connector"} is connected`, {
-          description:
-            result.toolCount === null
-              ? undefined
-              : `${result.toolCount} ${result.toolCount === 1 ? "tool" : "tools"} ready for chat.`,
+        const rows = await reload();
+        const server = rows?.find((row) => row.id === serverId);
+        if (!server || !mounted.current) return;
+        toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`, {
+          description: initialRevision ? t("settings.connectors.off") : undefined,
         });
         void loadTools(serverId);
         if (mounted.current) {
@@ -252,17 +257,15 @@ export function ConnectorsPage() {
         }
         return;
       }
-      if (isNew && serverId) {
-        await deleteMcpServer(serverId).catch(() => undefined);
-        await reload();
-      } else {
-        await reload();
+      if (initialRevision && serverId) {
+        await deleteMcpServer(serverId, initialRevision).catch(() => undefined);
       }
+      if (mounted.current) await reload();
       if (result.cancelled) return;
       if (mounted.current) setConnectError(result.error);
-      if (result.error) toast.error("Sign-in didn't finish", { description: result.error });
+      if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
-    [loadTools, recordProbe, reload],
+    [loadTools, recordProbe, reload, t],
   );
 
   const signIn = useConnectorSignIn((result) => void onSignInFinished(result));
@@ -271,7 +274,7 @@ export function ConnectorsPage() {
     if (!loaded) return;
     for (const server of listed) {
       if (!server.is_enabled || autoChecked.current.has(server.id) || probes[server.id]) continue;
-      if (server.use_oauth && authState[server.id] !== "signed_in") continue;
+      if (server.use_oauth && (server.oauth_flow !== "web" || authState[server.id] !== "signed_in")) continue;
       autoChecked.current.add(server.id);
       void check(server, { quiet: true });
     }
@@ -301,7 +304,7 @@ export function ConnectorsPage() {
     try {
       await task();
     } catch (error) {
-      toast.error("Something went wrong", { description: errorText(error) });
+      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
     } finally {
       if (mounted.current) setFlag(setBusyIds, serverId, false);
     }
@@ -344,7 +347,7 @@ export function ConnectorsPage() {
       recordProbe(server.id, null);
       setTools((current) => ({ ...current, [server.id]: null }));
       setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
-      toast.success(`Signed out of ${server.display_name}`);
+      toast.success(`${server.display_name} · ${t("settings.connectors.signedOut")}`);
     });
   }
 
@@ -355,7 +358,6 @@ export function ConnectorsPage() {
       recordProbe(server.id, null);
       setServers((current) => current.filter((row) => row.id !== server.id));
       if (view.kind === "detail" && view.serverId === server.id) setView({ kind: "list" });
-      toast.success(`Removed ${server.display_name}`);
     });
   }
 
@@ -389,17 +391,16 @@ export function ConnectorsPage() {
     const clientSecret = values.clientSecret || undefined;
 
     if (editing) {
-      const keepToken = auth === "token" && !headers;
+      const edits = connectorEdits(editing, {
+        name, url: entry ? editing.url : url, auth, headers, clientId, clientSecret, catalog: Boolean(entry),
+      });
       const save = async () => {
-        const updated = await updateMcpServer(editing.id, {
-          displayName: name,
-          url,
-          useOauth: auth === "oauth",
-          oauthFlow: auth === "oauth" ? "web" : null,
-          oauthClientId: auth === "oauth" ? clientId : null,
-          ...(clientSecret ? { oauthClientSecret: clientSecret } : {}),
-          ...(keepToken ? {} : { headers: headers ?? null }),
-        });
+        if (Object.keys(edits).length === 0) return editing;
+        if (edits.headers && auth === "token") {
+          const result = await testMcpServer({ url: edits.url ?? editing.url, headers: edits.headers });
+          if (!result.ok) throw new Error(result.error ?? t("settings.connectors.failed"));
+        }
+        const updated = await updateMcpServer(editing.id, edits);
         applyServer(updated);
         recordProbe(updated.id, null);
         setTools((current) => {
@@ -414,8 +415,7 @@ export function ConnectorsPage() {
         (!editing.use_oauth ||
           url !== editing.url ||
           clientId !== (editing.oauth_client_id ?? null) ||
-          Boolean(clientSecret) ||
-          authState[editing.id] !== "signed_in");
+          Boolean(clientSecret));
       if (signInChanged) {
         setView({ kind: "detail", serverId: editing.id });
         void signIn.start(editing.id, { create: async () => (await save()).id });
@@ -426,7 +426,7 @@ export function ConnectorsPage() {
         const updated = await save();
         setView({ kind: "detail", serverId: updated.id });
         await reload();
-        if (updated.is_enabled) void check(updated);
+        if (!updated.use_oauth || (updated.is_enabled && updated.oauth_flow === "web")) void check(updated);
       } catch (error) {
         setConnectError(errorText(error));
       } finally {
@@ -438,7 +438,7 @@ export function ConnectorsPage() {
     const payload = {
       displayName: name,
       url,
-      isEnabled: true,
+      isEnabled: false,
       useOauth: auth === "oauth",
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
       connectorId: entry?.id ?? null,
@@ -452,8 +452,8 @@ export function ConnectorsPage() {
       void signIn.start(key, {
         create: async () => {
           const created = await createMcpServer(payload);
-          newServers.current.add(created.id);
-          setServers((current) => [...current, created]);
+          newServers.current.set(created.id, created.updated_at);
+          setServers((current) => current.some((row) => row.id === created.id) ? current : [...current, created]);
           return created.id;
         },
       });
@@ -464,19 +464,19 @@ export function ConnectorsPage() {
     try {
       const probe = await testMcpServer({ url, headers });
       if (!probe.ok) {
-        setConnectError(probe.error ?? `${name} did not answer.`);
+        setConnectError(probe.error ?? t("settings.connectors.failed"));
         return;
       }
       const created = await createMcpServer(payload);
-      setServers((current) => [...current, created]);
+      setServers((current) => current.some((row) => row.id === created.id) ? current : [...current, created]);
       recordProbe(created.id, {
         ok: true,
         toolCount: probe.tool_count,
         error: null,
         checkedAt: Date.now(),
       });
-      toast.success(`${name} is connected`, {
-        description: `${probe.tool_count} ${probe.tool_count === 1 ? "tool" : "tools"} ready for chat.`,
+      toast.success(`${name} · ${t("settings.connectors.connected")}`, {
+        description: t("settings.connectors.off"),
       });
       setView({ kind: "detail", serverId: created.id });
       void check(created, { quiet: true });
@@ -488,7 +488,7 @@ export function ConnectorsPage() {
   }
 
   const statusFor = (server: McpServerConfig) =>
-    connectorStatus(server, {
+    connectorStatus(t, server, {
       authState: authState[server.id],
       probe: probes[server.id],
       checking: checking.has(server.id),
@@ -504,15 +504,13 @@ export function ConnectorsPage() {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Remove {pendingDelete?.display_name ?? "connector"}?</AlertDialogTitle>
+          <AlertDialogTitle>{t("settings.connectors.remove")} · {pendingDelete?.display_name}</AlertDialogTitle>
           <AlertDialogDescription>
-            {pendingDelete?.use_oauth
-              ? "This signs you out and removes the connector. Chats can no longer use its tools."
-              : "This removes the connector and its saved token. Chats can no longer use its tools."}
+            {t("settings.connectors.confirm")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
             onClick={() => {
@@ -521,7 +519,7 @@ export function ConnectorsPage() {
               if (server) void remove(server);
             }}
           >
-            Remove
+            {t("settings.profile.removePhoto")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -542,6 +540,7 @@ export function ConnectorsPage() {
           servers={byEntry}
           callbackUrl={connectorCallbackUrl()}
           statusFor={statusFor}
+          authState={authState}
           signIn={(key) => signIn.states[key]}
           busy={connectBusy}
           error={connectError}
@@ -550,6 +549,25 @@ export function ConnectorsPage() {
             setView({ kind: "list" });
           }}
           onOpen={openServer}
+          onChangeClient={async (previous, clientId, secret) => {
+            setConnectBusy(true);
+            setConnectError(null);
+            try {
+              await replaceGoogleClient(previous, clientId, secret);
+              for (const server of byEntry.values()) {
+                if (server.oauth_client_id !== previous) continue;
+                recordProbe(server.id, null);
+                setTools((current) => ({ ...current, [server.id]: null }));
+              }
+              await reload();
+              return true;
+            } catch (error) {
+              setConnectError(errorText(error));
+              return false;
+            } finally {
+              setConnectBusy(false);
+            }
+          }}
           onConnect={(entry, clientId, clientSecret) => {
             setConnectError(null);
             void connect(
@@ -632,7 +650,7 @@ export function ConnectorsPage() {
             onCheck={() => void check(server)}
             onEdit={() => {
               setConnectError(null);
-              setView({ kind: "connect", entryId: entry?.id ?? null, editId: entry ? undefined : server.id });
+              setView({ kind: "connect", entryId: entry?.id ?? null, editId: server.id });
             }}
             onDelete={() => setPendingDelete(server)}
             onToolsChange={(disabled) => void setDisabledTools(server, disabled)}
@@ -654,19 +672,19 @@ export function ConnectorsPage() {
 
   return (
     <div ref={topRef} className="settings-page min-h-0" data-connectors-page="">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10">
+      <header data-settings-label={t("settings.tabs.connectors")} className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10">
         <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-xl font-semibold font-heading">Connectors</h1>
+          <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.connectors")}</h1>
           <p className="text-xs text-muted-foreground">
-            Let chat use your apps and data. Turn a connector on for a chat from the MCP menu.
+            {t("settings.connectors.off")} {t("settings.connectors.scope")}
           </p>
         </div>
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
         <SettingsSection
-          title="Your connectors"
-          description={`${listed.length} ${listed.length === 1 ? "connector" : "connectors"} · ${toolTotal} ${toolTotal === 1 ? "tool" : "tools"} on`}
+          title={`${t("settings.tabs.connectors")} (${listed.length})`}
+          description={`${t("settings.mcp.tools.title")} · ${toolTotal} ${t("settings.mcp.status.on")}`}
           action={
             listed.length > 0 ? (
               <Button
@@ -678,30 +696,25 @@ export function ConnectorsPage() {
                 onClick={() => {
                   for (const server of listed) {
                     if (!server.is_enabled) continue;
-                    if (server.use_oauth && authState[server.id] !== "signed_in") continue;
+                    if (server.use_oauth && (server.oauth_flow !== "web" || authState[server.id] !== "signed_in")) continue;
                     void check(server, { quiet: true });
                   }
                 }}
-                title="Check every connector now"
+                title={t("settings.connectors.checkAll")}
               >
                 {checkingAny ? (
                   <Spinner className="size-3.5" data-icon="inline-start" />
                 ) : (
                   <HugeiconsIcon icon={Refresh01Icon} data-icon="inline-start" />
                 )}
-                {checkingAny ? "Checking" : "Check all"}
+                {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
               </Button>
             ) : undefined
           }
         >
           {listed.length === 0 ? (
-            <div className="py-3">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium text-foreground">No connectors yet</span>
-                <span className="text-xs leading-snug text-muted-foreground">
-                  {loaded ? "Pick one below." : "Loading your connectors"}
-                </span>
-              </div>
+            <div className="py-3 text-xs text-muted-foreground">
+              {loaded ? t("settings.connectors.add") : t("decisions.modelLoading")}
             </div>
           ) : (
             listed.map((server) => {

@@ -117,10 +117,7 @@ const TAB_LOADERS = {
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
     })),
-  connectors: () =>
-    import("./tabs/connectors-tab").then((m) => ({
-      default: m.ConnectorsTab,
-    })),
+  connectors: () => import("@/features/connectors").then((m) => m.loadConnectorsPage()),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),

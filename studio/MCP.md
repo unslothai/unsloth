@@ -2,26 +2,56 @@
 
 ## Connectors
 
-**Settings → Connectors** lists remote MCP servers you can add in one click: Linear, Notion, GitHub,
-Atlassian, Hugging Face, Sentry, Vercel, Cloudflare, Supabase, Microsoft Learn and more, plus **Custom connector**
-for any remote MCP server by URL. Turn a connector on for a chat from the **MCP** menu in the composer.
+Open **Settings → Connectors** to add a catalog service such as GitHub or Linear.
+Choose **Custom connector** for a remote MCP endpoint. Use **Manage MCP servers**
+in chat for local commands, multiple HTTP headers and JSON import.
 
-Most connectors use OAuth: **Sign in with ...** opens the provider's own sign-in page in a new window,
-and the provider sends the browser back to Unsloth at `/api/mcp/servers/oauth/callback` on the address
-you opened Studio with. This works on this computer, over LAN and through Remote access, because the
-sign-in returns to Studio's own address instead of a port on the backend machine. Unsloth registers
-itself with the provider as "Unsloth Studio" and never sees your password. Tokens stay on the Studio
-backend and refresh on their own; when a provider revokes them, the connector shows **Sign in again**
-and chat tools say so instead of hanging.
+Connecting a service leaves **Use in chat** off. Turn it on in Settings or select the
+server in the composer's **MCP** menu. This enables the server for your account.
+A chat must also have MCP enabled, and a project's explicit server selection still
+applies. Turning a server off in the menu affects other chats that use it too.
 
-GitHub takes a fine-grained personal access token. **Google Workspace** (Gmail, Drive, Calendar, Sheets,
-Docs, Slides) uses your own free Google app, set up once for all six: the Google Workspace card walks
-through it and shows the redirect URL to add. Tick "Use this client for an AI-powered agent" on the
-client. An operator can set `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` once
-for everyone instead.
+Open the connector to choose individual tools. A disabled tool is unavailable to
+both the model and embedded MCP apps. Checking a connection lists capabilities
+without running a tool. GitHub uses a fine-grained personal access token. **Replace
+token** checks the new token before updating the existing server, keeping its
+project references and tool settings.
 
-Each connector page lists its tools with an on/off switch. Tools that are off are never offered to the
-model and cannot be called. Local commands and JSON import stay in **Manage MCP servers** in chat.
+### Sign in
+
+**Sign in** opens the provider in a new window. The provider returns the browser
+to `/api/mcp/servers/oauth/callback` at the Studio address you opened. Register
+the exact redirect URL shown by Studio if the provider requires an OAuth client.
+Changing the Studio address may require adding another redirect URL.
+
+Wait for Studio to finish exchanging the code and listing tools. Each connector's
+web sign-in is stored separately on the Studio backend, even when two servers
+have the same URL. Cancelling an account switch keeps the previous sign-in.
+If the provider revokes access, choose **Sign in again**. Web sign-ins saved by
+earlier development builds may require signing in again after this update.
+
+### Google Workspace
+
+The six services share a Google OAuth client. Each service has a separate grant.
+
+1. In **Settings → Connectors → Google Workspace**, use the Google Cloud links to
+   create a project and enable the Workspace APIs and their MCP endpoints.
+2. Configure the OAuth consent screen and audience. For an app in testing, add
+   your Google account as a test user.
+3. Create a **Web application** client. Paste Studio's redirect URL under
+   **Authorized redirect URIs** and select **Use this client for an AI-powered agent**.
+4. Enter the client ID and secret in Studio. Choose **Connect** for each service
+   you want to use. Review the requested permissions before granting access.
+
+Studio requests Gmail read and draft access, read-only Drive and Calendar access,
+and separate editing permissions for Sheets, Docs and Slides. It requests offline
+access so the backend can refresh expired access tokens without opening a browser.
+
+Use **Change → Save** to replace the shared client. This signs out the services
+using that client. Sign in to each again. Operators can supply both
+`UNSLOTH_GOOGLE_MCP_CLIENT_ID` and `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the
+backend to provide a client for all Studio users. These credentials apply only
+to the Google endpoints in the catalog.
 
 ## Connect Blender MCP
 

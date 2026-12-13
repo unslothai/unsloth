@@ -40,6 +40,9 @@ class Connector:
     client_hint: Optional[str] = None
     client_env: Optional[tuple[str, str]] = None
     scopes: tuple[str, ...] = ()
+    # Google lists write operations even for read-only grants. Expose only
+    # operations covered by the requested permissions, including on direct calls.
+    allowed_tools: Optional[frozenset[str]] = None
 
 
 _GOOGLE_ENV = ("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "UNSLOTH_GOOGLE_MCP_CLIENT_SECRET")
@@ -110,8 +113,19 @@ CONNECTORS: tuple[Connector, ...] = (
         client_env = _GOOGLE_ENV,
         scopes = (
             "https://www.googleapis.com/auth/gmail.readonly",
-            "https://www.googleapis.com/auth/gmail.compose",
+            "https://www.googleapis.com/auth/gmail.drafts",
         ),
+        allowed_tools = frozenset({
+            "create_draft",
+            "update_draft",
+            "list_drafts",
+            "get_draft",
+            "get_thread",
+            "get_message",
+            "search_threads",
+            "list_labels",
+            "list_filters",
+        }),
     ),
     Connector(
         "google-drive",
@@ -125,8 +139,18 @@ CONNECTORS: tuple[Connector, ...] = (
         client_env = _GOOGLE_ENV,
         scopes = (
             "https://www.googleapis.com/auth/drive.readonly",
-            "https://www.googleapis.com/auth/drive.file",
         ),
+        allowed_tools = frozenset({
+            "download_file_content",
+            "get_file_metadata",
+            "get_file_permissions",
+            "get_shared_drive_metadata",
+            "list_file_revisions",
+            "list_recent_files",
+            "list_shared_drives",
+            "read_file_content",
+            "search_files",
+        }),
     ),
     Connector(
         "google-calendar",
@@ -139,10 +163,15 @@ CONNECTORS: tuple[Connector, ...] = (
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
         scopes = (
-            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-            "https://www.googleapis.com/auth/calendar.events.readonly",
-            "https://www.googleapis.com/auth/calendar.events.freebusy",
+            "https://www.googleapis.com/auth/calendar.readonly",
         ),
+        allowed_tools = frozenset({
+            "list_events",
+            "get_event",
+            "list_calendars",
+            "suggest_time",
+            "search_events",
+        }),
     ),
     Connector(
         "google-sheets",
@@ -156,7 +185,6 @@ CONNECTORS: tuple[Connector, ...] = (
         client_env = _GOOGLE_ENV,
         scopes = (
             "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive.readonly",
         ),
     ),
     Connector(
@@ -171,7 +199,6 @@ CONNECTORS: tuple[Connector, ...] = (
         client_env = _GOOGLE_ENV,
         scopes = (
             "https://www.googleapis.com/auth/documents",
-            "https://www.googleapis.com/auth/drive.readonly",
         ),
     ),
     Connector(
@@ -186,7 +213,6 @@ CONNECTORS: tuple[Connector, ...] = (
         client_env = _GOOGLE_ENV,
         scopes = (
             "https://www.googleapis.com/auth/presentations",
-            "https://www.googleapis.com/auth/drive.readonly",
         ),
     ),
     Connector(
@@ -348,10 +374,24 @@ CONNECTORS: tuple[Connector, ...] = (
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}
+_SCOPED_TOOLS = {entry.url: entry.allowed_tools for entry in CONNECTORS if entry.allowed_tools}
+
+
+def scoped_tools(url: str) -> Optional[frozenset[str]]:
+    return _SCOPED_TOOLS.get(url)
 
 
 def get_connector(connector_id: Optional[str]) -> Optional[Connector]:
     return _BY_ID.get(connector_id or "")
+
+
+def connector_for_row(row: dict) -> Optional[Connector]:
+    entry = get_connector(row.get("connector_id"))
+    if entry is None or row.get("url") != entry.url:
+        return None
+    if bool(row.get("use_oauth")) != (entry.auth == "oauth"):
+        return None
+    return entry
 
 
 def env_client(connector: Connector) -> tuple[Optional[str], Optional[str]]:
@@ -372,14 +412,14 @@ def is_google(connector_id: Optional[str]) -> bool:
 def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
     """One Google client serves every Google connector, so its secret is entered once."""
     for row in rows:
-        if is_google(row.get("connector_id")) and row.get("oauth_client_id") == client_id:
+        if connector_for_row(row) and is_google(row.get("connector_id")) and row.get("oauth_client_id") == client_id:
             if row.get("oauth_client_secret"):
                 return row["oauth_client_secret"]
     return None
 
 
 def connector_oauth_kwargs(row: dict) -> dict:
-    connector = get_connector(row.get("connector_id"))
+    connector = connector_for_row(row)
     if connector is None or not row.get("use_oauth"):
         return {}
     kwargs: dict[str, Any] = {}
@@ -387,7 +427,7 @@ def connector_oauth_kwargs(row: dict) -> dict:
         kwargs["oauth_scopes"] = list(connector.scopes)
     if not row.get("oauth_client_id"):
         client_id, client_secret = env_client(connector)
-        if client_id:
+        if client_id and client_secret:
             kwargs["oauth_client_id"] = client_id
             kwargs["oauth_client_secret"] = client_secret
     return kwargs
@@ -396,7 +436,7 @@ def connector_oauth_kwargs(row: dict) -> dict:
 def catalog() -> list[dict]:
     out = []
     for connector in CONNECTORS:
-        has_env_client = connector.needs_client and env_client(connector)[0] is not None
+        has_env_client = connector.needs_client and all(env_client(connector))
         out.append(
             {
                 "id": connector.id,
@@ -553,7 +593,7 @@ def flow_for_state(state: Optional[str]) -> Optional[SignInFlow]:
     if not state:
         return None
     for flow in _flows.values():
-        if flow.state and secrets.compare_digest(flow.state, state):
+        if flow.state and state.isascii() and secrets.compare_digest(flow.state, state):
             return flow
     return None
 
@@ -603,27 +643,13 @@ def complete_callback(flow: SignInFlow, params: dict[str, str]) -> None:
     )
 
 
-async def _drop_stale_registration(url: str, redirect_uri: str, oauth: dict) -> None:
-    from core.inference.mcp_client import _oauth
-
-    if oauth.get("oauth_client_id"):
-        return
-    adapter = _oauth(url, **oauth).token_storage_adapter
-    info = await adapter.get_client_info()
-    if info is None:
-        return
-    registered = {str(uri) for uri in (info.redirect_uris or [])}
-    if redirect_uri not in registered:
-        # A registration is bound to its redirect URIs; a new Studio address needs a new client.
-        await adapter._storage_client_info.delete(key = adapter._get_client_info_cache_key())
-
-
 async def start_sign_in(
     server: dict, redirect_uri: str, *, fresh: bool, on_connected
 ) -> SignInFlow:
     from core.inference.mcp_client import (
         clear_oauth_tokens_async,
         oauth_client_kwargs,
+        oauth_storage_kwargs,
         sign_in_required,
     )
     from utils.utils import safe_curated_detail
@@ -632,10 +658,9 @@ async def start_sign_in(
     cancel_server_flows(server["id"])
     oauth = {k: v for k, v in oauth_client_kwargs(server).items() if k != "oauth_flow"}
     oauth.pop("oauth_callback_host", None)
-    if fresh:
-        await clear_oauth_tokens_async(server["url"])
-    else:
-        await _drop_stale_registration(server["url"], redirect_uri, oauth)
+    # Stage a new login separately. A cancelled account switch must leave the
+    # current login usable, and a late callback must never replace a newer login.
+    oauth["oauth_session"] = secrets.token_hex(16)
 
     flow = SignInFlow(
         server_id = server["id"],
@@ -647,6 +672,11 @@ async def start_sign_in(
     async def run() -> None:
         try:
             tools = await _list_signed_in(server, flow, oauth)
+            if flow.status == "cancelled":
+                return
+            await on_connected(server, tools, oauth["oauth_session"])
+            flow.tool_count = len(tools)
+            flow.status = "connected"
         except asyncio.CancelledError:
             if flow.status not in ("failed", "connected"):
                 flow.status = "cancelled"
@@ -665,13 +695,13 @@ async def start_sign_in(
                 )
                 flow.error = safe_curated_detail(_innermost(exc), "Sign-in failed. Try again.")
             flow.status = "failed"
-        else:
-            flow.tool_count = len(tools)
-            await on_connected(server, tools)
-            flow.status = "connected"
         finally:
             flow.finished_at = time.monotonic()
             flow.url_ready.set()
+            if flow.status != "connected":
+                await clear_oauth_tokens_async(server["url"], oauth_session = oauth["oauth_session"])
+            elif server.get("oauth_session"):
+                await clear_oauth_tokens_async(server["url"], **oauth_storage_kwargs(server))
 
     flow.task = asyncio.create_task(run())
     try:
@@ -682,57 +712,61 @@ async def start_sign_in(
     return flow
 
 
-def read_only_probe(tools) -> Optional[str]:
-    def hint(tool, *names):
-        notes = tool.get("annotations") or {}
-        return next((notes[n] for n in names if notes.get(n) is not None), None)
+async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
+    """Google lists tools anonymously. Use its web client grant without invoking any tool.
 
-    def required(tool) -> int:
-        schema = tool.get("inputSchema") or tool.get("input_schema") or {}
-        return len(schema.get("required") or []) if isinstance(schema, dict) else 0
+    Discovery can replace the selected scopes with every scope a server supports.
+    Start the SDK's PKCE grant directly with Google's fixed issuer and endpoints.
+    """
+    from mcp.shared.auth import OAuthMetadata
+    from core.inference.mcp_client import _oauth, _managed_mcp_restricted, _public_http_client_factory
 
-    read_only = [
-        tool
-        for tool in tools
-        if isinstance(tool, dict) and hint(tool, "readOnlyHint", "read_only_hint") is True
-    ]
-    return min(read_only, key = required)["name"] if read_only else None
+    if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
+        raise SignInError("Set up your Google web application client before signing in.")
+    auth = _oauth(url, oauth_web = flow, **oauth)
+    if _managed_mcp_restricted():
+        auth.httpx_client_factory = _public_http_client_factory
+    await auth._initialize()
+    auth.context.oauth_metadata = OAuthMetadata(
+        issuer = "https://accounts.google.com",
+        authorization_endpoint = "https://accounts.google.com/o/oauth2/v2/auth",
+        token_endpoint = "https://oauth2.googleapis.com/token",
+    )
+
+    async def authorize(authorization_url: str):
+        await flow.authorize(auth, authorization_url + "&access_type=offline&prompt=consent")
+
+    auth.context.redirect_handler = authorize
+    request = await auth._perform_authorization()
+    async with auth.httpx_client_factory() as client:
+        response = await client.send(request, follow_redirects = False)
+        await auth._handle_token_response(response)
 
 
 async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     from core.inference.mcp_client import (
-        _client,
         list_tools_async,
         oauth_sign_in_state,
         parse_server_headers,
     )
 
-    url, headers = server["url"], parse_server_headers(server)
-    timeout = SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS
+    url = server["url"]
+    google = is_google(server.get("connector_id"))
+    if google:
+        if not connector_for_row(server):
+            raise SignInError("The Google connector address has changed.")
+        await _google_sign_in(url, flow, oauth)
     tools = await list_tools_async(
-        url = url, headers = headers, timeout = timeout, use_oauth = True, oauth_web = flow, **oauth
+        url = url,
+        headers = parse_server_headers(server),
+        timeout = SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS,
+        use_oauth = True,
+        **({"oauth_flow": "web"} if google else {"oauth_web": flow}),
+        **oauth,
     )
-    if await oauth_sign_in_state(url, **oauth) == "signed_in":
-        return tools
-    # Some servers (Google's) list tools to anyone and only ask for a sign-in on a call.
-    probe = read_only_probe(tools)
-    if probe is None:
-        raise SignInError(f"{flow.server_name} answered without asking for a sign-in.")
-
-    async def call() -> None:
-        async with _client(url, headers, True, oauth_web = flow, **oauth) as client:
-            await client.call_tool_mcp(probe, {})
-
-    try:
-        await asyncio.wait_for(call(), timeout)
-    except Exception as exc:  # noqa: BLE001
-        if _first(exc, SignInError) is not None:
-            raise
     if await oauth_sign_in_state(url, **oauth) != "signed_in":
         raise SignInError(f"{flow.server_name} answered without asking for a sign-in.")
-    return await list_tools_async(
-        url = url, headers = headers, timeout = timeout, use_oauth = True, oauth_web = flow, **oauth
-    )
+    return tools
 
 
 def _first(error: BaseException, kind: type) -> Optional[BaseException]:
@@ -757,9 +791,13 @@ def _innermost(error: BaseException) -> BaseException:
 
 
 async def shutdown_flows() -> None:
+    pending = []
     for flow in list(_flows.values()):
         cancel_flow(flow)
+        if flow.task and not flow.task.done() and flow.task.get_loop() is asyncio.get_running_loop():
+            pending.append(flow.task)
     _flows.clear()
+    await asyncio.gather(*pending, return_exceptions = True)
 
 
 def callback_page(title: str, message: str, ok: bool, flow_id: Optional[str], nonce: str) -> str:

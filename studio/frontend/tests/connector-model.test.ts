@@ -4,10 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { en } from "../src/i18n/locales/en.ts";
 import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.ts";
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
   buildConnectorGallery,
+  connectorEdits,
   connectorForServer,
   connectorStatus,
   googleWorkspaceMatches,
@@ -16,6 +18,12 @@ import {
   tokenHeaders,
   toolsSummary,
 } from "../src/features/connectors/connector-model.ts";
+
+const t: Parameters<typeof connectorStatus>[0] = (key, values) => {
+  const message = key.split(".").reduce<unknown>((obj, part) => (obj as Record<string, unknown>)[part], en);
+  assert.equal(typeof message, "string");
+  return String(message).replace(/\{(\w+)\}/g, (_, name) => String(values?.[name]));
+};
 
 function server(patch: Partial<McpServerConfig> = {}): McpServerConfig {
   return {
@@ -70,12 +78,12 @@ test("a server matches its catalog entry by id, else by address", () => {
 });
 
 test("status walks off, sign-in, failure and connected", () => {
-  assert.equal(connectorStatus(server({ is_enabled: false }), {}).label, "Off");
-  assert.equal(connectorStatus(server(), { signingIn: true }).label, "Signing in");
-  const signIn = connectorStatus(server(), { authState: "signed_out" });
+  assert.equal(connectorStatus(t, server({ is_enabled: false }), {}).label, "Off");
+  assert.equal(connectorStatus(t, server(), { signingIn: true }).label, "Signing in");
+  const signIn = connectorStatus(t, server(), { authState: "signed_out" });
   assert.deepEqual([signIn.tone, signIn.action], ["warn", "sign-in"]);
-  assert.equal(connectorStatus(server(), { authState: "expired" }).action, "reconnect");
-  const dead = connectorStatus(server(), {
+  assert.equal(connectorStatus(t, server(), { authState: "expired" }).action, "reconnect");
+  const dead = connectorStatus(t, server(), {
     authState: "signed_in",
     probe: {
       ok: false,
@@ -85,21 +93,21 @@ test("status walks off, sign-in, failure and connected", () => {
     },
   });
   assert.equal(dead.action, "sign-in");
-  const down = connectorStatus(server({ use_oauth: false }), {
+  const down = connectorStatus(t, server({ use_oauth: false }), {
     probe: { ok: false, toolCount: 0, error: "Connection refused", checkedAt: 1 },
   });
-  assert.deepEqual([down.tone, down.label, down.detail], ["error", "Can't connect", "Connection refused"]);
-  const ok = connectorStatus(server({ disabled_tools: ["a"] }), {
+  assert.deepEqual([down.tone, down.label, down.detail], ["error", "Connection failed", "Connection refused"]);
+  const ok = connectorStatus(t, server({ disabled_tools: ["a"] }), {
     authState: "signed_in",
     probe: { ok: true, toolCount: 3, error: null, checkedAt: 1 },
   });
-  assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 tools on"]);
+  assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 on"]);
 });
 
 test("tool summaries read naturally", () => {
-  assert.equal(toolsSummary(1, 0), "1 tool");
-  assert.equal(toolsSummary(4, 0), "4 tools");
-  assert.equal(toolsSummary(4, 4), "0 of 4 tools on");
+  assert.equal(toolsSummary(t, 1, 0), "1 of 1 on");
+  assert.equal(toolsSummary(t, 4, 0), "4 of 4 on");
+  assert.equal(toolsSummary(t, 4, 4), "0 of 4 on");
 });
 
 test("only http(s) sign-in pages are opened", () => {
@@ -138,4 +146,41 @@ test("gallery groups by category and searches names and descriptions", () => {
   assert.equal(googleWorkspaceMatches(catalog, "workspace"), true);
   assert.equal(googleWorkspaceMatches(catalog, "deploy"), false);
   assert.equal(googleWorkspaceMatches(catalog.filter((e) => e.category !== "google")), false);
+});
+
+test("a stale catalog id cannot badge a different endpoint or auth mode", () => {
+  assert.equal(connectorForServer(server(), [entry({ category: "google" })]), undefined);
+  for (const patch of [{ url: "https://other.example/mcp" }, { use_oauth: false }]) {
+    assert.equal(connectorForServer(server({ connector_id: "linear", ...patch }), [entry()]), undefined);
+  }
+});
+
+test("replacing a catalog token only patches the matching header", () => {
+  const old = server({
+    use_oauth: false,
+    display_name: "Work GitHub",
+    is_enabled: false,
+    headers: { "X-Org": "work", authorization: "Bearer old" },
+    disabled_tools: ["write"],
+  });
+  assert.deepEqual(connectorEdits(old, {
+    catalog: true, name: "GitHub", url: old.url, auth: "token", clientId: null,
+    headers: { Authorization: "Bearer new" },
+  }), { headers: { "X-Org": "work", Authorization: "Bearer new" } });
+});
+
+test("renaming a legacy server leaves headers and the OAuth callback untouched", () => {
+  const old = server({ oauth_flow: null, headers: { "X-Team": "a", "X-Org": "b" } });
+  assert.deepEqual(connectorEdits(old, {
+    catalog: false, name: "Renamed", url: old.url, auth: "oauth", clientId: null,
+  }), { displayName: "Renamed" });
+});
+
+test("moving to another origin never copies old credentials", () => {
+  const old = server({ use_oauth: false, headers: { "X-Team": "a", "X-Org": "b" } });
+  const url = "https://elsewhere.test/mcp";
+  const headers = { Authorization: "new" };
+  assert.deepEqual(connectorEdits(old, {
+    catalog: false, name: old.display_name, url, auth: "token", clientId: null, headers,
+  }), { url, headers });
 });
