@@ -251,6 +251,79 @@ def test_every_planned_attempt_stays_on_the_npu(size, ram, avail, tier, ngls):
     assert plan["ctx"] <= 8192
 
 
+def test_replacement_waits_for_previous_child_cleanup(monkeypatch):
+    serving = gh.Serving()
+    serving.process = object()
+    cleaning, release, replaced = threading.Event(), threading.Event(), threading.Event()
+
+    def kill(_):
+        cleaning.set()
+        release.wait(5)
+
+    monkeypatch.setattr(gh, "_kill_process_tree", kill)
+    first = threading.Thread(target = serving.stop)
+    first.start()
+    try:
+        assert cleaning.wait(5)
+        with serving.lock:
+            generation = serving.supersede()
+
+        def replace():
+            if serving.stop(generation) and serving.reclaim_until > 0:
+                replaced.set()
+
+        second = threading.Thread(target = replace)
+        second.start()
+        assert not replaced.wait(0.05)
+    finally:
+        release.set()
+        first.join(5)
+    second.join(5)
+    assert replaced.is_set()
+
+
+def test_recent_unload_rechecks_memory_before_partial_placement(tmp_path, monkeypatch):
+    serving = gh.Serving()
+    row = {"size": 2.58}
+    available = iter([1.0, 1.0, 5.0])
+    monkeypatch.setattr(
+        gh,
+        "detect_system_profile",
+        lambda _: {"total_ram_gb": 16.0, "avail_ram_gb": next(available)},
+    )
+    waits = []
+    monkeypatch.setattr(
+        gh, "time", types.SimpleNamespace(monotonic = lambda: 10.0, sleep = waits.append)
+    )
+    assert serving.plan_load(tmp_path, row, 4096, 0)["ssd_offload"]
+    assert not waits
+    serving.reclaim_until = 15.0
+    assert not serving.plan_load(tmp_path, row, 4096, 0)["ssd_offload"]
+    assert waits == [0.25]
+
+
+def test_memory_recheck_is_bounded_and_cancellable(tmp_path, monkeypatch):
+    serving = gh.Serving()
+    row = {"size": 2.58}
+    monkeypatch.setattr(
+        gh,
+        "detect_system_profile",
+        lambda _: {"total_ram_gb": 16.0, "avail_ram_gb": 1.0},
+    )
+    clock = [0.0]
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(gh, "time", types.SimpleNamespace(monotonic = lambda: clock[0], sleep = wait))
+    serving.reclaim_until = 5.0
+    assert serving.plan_load(tmp_path, row, 4096, 0)["ssd_offload"]
+    assert clock[0] == 5.0
+    serving.reclaim_until = 10.0
+    monkeypatch.setattr(gh.time, "sleep", lambda _: serving.supersede())
+    assert serving.plan_load(tmp_path, row, 4096, 0) is None
+
+
 def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypatch):
     exports = tmp_path / "studio" / "exports" / "my-model"
     exports.mkdir(parents = True)
@@ -391,7 +464,9 @@ def test_load_serves_on_the_npu_and_proxies_chat_with_timings(host):
     assert serve[serve.index("-c") + 1] == "npu"
     assert serve[serve.index("--nctx") + 1] == "4096"
     assert serve[serve.index("--power-mode") + 1] == "burst"
-    assert client.get("/v1/health").json()["all_models_loaded"][0]["model_name"] == model
+    resident = client.get("/v1/health").json()["all_models_loaded"][0]
+    assert resident["model_name"] == model
+    assert resident["requested_ngl"] == -1
     chat = client.post(
         "/v1/chat/completions",
         json = {"model": model, "stream": True, "think": False, "messages": []},
@@ -402,6 +477,21 @@ def test_load_serves_on_the_npu_and_proxies_chat_with_timings(host):
     assert client.post("/v1/unload", json = {}).status_code == 200
     assert not serving.alive()
     assert client.post("/v1/chat/completions", json = {"messages": []}).status_code == 503
+
+
+def test_zero_layer_request_is_visible_in_health(host, monkeypatch):
+    client, serving, logged = host
+    monkeypatch.setattr(
+        gh, "detect_system_profile", lambda *_: {"total_ram_gb": 16.0, "avail_ram_gb": 0.1}
+    )
+    model = "unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"
+    assert client.post("/v1/load", json = {"model_name": model}).status_code == 200
+    serve = next(args for args in logged() if args[0] == "serve")
+    assert serve[serve.index("--ngl") + 1] == "0"
+    assert client.get("/v1/health").json()["all_models_loaded"][0]["requested_ngl"] == 0
+    assert client.post("/v1/unload", json = {}).status_code == 200
+    assert serving.requested_ngl is None
+    assert serving.reclaim_until > 0
 
 
 def test_a_model_geniex_refuses_fails_with_its_reason(host, monkeypatch):
@@ -448,17 +538,21 @@ def test_a_respawn_an_unload_superseded_never_serves(host, tmp_path):
     assert not any(args[0] == "serve" for args in logged())
 
 
-def test_stop_kills_a_child_that_is_still_warming_up(host):
+def test_stop_kills_a_child_that_is_still_warming_up(host, monkeypatch):
     _, serving, _ = host
-    child = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
-    assert serving.track_starting(child, serving.generation)
+    cmd = ["-c", "import time; time.sleep(60)"]
+    child = serving.start_child(cmd, dict(os.environ), serving.generation)
+    assert child is not None and serving.starting is child
     with serving.lock:
         serving.supersede()
     serving.stop()
     assert child.wait(timeout = 10) is not None
-    stale = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
-    assert not serving.track_starting(stale, serving.generation - 1)
-    assert stale.wait(timeout = 10) is not None
+
+    def unexpected_spawn(*args, **kwargs):
+        pytest.fail("a superseded load must not launch a process")
+
+    monkeypatch.setattr(gh.subprocess, "Popen", unexpected_spawn)
+    assert serving.start_child(cmd, dict(os.environ), serving.generation - 1) is None
 
 
 def test_only_present_qualcomm_compute_devices_are_selected(monkeypatch):
@@ -510,8 +604,8 @@ def test_delete_supersedes_a_model_still_warming(host):
     with serving.lock:
         generation = serving.supersede()
         serving.loading_id = model
-    child = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
-    assert serving.track_starting(child, generation)
+    child = serving.start_child(["-c", "import time; time.sleep(60)"], dict(os.environ), generation)
+    assert child is not None and serving.starting is child
     assert client.post("/v1/delete", json = {"model_name": model}).status_code == 200
     assert child.wait(timeout = 10) is not None
     assert serving.generation != generation

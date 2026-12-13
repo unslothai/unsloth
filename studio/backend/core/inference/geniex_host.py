@@ -406,12 +406,15 @@ class Serving:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.respawn_lock = threading.Lock()
+        self.cleanup_lock = threading.Lock()
         self.model_lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
         self.starting: Optional[subprocess.Popen] = None
         self.model_id: Optional[str] = None
         self.tag: Optional[str] = None
         self.ctx: Optional[int] = None
+        self.requested_ngl: Optional[int] = None
+        self.reclaim_until = 0.0
         self.port: Optional[int] = None
         self.desired_load: Optional[dict[str, Any]] = None
         self.generation = 0
@@ -429,24 +432,64 @@ class Serving:
         return process is not None and process.poll() is None
 
     def stop(self, generation: Optional[int] = None) -> bool:
-        with self.lock:
-            if generation is not None and generation != self.generation:
-                return False
-            doomed = [self.process, self.starting]
-            self.process = self.starting = None
-            self.model_id = self.tag = self.ctx = self.port = None
-        for process in doomed:
-            if process is not None:
-                _kill_process_tree(process)
-        return True
+        # A concurrent replacement must finish this cleanup before it plans
+        # the next load. Keep the state lock available for cancellations.
+        with self.cleanup_lock:
+            with self.lock:
+                if generation is not None and generation != self.generation:
+                    return False
+                doomed = [self.process, self.starting]
+                self.process = self.starting = None
+                self.model_id = self.tag = self.ctx = self.port = self.requested_ngl = None
+            for process in doomed:
+                if process is not None:
+                    _kill_process_tree(process)
+                    with self.lock:
+                        self.reclaim_until = time.monotonic() + 5.0
+            return True
 
-    def track_starting(self, process: subprocess.Popen, generation: int) -> bool:
+    def plan_load(
+        self, cache: Path, row: dict[str, Any], ctx: int, generation: int
+    ) -> Optional[dict[str, Any]]:
+        # Windows can still count the previous child's HTP buffers as occupied
+        # after it exits. Only wait when that could change layer placement.
         with self.lock:
-            if generation == self.generation:
-                self.starting = process
-                return True
-        _kill_process_tree(process)
-        return False
+            deadline = self.reclaim_until
+        while True:
+            profile = detect_system_profile(cache)
+            plan = plan_model_execution(row, profile, requested_ctx = ctx)
+            with self.lock:
+                if self.generation != generation:
+                    return None
+            remaining = deadline - time.monotonic()
+            if (
+                remaining <= 0
+                or not plan["ssd_offload"]
+                or plan["avail_ram_gb"] >= plan["usable_npu_ram_gb"]
+            ):
+                return plan
+            time.sleep(min(remaining, 0.25))
+
+    def start_child(
+        self, cmd: list[str], env: dict[str, str], generation: int
+    ) -> Optional[subprocess.Popen]:
+        # Register the child before a replacement can supersede this load.
+        # The potentially long model warm-up happens outside the lock.
+        with self.lock:
+            if self.generation != generation:
+                return None
+            self.starting = subprocess.Popen(
+                cmd,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.STDOUT,
+                stdin = subprocess.DEVNULL,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                env = env,
+                **_HIDDEN,
+            )
+            return self.starting
 
 
 def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
@@ -713,6 +756,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                                 "model_name": serving.model_id,
                                 "checkpoint": serving.tag,
                                 "device": "npu",
+                                "requested_ngl": serving.requested_ngl,
                                 "recipe": "flm",
                                 "loaded": True,
                                 "recipe_options": {"ctx_size": serving.ctx},
@@ -869,8 +913,9 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             if step_down_ctx:
                 eff_req_ctx = step_down_ctx_size(eff_req_ctx, prev_ctx)
 
-            profile = detect_system_profile(geniex._geniex_data_dir())
-            plan = plan_model_execution(row, profile, requested_ctx = eff_req_ctx)
+            plan = serving.plan_load(geniex._geniex_data_dir(), row, eff_req_ctx, generation)
+            if plan is None:
+                return None, superseded
             plan_ctx = int(plan["ctx"])
             child_env = {**plan["env_overrides"], **os.environ}
             warm_timeout = 420.0 if plan["ssd_offload"] else 300.0
@@ -905,25 +950,15 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
 
                 log(
                     f"Starting [{plan['tier']}] attempt {idx + 1}/{len(plan['attempts'])} "
-                    f"(RAM={profile['total_ram_gb']}GB, avail={profile['avail_ram_gb']}GB, "
+                    f"(RAM={plan['total_ram_gb']}GB, avail={plan['avail_ram_gb']}GB, "
                     f"size={row.get('size')}GB, ctx={attempt_ctx}): {' '.join(cmd)}"
                 )
                 try:
-                    process = subprocess.Popen(
-                        cmd,
-                        stdout = subprocess.PIPE,
-                        stderr = subprocess.STDOUT,
-                        stdin = subprocess.DEVNULL,
-                        text = True,
-                        encoding = "utf-8",
-                        errors = "replace",
-                        env = child_env,
-                        **_HIDDEN,
-                    )
+                    process = serving.start_child(cmd, child_env, generation)
                 except OSError as exc:
                     last_error = f"GenieX failed to start: {exc}"
                     continue
-                if not serving.track_starting(process, generation):
+                if process is None:
                     return None, superseded
 
                 tail: list[str] = []
@@ -994,6 +1029,8 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                         serving.model_id = row["id"]
                         serving.tag = row["checkpoint"]
                         serving.ctx = attempt_ctx
+                        # --ngl is a layer request, not a measurement of device activity.
+                        serving.requested_ngl = None if is_qairt else attempt["ngl"]
                         serving.port = port
                         serving.desired_load = {
                             "row": row,
