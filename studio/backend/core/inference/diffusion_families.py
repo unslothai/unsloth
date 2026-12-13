@@ -388,6 +388,8 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
 # rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
+# Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
+# faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
 # Krea-2 has no hosted file: its W8A8 build quantises at load and stays 3-8 s slower cold, so AUTO keeps bf16 there.
 _FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
