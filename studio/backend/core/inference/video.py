@@ -6631,9 +6631,7 @@ def _video_sidecar_balanced_fit(
     plan: Any,
     logger: Any = None,
 ) -> Any:
-    """Balanced streams a sidecar encoder whose resident floor exceeds the budget, as auto does.
-
-    ``refine_balanced_plan_for_components`` fit-checks only encoders in the pipe; the worker's never is."""
+    """Balanced streams a sidecar encoder over budget, as auto does; refine_balanced_plan_for_components skips sidecars."""
     from .diffusion_memory import _balanced_fit_check_enabled
 
     if (

@@ -2072,7 +2072,6 @@ def _balanced_sidecar_plan(
     mode = "balanced",
     dit_gb = 13.6,
 ):
-    """The LTX-2.5 load's plan chain on a faked card: plan, whole-module swap, sidecar single card, balanced fit."""
     import torch
 
     from core.inference import video as vid
@@ -2117,13 +2116,10 @@ def _balanced_sidecar_plan(
     return vid._video_sidecar_balanced_fit(fam, vid._video_single_card_for_sidecar(fam, plan))
 
 
-@pytest.mark.parametrize(
-    "total_mib", [24560, 24564, 24576, 23034, 16376, 32624]
-)  # 7900 XTX, 4090, 3090, L4, 16 GB, R9700
-@pytest.mark.parametrize("te_gb", [23.9, 13.1])  # bf16 Gemma 4, hosted int8
+@pytest.mark.parametrize("total_mib", [24560, 24564, 24576, 23034, 16376, 32624])
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
 def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_gb):
-    """Balanced answers group offload with resident companions unchecked; the worker would onload all of Gemma 4 and
-    hold it through the denoise. Where the resident floor exceeds the budget the encoder streams, as under auto."""
+    """Balanced leaves companions unchecked; the worker would onload all of Gemma 4 and hold it through the denoise."""
     fam = detect_video_family("", override = LTX25_FAMILY)
     plan = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb)
     est = plan.estimates
@@ -2132,15 +2128,13 @@ def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_
     assert plan.stream_text_encoders
     assert v25.encoder_resident_for_plan(plan) is False
     auto = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb, mode = None, dit_gb = 42.0)
-    assert (
-        v25.encoder_resident_for_plan(auto) is False
-    )  # auto never budgets it on the card here either
+    assert v25.encoder_resident_for_plan(auto) is False
 
 
 @pytest.mark.parametrize("te_gb", [23.9, 13.1])
 def test_balanced_keeps_the_worker_encoder_resident_when_it_fits(te_gb):
     fam = detect_video_family("", override = LTX25_FAMILY)
-    plan = _balanced_sidecar_plan(fam, 49140, te_gb = te_gb)  # 48 GB card
+    plan = _balanced_sidecar_plan(fam, 49140, te_gb = te_gb)
     assert plan.estimates["group_floor_mib"] <= plan.estimates["safe_device_budget_mib"]
     assert plan.offload_policy == "group" and not plan.stream_text_encoders
     assert v25.encoder_resident_for_plan(plan) is True
@@ -2182,7 +2176,6 @@ def test_balanced_fit_honours_the_fit_check_kill_switch(monkeypatch):
 
 
 def test_load_plan_runs_the_balanced_fit():
-    """The load's plan factory hands the worker a plan that went through the balanced fit."""
     import inspect
 
     from core.inference import video as vid
