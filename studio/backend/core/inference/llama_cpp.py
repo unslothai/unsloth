@@ -10167,6 +10167,8 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+# Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
+_DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -40213,6 +40215,25 @@ class LlamaCppBackend:
                         n_batch, n_ubatch = _pre_raise[:2]
                         self._moe_spill_batch_tokens = None
                         self._moe_spill_batch_restore = None
+                if (
+                    _moe_switch(_DENSE_MTP_SMALL_UBATCH_ENV) != "off"
+                    and _dense_spill_kv_stepped
+                    and _placed_by_fitter
+                    and self._architecture == "qwen35"
+                    and _spec_canon_requested == "auto"
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                    and spec_draft_n_max is None
+                    and n_parallel == 1
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and not _user_named_batch
+                    and not extra_args
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    and server_caps.get("supports_spec_draft_n_ubatch")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", "128"])
                 # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
                 if (
                     self._speculative_type in ("draft-dspark", "draft-dflash")
