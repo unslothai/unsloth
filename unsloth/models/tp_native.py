@@ -9223,6 +9223,16 @@ def _load_optimizer_local_state(optimizer, saved):
 
     DTensor = _dtensor_api()[0]
     inner = _inner_optimizer(optimizer)
+    from .portable_resume import _adam_backend_switch
+
+    # An older embedding_learning_rate group layout is remapped by the instance loader, which a backend switch
+    # bypasses (or reads after the keys are aligned): migrate the positional checkpoint once, first.
+    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+    migrated = bool(
+        migrate is not None and not saved["dtensor"] and _adam_backend_switch(inner, saved)
+    )
+    if migrated:
+        saved = {**migrate(saved), "dtensor": []}
     saved = _adapt_torchao_adam(inner, saved)
     params = [p for group in inner.param_groups for p in group["params"]]
     saved_ids = [i for group in saved["param_groups"] for i in group["params"]]
@@ -9306,7 +9316,27 @@ def _load_optimizer_local_state(optimizer, saved):
     if host:
         # The class method: the instance's load_state_dict is the offloader's override.
         return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
-    inner.load_state_dict(loaded)
+    if not wrap and _is_bnb(inner) and _adam_backend_switch(inner, loaded):
+        # Plain-param (PP/EP) stock bnb Adam: its own loader keeps exp_avg/exp_avg_sq and fails at step() without state1.
+        from .fsdp2_bnb_optim import _align_param_group_keys
+        from .portable_resume import _bnb_import
+
+        # _bnb_import reads state keys as positions in the group order.
+        position = {i: k for k, i in enumerate(saved_ids)}
+        loaded = {
+            "state": {position[k]: v for k, v in state.items() if v},
+            "param_groups": [
+                dict(group, params = [position[i] for i in group["params"]]) for group in param_groups
+            ],
+        }
+        _align_param_group_keys(inner, loaded)
+        load = functools.partial(_bnb_import, inner)
+        # UNSLOTH_OFFLOAD_OPTIMIZER_STATE: keep the imported state on the host, as portable_resume._load_named does.
+        return on_host(load, loaded) if callable(on_host) else load(loaded)
+    load = inner.load_state_dict
+    if migrated:
+        load = getattr(load, "__wrapped__", load)  # skip a second legacy migration
+    load(loaded)
 
 
 def _release_inference_replica(*models):
@@ -9525,7 +9555,16 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     if payload is _PORTABLE:
         _load_portable_optimizer(self.model, self.optimizer, checkpoint)
     elif payload.get("optimizer") is not None:
-        _load_optimizer_local_state(self.optimizer, payload["optimizer"])
+        from .fsdp2_native import _inner_optimizer, split_param_groups
+
+        saved = payload["optimizer"]
+        inner = _inner_optimizer(self.optimizer)
+        if getattr(inner, "_embedding_numels", ()):
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            from .portable_resume import _remap_embedding_bits
+            if isinstance(inner, AdamW4bitFromTrainer):
+                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
+        _load_optimizer_local_state(self.optimizer, saved)
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
