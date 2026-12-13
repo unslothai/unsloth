@@ -5092,16 +5092,14 @@ def refine_plan_from_loaded_weights(
                 # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
                 # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
                 # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
-                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
-                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                # small-host plan keeping its flat figure) never wins; nor does one read from an unguided-only record
+                # over a guided envelope (guided renders would size from the flat estimate).
                 if (
                     _headroom_mib(off) > 0
                     and _denoiser_partly_streamed(off)
+                    and not (_cfg_off_only(off) and not _cfg_off_only(on))
                     and (
-                        (
-                            _resident_dit_mib(off) > _resident_dit_mib(on)
-                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
-                        )
+                        _resident_dit_mib(off) > _resident_dit_mib(on)
                         # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
                         or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
                         or (
