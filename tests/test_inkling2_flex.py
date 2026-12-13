@@ -313,8 +313,6 @@ def test_changed_modeling_code_keeps_eager(fx, monkeypatch):
 
 
 def _hub_kernel_function(func):
-    # What use_kernel_forward_from_hub makes of a function (transformers 5.27.1 decorates get_relative_distance with
-    # it): an nn.Module whose class forward calls the original unless a hub kernel is active. Real kernels when installed.
     try:
         from kernels import use_kernel_forward_from_hub
     except ImportError:
@@ -335,7 +333,7 @@ def _stock_relative_distance(modeling):
         "_unsloth_inkling2_flex_original",
         modeling.get_relative_distance,
     )
-    if isinstance(original, torch.nn.Module):  # transformers 5.27.1 with kernels installed
+    if isinstance(original, torch.nn.Module):
         cells = [c.cell_contents for c in type(original).forward.__closure__ or ()]
         original = next(c for c in cells if getattr(c, "__name__", None) == "get_relative_distance")
     return original
@@ -369,7 +367,6 @@ def test_hub_kernel_wrapped_relative_distance_takes_flex(fx, monkeypatch, loop):
     )
     assert fx._patch_classes(model) is None, fx._FAILED
     assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
-    # Keyword arguments reach the original (transformers 5.27.1 passes the text model's kwargs through).
     distance = modeling.get_relative_distance(
         torch.empty(1, 4, 8), None, is_sliding = False, sentinel = 7
     )
@@ -389,8 +386,6 @@ def test_hub_kernel_wrapped_relative_distance_takes_flex(fx, monkeypatch, loop):
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_hub_kernel_wrappers_still_pickle_and_dispatch(fx, loop):
-    # transformers 5.27.1 with kernels: each text model holds a private Func per model that kernels unpickles as
-    # type(modeling.get_relative_distance)(), and the global dispatches to a hub kernel selected for the model.
     import pickle
 
     layer = pytest.importorskip("kernels._internals.layer.layer")

@@ -699,9 +699,7 @@ def _skip_relative_distance(original):
 
 def _wrap_relative_distance(original):
     if isinstance(original, torch.nn.Module):
-        # Hub-kernel Func (transformers >= 5.27.1 with kernels): keep the global and its type, since kernels unpickles
-        # each model's private wrapper as type(global)(); override only this instance's forward. The class forward
-        # still dispatches a hub kernel selected for the model.
+        # Patch the global in place: kernels unpickles per-model Funcs as type(global)(), so its type must stay.
         original.__dict__["forward"] = _skip_relative_distance(
             types.MethodType(type(original).forward, original)
         )
@@ -713,9 +711,7 @@ def _wrap_relative_distance(original):
 
 
 def _hub_kernel_original(obj):
-    """transformers >= 5.27.1 with `kernels` installed decorates get_relative_distance with
-    use_kernel_forward_from_hub, which turns the function into an nn.Module whose forward calls the original
-    function (unless a hub kernel was selected for it). Return that original function, else obj."""
+    """Return the original function a hub-kernel Func wraps (transformers >= 5.27.1 with kernels), else obj."""
     if inspect.isfunction(obj) or not isinstance(obj, torch.nn.Module):
         return obj
     forward = getattr(type(obj), "forward", None)
