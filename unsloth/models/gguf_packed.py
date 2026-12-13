@@ -3988,9 +3988,7 @@ def _weight_scale_targets(quantizer):
 
 
 def _keep_registered_attention(model, before):
-    # transformers marks a hub attention kernel as loaded before importing it, so after one failed `ggml-attn`
-    # attempt (no `kernels`, offline, no build for the device) the next default load selects that name without
-    # registering it, and the first forward raises a KeyError from the attention registry.
+    # transformers caches a hub attention name before its import fails; restore the pre-load impl if unregistered.
     after = getattr(getattr(model, "config", None), "_attn_implementation", None)
     if (
         not isinstance(before, str)

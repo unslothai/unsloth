@@ -1475,8 +1475,6 @@ def test_header_reader_matches_the_gguf_writer(tmp_path):
 
 
 def test_repeated_default_packed_loads_keep_a_registered_attention_without_kernels(tmp_path):
-    # transformers caches the ggml-attn name before its kernels import fails, so a second default load selected
-    # that unregistered backend and the first forward raised a KeyError from the attention registry.
     _new_gguf_path()
     import transformers.quantizers.quantizer_gguf as quantizer_module
     from transformers import AutoModelForCausalLM
@@ -1503,7 +1501,6 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_without_kerne
 def test_repeated_default_packed_loads_keep_a_registered_attention_when_kernels_cannot_load(
     tmp_path, monkeypatch
 ):
-    # `kernels` installed but the hub kernel unusable (offline, no build for the device): same stale name.
     _new_gguf_path()
     import transformers.integrations.hub_kernels as hub_kernels
     import transformers.modeling_flash_attention_utils as flash_utils
