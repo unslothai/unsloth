@@ -27,6 +27,7 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string | null>(null);
   const [added, setAdded] = useState<Record<string, string>>({});
+  const library = useCharactersStore((state) => state.characters);
   const [adding, setAdding] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState<AssistantTemplate | null>(null);
   const { open: openChat, starting } = useOpenCharacterChat();
@@ -73,7 +74,8 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
   }
 
   const action = (template: AssistantTemplate, className?: string) => {
-    const characterId = added[template.id];
+    // Gone from the library (deleted since): offer Add again.
+    const characterId = library[added[template.id]] ? added[template.id] : undefined;
     return (
       <Button
         size="sm"

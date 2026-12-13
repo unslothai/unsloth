@@ -195,3 +195,8 @@ test("the characters route waits for the auth guard before redirecting old assis
   const route = readFileSync(new URL("../src/app/routes/characters.tsx", import.meta.url), "utf8");
   assert.match(route, /beforeLoad: async \(\{ search \}\) => \{\s*await requireAuth\(\);/);
 });
+
+test("a template whose added assistant was deleted offers Add again", () => {
+  const dialog = read("features/characters/components/assistant-templates-dialog.tsx");
+  assert.match(dialog, /const characterId = library\[added\[template\.id\]\] \? added\[template\.id\] : undefined;/);
+});
