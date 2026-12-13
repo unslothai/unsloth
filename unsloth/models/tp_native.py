@@ -9564,7 +9564,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
             from .portable_resume import _remap_embedding_bits
             if isinstance(inner, AdamW4bitFromTrainer):
                 saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
-        _load_optimizer_local_state(self.optimizer, saved)
+        from .portable_resume import _prepare_packed_adam
+
+        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
