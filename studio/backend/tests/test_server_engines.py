@@ -1944,4 +1944,3 @@ def test_strata_asks_kfd_for_a_gpu_torch_could_not_name(strata_on_rocm, monkeypa
     assert "found gfx90c" in engine_install.support_reason("strata", 1)
     assert engine_install.support_reason("strata", 0) is None
     assert engine_install.support_reason("strata") is None
-
