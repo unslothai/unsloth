@@ -216,6 +216,7 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
 
 
 def agents_md_text(project: Optional[dict]) -> str:
+    """Global then project AGENTS.md, capped separately at max_agents_md_bytes(); "" if none."""
     if not agents_md_enabled():
         return ""
     limit = max_agents_md_bytes()
