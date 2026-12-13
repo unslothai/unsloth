@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Select and verify Studio's pinned Microsoft MXC runtime."""
 
 from __future__ import annotations
 
@@ -414,7 +413,6 @@ def _release_label(release: tuple[int, int, int] | None) -> str:
 
 
 def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
-    """The installer saw the primary pin report no built-in container on this exact Windows release."""
     label = _release_label(_windows_release() if release is None else release)
     try:
         recorded = json.loads(_demoted_marker_path().read_text(encoding = "utf-8"))
@@ -447,7 +445,6 @@ def forced_pin() -> MxcPin | None:
 
 
 def target_pin() -> MxcPin:
-    """The primary pin where Windows has the built-in container, else the legacy pin."""
     forced = forced_pin()
     if forced is not None:
         return forced
@@ -510,7 +507,6 @@ def _artifact(
 
 
 def artifact(kind: str, pin: MxcPin | None = None) -> tuple[str, int, str]:
-    """(package member, size, sha256) of ``exec``, ``prep`` or ``ffi`` for this PC."""
     return _artifact(_expected_architecture(), kind, pin)
 
 

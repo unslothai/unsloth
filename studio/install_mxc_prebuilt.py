@@ -126,7 +126,6 @@ def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
 
 
 def _replay_retiring_journal(install_dir: Path, incoming: mxc_runtime.MxcPin | None = None) -> None:
-    """Replay the retiring DACL runtime's journal before a runtime without DACL support replaces it."""
     journal = mxc_runtime.dacl_state_path()
     executable = install_dir / "wxc-exec.exe"
     last_chance = incoming is not None and not incoming.has_host_prep
@@ -255,8 +254,6 @@ def _validate_archive_entries(
 
 
 class NoBuiltinContainer(Exception):
-    """The candidate primary runtime's own probe found no built-in container on this Windows."""
-
     def __init__(self, tier: str | None) -> None:
         super().__init__(f"wxc-exec --probe tier: {tier}")
         self.tier = tier

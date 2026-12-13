@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Verified Microsoft MXC dispatch through the executor or opt-in C ABI."""
 
 from __future__ import annotations
 
@@ -47,7 +46,6 @@ def spawn(
     cancel_event = None,
     popen_kwargs: dict | None = None,
 ):
-    """Verify the request and dispatch through the approved MXC runtime."""
     if cancel_event is not None and cancel_event.is_set():
         raise MxcLaunchCancelled(
             "MXC launch cancelled before dispatch",

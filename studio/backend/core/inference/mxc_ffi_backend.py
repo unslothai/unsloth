@@ -1,17 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Opt-in MXC C ABI execution with native merged pipes and post-exit teardown.
-
-Set UNSLOTH_MXC_BACKEND=ffi before starting Studio. The selected runtime pin must
-declare an approved DLL; existing CLI-only pins keep using wxc-exec.exe. Missing
-DLL APIs and unsupported launch options also retain the verified CLI path,
-but a native dispatch failure is terminal. DACL fallback always uses the CLI.
-
-The workload and its descendants are terminated before completion is reported.
-Each container's destruction then runs in its own daemon thread; the execution
-record says ``deferred``, not ``complete``, and teardown errors are logged.
-Capability probes also accept deferred destruction. No caller waits for
-container destruction, including on launch failure or interpreter shutdown.
-"""
 
 from __future__ import annotations
 
@@ -80,7 +67,6 @@ def _defer_cleanup(cleanup):
     future = Future()
     future.set_running_or_notify_cancel()
     future.add_done_callback(_report_cleanup)
-    # A stalled teardown must not block other teardowns or interpreter shutdown.
     threading.Thread(
         target = _run_cleanup, args = (future, cleanup), name = "mxc-cleanup", daemon = True
     ).start()
@@ -302,8 +288,6 @@ def spawn(config_bytes: bytes, options: dict, runtime):
 
 
 class FfiProcess:
-    """The subset of Popen used by Studio; the process handle identifies the workload."""
-
     def __init__(self, lib, sandbox, pid, process_handle, streams):
         self._lib, self._sandbox = lib, sandbox
         self.pid, self._handle = pid, process_handle
@@ -451,10 +435,7 @@ class FfiProcess:
             self._timer = None
 
     def release(self):
-        """May wait for workload termination, never for container destruction.
-
-        Repeated calls return without joining destruction already in progress.
-        """
+        """May wait for workload termination, never for container destruction."""
         with self._lock:
             if self._cleanup_future is not None or not self._sandbox:
                 return
