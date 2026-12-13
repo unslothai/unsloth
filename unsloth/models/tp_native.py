@@ -8440,12 +8440,7 @@ def _refuse_full_finetuning_fsdp2(model):
 
 
 def _tp_repeat_sampler_set_epoch(sampler, epoch):
-    """set_epoch for TRL's RepeatSampler: one randperm per epoch from its private seeded generator.
-
-    The Trainer skips whole epochs on resume and only restores the global RNG, so the private generator restarted
-    at the first permutation: a resumed GRPO / RLOO epoch replayed an earlier epoch's prompt order (prompts
-    trained twice, others skipped). Consecutive epochs keep TRL's own continuous stream; a jump reseeds and
-    discards the skipped permutations; repeated calls for one epoch are idempotent."""
+    """set_epoch for TRL's RepeatSampler: on resume the Trainer skips epochs, so a jump redraws their permutations."""
     previous, state = getattr(sampler, "_unsloth_epoch_state", (0, None))
     epoch = int(epoch)
     if state is not None and epoch == previous:

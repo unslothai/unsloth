@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel GRPO resumed after a completed epoch replays that epoch's prompt order.
-
-TRL's RepeatSampler draws one randperm per epoch from a private seeded generator and has no set_epoch. The
-Trainer skips whole epochs on resume and restores only the global RNG, so the resumed epoch drew the first
-permutation again: prompts trained twice, others never reached (the tp ranks agree, so the peer check passes).
-Under tensor parallel the sampler gets a set_epoch that keeps TRL's uninterrupted order and redraws the skipped
-permutations on a jump."""
+"""Resuming after a completed epoch must keep TRL's prompt order; a tp peer check alone would miss a replay."""
 
 import importlib.util
 import json
@@ -78,7 +72,7 @@ def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_p
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"{name} is not installed: the GRPO worker needs it")
     dp = nproc // 2
-    per_epoch = 8 // dp  # one prompt per dp replica per step
+    per_epoch = 8 // dp
     resume = per_epoch + 2  # two updates into the second epoch
     _torchrun(tmp_path, nproc)
     _torchrun(tmp_path, nproc, str(tmp_path / "full" / f"checkpoint-{resume}"))
@@ -111,7 +105,7 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         )
 
     plain = sampler()
-    expected = [list(plain) for _ in range(4)]  # TRL's own order: one draw per epoch
+    expected = [list(plain) for _ in range(4)]
     args = type("Args", (), {"seed": 321, "data_seed": None})()
     fixed = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
     assert hasattr(fixed, "set_epoch")
@@ -127,7 +121,6 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         assert list(resumed) == expected[epoch], epoch
     # dp x tp shares one global permutation (accelerate shards it), so it gets the same set_epoch.
     assert hasattr(tpn._tp_fix_train_sampler(sampler(), args, 2, 0), "set_epoch")
-    # An unshuffled sampler needs nothing.
     unshuffled = trl_utils.RepeatSampler(
         list(range(8)), mini_repeat_count = 2, batch_size = 1, shuffle = False
     )

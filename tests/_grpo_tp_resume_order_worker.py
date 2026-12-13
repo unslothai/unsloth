@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchrun worker for test_grpo_tp_resume_order_gloo.py: 2-epoch GRPO, UNSLOTH_TP_SIZE=2 (4 ranks = dp x tp)."""
-
 import json
 import os
 import sys
