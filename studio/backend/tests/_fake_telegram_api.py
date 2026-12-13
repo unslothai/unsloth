@@ -37,6 +37,17 @@ OWNER_ID = 5550001
 STRANGER_ID = 5550999
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """A client hanging up mid-request (the claw stopping during a long poll) is normal here:
+    no traceback, which daemon threads would otherwise print while the interpreter exits."""
+
+    def handle_error(self, request, client_address) -> None:
+        import sys
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class FakeTelegram:
     def __init__(
         self,
@@ -451,7 +462,7 @@ class FakeTelegram:
                     return self._send(404, {"ok": False})
                 return self._send(200, {"ok": True, "update": u})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.server = _QuietServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target = self.server.serve_forever, daemon = True)
         self.thread.start()

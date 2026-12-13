@@ -140,7 +140,7 @@ def describe(job: dict) -> str:
     from core.claw.schedule_text import describe_schedule
 
     state = "on" if job["enabled"] else "paused"
-    last = store.last_run(job["id"])
+    last = next(iter(store.recent_runs(job["id"], 1)), None)
     last_text = ""
     if last:
         outcome = last.get("outcome") or last.get("errorCode") or last["status"]
@@ -319,7 +319,7 @@ def manage(
             return f"Job '{job['slug']}' deleted."
         if action == "run":
             # A manual run of its own, as Studio's Run now: the schedule and a pause stay as they are.
-            if store.request_run(job["id"]) is None:
+            if not store.request_run(job["id"]):
                 return f"Job '{job['slug']}' is already running."
             if wake:
                 wake()
@@ -339,7 +339,7 @@ def manage(
 # --- one run ------------------------------------------------------------------------------------
 
 
-def run_user_message(job: dict, run_number: int, now_ms: int, previous: Optional[dict]) -> str:
+def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
     goal, focus = workspace.read_job_goal(job["slug"])
     state = workspace.read_job_state(job["slug"])
     if previous:
@@ -349,7 +349,7 @@ def run_user_message(job: dict, run_number: int, now_ms: int, previous: Optional
         last = "first run"
     stamp = _local(now_ms, job["timezone"])
     return (
-        f"[Scheduled job \"{job['slug']}\" · run {run_number} · {stamp} {job['timezone']} · {last}]\n\n"
+        f"[Scheduled job \"{job['slug']}\" · {stamp} {job['timezone']} · {last}]\n\n"
         f"GOAL:\n{goal or '(empty)'}\n\n"
         f"CURRENT FOCUS:\n{focus or '(none)'}\n\n"
         f"PREVIOUS STATE:\n{state or 'First run, no state yet.'}\n\n"
@@ -396,7 +396,9 @@ def is_repeat(
 ) -> bool:
     if not previous or not message:
         return False
-    a, b = normalized(message), normalized(previous)
+    a, b = normalized(message).split(), normalized(previous).split()
     if a == b:
         return True
-    return difflib.SequenceMatcher(None, a, b).ratio() >= threshold
+    # By words, without autojunk: on long texts autojunk drops every common character, so a
+    # lightly reworded finding would never count as a repeat.
+    return difflib.SequenceMatcher(None, a, b, autojunk = False).ratio() >= threshold

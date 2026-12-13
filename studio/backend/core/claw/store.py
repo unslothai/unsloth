@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tables in studio.db: key/value state, the inbound queue, jobs and job runs."""
+"""Claw tables in studio.db: key/value state, the inbound queue, the outbox, jobs and job runs."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -15,6 +16,8 @@ from typing import Any, Callable, Iterator, Optional
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS claw_state (
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
+    # Owner messages. status: queued -> running -> done | failed. thread_id is the conversation the
+    # message was sent in.
     """CREATE TABLE IF NOT EXISTS claw_inbound (
         id TEXT PRIMARY KEY,
         update_key TEXT NOT NULL UNIQUE,
@@ -27,8 +30,6 @@ _SCHEMA = (
         sent_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued',
-        turn_id TEXT,
-        user_message_id TEXT,
         thread_id TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_inbound_status ON claw_inbound(status, created_at)""",
     """CREATE TABLE IF NOT EXISTS claw_jobs (
@@ -63,8 +64,8 @@ _SCHEMA = (
         error_code TEXT,
         error TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_job_runs_job ON claw_job_runs(job_id, created_at)""",
-    # Messages for the owner not yet fully sent. A row is written in the same transaction that
-    # records the answer or the finished run, and deleted in the one that settles its delivery.
+    # Messages for the owner not yet sent: written in the transaction that records the answer or
+    # the finished run, deleted once sent. payload_json is {"steps": [...], "sent": n}.
     """CREATE TABLE IF NOT EXISTS claw_outbox (
         id TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -72,22 +73,17 @@ _SCHEMA = (
         chat_id INTEGER NOT NULL,
         source TEXT NOT NULL,
         run_id TEXT,
-        inbound_ids_json TEXT NOT NULL DEFAULT '[]',
         payload_json TEXT NOT NULL)""",
 )
 
 RUN_HISTORY_LIMIT = 50
 
+_schema_lock = threading.Lock()
+_schema_ready: set[str] = set()
+
 
 def now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(claw_inbound)")}
-    for column, kind in (("bot_id", "INTEGER"), ("thread_id", "TEXT")):
-        if column not in columns:
-            conn.execute(f"ALTER TABLE claw_inbound ADD COLUMN {column} {kind}")
 
 
 @contextmanager
@@ -95,10 +91,14 @@ def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     from storage import studio_db
     conn = studio_db.get_connection()
     try:
-        for statement in _SCHEMA:
-            conn.execute(statement)
-        _migrate(conn)
-        conn.commit()
+        # Once per database file, as studio_db does for its own tables.
+        key = str(studio_db.studio_db_path())
+        if key not in _schema_ready:
+            with _schema_lock:
+                for statement in _SCHEMA:
+                    conn.execute(statement)
+                conn.commit()
+                _schema_ready.add(key)
         if begin:
             conn.execute(begin)
         yield conn
@@ -133,18 +133,12 @@ def set_state(key: str, value: Any) -> None:
         )
 
 
-def delete_state(key: str) -> None:
-    with connect() as conn:
-        conn.execute("DELETE FROM claw_state WHERE key = ?", (key,))
-
-
 # --- inbound queue -----------------------------------------------------------------------------
 
 
 def _inbound_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
-        "updateKey": row["update_key"],
         "chatId": row["chat_id"],
         "messageId": row["message_id"],
         "text": row["text"],
@@ -153,8 +147,6 @@ def _inbound_from_row(row: sqlite3.Row) -> dict:
         "sentAt": row["sent_at"],
         "createdAt": row["created_at"],
         "status": row["status"],
-        "turnId": row["turn_id"],
-        "userMessageId": row["user_message_id"],
         "threadId": row["thread_id"],
     }
 
@@ -209,85 +201,40 @@ def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
     return [_inbound_from_row(row) for row in rows]
 
 
-def requeue_failed(
-    bot_id: Optional[int],
-    chat_id: int,
-    thread_id: str,
-    limit: int = 5,
-) -> tuple[int, int]:
-    """/retry: failed messages at the end of the current conversation go back to the queue. One
-    from an earlier conversation, or that newer messages followed, is not answered out of
-    order: it is marked skipped and counted, so the owner can send it again.
-    Returns (requeued, skipped)."""
-    with connect("BEGIN IMMEDIATE") as conn:
-        failed = conn.execute(
-            "SELECT id, COALESCE(thread_id, ?) = ? AND NOT EXISTS (SELECT 1"
-            " FROM claw_inbound n WHERE n.bot_id IS f.bot_id AND n.chat_id = f.chat_id AND"
-            " n.created_at > f.created_at AND n.status != 'failed') AS at_end FROM claw_inbound f"
-            " WHERE status = 'failed' AND bot_id IS ? AND chat_id = ? ORDER BY created_at DESC",
-            (thread_id, thread_id, bot_id, chat_id),
-        ).fetchall()
-        retry = [row["id"] for row in failed if row["at_end"]][:limit]
-        skip = [row["id"] for row in failed if row["id"] not in retry]
-        conn.executemany(
-            "UPDATE claw_inbound SET status = 'queued' WHERE id = ?", [(i,) for i in retry]
-        )
-        conn.executemany(
-            "UPDATE claw_inbound SET status = 'skipped' WHERE id = ?", [(i,) for i in skip]
-        )
-    return len(retry), len(skip)
-
-
-def mark_inbound(
-    ids: list[str],
-    status: str,
-    turn_id: Optional[str] = None,
-) -> None:
-    if not ids:
-        return
+def mark_inbound(ids: list[str], status: str) -> None:
     with connect() as conn:
         conn.executemany(
-            "UPDATE claw_inbound SET status = ?, turn_id = COALESCE(?, turn_id) WHERE id = ?",
-            [(status, turn_id, inbound_id) for inbound_id in ids],
+            "UPDATE claw_inbound SET status = ? WHERE id = ?", [(status, i) for i in ids]
         )
 
 
-def release_turn(ids: list[str], status: str) -> None:
-    """End a turn that produced no answer. Only messages still running change: one already
-    answered keeps its delivery in the outbox."""
+def requeue_running() -> int:
+    """At start-up nothing runs yet: a message a turn had taken but not answered is answered now."""
     with connect() as conn:
-        conn.executemany(
-            "UPDATE claw_inbound SET status = ? WHERE id = ? AND status = 'running'",
-            [(status, inbound_id) for inbound_id in ids],
-        )
-
-
-def skip_inbound(ids: list[str]) -> None:
-    with connect() as conn:
-        conn.executemany(
-            "UPDATE claw_inbound SET status = 'skipped' WHERE id = ?", [(i,) for i in ids]
-        )
-
-
-def set_inbound_message(inbound_id: str, user_message_id: str) -> None:
-    with connect() as conn:
-        conn.execute(
-            "UPDATE claw_inbound SET user_message_id = ? WHERE id = ?",
-            (user_message_id, inbound_id),
-        )
-
-
-def requeue_interrupted() -> tuple[int, int]:
-    """After a restart: messages a turn had taken but not answered, and job runs that had not
-    finished, go back to the queue. Answered messages wait in the outbox instead."""
-    with connect() as conn:
-        messages = conn.execute(
+        return conn.execute(
             "UPDATE claw_inbound SET status = 'queued' WHERE status = 'running'"
         ).rowcount
-        runs = conn.execute(
-            "UPDATE claw_job_runs SET status = 'queued' WHERE status = 'running'"
+
+
+def requeue_failed(bot_id: Optional[int], chat_id: int, thread_id: str) -> int:
+    """/retry: the failed messages at the end of the conversation go back to the queue. One that
+    newer messages followed stays failed: answering it now would answer the newer ones again."""
+    with connect() as conn:
+        return conn.execute(
+            "UPDATE claw_inbound SET status = 'queued' WHERE status = 'failed' AND bot_id IS ?"
+            " AND chat_id = ? AND thread_id IS ? AND created_at > (SELECT COALESCE(MAX(created_at),"
+            " 0) FROM claw_inbound WHERE bot_id IS ? AND chat_id = ? AND status != 'failed')",
+            (bot_id, chat_id, thread_id, bot_id, chat_id),
         ).rowcount
-    return messages, runs
+
+
+def record_answer(inbound_ids: list[str], entry: dict) -> None:
+    """The answer to these messages is ready: queue it for sending and mark them done, together."""
+    with connect() as conn:
+        _insert_outbox(conn, entry)
+        conn.executemany(
+            "UPDATE claw_inbound SET status = 'done' WHERE id = ?", [(i,) for i in inbound_ids]
+        )
 
 
 # --- outbox ------------------------------------------------------------------------------------
@@ -295,55 +242,37 @@ def requeue_interrupted() -> tuple[int, int]:
 
 def _insert_outbox(conn: sqlite3.Connection, entry: dict) -> None:
     conn.execute(
-        "INSERT INTO claw_outbox (id, created_at, bot_id, chat_id, source, run_id,"
-        " inbound_ids_json, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO claw_outbox (id, created_at, bot_id, chat_id, source, run_id, payload_json)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
-            entry["id"],
+            str(uuid.uuid4()),
             now_ms(),
             entry["bot_id"],
             entry["chat_id"],
             entry["source"],
             entry.get("run_id"),
-            json.dumps(entry.get("inbound_ids") or []),
-            json.dumps(entry["payload"]),
+            json.dumps({"steps": entry["steps"], "sent": 0}),
         ),
     )
-
-
-def record_answer(inbound_ids: list[str], entry: dict) -> None:
-    """The answer to these messages is ready: queue it and mark them answered, together."""
-    with connect() as conn:
-        _insert_outbox(conn, {**entry, "inbound_ids": inbound_ids})
-        conn.executemany(
-            "UPDATE claw_inbound SET status = 'answered' WHERE id = ?",
-            [(inbound_id,) for inbound_id in inbound_ids],
-        )
-
-
-def all_done(inbound_ids: list[str]) -> bool:
-    with connect() as conn:
-        rows = conn.execute(
-            f"SELECT status FROM claw_inbound WHERE id IN ({','.join('?' * len(inbound_ids))})",
-            inbound_ids,
-        ).fetchall()
-    return bool(rows) and all(row["status"] == "done" for row in rows)
 
 
 def pending_outbox() -> list[dict]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM claw_outbox ORDER BY created_at, rowid").fetchall()
-    return [
-        {
-            "id": row["id"],
-            "botId": row["bot_id"],
-            "chatId": row["chat_id"],
-            "source": row["source"],
-            "runId": row["run_id"],
-            "inboundIds": json.loads(row["inbound_ids_json"]),
-            "payload": json.loads(row["payload_json"]),
-        }
-        for row in rows
-    ]
+    out = []
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        out.append(
+            {
+                "id": row["id"],
+                "botId": row["bot_id"],
+                "chatId": row["chat_id"],
+                "source": row["source"],
+                "steps": payload.get("steps") or [],
+                "sent": int(payload.get("sent") or 0),
+            }
+        )
+    return out
 
 
 def outbox_count() -> int:
@@ -351,28 +280,17 @@ def outbox_count() -> int:
         return conn.execute("SELECT COUNT(*) FROM claw_outbox").fetchone()[0]
 
 
-def save_outbox_progress(outbox_id: str, payload: dict) -> None:
+def outbox_progress(outbox_id: str, steps: list[dict], sent: int) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE claw_outbox SET payload_json = ? WHERE id = ?", (json.dumps(payload), outbox_id)
+            "UPDATE claw_outbox SET payload_json = ? WHERE id = ?",
+            (json.dumps({"steps": steps, "sent": sent}), outbox_id),
         )
 
 
-def settle_outbox(outbox_id: str, sent: bool) -> None:
-    """Delivery is over: drop the row and record the result on what it answered, together.
-    `sent` is False when the owner got none of it (refused whole, or meant for an earlier
-    pairing): its messages are skipped, not retried, and a job run does not count it."""
+def outbox_done(outbox_id: str) -> None:
     with connect() as conn:
-        row = conn.execute("SELECT * FROM claw_outbox WHERE id = ?", (outbox_id,)).fetchone()
-        if row is None:
-            return
         conn.execute("DELETE FROM claw_outbox WHERE id = ?", (outbox_id,))
-        conn.executemany(
-            "UPDATE claw_inbound SET status = ? WHERE id = ?",
-            [("done" if sent else "skipped", i) for i in json.loads(row["inbound_ids_json"])],
-        )
-        if sent and row["run_id"]:
-            conn.execute("UPDATE claw_job_runs SET delivered = 1 WHERE id = ?", (row["run_id"],))
 
 
 # --- jobs --------------------------------------------------------------------------------------
@@ -393,19 +311,12 @@ def _job_from_row(row: sqlite3.Row) -> dict:
         "nextRunAt": row["next_run_at"],
         "anchorAt": row["anchor_at"],
         "consecutiveFailures": row["consecutive_failures"],
-        "createdAt": row["created_at"],
-        "updatedAt": row["updated_at"],
     }
 
 
-def list_jobs(kind: Optional[str] = None) -> list[dict]:
+def list_jobs() -> list[dict]:
     with connect() as conn:
-        if kind:
-            rows = conn.execute(
-                "SELECT * FROM claw_jobs WHERE kind = ? ORDER BY created_at", (kind,)
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM claw_jobs ORDER BY created_at").fetchall()
+        rows = conn.execute("SELECT * FROM claw_jobs ORDER BY created_at").fetchall()
     return [_job_from_row(row) for row in rows]
 
 
@@ -432,15 +343,14 @@ def create_job(
     kind: str = "job",
     model: Optional[str] = None,
     timeout_s: int = 900,
-    enabled: bool = True,
 ) -> dict:
     now = now_ms()
     job_id = str(uuid.uuid4())
     with connect() as conn:
         conn.execute(
-            "INSERT INTO claw_jobs (id, slug, title, kind, schedule_json, timezone, enabled, deliver,"
-            " model, timeout_s, next_run_at, anchor_at, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO claw_jobs (id, slug, title, kind, schedule_json, timezone, deliver, model,"
+            " timeout_s, next_run_at, anchor_at, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 slug,
@@ -448,7 +358,6 @@ def create_job(
                 kind,
                 json.dumps(schedule),
                 timezone,
-                1 if enabled else 0,
                 deliver,
                 model,
                 timeout_s,
@@ -465,11 +374,8 @@ def create_job(
 _JOB_COLUMNS = {
     "title": "title",
     "schedule": "schedule_json",
-    "timezone": "timezone",
     "enabled": "enabled",
     "deliver": "deliver",
-    "model": "model",
-    "timeoutS": "timeout_s",
     "nextRunAt": "next_run_at",
     "anchorAt": "anchor_at",
     "consecutiveFailures": "consecutive_failures",
@@ -479,12 +385,11 @@ _JOB_COLUMNS = {
 def update_job(job_id: str, **fields: Any) -> Optional[dict]:
     sets, values = [], []
     for key, value in fields.items():
-        column = _JOB_COLUMNS[key]
         if key == "schedule":
             value = json.dumps(value)
         elif key == "enabled":
             value = 1 if value else 0
-        sets.append(f"{column} = ?")
+        sets.append(f"{_JOB_COLUMNS[key]} = ?")
         values.append(value)
     sets.append("updated_at = ?")
     values.append(now_ms())
@@ -494,10 +399,9 @@ def update_job(job_id: str, **fields: Any) -> Optional[dict]:
     return _job_from_row(row) if row else None
 
 
-def delete_job(job_id: str) -> bool:
+def delete_job(job_id: str) -> None:
     with connect() as conn:
-        cur = conn.execute("DELETE FROM claw_jobs WHERE id = ?", (job_id,))
-        return cur.rowcount > 0
+        conn.execute("DELETE FROM claw_jobs WHERE id = ?", (job_id,))
 
 
 def claim_due_runs(now: int, following: Callable[[dict], Optional[int]]) -> int:
@@ -531,7 +435,7 @@ def next_due_at() -> Optional[int]:
             "SELECT MIN(next_run_at) AS due FROM claw_jobs WHERE enabled = 1"
             " AND next_run_at IS NOT NULL"
         ).fetchone()
-    return row["due"] if row and row["due"] is not None else None
+    return row["due"] if row else None
 
 
 # --- job runs ----------------------------------------------------------------------------------
@@ -543,16 +447,12 @@ def _run_from_row(row: sqlite3.Row) -> dict:
         "jobId": row["job_id"],
         "source": row["source"],
         "status": row["status"],
-        "scheduledFor": row["scheduled_for"],
         "createdAt": row["created_at"],
-        "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
-        "threadId": row["thread_id"],
         "outcome": row["outcome"],
         "message": row["message"],
         "delivered": bool(row["delivered"]),
         "errorCode": row["error_code"],
-        "error": row["error"],
     }
 
 
@@ -583,7 +483,15 @@ def queued_runs() -> list[dict]:
     return [_run_from_row(row) for row in rows]
 
 
-def start_run(run_id: str, thread_id: Optional[str]) -> None:
+def requeue_running_runs() -> int:
+    """At start-up nothing runs yet: a run cut short by a stop or a crash runs again."""
+    with connect() as conn:
+        return conn.execute(
+            "UPDATE claw_job_runs SET status = 'queued' WHERE status = 'running'"
+        ).rowcount
+
+
+def start_run(run_id: str, thread_id: str) -> None:
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = 'running', started_at = ?, thread_id = ? WHERE id = ?",
@@ -599,34 +507,45 @@ def finish_run(
     message: Optional[str] = None,
     error_code: Optional[str] = None,
     error: Optional[str] = None,
-    thread_id: Optional[str] = None,
     deliver: Optional[dict] = None,
 ) -> None:
     """Record the run's result and, when it has a message for the owner, queue that message in
-    the same transaction. `delivered` is set later, when the message is sent."""
+    the same transaction. Old runs past the history limit are dropped, except the latest
+    delivered one, which the repeat check compares against."""
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = ?, finished_at = ?, outcome = ?, message = ?,"
-            " error_code = ?, error = ?, thread_id = COALESCE(?, thread_id) WHERE id = ?",
-            (status, now_ms(), outcome, message, error_code, error, thread_id, run_id),
+            " error_code = ?, error = ?, delivered = ? WHERE id = ?",
+            (
+                status,
+                now_ms(),
+                outcome,
+                message,
+                error_code,
+                error,
+                int(deliver is not None),
+                run_id,
+            ),
         )
         if deliver is not None:
             _insert_outbox(conn, {**deliver, "run_id": run_id})
         job = conn.execute("SELECT job_id FROM claw_job_runs WHERE id = ?", (run_id,)).fetchone()
         if job is not None:
             conn.execute(
-                # The latest delivered run and any run whose message is still queued stay too: the
-                # repeat check compares against them.
                 "DELETE FROM claw_job_runs WHERE job_id = ? AND id NOT IN (SELECT id FROM"
                 " claw_job_runs WHERE job_id = ? ORDER BY created_at DESC LIMIT ?) AND id IS NOT"
                 " (SELECT id FROM claw_job_runs WHERE job_id = ? AND delivered = 1"
-                " ORDER BY created_at DESC LIMIT 1) AND id NOT IN (SELECT run_id FROM claw_outbox"
-                " WHERE run_id IS NOT NULL)",
+                " ORDER BY created_at DESC LIMIT 1)",
                 (job["job_id"], job["job_id"], RUN_HISTORY_LIMIT, job["job_id"]),
             )
 
 
-def list_runs(job_id: str, limit: int = 10) -> list[dict]:
+def delete_run(run_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM claw_job_runs WHERE id = ?", (run_id,))
+
+
+def recent_runs(job_id: str, limit: int = 10) -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM claw_job_runs WHERE job_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -635,37 +554,12 @@ def list_runs(job_id: str, limit: int = 10) -> list[dict]:
     return [_run_from_row(row) for row in rows]
 
 
-def last_run(job_id: str) -> Optional[dict]:
-    runs = list_runs(job_id, 1)
-    return runs[0] if runs else None
-
-
-def run_delivery(run_id: str) -> Optional[str]:
-    """'sent', 'queued' (in the outbox) or None for a run's message."""
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT delivered, EXISTS (SELECT 1 FROM claw_outbox WHERE run_id = ?) AS queued"
-            " FROM claw_job_runs WHERE id = ?",
-            (run_id, run_id),
-        ).fetchone()
-    if row is None:
-        return None
-    return "sent" if row["delivered"] else ("queued" if row["queued"] else None)
-
-
-def delete_run(run_id: str) -> None:
-    with connect() as conn:
-        conn.execute("DELETE FROM claw_job_runs WHERE id = ?", (run_id,))
-
-
 def last_delivered_message(job_id: str) -> Optional[str]:
-    """The job's latest message the owner got or is about to get (sent, or still queued), for
-    the repeat check. A refused one never counts."""
+    """The job's latest message queued for the owner, for the repeat check."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT message FROM claw_job_runs r WHERE job_id = ? AND (delivered = 1 OR EXISTS"
-            " (SELECT 1 FROM claw_outbox o WHERE o.run_id = r.id)) ORDER BY created_at DESC"
-            " LIMIT 1",
+            "SELECT message FROM claw_job_runs WHERE job_id = ? AND delivered = 1"
+            " ORDER BY created_at DESC LIMIT 1",
             (job_id,),
         ).fetchone()
     return row["message"] if row else None

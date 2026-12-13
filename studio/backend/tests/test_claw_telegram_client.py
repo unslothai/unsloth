@@ -14,9 +14,8 @@ import httpx
 import pytest
 from PIL import Image
 
-from core.claw.channels import telegram as telegram_module
 from core.claw.channels.telegram import TelegramClient, TelegramError, safe_filename
-from core.claw.telegram_format import utf16_len
+from core.claw.telegram_format import render_chunks, utf16_len
 
 from ._fake_telegram_api import OWNER_ID, FakeTelegram, _html_error
 
@@ -123,12 +122,12 @@ def _long_reply() -> str:
     return "\n\n".join(parts)
 
 
-def test_send_text_splits_a_long_reply(fake):
+def test_each_chunk_of_a_long_reply_is_accepted(fake):
     reply = _long_reply()
     assert len(reply) > 10000
 
     async def body(client):
-        return await client.send_text(OWNER_ID, reply, reply_to = 5)
+        return [await client.send_html_chunk(OWNER_ID, chunk) for chunk in render_chunks(reply)]
 
     ids = run(_with_client(fake, body))
     messages = [m for m in fake.sent if m["method"] == "sendMessage"]
@@ -143,15 +142,12 @@ def test_send_text_splits_a_long_reply(fake):
     assert text.count("x_") == 150
 
 
-def test_send_text_falls_back_to_plain_when_html_is_rejected(fake, monkeypatch):
-    monkeypatch.setattr(
-        telegram_module,
-        "render_chunks",
-        lambda md: ["<b>fine</b> first", "<b>broken &amp; <i>unclosed</b>"],
-    )
-
+def test_a_chunk_telegram_cannot_parse_goes_out_as_plain_text(fake):
     async def body(client):
-        return await client.send_text(OWNER_ID, "ignored")
+        return [
+            await client.send_html_chunk(OWNER_ID, "<b>fine</b> first"),
+            await client.send_html_chunk(OWNER_ID, "<b>broken &amp; <i>unclosed</b>"),
+        ]
 
     ids = run(_with_client(fake, body))
     assert len(ids) == 2
@@ -160,10 +156,8 @@ def test_send_text_falls_back_to_plain_when_html_is_rejected(fake, monkeypatch):
     assert second["parse_mode"] is None and second["text"] == "broken & unclosed"
 
 
-def test_send_text_and_plain_edge_cases(fake):
+def test_plain_text_is_split_without_parse_mode(fake):
     async def body(client):
-        assert await client.send_text(OWNER_ID, "") == []
-        assert await client.send_text(OWNER_ID, "<think>only reasoning</think>") == []
         return await client.send_plain(OWNER_ID, "plain <b>not html</b> & " + "x" * 5000)
 
     ids = run(_with_client(fake, body))
@@ -177,7 +171,7 @@ def test_send_text_and_plain_edge_cases(fake):
 # --- files ------------------------------------------------------------------------------------
 
 
-def test_send_file_routes_by_type(fake, tmp_path):
+def test_upload_routes_by_type(fake, tmp_path):
     png = _image(tmp_path / "chart.png", (64, 48))
     jpg = _image(tmp_path / "photo.jpg", (640, 480), "JPEG")
     gif = _image(tmp_path / "anim.gif", (32, 32), "GIF")
@@ -192,7 +186,7 @@ def test_send_file_routes_by_type(fake, tmp_path):
     order = [png, jpg, gif, wide, huge, pdf, video, notes]
 
     async def body(client):
-        return [await client.send_file(OWNER_ID, path) for path in order]
+        return [await client.upload_file(OWNER_ID, path) for path in order]
 
     ids = run(_with_client(fake, body))
     methods = [m["method"] for m in fake.sent]
@@ -224,23 +218,6 @@ def test_send_file_routes_by_type(fake, tmp_path):
         assert Path(upload["path"]).read_bytes() == path.read_bytes()
 
 
-def test_send_file_caption_overflow_follows_as_message(fake, tmp_path):
-    png = _image(tmp_path / "chart.png", (64, 48))
-    caption = "\n\n".join(f"**Point {n}**: " + "detail " * 40 for n in range(10))
-
-    async def body(client):
-        return await client.send_file(OWNER_ID, png, caption = caption)
-
-    run(_with_client(fake, body))
-    photo, *rest = fake.sent
-    assert photo["method"] == "sendPhoto" and photo["parse_mode"] == "HTML"
-    assert 0 < utf16_len(photo["caption"]) <= 1024
-    assert _html_error(photo["caption"]) is None
-    assert rest and all(m["method"] == "sendMessage" for m in rest)
-    combined = photo["caption"] + "".join(m["text"] for m in rest)
-    assert combined.count("Point") == 10
-
-
 def test_rejected_photo_is_resent_as_document(fake, tmp_path):
     png = _image(tmp_path / "chart.png", (64, 48))
     original = fake.handle
@@ -257,7 +234,7 @@ def test_rejected_photo_is_resent_as_document(fake, tmp_path):
     fake.handle = handle
 
     async def body(client):
-        return await client.send_file(OWNER_ID, png, caption = "a chart")
+        return await client.upload_file(OWNER_ID, png, caption = "a chart")
 
     message_id = run(_with_client(fake, body))
     assert [m["method"] for m in fake.sent] == ["sendDocument"]
@@ -272,7 +249,7 @@ def test_file_over_50_mb_is_refused_before_upload(fake, tmp_path):
 
     async def body(client):
         with pytest.raises(TelegramError) as caught:
-            await client.send_file(OWNER_ID, big)
+            await client.upload_file(OWNER_ID, big)
         return caught.value
 
     error = run(_with_client(fake, body))
@@ -287,7 +264,7 @@ def test_429_is_retried_after_retry_after(fake):
     fake.fail_next["sendMessage"] = 2
 
     async def body(client):
-        ids = await client.send_text(OWNER_ID, "hello")
+        ids = await client.send_plain(OWNER_ID, "hello")
         return ids, list(client.sleeps)
 
     ids, sleeps = run(_with_client(fake, body))
@@ -301,7 +278,7 @@ def test_429_gives_up_after_three_retries(fake):
 
     async def body(client):
         with pytest.raises(TelegramError) as caught:
-            await client.send_text(OWNER_ID, "hello")
+            await client.send_plain(OWNER_ID, "hello")
         return caught.value, list(client.sleeps)
 
     error, sleeps = run(_with_client(fake, body))

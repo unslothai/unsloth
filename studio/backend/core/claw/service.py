@@ -11,11 +11,12 @@ import base64
 import collections
 import json
 import mimetypes
+import sqlite3
 import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from loggers import get_logger
 
@@ -29,12 +30,11 @@ logger = get_logger(__name__)
 THREAD_STATE_KEY = "thread_id"
 THREAD_OWNER_KEY = "thread_owner"
 OFFSET_STATE_KEY = "telegram_offset"
-LEASE_STATE_KEY = "lease"
 BOUNDARY_PREFIX = "boundary:"
 USAGE_PREFIX = "usage:"
-OUTBOX_RETRY_S = 20.0
 LAST_INBOUND_KEY = "last_inbound_ms"
 
+OUTBOX_RETRY_S = 20.0
 WATCHDOG_S = 120.0
 TYPING_EVERY_S = 4.0
 MODEL_WAIT_S = 30 * 60
@@ -42,8 +42,6 @@ RETRY_DELAYS_S = (5, 10, 20, 40, 80, 160, 300)
 TEXT_INLINE_BYTES = 12 * 1024
 IMAGE_INLINE_BYTES = 8 * 1024 * 1024
 JOB_POLL_S = 15.0
-LONG_TURN_NOTICE_S = 120.0
-LONG_TURN_REPEAT_S = 600.0
 ACK_AFTER_S = 20.0
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
@@ -82,26 +80,25 @@ class ClawService:
         self.config: dict = {}
         self.token: Optional[str] = None
         self.client = None
-        self._home_lock = None
         self.bot_username = ""
         self.bot_id: Optional[int] = None
         self.owner_subject = ""
         self.full_access = False
         self.last_error: Optional[str] = None
-        self.strangers = 0
+        self._home_lock = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._tasks: list[asyncio.Task] = []
         self._job_tasks: dict[str, asyncio.Task] = {}
+        self._background: set[asyncio.Task] = set()
+        self._stopper: Optional[asyncio.Task] = None
         self._lane_wake: Optional[asyncio.Event] = None
         self._jobs_wake: Optional[asyncio.Event] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._outbox_wake: Optional[asyncio.Event] = None
         self._turn_cancel: Optional[threading.Event] = None
         self._turn_active = False
-        self._stop_requested = False
-        self._background: set[asyncio.Task] = set()
-        self._outbox_lock = asyncio.Lock()
-        self._outbox_tried = 0.0
         self._turn_started = 0.0
         self._turn_acked = False
+        self._stop_requested = False
         self._events: collections.deque = collections.deque(maxlen = 500)
         self._event_seq = 0
         self._subscribers: set[asyncio.Queue] = set()
@@ -183,7 +180,6 @@ class ClawService:
             "configured": bool(token),
             "paired": claw_config.is_paired(config),
             "running": self.running,
-            "lease_id": self.lease_id if self.running else None,
             "bot_username": self.bot_username or telegram.get("bot_username") or "",
             "owner_user_id": telegram.get("owner_user_id"),
             "model": config.get("model"),
@@ -196,8 +192,6 @@ class ClawService:
             if store.get_state(workspace.PROJECT_STATE_KEY)
             else None,
             "jobs": job_rows,
-            "strangers_ignored": self.strangers,
-            "subscribers": len(self._subscribers),
             "last_error": self.last_error,
         }
 
@@ -216,6 +210,7 @@ class ClawService:
                         "running": True,
                         "lease_id": self.lease_id,
                         "bot_username": self.bot_username,
+                        "full_access": self.full_access,
                     }
                 raise ClawConflict(
                     "A claw is already running. Stop it first (Ctrl+C in its terminal)."
@@ -228,93 +223,64 @@ class ClawService:
                 raise ClawNotConfigured(
                     "No owner is paired. Run `unsloth claw setup` or `unsloth claw pair`."
                 )
-            from core.claw.channels.telegram import TelegramClient
-
-            client = TelegramClient(token, config["telegram"]["api_base"])
-            try:
-                me = await client.get_me()
-                await client.delete_webhook()
-            except Exception as exc:
-                await client.close()
-                raise ClawNotConfigured(
-                    f"Telegram did not accept the bot token: {claw_config.redact(str(exc), token)}"
-                ) from None
-            self.config = config
-            self.token = token
-            self.client = client
-            self.bot_username = me.get("username") or ""
-            self.bot_id = me.get("id")
-            self.owner_subject = owner_subject
-            self.full_access = bool(full_access) or config.get("access") == "full"
-            if model:
-                self.config["model"] = model
-            self.lease_id = lease_id
-            self.last_error = None
-            self.strangers = 0
-            self._loop = asyncio.get_running_loop()
-            self._lane_wake = asyncio.Event()
-            self._jobs_wake = asyncio.Event()
-            self._model_notice_sent = False
-            # One claw per Studio home, across processes: start-up recovery requeues work that
-            # was running, which is only right when no other process is still running it.
             from filelock import FileLock, Timeout
 
+            from core.claw.channels.telegram import TelegramClient
+
+            # One claw per Studio home, across processes: start-up requeues the work that was
+            # running, which is only right when no other process is still running it.
             claw_config.claw_home().mkdir(parents = True, exist_ok = True)
-            # Not thread-local: an abandoned start is released by its preparation thread.
-            home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"), thread_local = False)
+            home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"))
             try:
                 home_lock.acquire(timeout = 0)
             except Timeout:
-                await client.close()
-                self.client = None
                 raise ClawConflict(
                     "Another Unsloth Studio process is running the claw for this Studio home."
                 ) from None
-            self._home_lock = home_lock
-            # Preparation requeues work, and its thread runs on even if this start is cancelled or
-            # the event loop shuts down. Whichever ends last, the thread or an abandoned start,
-            # releases the lock, so nobody else starts the claw while that thread can still write.
-            handoff = threading.Lock()
-            state = {"started": False, "done": False, "abandoned": False}
-
-            def prepare() -> None:
-                with handoff:
-                    if state["abandoned"]:
-                        return  # cancelled before it began; the start released the lock
-                    state["started"] = True
-                try:
-                    self._prepare()
-                finally:
-                    with handoff:
-                        state["done"] = True
-                        release = state["abandoned"]
-                    if release:
-                        home_lock.release()
-
+            client = TelegramClient(token, config["telegram"]["api_base"])
             try:
-                await asyncio.to_thread(prepare)
+                try:
+                    me = await client.get_me()
+                    await client.delete_webhook()
+                except Exception as exc:
+                    raise ClawNotConfigured(
+                        f"Telegram did not accept the bot token: {claw_config.redact(str(exc), token)}"
+                    ) from None
+                self.config = config
+                if model:
+                    self.config["model"] = model
+                self.token = token
+                self.client = client
+                self.bot_username = me.get("username") or ""
+                self.bot_id = me.get("id")
+                self.owner_subject = owner_subject
+                self.full_access = bool(full_access) or config.get("access") == "full"
+                await asyncio.to_thread(self._prepare)
             except BaseException:
-                # A failed start leaves nothing held: the next start must be able to try again.
-                with handoff:
-                    state["abandoned"] = True
-                    release = state["done"] or not state["started"]
-                if release:
-                    home_lock.release()
-                self._home_lock = None
-                await client.close()
+                # A failed start holds nothing: the next one can try again.
+                home_lock.release()
                 self.client = None
+                await client.close()
                 raise
+            self._home_lock = home_lock
+            self.lease_id = lease_id
+            self.last_error = None
+            self._loop = asyncio.get_running_loop()
+            self._lane_wake = asyncio.Event()
+            self._jobs_wake = asyncio.Event()
+            self._outbox_wake = asyncio.Event()
+            self._model_notice_sent = False
             self.running = True
             self._last_subscriber_at = time.monotonic()
+            # Each loop starts by doing what is waiting: messages queued before a restart are
+            # answered, and answers not sent yet go out.
             self._tasks = [
-                asyncio.create_task(self._poll_loop(), name = "claw-telegram"),
-                asyncio.create_task(self._lane_loop(), name = "claw-lane"),
-                asyncio.create_task(self._jobs_loop(), name = "claw-jobs"),
+                self._supervised("telegram", self._poll_loop),
+                self._supervised("chat", self._lane_loop),
+                self._supervised("jobs", self._jobs_loop),
+                self._supervised("delivery", self._sender_loop),
                 asyncio.create_task(self._watchdog(), name = "claw-watchdog"),
             ]
-            # Messages queued before a restart are answered now, and answers not yet sent go out.
-            self._lane_wake.set()
-            self._spawn(self.flush_outbox(), "claw-outbox")
             self.emit(
                 "status",
                 f"Claw started as @{self.bot_username} ({'full access' if self.full_access else 'sandboxed'}).",
@@ -330,15 +296,16 @@ class ClawService:
         workspace.seed_templates()
         workspace.ensure_project()
         self._ensure_thread()
-        messages, runs = store.requeue_interrupted()
+        # Nothing runs yet: a message or job run cut short by the last stop is taken up again.
+        messages, runs = store.requeue_running(), store.requeue_running_runs()
         if messages or runs:
-            logger.info(
-                "claw: requeued %s messages and %s job runs after a restart", messages, runs
-            )
+            logger.info("claw: resuming %s messages and %s job runs", messages, runs)
         directory = workspace.workspace_dir()
-        if directory:
-            for sub in ("inbox", "out", "jobs"):
+        for sub in ("inbox", "out", "jobs") if directory else ():
+            try:
                 Path(directory, sub).mkdir(parents = True, exist_ok = True)
+            except OSError:
+                pass  # a convenience: tools can write the workspace, so it may not be a folder
         self._sync_heartbeat_job()
 
     async def stop(
@@ -373,33 +340,37 @@ class ClawService:
             self.emit("status", f"Claw {reason}.")
             return {"running": False}
 
-    def _revive_loops(self) -> None:
-        """Restart a long-lived loop that ended while the claw still runs."""
-        factories = {
-            "claw-telegram": self._poll_loop,
-            "claw-lane": self._lane_loop,
-            "claw-jobs": self._jobs_loop,
-        }
-        for index, task in enumerate(self._tasks):
-            name = task.get_name()
-            if name in factories and task.done() and self.running:
-                error = None if task.cancelled() else task.exception()
-                logger.error("claw: %s ended (%r); restarting it", name, error)
-                self.emit("error", f"{name} stopped unexpectedly and was restarted.")
-                self._tasks[index] = asyncio.create_task(factories[name](), name = name)
-                if name == "claw-lane":
-                    self._lane_wake.set()
+    def _supervised(self, name: str, loop: Callable[[], Awaitable[None]]) -> asyncio.Task:
+        """Run a long-lived loop while the claw runs; a crash is logged and the loop restarted."""
+
+        async def run() -> None:
+            while self.running:
+                try:
+                    await loop()
+                except asyncio.CancelledError:
+                    if not self.running or _task_cancelling():
+                        raise
+                    # Studio's request gate raises CancelledError for a cancelled request.
+                    logger.exception("claw: the %s loop was cancelled from below", name)
+                except Exception:
+                    logger.exception("claw: the %s loop failed", name)
+                    self.emit("error", f"The {name} loop failed and restarted; see the Studio log.")
+                if self.running:
+                    await asyncio.sleep(1)
+
+        return asyncio.create_task(run(), name = f"claw-{name}")
 
     async def _watchdog(self) -> None:
+        """Stop the claw once no `unsloth claw` has followed it for WATCHDOG_S."""
         while self.running:
             await asyncio.sleep(10)
-            self._revive_loops()
             if self._subscribers:
                 self._last_subscriber_at = time.monotonic()
-                continue
-            if time.monotonic() - self._last_subscriber_at > WATCHDOG_S:
+            elif time.monotonic() - self._last_subscriber_at > WATCHDOG_S:
                 logger.warning("claw: no controller for %ss, stopping", int(WATCHDOG_S))
-                asyncio.create_task(self.stop(reason = "stopped (its terminal went away)"))
+                self._stopper = asyncio.create_task(
+                    self.stop(reason = "stopped (its terminal went away)")
+                )
                 return
 
     # --- telegram ------------------------------------------------------------------------------
@@ -427,154 +398,86 @@ class ClawService:
             self.emit("error", f"Could not send a notice: {self.last_error}")
 
     def _outbox_entry(self, text: str, files: list[dict], source: str) -> dict:
-        """A message for the owner, bound to the bot and chat it was written for and split into
-        the chunks Telegram will receive. It is queued with store.record_answer or finish_run."""
-        from core.claw.telegram_format import render_chunks
-        return {
-            "id": str(uuid.uuid4()),
-            "bot_id": self.bot_id,
-            "chat_id": self.owner_chat,
-            "source": source,
-            "payload": {
-                "chunks": render_chunks(text) if text.strip() else [],
-                "chunks_sent": 0,
-                "files": [{**item, "sent": False} for item in files],
-            },
-        }
+        """A message for the owner as the steps Telegram will receive, bound to the bot and chat
+        it was written for. It is queued with store.record_answer or store.finish_run."""
+        from core.claw.telegram_format import (
+            CAPTION_LIMIT,
+            markdown_to_telegram_html,
+            render_chunks,
+            utf16_len,
+        )
 
-    async def flush_outbox(self) -> dict[str, str]:
-        """Send queued messages oldest first, stopping at the first that has to wait. Returns
-        each handled message's outcome by id."""
-        outcomes: dict[str, str] = {}
-        settled: list[tuple[dict, str]] = []
-        async with self._outbox_lock:
+        steps = [{"html": chunk} for chunk in render_chunks(text)]
+        for item in files:
+            caption = markdown_to_telegram_html(item.get("caption") or "")
+            if utf16_len(caption) > CAPTION_LIMIT:
+                # Too long for a caption: it goes out as a message just before the file.
+                steps += [{"html": chunk} for chunk in render_chunks(item["caption"])]
+                caption = ""
+            steps.append({"file": item["path"], "caption": caption})
+        return {"bot_id": self.bot_id, "chat_id": self.owner_chat, "source": source, "steps": steps}
+
+    async def _sender_loop(self) -> None:
+        """Send queued messages oldest first. While Telegram cannot be reached the rest wait, and
+        sending is tried again every OUTBOX_RETRY_S or when something new is queued."""
+        while self.running:
+            self._outbox_wake.clear()
+            waiting = False
             for row in await asyncio.to_thread(store.pending_outbox):
-                outcome = await self._send_row(row)
-                outcomes[row["id"]] = outcome
-                if outcome == "waiting":
-                    self._outbox_tried = time.monotonic()
+                if not await self._deliver(row):
+                    waiting = True
                     break
-                # Delivered when Telegram took any of it; refused parts are reported below.
-                delivered = outcome != "dropped" and bool(row["payload"].get("accepted"))
-                await asyncio.to_thread(store.settle_outbox, row["id"], delivered)
-                settled.append((row, outcome))
-        for row, outcome in settled:
-            if outcome == "refused":
-                refused = "; ".join(row["payload"].get("refused") or [])
-                whole = not row["payload"].get("accepted")
-                await self.notify(
-                    f"[claw] Telegram refused {'a' if whole else 'part of a'} {row['source']}: "
-                    f"{refused}."
-                    + (" Ask again if you still need it." if whole and row["inboundIds"] else "")
-                )
-            elif outcome == "dropped":
-                logger.warning("claw: dropped a %s meant for an earlier pairing", row["source"])
-        return outcomes
-
-    async def _send_row(self, row: dict) -> str:
-        """Send what is still unsent of one queued message, recording each step Telegram accepts
-        at once (each text chunk, each upload, each caption overflow chunk), so a retry neither
-        repeats nor skips one. Returns 'sent', 'waiting' (Telegram is unreachable: try again
-        later), 'refused' (Telegram rejected part of it; the rest still went out) or 'dropped'
-        (written for a bot or chat that is no longer paired)."""
-        from core.claw.telegram_format import render_chunks
-
-        client = self.client
-        if client is None:
-            return "waiting"
-        if row["botId"] != self.bot_id or row["chatId"] != self.owner_chat:
-            return "dropped"
-        chat = row["chatId"]  # every step goes to the recipient checked here, on this client
-        payload = row["payload"]
-
-        async def save() -> None:
-            await asyncio.to_thread(store.save_outbox_progress, row["id"], payload)
-
-        send = (client, chat, save)
-        if await self._send_chunks(payload, payload, "chunks", "chunks_sent", "the text", send):
-            return "waiting"
-        for item in payload.get("files") or []:
-            name = Path(item["path"]).name
-            if not item.get("sent"):
-                overflow = ""
-                if not Path(item["path"]).exists():
-                    self._refused(payload, f"{name} is no longer available")
-                else:
-                    try:
-                        _, overflow = await client.upload_file(
-                            chat, item["path"], item.get("caption") or None
-                        )
-                        payload["accepted"] = True
-                    except Exception as exc:
-                        if not self._is_refusal(exc):
-                            return self._waiting(row, f"{name}: {exc}")
-                        self._refused(payload, f"{name}: {exc}")
-                item["sent"] = True
-                item["overflow"] = render_chunks(overflow) if overflow.strip() else []
-                await save()
-            label = f"the caption of {name}"
-            if await self._send_chunks(payload, item, "overflow", "overflow_sent", label, send):
-                return "waiting"
-        return "refused" if payload.get("refused") else "sent"
-
-    async def _send_chunks(
-        self, payload: dict, holder: dict, key: str, done_key: str, label: str, send: tuple
-    ) -> bool:
-        """Send holder[key][holder[done_key]:], one recorded chunk at a time; True when Telegram
-        could not be reached and the rest has to wait. `send` is (client, chat, save)."""
-        client, chat, save = send
-        chunks = holder.get(key) or []
-        while holder.get(done_key, 0) < len(chunks):
-            index = holder.get(done_key, 0)
             try:
-                await client.send_html_chunk(chat, chunks[index])
-                payload["accepted"] = True
+                await asyncio.wait_for(
+                    self._outbox_wake.wait(), timeout = OUTBOX_RETRY_S if waiting else None
+                )
+            except asyncio.TimeoutError:
+                pass
+
+    async def _deliver(self, row: dict) -> bool:
+        """Send one queued message from the step it reached; False when Telegram cannot be
+        reached. A step Telegram refuses is reported to the owner and skipped."""
+        if row["botId"] != self.bot_id or row["chatId"] != self.owner_chat:
+            # Written for an earlier pairing: never sent to whoever is paired now.
+            logger.warning("claw: dropped a %s meant for an earlier pairing", row["source"])
+            await asyncio.to_thread(store.outbox_done, row["id"])
+            return True
+        refused = []
+        steps = row["steps"]
+        for index in range(row["sent"], len(steps)):
+            step = steps[index]
+            try:
+                if "file" in step:
+                    await self.client.upload_file(row["chatId"], step["file"], step["caption"])
+                else:
+                    await self.client.send_html_chunk(row["chatId"], step["html"])
             except Exception as exc:
-                if not self._is_refusal(exc):
-                    self.last_error = self._redact(exc)
-                    logger.warning("claw: delivery failed: %s", self.last_error)
-                    return True
-                self._refused(payload, f"part {index + 1} of {label}: {exc}")
-            holder[done_key] = index + 1
-            await save()
-        return False
-
-    @staticmethod
-    def _is_refusal(exc: Exception) -> bool:
-        from core.claw.channels.telegram import TelegramError
-        return isinstance(exc, TelegramError) and _permanent(exc)
-
-    def _waiting(self, row: dict, error: str) -> str:
-        self.last_error = self._redact(error)
-        logger.warning("claw: delivery of %s failed: %s", row["source"], self.last_error)
-        return "waiting"
-
-    def _refused(self, payload: dict, error: str) -> None:
-        error = self._redact(error)
-        self.last_error = error
-        payload.setdefault("refused", []).append(error)
-        logger.warning("claw: Telegram refused part of a message: %s", error)
-
-    def _redact(self, value: Any) -> str:
-        return claw_config.redact(str(value), self.token)
+                error = claw_config.redact(str(exc), self.token)
+                if not _refused(exc):
+                    self.last_error = error
+                    logger.warning(
+                        "claw: Telegram is unreachable, %s waits: %s", row["source"], error
+                    )
+                    return False
+                refused.append(Path(step["file"]).name + f": {error}" if "file" in step else error)
+            await asyncio.to_thread(store.outbox_progress, row["id"], steps, index + 1)
+        await asyncio.to_thread(store.outbox_done, row["id"])
+        if refused:
+            self.last_error = refused[-1]
+            await self.notify(
+                f"[claw] Telegram refused part of a {row['source']}: {'; '.join(refused)}"
+            )
+        return True
 
     async def _poll_loop(self) -> None:
         # Per bot: update ids of one bot mean nothing to another, and a stale higher offset would
         # make Telegram return nothing.
         offset_key = f"{OFFSET_STATE_KEY}:{self.bot_id}"
-        offset = store.get_state(offset_key)
+        offset = await asyncio.to_thread(store.get_state, offset_key)
         backoff = 1.0
         while self.running:
             try:
                 updates = await self.client.get_updates(offset, timeout = 30)
-                backoff = 1.0
-                # Telegram answers again: resend whatever could not be delivered earlier.
-                if time.monotonic() - self._outbox_tried > OUTBOX_RETRY_S:
-                    self._outbox_tried = time.monotonic()
-                    if await asyncio.to_thread(store.outbox_count):
-                        await self.flush_outbox()
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 error = claw_config.redact(str(exc), self.token)
                 self.last_error = error
@@ -589,16 +492,19 @@ class ClawService:
                     await asyncio.sleep(backoff)
                     backoff = min(60.0, backoff * 2)
                 continue
+            backoff = 1.0
             for update in updates:
                 try:
                     await self._handle_update(update)
-                except asyncio.CancelledError:
-                    raise
+                except sqlite3.OperationalError as exc:
+                    # Studio's database is busy: keep the offset, so Telegram sends this update
+                    # again instead of the message being lost. Its queue key makes that safe.
+                    logger.warning("claw: database busy, reading the update again: %s", exc)
+                    await asyncio.sleep(2)
+                    break
                 except Exception:
                     logger.exception("claw: update handling failed")
-                    self.emit(
-                        "error", "An incoming message could not be processed; see the Studio log."
-                    )
+                    await self.notify("[claw] A message could not be read. Please send it again.")
                 offset = int(update.get("update_id", 0)) + 1
                 await asyncio.to_thread(store.set_state, offset_key, offset)
 
@@ -613,7 +519,6 @@ class ClawService:
             or sender.get("id") != self.owner_user
             or chat.get("id") != self.owner_chat
         ):
-            self.strangers += 1
             self.emit(
                 "ignored",
                 f"Ignored a message from {sender.get('id')} in a {chat.get('type')} chat.",
@@ -633,8 +538,7 @@ class ClawService:
         reply_to = None
         quoted = message.get("reply_to_message")
         if isinstance(quoted, dict):
-            reply_to = {"text": (quoted.get("text") or quoted.get("caption") or "")[:1500]}
-        sent_ms = int(message.get("date") or time.time()) * 1000
+            reply_to = {"text": quoted.get("text") or quoted.get("caption") or ""}
         inbound = await asyncio.to_thread(
             store.add_inbound,
             # Telegram redelivers an unacknowledged update with the same update_id (per bot).
@@ -645,9 +549,8 @@ class ClawService:
             text,
             files,
             reply_to,
-            sent_ms,
-            # The conversation is fixed on arrival, in the order the owner sent messages and
-            # /new: a follow-up sent before /new belongs to the conversation it followed.
+            int(message.get("date") or time.time()) * 1000,
+            # The conversation it was sent in: a follow-up sent before /new belongs to the old one.
             await asyncio.to_thread(self._ensure_thread),
         )
         if inbound is None:
@@ -735,14 +638,20 @@ class ClawService:
         store.set_state(THREAD_OWNER_KEY, self.owner_user)
         return thread_id
 
+    def _turn_thread(self, thread_id: Optional[str]) -> str:
+        """The conversation a message was sent in, or the current one if Studio deleted it."""
+        from storage import studio_db
+
+        if thread_id and studio_db.get_chat_thread(thread_id):
+            return thread_id
+        return self._ensure_thread()
+
     def _save_user_message(self, inbound: dict, thread_id: str) -> None:
         from storage import studio_db
 
-        # The Studio message takes the inbound message's id, so saving again (after a failure
-        # between the two writes below) finds it instead of adding a second copy.
-        message_id = inbound["id"]
-        if studio_db.get_chat_message(thread_id, message_id) is not None:
-            store.set_inbound_message(inbound["id"], message_id)
+        # The Studio message takes the inbound message's id: saving it again (a turn that is
+        # answered again after a restart or /retry) finds it instead of adding a second copy.
+        if studio_db.get_chat_message(thread_id, inbound["id"]) is not None:
             return
         previous = store.get_state(LAST_INBOUND_KEY)
         prefix = prompt.time_prefix(inbound["sentAt"], self.timezone, previous)
@@ -750,14 +659,13 @@ class ClawService:
         body = inbound["text"].strip()
         notes = [f["note"] for f in inbound["files"] if f.get("note")]
         if inbound.get("replyTo") and inbound["replyTo"].get("text"):
-            quoted = inbound["replyTo"]["text"].replace("\n", " ")[:600]
-            body = f'(Replying to: "{quoted}")\n{body}'.strip()
+            body = f'(Replying to: "{inbound["replyTo"]["text"]}")\n{body}'.strip()
         model_text = "\n\n".join(part for part in [body, *notes] if part)
         studio_db.sync_chat_messages(
             thread_id,
             [
                 {
-                    "id": message_id,
+                    "id": inbound["id"],
                     "threadId": thread_id,
                     "parentId": self._branch_leaf(thread_id),
                     "role": "user",
@@ -775,7 +683,6 @@ class ClawService:
             ],
             return_rows = False,
         )
-        store.set_inbound_message(inbound["id"], message_id)
 
     @staticmethod
     def _branch_leaf(thread_id: str, role: Optional[str] = None) -> Optional[str]:
@@ -904,10 +811,6 @@ class ClawService:
     async def _load_model(self, model: str) -> tuple[bool, str]:
         repo, _, variant = model.partition(":")
         body: dict = {"model_path": repo}
-        # Studio picks the context as it does for any load; claw.json may set one explicitly.
-        context_length = (self.config.get("model_settings") or {}).get("context_length")
-        if context_length:
-            body["max_seq_length"] = int(context_length)
         if variant:
             body["gguf_variant"] = variant
         self.emit("status", f"Loading {model}.")
@@ -920,6 +823,7 @@ class ClawService:
 
         # What POST /load runs, without its padding for proxies: a slow load answers through a
         # streaming body there, so only this await returns when the model is resident or failed.
+        # Studio picks the context as it does for any load.
         try:
             await load_model_gated(
                 LoadRequest.model_validate(body),
@@ -939,37 +843,13 @@ class ClawService:
 
     async def _lane_loop(self) -> None:
         while self.running:
-            await self._lane_wake.wait()
+            # Cleared before looking, so a message that lands during a turn wakes the next pass.
             self._lane_wake.clear()
-            while self.running:
-                try:
-                    queued = await asyncio.to_thread(
-                        store.queued_inbound, self.bot_id, self.owner_chat
-                    )
-                    if not queued:
-                        break
-                    await self._chat_turn(queued)
-                except asyncio.CancelledError:
-                    if not self.running or _task_cancelling():
-                        raise
-                    # A stray CancelledError from a lower layer must not end the lane for good.
-                    logger.exception("claw: chat turn raised CancelledError; the lane continues")
-                except Exception:
-                    logger.exception("claw: chat lane iteration failed; the lane continues")
-                    await asyncio.sleep(1)
-
-    async def _progress_notices(self, started: float) -> None:
-        """Opt-in (chat.progress_notices): a notice after two minutes, then every ten. Off by
-        default; the owner can ask with /status, and a message sent mid-turn is acknowledged."""
-        if not (self.config.get("chat") or {}).get("progress_notices"):
-            return
-        await asyncio.sleep(LONG_TURN_NOTICE_S)
-        while True:
-            minutes = int((time.monotonic() - started) // 60)
-            await self.notify(
-                f"[claw] Still working on it ({minutes} min so far). /stop cancels it."
-            )
-            await asyncio.sleep(LONG_TURN_REPEAT_S)
+            queued = await asyncio.to_thread(store.queued_inbound, self.bot_id, self.owner_chat)
+            if queued:
+                await self._chat_turn(queued)
+            else:
+                await self._lane_wake.wait()
 
     async def _typing(self) -> None:
         while True:
@@ -1050,102 +930,40 @@ class ClawService:
 
         task.add_done_callback(done)
 
-    def _setting(self, section: str, key: str, default: int) -> int:
-        try:
-            return int((self.config.get(section) or {}).get(key) or default)
-        except (TypeError, ValueError):
-            return default
-
-    def _chat_timeout_s(self) -> Optional[int]:
-        """None by default: the owner is there to /stop, and a stalled stream already fails after
-        twenty minutes without progress. chat.turn_timeout_s sets a wall-clock limit."""
-        value = (self.config.get("chat") or {}).get("turn_timeout_s")
-        return int(value) if value else None
-
     async def _chat_turn(self, queued: list[dict]) -> None:
         # One turn answers one conversation: the oldest queued message's, with the messages that
-        # follow it in that conversation. Later ones (after a /new) get the next turn.
-        current = await asyncio.to_thread(self._ensure_thread)
-        thread_id = queued[0].get("threadId") or current
+        # follow it there. Messages sent after a /new get the next turn.
+        sent_in = queued[0].get("threadId")
         batch = []
         for item in queued:
-            if (item.get("threadId") or current) != thread_id:
+            if item.get("threadId") != sent_in:
                 break
             batch.append(item)
-        queued = batch
-        ids = [item["id"] for item in queued]
-        if not await asyncio.to_thread(_thread_exists, thread_id):
-            # The owner deleted that conversation in Studio: its unanswered messages go with it.
-            await asyncio.to_thread(store.skip_inbound, ids)
-            await self.notify(
-                f"[claw] {len(ids)} message(s) belonged to a conversation deleted in Studio and "
-                "were not answered: send them again if they still need an answer."
-            )
-            return
-        turn_id = str(uuid.uuid4())
-        await asyncio.to_thread(store.mark_inbound, ids, "running", turn_id)
+        ids = [item["id"] for item in batch]
+        await asyncio.to_thread(store.mark_inbound, ids, "running")
         self._stop_requested = False
         self._turn_active = True
         self._turn_started = time.monotonic()
         self._turn_acked = False
         typing = asyncio.create_task(self._typing())
-        progress = asyncio.create_task(self._progress_notices(self._turn_started))
         try:
-            # From here on every failure, setup included, settles the messages and ends the
-            # typing tasks (the handlers and the finally below).
+            thread_id = await asyncio.to_thread(self._turn_thread, sent_in)
             context = self._context("chat")
-            # Saved here, not on arrival: a message that lands mid-turn follows that turn's reply.
-            for item in queued:
-                if not item.get("userMessageId"):
-                    await asyncio.to_thread(self._save_user_message, item, thread_id)
-            attempt = 0
-            with_tools = True
-            while True:
-                # A fresh event per attempt: Studio's gate refuses to start under a set one.
-                cancel = threading.Event()
-                self._turn_cancel = cancel
-                if self._stop_requested:
-                    raise TurnFailed("cancelled")
-                try:
-                    state = await self.ensure_model(cancel)
-                    result = await self._run_chat(
-                        thread_id, context, state, cancel, turn_id, queued, with_tools
-                    )
-                    break
-                except TurnFailed as failure:
-                    if failure.code == "cancelled" or not self.running:
-                        raise
-                    if failure.code == "failed" and with_tools:
-                        # A replayed tool call the chat template rejects must not break the chat for good.
-                        with_tools = False
-                        self.emit(
-                            "notice",
-                            f"Turn failed ({failure.code}); retrying with text-only history.",
-                        )
-                        context.files.clear()
-                        continue
-                    if failure.transient and attempt < len(RETRY_DELAYS_S):
-                        delay = RETRY_DELAYS_S[attempt]
-                        attempt += 1
-                        self.emit("notice", f"Turn failed ({failure.code}); retrying in {delay}s.")
-                        context.files.clear()
-                        await asyncio.sleep(delay)
-                        continue
-                    raise
-            await asyncio.to_thread(self._save_reply, thread_id, result, turn_id)
+            # Saved now, not on arrival: a message that lands mid-turn follows that turn's reply.
+            for item in batch:
+                await asyncio.to_thread(self._save_user_message, item, thread_id)
+            state, result = await self._answer(thread_id, context, batch)
+            await asyncio.to_thread(self._save_reply, thread_id, result, str(uuid.uuid4()))
             reply = _final_text(result.content)
             if not reply.strip() and not context.files:
                 reply = "(The model returned an empty reply.)"
             if (result.finish_reason or "") == "length":
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
             typing.cancel()
-            progress.cancel()
-            entry = self._outbox_entry(reply, context.files, "reply")
             # From here the answer is durable: a restart sends it instead of answering again.
+            entry = self._outbox_entry(reply, context.files, "reply")
             await asyncio.to_thread(store.record_answer, ids, entry)
-            await self.flush_outbox()
-            # Read back: the poll loop's flush may be the one that sent it.
-            delivered = await asyncio.to_thread(store.all_done, ids)
+            self._outbox_wake.set()
             usage = result.usage or {}
             if usage.get("prompt_tokens"):
                 # What the conversation occupied after this reply: /context falls back to it.
@@ -1163,45 +981,69 @@ class ClawService:
                 reply,
                 files = [Path(item["path"]).name for item in context.files],
                 tools = result.tool_names,
-                prompt_tokens = (result.usage or {}).get("prompt_tokens"),
-                delivered = delivered,
+                prompt_tokens = usage.get("prompt_tokens"),
             )
             await self._maybe_consolidate(thread_id, result, state)
         except TurnFailed as failure:
-            typing.cancel()
-            progress.cancel()
             if failure.code == "cancelled":
-                await asyncio.to_thread(store.release_turn, ids, "done")
+                await asyncio.to_thread(store.mark_inbound, ids, "done")
                 await self.notify("[claw] Stopped.")
                 self.emit("notice", "Turn cancelled.")
             else:
-                await asyncio.to_thread(store.release_turn, ids, "failed")
+                await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await self.notify(
                     f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. Send /retry to try again."
                 )
                 self.emit("error", f"Turn failed: {failure.code}: {failure.message}")
         except asyncio.CancelledError:
-            typing.cancel()
-            progress.cancel()
             if not self.running or _task_cancelling():
-                # Shutting down: the next start requeues whatever was not answered yet.
+                # Shutting down: the next start answers what was not answered yet.
                 raise
             logger.exception("claw: chat turn was cancelled from below")
-            await asyncio.to_thread(store.release_turn, ids, "failed")
+            await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await self.notify("[claw] The reply was interrupted. Send /retry to try again.")
-            self.emit("error", "Turn interrupted (CancelledError).")
         except Exception as exc:
-            typing.cancel()
-            progress.cancel()
             logger.exception("claw: chat turn crashed")
-            await asyncio.to_thread(store.release_turn, ids, "failed")
+            await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await self.notify(f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.")
             self.emit("error", f"Turn crashed: {exc}")
         finally:
             typing.cancel()
-            progress.cancel()
             self._turn_active = False
             self._turn_cancel = None
+
+    async def _answer(self, thread_id: str, context: ClawContext, batch: list[dict]):
+        """Run the turn until it answers, waiting for the model and retrying transient failures.
+        Returns (model state, result); raises TurnFailed."""
+        attempt = 0
+        with_tools = True
+        while True:
+            # A fresh event per attempt: Studio's gate refuses to start under a set one.
+            cancel = threading.Event()
+            self._turn_cancel = cancel
+            if self._stop_requested:
+                raise TurnFailed("cancelled")
+            try:
+                state = await self.ensure_model(cancel)
+                return state, await self._run_chat(
+                    thread_id, context, state, cancel, str(uuid.uuid4()), batch, with_tools
+                )
+            except TurnFailed as failure:
+                if failure.code == "cancelled" or not self.running:
+                    raise
+                context.files.clear()
+                if failure.code == "failed" and with_tools:
+                    # A replayed tool call the chat template rejects must not break the chat for good.
+                    with_tools = False
+                    self.emit("notice", "Turn failed; retrying with text-only history.")
+                    continue
+                if failure.transient and attempt < len(RETRY_DELAYS_S):
+                    delay = RETRY_DELAYS_S[attempt]
+                    attempt += 1
+                    self.emit("notice", f"Turn failed ({failure.code}); retrying in {delay}s.")
+                    await asyncio.sleep(delay)
+                    continue
+                raise
 
     async def _run_chat(
         self,
@@ -1249,7 +1091,8 @@ class ClawService:
             model = model,
             timezone = self.timezone,
             cancel_event = cancel,
-            timeout_s = self._chat_timeout_s(),
+            # No wall-clock limit: the owner is there to /stop, and a stalled stream fails anyway.
+            timeout_s = None,
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,
@@ -1368,36 +1211,26 @@ class ClawService:
             fields["nextRunAt"] = next_run_ms(schedule, self.timezone, store.now_ms())
         store.update_job(job["id"], **fields)
 
-    def _max_parallel(self, state: dict) -> int:
-        configured = int((self.config.get("jobs") or {}).get("max_parallel") or 2)
-        return max(1, configured)
-
     async def _jobs_loop(self) -> None:
+        limit = max(1, int((self.config.get("jobs") or {}).get("max_parallel") or 2))
         while self.running:
             # Cleared before looking, so a wake during this pass (a run finishing, /run) is kept.
             self._jobs_wake.clear()
-            try:
-                limit = self._max_parallel({})
-                # Due schedules become queued runs; manual runs are queued the same way.
-                await asyncio.to_thread(store.claim_due_runs, store.now_ms(), _following_run)
-                for queued in await asyncio.to_thread(store.queued_runs):
-                    job = await asyncio.to_thread(store.get_job_by_id, queued["jobId"])
-                    if job is None or job["id"] in self._job_tasks or len(self._job_tasks) >= limit:
-                        continue
-                    task = asyncio.create_task(
-                        self._run_job(job, queued), name = f"claw-job-{job['slug']}"
-                    )
-                    self._job_tasks[job["id"]] = task
-                    task.add_done_callback(lambda _t, job_id = job["id"]: self._job_done(job_id))
-                next_due = await asyncio.to_thread(store.next_due_at)
-                delay = JOB_POLL_S
-                if next_due is not None:
-                    delay = max(1.0, min(JOB_POLL_S, (next_due - store.now_ms()) / 1000))
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("claw: job loop failed")
-                delay = 10.0
+            # Due schedules become queued runs; manual runs are queued the same way.
+            await asyncio.to_thread(store.claim_due_runs, store.now_ms(), _following_run)
+            for run in await asyncio.to_thread(store.queued_runs):
+                if run["jobId"] in self._job_tasks or len(self._job_tasks) >= limit:
+                    continue
+                job = await asyncio.to_thread(store.get_job_by_id, run["jobId"])
+                if job is None:
+                    continue
+                task = asyncio.create_task(self._run_job(job, run), name = f"claw-job-{job['slug']}")
+                self._job_tasks[job["id"]] = task
+                task.add_done_callback(lambda _t, job_id = job["id"]: self._job_done(job_id))
+            next_due = await asyncio.to_thread(store.next_due_at)
+            delay = JOB_POLL_S
+            if next_due is not None:
+                delay = max(1.0, min(JOB_POLL_S, (next_due - store.now_ms()) / 1000))
             try:
                 await asyncio.wait_for(self._jobs_wake.wait(), timeout = delay)
             except asyncio.TimeoutError:
@@ -1413,10 +1246,10 @@ class ClawService:
         from storage import studio_db
 
         kind = job["kind"]
-        context, thread_id, cancel, state_wait = None, None, threading.Event(), None
+        context, cancel = None, threading.Event()
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
-        # Everything after the run is claimed is inside the try: any failure, setup included,
-        # finishes the run as failed (with the usual notices) instead of leaving it queued.
+        # Everything after the run is claimed is inside the try: any failure finishes the run as
+        # failed, with the usual notices, instead of leaving it queued.
         try:
             if kind == "heartbeat":
                 tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
@@ -1424,27 +1257,25 @@ class ClawService:
                     # Nothing open: no model call and no run in the history.
                     await asyncio.to_thread(store.delete_run, run["id"])
                     return
-            previous = await asyncio.to_thread(store.last_run, job["id"])
-            if previous is not None and previous["id"] == run["id"]:
-                previous = (await asyncio.to_thread(store.list_runs, job["id"], 2) + [None])[1]
-            run_number = len(await asyncio.to_thread(store.list_runs, job["id"], 1000))
+            recent = await asyncio.to_thread(store.recent_runs, job["id"], 2)
+            previous = next((item for item in recent if item["id"] != run["id"]), None)
             started = store.now_ms()
-            project_id = await asyncio.to_thread(store.get_state, workspace.PROJECT_STATE_KEY)
-            new_thread = str(uuid.uuid4())
+            thread_id = str(uuid.uuid4())
             await asyncio.to_thread(
                 studio_db.upsert_chat_thread,
                 {
-                    "id": new_thread,
+                    "id": thread_id,
                     "title": f"{job['slug']} {time.strftime('%Y-%m-%d %H:%M')}",
                     "modelType": "base",
                     "modelId": job.get("model") or self.config.get("model") or "claw",
                     "createdAt": started,
                     "updatedAt": started,
-                    "projectId": project_id,
+                    "projectId": await asyncio.to_thread(
+                        store.get_state, workspace.PROJECT_STATE_KEY
+                    ),
                     "archived": True,
                 },
             )
-            thread_id = new_thread
             await asyncio.to_thread(store.start_run, run["id"], thread_id)
             self.emit("job_run", f"{job['slug']}: started", job = job["slug"], phase = "started")
             context = self._context(kind, job["slug"])
@@ -1456,10 +1287,8 @@ class ClawService:
                     await asyncio.to_thread(store.last_delivered_message, job["id"]),
                 )
             else:
-                user = await asyncio.to_thread(
-                    jobs.run_user_message, job, run_number, started, previous
-                )
-            state_wait = await self._wait_model_for_job(job, cancel)
+                user = await asyncio.to_thread(jobs.run_user_message, job, started, previous)
+            state = await self._wait_model_for_job(job, cancel)
             system = await asyncio.to_thread(
                 prompt.system_prompt,
                 "heartbeat" if kind == "heartbeat" else "job",
@@ -1469,7 +1298,7 @@ class ClawService:
             )
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             result = await self._job_turn(
-                job, run["id"], messages, context, cancel, state_wait, thread_id
+                job, run["id"], messages, context, cancel, state, thread_id
             )
             if context.job_done is None and self.running:
                 nudge = [
@@ -1485,7 +1314,7 @@ class ClawService:
                     },
                 ]
                 nudged = await self._job_turn(
-                    job, run["id"] + "-nudge", nudge, context, cancel, state_wait, thread_id
+                    job, run["id"] + "-nudge", nudge, context, cancel, state, thread_id
                 )
                 result.steps.extend(nudged.steps)
                 if nudged.content.strip():
@@ -1507,15 +1336,13 @@ class ClawService:
         except TurnFailed as failure:
             status, error_code, error = "failed", failure.code, failure.message
         except asyncio.CancelledError:
-            # Shutting down: the run stays 'running' and the next start queues it again.
+            # Shutting down: the run stays 'running' and the next start runs it again.
             raise
         except Exception as exc:
             logger.exception("claw: job %s crashed", job["slug"])
             status, error_code, error = "failed", "internal", str(exc)[:400]
         files = context.files if context is not None else []
-        await self._settle_job(
-            job, run, status, outcome, message, error_code, error, files, thread_id
-        )
+        await self._settle_job(job, run, status, outcome, message, error_code, error, files)
 
     async def _wait_model_for_job(self, job: dict, cancel: threading.Event) -> dict:
         if job.get("model") and _is_connection(job["model"]):
@@ -1594,7 +1421,7 @@ class ClawService:
         )
 
     async def _settle_job(
-        self, job, run, status, outcome, message, error_code, error, files, thread_id
+        self, job, run, status, outcome, message, error_code, error, files
     ) -> None:
         fresh = await asyncio.to_thread(store.get_job_by_id, job["id"]) or job
         entry = None
@@ -1626,7 +1453,8 @@ class ClawService:
             if wants and (message.strip() or files):
                 threshold = 0.85 if job["kind"] == "heartbeat" else 0.97
                 last = await asyncio.to_thread(store.last_delivered_message, job["id"])
-                if jobs.is_repeat(message, last, threshold) and not files:
+                repeat = await asyncio.to_thread(jobs.is_repeat, message, last, threshold)
+                if repeat and not files:
                     outcome = f"{outcome}-repeat"
                 else:
                     entry = self._outbox_entry(
@@ -1641,25 +1469,21 @@ class ClawService:
             message = message or None,
             error_code = error_code,
             error = error,
-            thread_id = thread_id,
             deliver = entry,
         )
         if entry is not None:
-            await self.flush_outbox()
-        # Read back: another flush (the poll loop's) may have sent it.
-        delivery = await asyncio.to_thread(store.run_delivery, run["id"])
-        delivered = delivery == "sent"
-        line = f"{time.strftime('%Y-%m-%d %H:%M')} {status} {outcome or error_code} delivered={int(delivered)} {(message or error or '').replace(chr(10), ' ')[:200]}"
+            self._outbox_wake.set()
+        delivery = "sent to Telegram" if entry is not None else "not delivered"
+        line = f"{time.strftime('%Y-%m-%d %H:%M')} {status} {outcome or error_code} delivered={int(entry is not None)} {(message or error or '').replace(chr(10), ' ')[:200]}"
         await asyncio.to_thread(workspace.log_job_run, job["slug"], line)
         self.emit(
             "job_run",
-            f"{job['slug']}: {status}, {outcome or error_code}, "
-            + {"sent": "delivered", "queued": "queued for delivery"}.get(delivery, "not delivered"),
+            f"{job['slug']}: {status}, {outcome or error_code}, {delivery}",
             job = job["slug"],
             phase = "finished",
             status = status,
             outcome = outcome,
-            delivered = delivered,
+            delivered = entry is not None,
             message = message,
             error = error,
         )
@@ -1718,34 +1542,20 @@ class ClawService:
             else:
                 await self.notify("Nothing is running.")
         elif command == "/retry":
-            # Failed messages run again; undelivered replies are resent as generated.
-            count, skipped = await asyncio.to_thread(
-                store.requeue_failed,
-                self.bot_id,
-                self.owner_chat,
-                await asyncio.to_thread(self._ensure_thread),
+            # Failed messages are answered again; undelivered replies go out as they were written.
+            thread_id = await asyncio.to_thread(self._ensure_thread)
+            count = await asyncio.to_thread(
+                store.requeue_failed, self.bot_id, self.owner_chat, thread_id
             )
+            waiting = await asyncio.to_thread(store.outbox_count)
+            parts = []
             if count:
                 self._lane_wake.set()
-            waiting = await asyncio.to_thread(store.outbox_count)
-            outcomes = await self.flush_outbox() if waiting else {}
-            still = await asyncio.to_thread(store.outbox_count)
-            resent = sum(1 for outcome in outcomes.values() if outcome == "sent")
-            parts = []
-            if outcomes or still:
-                parts.append(
-                    f"Resent {resent} undelivered message(s)"
-                    + (f"; {still} still waiting." if still else ".")
-                )
-            if count:
                 parts.append(f"Retrying {count} failed message(s).")
-            if skipped:
-                parts.append(
-                    f"{skipped} older failed message(s) belong to an earlier conversation or were "
-                    "followed by newer ones, so they were not answered out of order: send them "
-                    "again if they still need an answer."
-                )
-            await self.notify(" ".join(parts) if parts else "Nothing to retry.")
+            if waiting:
+                self._outbox_wake.set()
+                parts.append(f"Resending {waiting} undelivered message(s).")
+            await self.notify(" ".join(parts) or "Nothing to retry.")
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
@@ -1924,11 +1734,6 @@ def _detail_text(detail: Any) -> str:
     return str(detail)[:400]
 
 
-def _thread_exists(thread_id: str) -> bool:
-    from storage import studio_db
-    return studio_db.get_chat_thread(thread_id) is not None
-
-
 def _following_run(job: dict) -> Optional[int]:
     """When a job runs next after its due run is claimed; None ends a one-off job."""
     from core.claw.schedule_text import next_run_ms
@@ -1942,13 +1747,16 @@ def _following_run(job: dict) -> Optional[int]:
         return None
 
 
-def _permanent(exc: Any) -> bool:
-    """Telegram refused the content itself (a bad request, a file too large): resending it is
-    useless. A blocked bot (403) or a missing chat is about the recipient, not the content: that
-    waits like an outage and goes out once the owner can be reached again."""
-    code = getattr(exc, "code", 0)
-    description = str(getattr(exc, "description", "")).lower()
-    return code == 413 or (code == 400 and "chat not found" not in description)
+def _refused(exc: Exception) -> bool:
+    """Whether a send failed for good: Telegram refused the content itself (a bad request, a file
+    too large), or the file to send is gone. A blocked bot (403), a missing chat or an outage is
+    about reaching the owner: that waits and goes out once Telegram takes it."""
+    from core.claw.channels.telegram import TelegramError
+
+    if not isinstance(exc, TelegramError):
+        return True
+    description = exc.description.lower()
+    return exc.code == 413 or (exc.code == 400 and "chat not found" not in description)
 
 
 def _k(value: Optional[int]) -> str:

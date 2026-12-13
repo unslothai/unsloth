@@ -64,18 +64,18 @@ def test_inbound_dedupes_redelivered_updates():
     assert [row["text"] for row in store.queued_inbound(7, 1)] == ["hi"]
     store.mark_inbound([first["id"]], "running")
     assert store.queued_inbound(7, 1) == []
-    assert store.requeue_interrupted() == (1, 0)
+    assert store.requeue_running() == 1
     assert len(store.queued_inbound(7, 1)) == 1
 
 
 def test_inbound_is_scoped_to_the_pairing():
-    mine = store.add_inbound("tg:7:1", 7, 1, 1, "mine", [], None, 1000)
-    other_chat = store.add_inbound("tg:7:2", 7, 2, 2, "other chat", [], None, 1001)
-    other_bot = store.add_inbound("tg:8:1", 8, 1, 1, "other bot", [], None, 1002)
+    mine = store.add_inbound("tg:7:1", 7, 1, 1, "mine", [], None, 1000, "t")
+    other_chat = store.add_inbound("tg:7:2", 7, 2, 2, "other chat", [], None, 1001, "t")
+    other_bot = store.add_inbound("tg:8:1", 8, 1, 1, "other bot", [], None, 1002, "t")
     assert [row["text"] for row in store.queued_inbound(7, 1)] == ["mine"]
     for row in (mine, other_chat, other_bot):
-        store.mark_inbound([row["id"]], "failed", "turn-1")
-    assert store.requeue_failed(7, 2, "thread") == (1, 0)
+        store.mark_inbound([row["id"]], "failed")
+    assert store.requeue_failed(7, 2, "t") == 1
     assert [row["text"] for row in store.queued_inbound(7, 2)] == ["other chat"]
     assert store.queued_inbound(7, 1) == [] and store.queued_inbound(8, 1) == []
 
@@ -142,13 +142,7 @@ def test_job_tool_errors_are_actionable():
 
 
 def _entry(text = "x"):
-    return {
-        "id": str(uuid.uuid4()),
-        "bot_id": 7,
-        "chat_id": 1,
-        "source": "test",
-        "payload": {"chunks": [text]},
-    }
+    return {"bot_id": 7, "chat_id": 1, "source": "test", "steps": [{"html": text}]}
 
 
 def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
@@ -175,37 +169,33 @@ def test_an_interrupted_one_off_job_runs_after_a_restart():
     (run,) = store.queued_runs()
     store.start_run(run["id"], None)
     assert store.queued_runs() == []
-    assert store.requeue_interrupted() == (0, 1)
+    assert store.requeue_running_runs() == 1
     assert [r["id"] for r in store.queued_runs()] == [run["id"]]
     assert store.get_job_by_id(job["id"])["nextRunAt"] is None
 
 
 def test_answer_and_delivery_are_recorded_together():
-    row = store.add_inbound("tg:7:1", 7, 1, 1, "hi", [], None, 1000)
-    store.mark_inbound([row["id"]], "running", "t")
+    row = store.add_inbound("tg:7:1", 7, 1, 1, "hi", [], None, 1000, "t")
+    store.mark_inbound([row["id"]], "running")
     store.record_answer([row["id"]], _entry("hello"))
     (pending,) = store.pending_outbox()
-    assert pending["inboundIds"] == [row["id"]] and pending["payload"]["chunks"] == ["hello"]
-    store.release_turn([row["id"]], "failed")  # a late failure cannot undo an answer
-    assert store.requeue_interrupted() == (0, 0)
-    store.settle_outbox(pending["id"], sent = True)
+    assert pending["steps"] == [{"html": "hello"}] and pending["sent"] == 0
+    assert store.requeue_running() == 0  # answered: a restart sends it, never answers again
+    store.outbox_progress(pending["id"], pending["steps"], 1)
+    assert store.pending_outbox()[0]["sent"] == 1
+    store.outbox_done(pending["id"])
     assert store.outbox_count() == 0
-    with store.connect() as conn:
-        assert conn.execute("SELECT status FROM claw_inbound").fetchone()[0] == "done"
 
 
-def test_repeat_check_counts_sent_and_queued_messages_but_not_refused_ones():
+def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
     job = store.create_job("j", "J", {"kind": "interval", "minutes": 30}, "UTC", "always", None)
     first = store.request_run(job["id"])
     store.finish_run(first["id"], "succeeded", message = "finding one", deliver = _entry())
-    assert store.last_delivered_message(job["id"]) == "finding one"  # queued counts
-    store.settle_outbox(store.pending_outbox()[0]["id"], sent = False)  # refused
-    assert store.last_delivered_message(job["id"]) is None
+    assert store.last_delivered_message(job["id"]) == "finding one"
     second = store.request_run(job["id"])
-    store.finish_run(second["id"], "succeeded", message = "finding two", deliver = _entry())
-    store.settle_outbox(store.pending_outbox()[0]["id"], sent = True)
-    assert store.last_delivered_message(job["id"]) == "finding two"
-    assert store.last_run(job["id"])["delivered"] is True
+    store.finish_run(second["id"], "succeeded", outcome = "nothing", message = "quiet")
+    assert store.last_delivered_message(job["id"]) == "finding one"
+    assert store.recent_runs(job["id"], 1)[0]["delivered"] is False
 
 
 def test_claw_tools_offered_only_inside_a_claw_request(ws):
@@ -646,26 +636,28 @@ def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
     job = store.create_job("h", "H", {"kind": "interval", "minutes": 60}, "UTC", "on_finding", None)
     first = store.request_run(job["id"])
     store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = _entry())
-    store.settle_outbox(store.pending_outbox()[0]["id"], sent = True)
     for _ in range(store.RUN_HISTORY_LIMIT + 5):
         run = store.request_run(job["id"])
         store.finish_run(
             run["id"], "succeeded", outcome = "finding-repeat", message = "price above 100"
         )
-    assert len(store.list_runs(job["id"], 1000)) == store.RUN_HISTORY_LIMIT + 1
+    assert len(store.recent_runs(job["id"], 1000)) == store.RUN_HISTORY_LIMIT + 1
     assert store.last_delivered_message(job["id"]) == "price above 100"
 
 
-def test_run_history_keeps_a_run_whose_message_is_still_queued():
-    """During an outage the finding waits in the outbox while later runs repeat it; pruning
-    must not drop the run the repeat check compares against."""
-    job = store.create_job("o", "O", {"kind": "interval", "minutes": 60}, "UTC", "on_finding", None)
-    first = store.request_run(job["id"])
-    store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = _entry())
-    for _ in range(store.RUN_HISTORY_LIMIT + 5):
-        run = store.request_run(job["id"])
-        store.finish_run(
-            run["id"], "succeeded", outcome = "finding-repeat", message = "price above 100"
-        )
-    assert store.outbox_count() == 1
-    assert store.last_delivered_message(job["id"]) == "price above 100"
+def test_a_lightly_reworded_long_finding_is_a_repeat():
+    """Long messages were never repeats: character matching with autojunk drops every common
+    letter past 200 characters. Words are compared instead."""
+    base = (
+        "New preprint on arXiv: a fused attention kernel for long contexts that halves memory use "
+        "on consumer GPUs, with a reference implementation checked against the unfused one "
+        "over a benchmark suite of about forty thousand cases. The authors also release the "
+        "tuning library they wrote for block sizes, and compare their kernel with the earlier "
+        "version by running both on the same eight models."
+    )
+    reworded = base.replace("about forty thousand", "roughly forty thousand")  # was 0.54
+    assert len(base) > 300
+    assert jobs.is_repeat(reworded, base, 0.97)
+    assert not jobs.is_repeat(
+        "The price crossed 100 today; the trend reversed after a week.", base, 0.97
+    )

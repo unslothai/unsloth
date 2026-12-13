@@ -23,13 +23,7 @@ from urllib.parse import quote
 import httpx
 
 from core.claw.config import DEFAULT_API_BASE, redact
-from core.claw.telegram_format import (
-    CAPTION_LIMIT,
-    caption_html,
-    plain_from_html,
-    render_chunks,
-    split_plain,
-)
+from core.claw.telegram_format import CAPTION_LIMIT, plain_from_html, split_plain
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -306,28 +300,7 @@ class TelegramClient:
 
     # --- sending --------------------------------------------------------------------------
 
-    async def send_text(
-        self,
-        chat_id: int,
-        markdown: str,
-        *,
-        reply_to: Optional[int] = None,
-    ) -> list[int]:
-        """Send a Markdown reply as HTML messages; a chunk Telegram cannot parse goes out as plain text."""
-        sent: list[int] = []
-        for chunk in render_chunks(markdown or ""):
-            sent.extend(
-                await self.send_html_chunk(chat_id, chunk, reply_to = reply_to if not sent else None)
-            )
-        return sent
-
-    async def send_html_chunk(
-        self,
-        chat_id: int,
-        chunk: str,
-        *,
-        reply_to: Optional[int] = None,
-    ) -> list[int]:
+    async def send_html_chunk(self, chat_id: int, chunk: str) -> int:
         """Send one chunk from render_chunks; if Telegram cannot parse its HTML, as plain text."""
         params: dict[str, Any] = {
             "chat_id": chat_id,
@@ -335,41 +308,23 @@ class TelegramClient:
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
         }
-        if reply_to is not None:
-            params["reply_parameters"] = {
-                "message_id": reply_to,
-                "allow_sending_without_reply": True,
-            }
         try:
             result = await self.call("sendMessage", params)
         except TelegramError as exc:
             if not exc.is_parse_error:
                 raise
             logger.warning("claw.telegram.html_rejected: %s", exc.description)
-            return await self._send_plain_parts(
-                chat_id, split_plain(plain_from_html(chunk)), reply_to
-            )
-        return [int(result["message_id"])]
+            sent = await self.send_plain(chat_id, plain_from_html(chunk))
+            return sent[-1]
+        return int(result["message_id"])
 
     async def send_plain(self, chat_id: int, text: str) -> list[int]:
-        return await self._send_plain_parts(chat_id, split_plain(text or ""), None)
-
-    async def _send_plain_parts(
-        self, chat_id: int, parts: list[str], reply_to: Optional[int]
-    ) -> list[int]:
         sent: list[int] = []
-        for part in parts:
-            params: dict[str, Any] = {
-                "chat_id": chat_id,
-                "text": part,
-                "link_preview_options": {"is_disabled": True},
-            }
-            if reply_to is not None and not sent:
-                params["reply_parameters"] = {
-                    "message_id": reply_to,
-                    "allow_sending_without_reply": True,
-                }
-            result = await self.call("sendMessage", params)
+        for part in split_plain(text or ""):
+            result = await self.call(
+                "sendMessage",
+                {"chat_id": chat_id, "text": part, "link_preview_options": {"is_disabled": True}},
+            )
             sent.append(int(result["message_id"]))
         return sent
 
@@ -383,27 +338,14 @@ class TelegramClient:
         except Exception as exc:
             logger.debug("claw.telegram.chat_action_failed: %s", self._redact(str(exc)))
 
-    async def send_file(
-        self,
-        chat_id: int,
-        path: str | Path,
-        caption: Optional[str] = None,
-    ) -> int:
-        """Upload a file as a photo, animation, video or document by its type and size; returns the
-        message id. A caption that does not fit follows as a separate message."""
-        message_id, overflow = await self.upload_file(chat_id, path, caption)
-        if overflow:
-            await self.send_text(chat_id, overflow)
-        return message_id
-
     async def upload_file(
         self,
         chat_id: int,
         path: str | Path,
-        caption: Optional[str] = None,
-    ) -> tuple[int, str]:
-        """send_file without the follow-up: returns the message id and the Markdown of the caption
-        part that did not fit, for the caller to send (and record) on its own."""
+        caption: str = "",
+    ) -> int:
+        """Upload a file as a photo, animation, video or document by its type and size, with an
+        HTML caption that fits Telegram's caption limit; returns the message id."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(str(path))
@@ -411,10 +353,9 @@ class TelegramClient:
         if size > UPLOAD_LIMIT:
             raise TelegramError("sendDocument", 413, "file too large for Telegram (50 MB limit)")
         method = await asyncio.to_thread(self._method_for, path, size)
-        caption_text, overflow = caption_html(caption) if caption else ("", "")
         data = await asyncio.to_thread(path.read_bytes)
         try:
-            message_id = await self._upload(method, chat_id, path.name, data, caption_text)
+            return await self._upload(method, chat_id, path.name, data, caption)
         except TelegramError as exc:
             description = exc.description.upper()
             if (
@@ -426,8 +367,7 @@ class TelegramClient:
             logger.warning(
                 "claw.telegram.photo_rejected, sending as a document: %s", exc.description
             )
-            message_id = await self._upload("sendDocument", chat_id, path.name, data, caption_text)
-        return message_id, overflow
+            return await self._upload("sendDocument", chat_id, path.name, data, caption)
 
     @staticmethod
     def _method_for(path: Path, size: int) -> str:
