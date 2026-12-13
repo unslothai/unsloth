@@ -5143,6 +5143,39 @@ def vocab_parallel_masked_logprobs(
         )
         if on
     )
+    rows = None
+    if (
+        hidden.device.type == "cpu"
+        and not torch.compiler.is_compiling()
+        and _vocab_ce_compact()
+        and hidden.shape[:-1] == keep.shape
+    ):
+        # Score only the kept rows (DPO / KTO prompt and padding rows are masked): masked rows were projected as
+        # zero hidden states, so this only drops work. tp ranks share the batch and mask, so they drop the same
+        # rows, as in vocab_parallel_cross_entropy. All-masked keeps every row for its collectives and grads.
+        flat = keep.reshape(-1)
+        kept = int(flat.sum())
+        if 0 < kept < flat.numel():
+            rows = flat.nonzero().squeeze(-1)
+    if rows is not None:
+        out = vocab_parallel_log_probs_and_entropy(
+            head,
+            hidden.reshape(-1, hidden.shape[-1]).index_select(0, rows),
+            targets.reshape(-1).index_select(0, rows),
+            temperature = temperature,
+            logit_scale_multiply = logit_scale_multiply,
+            logit_scale_divide = logit_scale_divide,
+            logit_softcapping = logit_softcapping,
+            entropy_requires_grad = entropy_requires_grad is not False,
+            dtype = _vocab_scorer_dtype(head, weight),
+            return_stats = stats or ("logps",),
+            top1_dtype = top1_dtype,
+        )
+        result = [
+            out[name].reshape(-1).new_zeros(keep.shape).masked_scatter(keep, out[name].reshape(-1))
+            for name in ("logps",) + stats
+        ]
+        return result[0] if len(result) == 1 else tuple(result)
     out = vocab_parallel_log_probs_and_entropy(
         head,
         hidden,
