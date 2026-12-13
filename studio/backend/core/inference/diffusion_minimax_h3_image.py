@@ -5255,8 +5255,7 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
     codes = q.qdata.reshape(-1, q.qdata.shape[-1])
     weight = self.weight
     x_scale = q.scale.reshape(-1, 1).float()
-    # Only our sm75 quantizer produces this namespace. Arbitrary torchao
-    # results, including asymmetric activations, retain the full correction.
+    # Only our quantizer builds this namespace; torchao results, even asymmetric, keep full correction.
     if type(q) is types.SimpleNamespace:
         project = getattr(q, "_h3_fp16_project", None)
         if project is not None:

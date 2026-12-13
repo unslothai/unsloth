@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Overflow-safe H3-Image Turing output. Run with TRITON_INTERPRET=1 for the CPU kernel check."""
-
 import os
 from types import SimpleNamespace
 
@@ -15,7 +13,6 @@ from core.inference import diffusion_minimax_h3_image as h
 
 
 def test_projection_dispatch_and_asymmetric_fallback():
-    # A real stock activation can have nonzero zero points. It has no fast-store callback.
     w = SimpleNamespace(qdata = torch.ones(2, 4, dtype = torch.int8), scale = torch.full((2, 1), 0.125))
     layer = SimpleNamespace(weight = w, bias = None)
     q = SimpleNamespace(
@@ -45,7 +42,6 @@ def test_projection_dispatch_and_asymmetric_fallback():
 
 
 def test_probe_does_not_cache_oom(monkeypatch):
-    # Abort at the first allocation, even on CPU. The second attempt must run.
     error = torch.OutOfMemoryError("test")
 
     def fail(*args, **kwargs):

@@ -463,15 +463,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def h3_fp16_store(C, XS, WS, Out, N, left, right, BLOCK: tl.constexpr):
-        # One column tile per program. N is a multiple of BLOCK, so the tile never wraps.
+        # N is a multiple of BLOCK, so the tile never wraps.
         row = tl.program_id(1).to(tl.int64)
         cols = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
         offsets = row * N + cols
         acc = tl.load(C + offsets).to(tl.float32)
         x = tl.load(XS + row)
         w = tl.load(WS + cols)
-        # Never cast the partial product to fp16. H3's stream and SwiGLU
-        # value scales come AFTER the channel scale, before the only cast.
+        # Single rounding: the only fp16 cast comes after every scale.
         y = (acc * x) * w
         y = y * tl.where(cols < N // 2, left, right)
         tl.store(Out + offsets, y.to(tl.float16))
@@ -829,7 +828,6 @@ def _h3_fp16_store(acc: Any, xs: Any, ws: Any, left: float, right: float) -> Any
 
 @lru_cache(maxsize = 8)
 def _h3_fp16_store_ok(index: int) -> bool:
-    """One small overflow and split-scale check on the selected Turing device."""
     import torch
     try:
         dev = torch.device("cuda", index)
@@ -847,7 +845,7 @@ def _h3_fp16_store_ok(index: int) -> bool:
 
 
 def _h3_fp16_project(layer: Any, codes: Any, xs: Any, scaled_matmul: Any) -> Any:
-    """Only called by our probed sm75 quantizer. Its optional zero points are zeros by construction."""
+    """Attached only by our probed sm75 quantizer; its zero points are zero by construction."""
     import torch
 
     weight = layer.weight
