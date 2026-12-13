@@ -1736,13 +1736,12 @@ export const sv = {
     },
     keyboardShortcuts: {
       title: "Tangentbordsgenvägar",
-      intro: "Om du vill ändra en genväg markerar du tangentkombinationen och skriver sedan de nya tangenterna",
+      intro: "Granska och ändra kortkommandon",
       searchPlaceholder: "Sök genvägar …",
       keystrokePlaceholder: "Tryck på en tangentkombination för att söka",
       searchByKeystrokes: "Sök efter tangenttryckningar",
       searchByName: "Sök efter namn",
       noResults: "Inga genvägar matchar sökningen.",
-      unassigned: "Ej tilldelad",
       recording: "Tryck på tangenter …",
       needsModifier:
         "Lägg till ⌘, Ctrl eller Alt. En ensam tangent skulle fånga upp textinmatning.",
@@ -1757,6 +1756,10 @@ export const sv = {
       metaUnsupported: "Windows-tangenten kan inte användas i kortkommandon.",
       altGraphUnsupported: "AltGr-kombinationer kan inte användas som kortkommandon.",
       desktopOnly: "Endast i skrivbordsappen",
+      all: "Alla",
+      addShortcut: "Lägg till genväg",
+      remove: "Ta bort genväg",
+      sendMultilineDescription: "Enter skickar en rad, {mod} skickar ett meddelande med flera rader",
       groups: {
         composer: "Meddelandefält",
         chat: "Chatt",

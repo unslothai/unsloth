@@ -1801,14 +1801,12 @@ export const pl = {
     },
     keyboardShortcuts: {
       title: "Skróty klawiaturowe",
-      intro:
-        "Aby zmienić skrót, wybierz kombinację klawiszy, a następnie naciśnij nowe klawisze",
+      intro: "Przeglądaj i zmieniaj skróty klawiszowe",
       searchPlaceholder: "Szukaj skrótów…",
       keystrokePlaceholder: "Naciśnij skrót, aby wyszukać",
       searchByKeystrokes: "Szukaj według klawiszy",
       searchByName: "Szukaj według nazwy",
       noResults: "Żaden skrót nie pasuje do wyszukiwania.",
-      unassigned: "brak",
       recording: "Naciśnij sekwencję klawiszy",
       needsModifier:
         "Dodaj ⌘, Ctrl lub Alt. Sam klawisz przechwytywałby wpisywany tekst.",
@@ -1823,6 +1821,10 @@ export const pl = {
       metaUnsupported: "Klawisza Windows nie można używać w skrótach.",
       altGraphUnsupported: "Kombinacji z AltGr nie można używać jako skrótów.",
       desktopOnly: "Tylko aplikacja komputerowa",
+      all: "Wszystkie",
+      addShortcut: "Dodaj skrót",
+      remove: "Usuń skrót",
+      sendMultilineDescription: "Enter wysyła jeden wiersz, {mod} wysyła wiadomość wielowierszową",
       groups: {
         composer: "Pole wiadomości",
         chat: "Czat",
