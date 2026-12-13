@@ -178,3 +178,18 @@ def test_both_pins_compose_with_other_child_env():
     env = {"GGML_OP_OFFLOAD_MIN_BATCH": "48"}
     out = _pin([*GEMMA_CMD, "--moe-cache-mib", "auto"], env, gemma4 = True, qwen4 = True)
     assert out == {**env, **SPLIT_D, **DOWN}
+
+
+def test_spawn_survives_gpu_selection_failure(tmp_path):
+    """A planner throw before devices are priced still launches (the pin gate reads the device count)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_llama_cpp_placement import _backend, _launch
+
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("injected")
+
+    backend._sysmem_fallback_risk = boom
+    launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
+    assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]

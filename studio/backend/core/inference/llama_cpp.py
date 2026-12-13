@@ -39144,6 +39144,8 @@ class LlamaCppBackend:
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
+                    # Unset when the throw came before the planner priced devices; the spawn reads it.
+                    _fit_devices = max(1, len(_detected_gpus or ()))
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
