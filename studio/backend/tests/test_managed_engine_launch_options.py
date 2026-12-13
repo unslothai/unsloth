@@ -310,8 +310,12 @@ def test_strata_launches_with_the_draft_layer_and_parallel_requests_picked(
         assert argv[len(default) :] == ["--mtp", mtp, "--parallel", str(parallel)]
 
 
-def test_strata_options_reach_only_strata_and_only_when_set(tmp_path):
+def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatch):
+    from core.inference.engine_specs import SERVER_ENGINES
     from core.inference.managed_engine import validate_model
+
+    # The local-model probe needs an installed Strata; only option routing is under test.
+    monkeypatch.setattr(SERVER_ENGINES["strata"], "check_model", lambda *_: None)
 
     model = tmp_path / "m.gguf"
     model.write_bytes(b"GGUF")
