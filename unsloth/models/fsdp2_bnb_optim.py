@@ -696,7 +696,11 @@ class _LocalShardMixin:
         self.init_state(group, p, gindex, pindex)
         raw = self.state[p]
         step = saved.get("step", 0)
-        raw["step"] = int(step.item() if torch.is_tensor(step) else step)
+        step = int(step.item() if torch.is_tensor(step) else step)
+        if torch.is_tensor(raw.get("step")):
+            raw["step"].fill_(step)  # a capturable optimizer's device counter
+        else:
+            raw["step"] = step
         adam = getattr(self, "optimizer_name", None) == "adam"
         for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)

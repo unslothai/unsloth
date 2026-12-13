@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import types
 import os
 import sys
 
@@ -122,3 +123,61 @@ def test_rank_resume_across_adam_backends(loader, source_bnb, dest_bnb):
     for p, old in zip(model.parameters(), before):
         assert float(dst.state[p]["step"]) == 3.0
         assert torch.isfinite(p).all() and not torch.equal(p.detach(), old)
+
+
+@pytest.mark.parametrize("loader", [_ep_load, _pp_load], ids = ["ep", "pp"])
+def test_torch_to_bnb_goes_through_the_state_offloader(loader):
+    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE installs load_on_host: the import must run inside it to stay on the host.
+    src_model, src = _trained(False)
+    saved = copy.deepcopy(src.state_dict())
+    model = _model()
+    dst = _make(model.parameters(), True)
+    seen = []
+
+    def on_host(load, state):
+        seen.append(sorted(state["state"]))
+        return load(state)
+
+    dst._unsloth_state_offloader = types.SimpleNamespace(load_on_host = on_host)
+    loader(model, dst, saved)
+    assert seen == [[0, 1]]
+    assert dst.state[model.w]["state1"].dtype == torch.uint8
+
+
+@pytest.mark.parametrize("loader", [_ep_load, _pp_load], ids = ["ep", "pp"])
+def test_torch_ids_are_mapped_by_group_order(loader):
+    # Saved ids are labels, matched to parameters by group order (not used as offsets).
+    src_model, src = _trained(False)
+    saved = copy.deepcopy(src.state_dict())
+    want = {name: _moments(src.state[p]) for name, p in src_model.named_parameters()}
+    relabel = {0: 7, 1: 3}
+    saved["state"] = {relabel[k]: v for k, v in saved["state"].items()}
+    for group in saved["param_groups"]:
+        group["params"] = [relabel[i] for i in group["params"]]
+    model = _model()
+    dst = _make(model.parameters(), True)
+    loader(model, dst, saved)
+    assert torch.equal(_moments(dst.state[model.b])[0], want["b"][0])
+
+
+def test_capturable_step_counter_stays_a_tensor():
+    # Unsloth's bitsandbytes stand-in keeps a device step tensor under capturable=True; the import fills it.
+    fsdp2_bnb_optim = load_models_module("fsdp2_bnb_optim")
+    model = _model()
+    opt = _make(model.parameters(), True)
+    group = opt.param_groups[0]
+    real_init = opt.init_state
+
+    def init_state(group, p, gindex, pindex):
+        real_init(group, p, gindex, pindex)
+        opt.state[p]["step"] = torch.zeros((), dtype = torch.float32)
+
+    opt.init_state = init_state
+    saved = {
+        "step": torch.tensor(5.0),
+        "exp_avg": torch.zeros(64),
+        "exp_avg_sq": torch.zeros(64),
+    }
+    fsdp2_bnb_optim._LocalShardMixin._import_state(opt, group, model.b, 0, 1, saved)
+    got = opt.state[model.b]["step"]
+    assert torch.is_tensor(got) and float(got) == 5.0
