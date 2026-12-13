@@ -401,12 +401,27 @@ def test_real_kernel_matches_the_mps_torch_loop(monkeypatch, fmt):
     layer = nq.native_linear_class()(
         lin, nq.NATIVE_FP8 if fmt else nq.NATIVE_INT8, codes = store, scale = scale
     ).to("mps")
+    launches = []
+    real_launch = mk._launch
+
+    def counted(c, *a, **k):
+        out = real_launch(c, *a, **k)
+        if tuple(c.shape) == (515, 1028):  # the production layer, not the self-check
+            launches.append(out.dtype)
+        return out
+
+    monkeypatch.setattr(mk, "_launch", counted)
     for dtype in DTYPES:
+        before = len(launches)
         monkeypatch.setenv(mk.MPS_DEQUANT_ENV, "0")
         ref = layer._stored_weight(dtype)
+        assert len(launches) == before  # the reference never used the shader
         monkeypatch.delenv(mk.MPS_DEQUANT_ENV)
         got = layer._stored_weight(dtype)
         assert mk.status()["compiled"] is True
+        # a failed launch returns the torch loop's result, which would also match ref: prove the shader ran
+        assert mk.status()["failed"] is False
+        assert launches[before:] == [dtype]
         nan = torch.isnan(ref)
         assert torch.equal(torch.isnan(got), nan)
         assert torch.equal(
