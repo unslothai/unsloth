@@ -452,9 +452,8 @@ async def managed_tool_chat(
 
     loaded_mcp_tools = ()
     if tools:
-        from core.inference.tools import mcp_match_exchange
-        exchange = mcp_match_exchange(messages, tools)
-        loaded_mcp_tools = tuple(exchange["names"]) if exchange else ()
+        from core.inference.tools import mcp_restored_names
+        loaded_mcp_tools = mcp_restored_names(messages, tools, engine.context)
     cancel = api._chat_cancel_event(request)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:12]
     tracker = api._TrackedCancel.for_payload(

@@ -14966,6 +14966,29 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     return {**exchange, "names": names}
 
 
+def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
+    """``mcp_match_exchange`` names for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched, while they fit the share one search may load into ``ctx``."""
+    exchange = mcp_match_exchange(messages, tools)
+    if not exchange:
+        return ()
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(exchange["names"])
+    box = _MCP_LISTING_MATCHES.get() or {}
+    order = list(dict.fromkeys([*(box.get("names") or []), *reversed(exchange["names"])]))
+    specs = mcp_tool_specs(order)
+    left = ctx * _MCP_TOOL_LOAD_SHARE
+    kept = []
+    for name in order:
+        if name not in specs:
+            continue
+        cost = _text_token_cost(json.dumps(specs[name], separators = (",", ":")), ctx)
+        if cost <= left:
+            kept.append(name)
+            left -= cost
+    return tuple(kept)
+
+
 def _mcp_searched_names(messages: list[dict]) -> list[str]:
     """Names only: the tool loop checks each against the catalog once."""
     search_ids = {
