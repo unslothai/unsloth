@@ -1083,6 +1083,11 @@ def _fused_lora_ok(xq, XA, Bt) -> bool:
     )
 
 
+def _fused_lora_alpha_ok(alpha) -> bool:
+    # The epilogue divides the dequantized tile by alpha: 0 or a non-finite scale keeps the separate term.
+    return math.isfinite(alpha) and 1e-6 <= abs(alpha) <= 1e6
+
+
 def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     """xs * ws * (xq @ wq.T) + alpha * XA @ Bt in one kernel (XA [M, R], Bt [R, N])."""
     M, K = xq.shape
@@ -1472,6 +1477,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         if (
             not transposed
             and type(alpha) in (int, float)
+            and _fused_lora_alpha_ok(alpha)
             and self._use_fp8(X)
             and XA.dtype == X.dtype
             and _fused_lora_ok(X, XA, Bt)

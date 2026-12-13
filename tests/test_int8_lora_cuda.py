@@ -522,6 +522,12 @@ def test_fused_lora_epilogue_gates(monkeypatch):
     state.lora_first(x, lin.weight, XA, Bt, 2.0)
     assert IL.INT8_LORA_STATS["fwd"] == 1 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
     monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 128)
+    # alpha 0 or non-finite would divide the tile by it: the separate term runs and matches a zero LoRA term.
+    out0 = state.lora_first(x, lin.weight, XA, Bt, 0.0)
+    assert IL.INT8_LORA_STATS["fwd"] == 2 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
+    assert torch.isfinite(out0).all()
+    assert not IL._fused_lora_alpha_ok(float("inf")) and not IL._fused_lora_alpha_ok(float("nan"))
+    assert IL._fused_lora_alpha_ok(-2.0) and IL._fused_lora_alpha_ok(1)
     assert IL._fused_lora_ok(x, XA, Bt)
     assert not IL._fused_lora_ok(x, XA.float(), Bt.float())
     assert not IL._fused_lora_ok(x, XA, Bt.half())
