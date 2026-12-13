@@ -311,7 +311,7 @@ def test_up_stage_releases_previous_activation(monkeypatch, causal):
     decoder.conv_out.register_forward_pre_hook(lambda *_: freed.append(tail[-1].expired()))
     last.upsamplers[0].register_forward_pre_hook(remember)
     last.resnets[0].register_forward_pre_hook(observe)
-    expected = type(decoder).forward(decoder, x, causal = causal)  # the stock body, same child calls
+    expected = type(decoder).forward(decoder, x, causal = causal)
     assert torch.equal(decoder(x, causal = causal), expected)
     seen = []
     last.register_forward_pre_hook(lambda *_: seen.append(True))
