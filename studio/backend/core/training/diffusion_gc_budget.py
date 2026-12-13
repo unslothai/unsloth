@@ -508,7 +508,11 @@ class StepReplay:
             torch.cuda.set_rng_state(cuda)
 
     def record(self, inputs: tuple) -> None:
-        self.entries.append((_to_host(inputs, pin = self.device == "cuda"), self._rng_state()))
+        from core.inference.host_pinning import host_pinning_allowed
+
+        # pageable on an integrated GPU (its VRAM is host RAM): the copy is synchronous, the replay the same
+        pin = self.device == "cuda" and host_pinning_allowed(self.device)
+        self.entries.append((_to_host(inputs, pin = pin), self._rng_state()))
 
     def replay(self, fn: Any) -> list:
         out = []
