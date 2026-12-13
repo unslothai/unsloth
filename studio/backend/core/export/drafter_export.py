@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""EAGLE-3 and DSpark drafters copied beside exports; MTP heads re-attach on reload; drafter.json for serving."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ DRAFTER_MANIFEST = "drafter.json"
 EAGLE3_DIRNAME = "eagle3"
 DSPARK_DIRNAME = "dspark"
 _STRATEGIES = ("mtp", "eagle3", "dspark")
-# Folder each strategy ships beside the model (the MTP head lives in the model itself).
 _DRAFTER_DIRS = {"eagle3": EAGLE3_DIRNAME, "dspark": DSPARK_DIRNAME}
 
 
@@ -225,9 +222,7 @@ def eagle3_gguf_name(ggufs: list[str]) -> str:
 
 
 def dspark_gguf_name(ggufs: list[str]) -> str:
-    """`dspark-<model>-F16.gguf`: the name Studio's llama.cpp loader pairs with `<model>.<quant>.gguf`
-    (detect_dspark_file) and its pickers hide as a companion. The quant is dropped so every quant
-    exported into the folder pairs with the one drafter."""
+    """Drafter GGUF name without the quant, so detect_dspark_file pairs it with every `<model>.<quant>.gguf`."""
     stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
     try:
         from utils.gguf_names import GGUF_QUANT_RE
@@ -243,8 +238,6 @@ def convert_dspark_to_gguf(
     out_path: str,
     outtype = "f16",
 ) -> str:
-    """llama.cpp's converter registers Qwen3DSparkModel (DFLASH arch + Markov head); like EAGLE-3 it
-    reads the tokenizer from the target folder."""
     import subprocess
     import sys
 

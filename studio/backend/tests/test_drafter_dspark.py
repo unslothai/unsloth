@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DSpark drafter trained after the fine-tune (Qwen3 targets, llama.cpp): request contract, capability,
-strategy resolution (Auto never picks it), the phase with a fake trainer, export packaging, and the
-GGUF name Studio's llama.cpp loader pairs with the exported model."""
-
 from __future__ import annotations
 
 import json
@@ -22,9 +18,6 @@ if str(_BACKEND_DIR) not in sys.path:
 from models.training import TrainingStartRequest  # noqa: E402
 
 BASE = dict(model_name = "x", format_type = "auto", hf_dataset = "a/b", training_type = "LoRA/QLoRA")
-
-
-# ---------------------------------------------------------------- request + capability
 
 
 def test_request_accepts_dspark():
@@ -72,7 +65,6 @@ def test_capability_reports_dspark_beside_the_auto_strategy(monkeypatch):
     monkeypatch.setattr(drafter, "_mtp_family", lambda config: (None, None))
     monkeypatch.setattr(drafter, "eagle3_support", lambda config: (True, True, None))
     cap = drafter.capability_in_process("Qwen/Qwen3-0.6B")
-    # Auto still trains EAGLE-3 for a dense Qwen3; DSpark is only offered.
     assert cap["strategy"] == "eagle3" and cap["supported"] is True
     assert cap["dspark"] is True and cap["dspark_reason"] is None
     llama = types.SimpleNamespace(model_type = "llama")
@@ -98,7 +90,6 @@ def test_auto_never_picks_dspark_and_dspark_needs_a_qwen3_target():
     }
     strategy, reason = resolve_strategy("dspark", other)
     assert strategy is None and "`llama`" in reason
-    # An older capability answer (no dspark key) refuses with a clear message.
     strategy, reason = resolve_strategy("dspark", {"supported": True, "strategy": "eagle3"})
     assert strategy is None and "Qwen3" in reason
 
@@ -123,7 +114,6 @@ def test_dspark_shape_helpers():
             return self.n
 
     cfg = types.SimpleNamespace(vocab_size = 100)
-    # Qwen3 pads its embedding past the tokenizer: the first row the tokenizer never emits.
     assert dspark_mask_token_id(cfg, Tok(90)) == 90
     assert dspark_mask_token_id(cfg, Tok(100)) == 5
     tok = Tok(100)
@@ -154,18 +144,13 @@ def test_start_refuses_dspark_for_a_non_qwen3_target(monkeypatch):
     )
     training_routes._refuse_dspark_for_other_targets(req, False)
 
-    # Unreadable config: the drafter phase decides.
     def unreadable(name, token = None):
         raise OSError("offline")
 
     monkeypatch.setattr(drafter, "_text_config", unreadable)
     training_routes._refuse_dspark_for_other_targets(req, False)
-    # Other strategies never read the config here.
     auto = TrainingStartRequest(**BASE, drafter = {"enabled": True})
     training_routes._refuse_dspark_for_other_targets(auto, False)
-
-
-# ---------------------------------------------------------------- the phase, with a fake trainer
 
 
 class _Queue(list):
@@ -225,7 +210,6 @@ class _FakeDSparkTrainer:
             cb.on_train_begin(self.args, self.state, control)
         for step in range(1, 5):
             self.state.global_step = step
-            # UnslothDSparkTrainer.log keys.
             logs = {"loss": 1.0 / step, "dspark_ce_loss": 2.0, "dspark_top1_0": 0.25}
             self.state.log_history.append(logs)
             for cb in self.callbacks:
@@ -333,7 +317,6 @@ def test_phase_trains_saves_and_reports_dspark(fake_dspark, tmp_path):
     )
     assert all("DSpark" in e["message"] for e in q if e["type"] == "status")
     assert not (tmp_path / "drafter_tmp").exists()
-    # A later run without a drafter clears this one.
     drafter.discard_drafter_artifacts(str(tmp_path))
     assert not (tmp_path / "dspark").exists() and not (tmp_path / "drafter.json").exists()
 
@@ -354,9 +337,6 @@ def test_phase_refuses_dspark_without_a_qwen3_target(fake_dspark, tmp_path, monk
     assert drafter.run_drafter_phase(trainer, _config(), str(tmp_path), q, lambda *a: None) is None
     assert any("`llama`" in e.get("message", "") for e in q if e["type"] == "warning")
     assert not (tmp_path / "dspark").exists()
-
-
-# ---------------------------------------------------------------- export packaging
 
 
 def _training_dir(tmp_path):
@@ -403,10 +383,8 @@ def test_merged_export_copies_the_dspark_drafter(tmp_path):
     assert info["strategy"] == "dspark" and info["files"] == ["dspark"]
     assert info["vllm_command"] is None and info["engines"]["vllm"] is False
     assert export_drafter_details(str(out))["strategy"] == "dspark"
-    # In place: the only copy survives.
     assert package_merged(str(run), str(run))["files"] == ["dspark"]
     assert (run / "dspark" / "model.safetensors").is_file()
-    # A LoRA export cannot carry it (like EAGLE-3).
     lora = tmp_path / "lora"
     lora.mkdir()
     assert package_lora(str(run), str(lora)) is None
@@ -456,12 +434,10 @@ def test_gguf_export_converts_dspark_beside_and_the_loader_pairs_it(tmp_path, mo
     ]
     assert drafter_export.gguf_drafter_sidecar(str(q4))["strategy"] == "dspark"
     assert drafter_export.eagle3_sidecar_path(str(q4)) is None
-    # Studio's llama.cpp DSpark pickup finds the exported drafter beside every quant.
     for g in (q4, q8):
         assert Path(detect_dspark_file(str(g))).name == name
     with pytest.raises(RuntimeError):
         drafter_export.package_gguf(str(run), None, str(gdir), [str(q4)])
-    # Re-exporting without a drafter removes it.
     drafter_export.clear_stale(str(gdir), [str(q4)])
     assert not (gdir / name).exists()
 

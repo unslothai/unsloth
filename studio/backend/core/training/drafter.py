@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speculative drafter after fine-tune: retrain native MTP, else EAGLE-3; never a fresh MTP head. DSpark
-(Qwen3 targets) only when asked for by name."""
+"""Drafter after fine-tune: retrain native MTP, else EAGLE-3, never a fresh MTP head; DSpark only by name."""
 
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ MTP_HEAD_FILE = "mtp_head.safetensors"
 # The MTP head is pretrained: at 1e-4, 600 answers made a fine-tuned Qwen3.5-2B's head draft worse than
 # stock in llama.cpp (acceptance 0.740 -> 0.655), at 2e-5 better (0.755). EAGLE-3 starts from scratch.
 DEFAULT_LR = {"mtp": 2e-5, "eagle3": 3e-4, "dspark": 3e-4}
-# Targets UnslothDSparkTrainer builds a drafter for (Qwen3DSparkDrafter copies the target's Qwen3 layers).
+# Qwen3DSparkDrafter copies the target's Qwen3 layers, so other architectures don't fit.
 _DSPARK_TARGETS = {"qwen3"}
 
 # Families vLLM serves with its MTP proposer (vllm/config/speculative.py, 0.31.0).
@@ -170,7 +169,6 @@ def eagle3_support(config) -> tuple[bool, bool, Optional[str]]:
 
 
 def dspark_support(config) -> tuple[bool, Optional[str]]:
-    """(trainable, reason) for a DSpark drafter on this target: Qwen3 only, vanilla Markov head."""
     model_type = getattr(config, "model_type", None)
     if model_type not in _DSPARK_TARGETS:
         return False, f"DSpark drafters train only for Qwen3 targets, not `{model_type}`."
@@ -328,7 +326,6 @@ def resolve_strategy(requested: str, capability: dict) -> tuple[Optional[str], O
     if not capability.get("supported"):
         return None, capability.get("reason") or "No drafter is available for this model."
     if requested in (None, "auto"):
-        # Auto never picks DSpark: it trains only when asked for by name.
         return capability["strategy"], None
     if requested == "dspark":
         if capability.get("dspark"):
@@ -553,14 +550,11 @@ def regenerate_examples(
     return out
 
 
-# ---------------------------------------------------------------- DSpark shape
-
 DSPARK_DRAFT_LAYERS = 5
 
 
 def dspark_target_layer_ids(num_target_layers: int, count: int = DSPARK_DRAFT_LAYERS) -> list[int]:
-    """Target layers the drafter reads: spread from layer 1 to the fourth-last (the DFlash / DSpark
-    recipe), deduplicated so a shallow target still gets an increasing list."""
+    """Target layer indices spread from 1 to n-3 (the DFlash/DSpark recipe), deduplicated for shallow targets."""
     n = int(num_target_layers)
     if n <= 1:
         return [0]
@@ -572,7 +566,7 @@ def dspark_target_layer_ids(num_target_layers: int, count: int = DSPARK_DRAFT_LA
 
 
 def dspark_mask_token_id(text_config, tokenizer) -> int:
-    """An embedding row the tokenizer never emits (Qwen3 pads its vocab), else the pad token, else the last row."""
+    """Mask id: an unused embedding row (Qwen3 pads its vocab); else pad unless EOS; else the last row."""
     vocab = int(getattr(text_config, "vocab_size"))
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     try:
@@ -935,7 +929,6 @@ def run_drafter_phase(
             },
         }
         if strategy == "dspark":
-            # vLLM has no DSpark proposer; llama.cpp drafts with the converted Qwen3DSparkModel.
             manifest["engines"] = {"vllm": False, "llama_cpp": True}
         if should_stop():
             _discard(output_dir, strategy, head = head, model = model)
@@ -957,7 +950,6 @@ def run_drafter_phase(
         elif strategy == "dspark":
             dspark_dir = os.path.join(output_dir, DSPARK_DIRNAME)
             shutil.rmtree(dspark_dir, ignore_errors = True)
-            # Qwen3DSparkModel layout llama.cpp's converter reads (bf16 weights + config.json).
             head.save_pretrained(dspark_dir)
             manifest["files"] = [DSPARK_DIRNAME]
             manifest.update(

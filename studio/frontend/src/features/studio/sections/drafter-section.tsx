@@ -66,7 +66,7 @@ export function DrafterSection(): ReactElement | null {
       ? store.capability
       : null;
   const supported = capability?.supported === true;
-  // DSpark is opt-in (Qwen3 targets, llama.cpp): the picker shows only where it applies, or to undo it.
+  // Picker shows where DSpark applies, or where it is chosen, so it can be undone.
   const dsparkAvailable = capability?.dspark === true;
   const dsparkChosen = store.strategy === "dspark";
   const showStrategy = supported && (dsparkAvailable || dsparkChosen);

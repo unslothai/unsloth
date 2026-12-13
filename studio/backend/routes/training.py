@@ -1884,9 +1884,7 @@ async def get_drafter_capability(
     via_api_key: bool = Depends(authenticated_via_api_key),
     hf_token: Optional[str] = Depends(get_hf_token),
 ):
-    """Which speculative-decoding drafter the Train tab can train for `model_name`: the native MTP head
-    when the checkpoint ships one, else an EAGLE-3 drafter where vLLM or llama.cpp can run it.
-    `dspark` says whether a DSpark drafter (Qwen3 targets, llama.cpp) can be asked for by name."""
+    """Drafter for `model_name`: native MTP if shipped, else EAGLE-3; `dspark` says if it can be asked for by name."""
     from core.training.drafter import drafter_capability
 
     from models.inference import resolve_inventory_handle
@@ -2360,8 +2358,7 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
 
 
 def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key: bool) -> None:
-    """A DSpark drafter asked for on a non-Qwen3 target fails before the fine-tune, not after it. A
-    config that cannot be read here passes: the drafter phase re-checks and warns."""
+    """Refuse a DSpark drafter on a non-Qwen3 target before the fine-tune; an unreadable config passes."""
     drafter = request.drafter
     if drafter is None or not drafter.enabled or drafter.strategy != "dspark":
         return
@@ -2372,7 +2369,7 @@ def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key:
             allow_ambient_token = not (via_api_key is True or managed_account()),
         )
         config, _ = _text_config(request.model_name, token)
-    except Exception as exc:  # noqa: BLE001 -- offline, gated, GGUF-only: the phase decides
+    except Exception as exc:  # noqa: BLE001
         logger.debug("DSpark target check skipped for %s: %s", request.model_name, exc)
         return
     model_type = getattr(config, "model_type", None)

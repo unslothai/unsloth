@@ -136,7 +136,7 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    # "dspark" (Qwen3 targets, llama.cpp only) is never picked by "auto"; the phase refuses other targets.
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
     strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
