@@ -414,6 +414,15 @@ def test_m06_validity_window_applies_to_every_read_path(db):
     assert tiny["omitted"] == 1
     assert store.count_active(conn, scopes = scopes) == 1
     assert "expired" not in store.summary(conn, scope = "personal")["text"]
+
+    from core import chat_memory
+
+    for row in store.list_records(conn, scopes = scopes):
+        store.mirror_legacy_record(conn, row)
+    conn.commit()
+    db[1]["memory_retrieval_enabled"] = False
+    legacy = chat_memory.context("t", 32768, {"projectId": None})
+    assert [f["value"] for f in legacy["facts"]] == expected
     conn.close()
 
 
@@ -884,3 +893,31 @@ def test_busy_writer_preserves_pending_and_requests_prompt_retry(db):
     assert not conn.execute("SELECT 1 FROM memory_pending").fetchone()
     assert _facts(conn) == ["User prefers maple tea."]
     conn.close()
+
+
+@pytest.mark.parametrize("ranked", [True, False])
+def test_scheduled_and_interactive_recall_obey_smallest_budget(db, ranked):
+    from core import chat_memory
+    from types import SimpleNamespace
+
+    conn = _conn(db)
+    for key in ("alpha", "beta", "gamma"):
+        record, _ = store.add(conn, scope = "personal", fact = key + " tea" * 55, key = key)
+        store.mirror_legacy_record(conn, record)
+    conn.commit()
+    conn.close()
+    db[1]["memory_retrieval_enabled"] = ranked
+    db[1]["memory_context_bytes"] = 512
+    thread = {"projectId": None}
+    if ranked:
+        assert not chat_memory.context("t", 32768, thread, query = "Hi")["facts"]
+    result = chat_memory.context("t", 32768, thread)
+    assert 0 < len(result["text"].encode()) <= 512 and result["omitted"] > 0
+    payload = SimpleNamespace(
+        thread_id = "t",
+        messages = [],
+        compaction_threshold = 32768,
+        _scheduled_memory = thread,
+        _scheduled_memory_limit = 8192,
+    )
+    assert not chat_memory.apply_to_request(payload, resident_context_length = 1024)
