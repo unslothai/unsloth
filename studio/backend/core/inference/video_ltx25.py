@@ -10,6 +10,7 @@ import os
 import queue as _queue
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -1293,6 +1294,8 @@ class Ltx25TextEncoderClient:
         # Request the worker is still computing (a cancel abandons it).
         self._inflight: Optional[int] = None
         self._lock = threading.Lock()
+        self._prompt_cache = None
+        self._row_namespace = uuid.uuid4().hex
         self._cache: list[tuple[tuple, Any]] = []
         self.info: dict[str, Any] = {}
         self.last_encode: dict[str, Any] = {}
@@ -1432,6 +1435,8 @@ class Ltx25TextEncoderClient:
         self._ready_error = None
         self._inflight = None
         self._cache.clear()
+        self._prompt_cache = None
+        self._row_namespace = uuid.uuid4().hex
         if proc is None:
             return
         try:
@@ -1454,6 +1459,47 @@ class Ltx25TextEncoderClient:
         self.close()
         return True
 
+    def _row_store(self, key: tuple) -> tuple:
+        """Older compact singleton rows may use the pipeline's existing byte-limited host cache."""
+        store = getattr(self, "_prompt_cache", None)
+        if store is None or not key[2] or len(key[0]) != 1:
+            return None, None
+        from . import diffusion_prompt_cache as pc
+
+        if pc.fresh_only() or pc._idle_race_render():
+            return None, None
+        try:
+            return store, pc._hash({"ltx25_compact": self._row_namespace, "key": key})
+        except (ValueError, TypeError):
+            return None, None
+
+    def _trim_rows(self) -> None:
+        # Under _lock. No re-encode, device copy or widening. Keep two guaranteed
+        # entries even if the outer store is disabled or the prompts are long.
+        excess = len(self._cache) - self._CACHE_ENTRIES - self._hold
+        if excess <= 0:
+            return
+        # During a batch, exchanging one row could evict another clip's
+        # pre-probed hit. Finish all such exchanges at scope exit instead.
+        if self._batch_render is not None:
+            store, _ = self._row_store(self._cache[0][0])
+            if self._batch_render.get("promoted") or (store is not None and store.bytes):
+                return
+        for key, value in self._cache[:excess]:
+            try:
+                store, name = self._row_store(key)
+                if store is None:
+                    continue
+                rows, mask = value
+                if rows.ndim != 2 or mask.shape[0] != 1:
+                    continue
+                full = mask.numel() * rows.shape[1] * rows.element_size() + _tensor_bytes(mask)
+                if full > store.budget:
+                    store.put(name, value)
+            except Exception:  # noqa: BLE001 - an optional cache cannot fail a render
+                continue
+        del self._cache[:excess]
+
     def cached(
         self,
         prompts: list[str],
@@ -1464,7 +1510,10 @@ class Ltx25TextEncoderClient:
         compact = compact_conditioning_enabled() if compact is None else bool(compact)
         key = (tuple(prompts), int(max_sequence_length), compact)
         with self._lock:
-            return any(cached_key == key for cached_key, _ in self._cache)
+            if any(cached_key == key for cached_key, _ in self._cache):
+                return True
+            store, name = self._row_store(key)
+            return store is not None and store.contains(name)
 
     def encode(
         self,
@@ -1484,6 +1533,15 @@ class Ltx25TextEncoderClient:
                 if cached_key == key:
                     # LRU: a negative prompt hit every render is never the one evicted.
                     self._cache.append(self._cache.pop(i))
+                    return (value[0].clone(), value[1].clone()) if copy else value
+            store, name = self._row_store(key)
+            if store is not None:
+                value = store.take_host(name)
+                if value is not None:
+                    if self._batch_render is not None:
+                        self._batch_render["promoted"] = True
+                    self._cache.append((key, value))
+                    self._trim_rows()
                     return (value[0].clone(), value[1].clone()) if copy else value
             if not self.alive():
                 logger.warning("video.ltx25_te: encoder worker not running; restarting it")
@@ -1534,7 +1592,7 @@ class Ltx25TextEncoderClient:
                 "video.ltx25_te: encoded on %s %s", self.last_encode.get("device"), self.last_encode
             )
             self._cache.append((key, (embeds, mask)))
-            del self._cache[: -(self._CACHE_ENTRIES + self._hold)]
+            self._trim_rows()
             return (embeds.clone(), mask.clone()) if copy else (embeds, mask)
 
     def encode_rows(
@@ -1605,7 +1663,7 @@ class Ltx25TextEncoderClient:
                 self.last_encode.get("device"),
                 self.last_encode,
             )
-            del self._cache[: -(self._CACHE_ENTRIES + self._hold)]
+            self._trim_rows()
 
 
 def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> None:
@@ -1627,6 +1685,9 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
         device: Any = None,
         dtype: Any = None,
     ) -> tuple[Any, Any, Any, Any]:
+        if isinstance(client, Ltx25TextEncoderClient):
+            from .diffusion_prompt_cache import cache_for
+            client._prompt_cache = cache_for(pipe)
         scope = getattr(client, "_batch_render", None)
         if scope is None or not scope.get("counted"):
             # A batched render's clips count as the one render they are.
@@ -1806,7 +1867,10 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
             client._batch_render = None
             client._hold = 0
             with client._lock:
-                del client._cache[: -client._CACHE_ENTRIES]
+                if isinstance(client, Ltx25TextEncoderClient):
+                    client._trim_rows()
+                else:
+                    del client._cache[: -client._CACHE_ENTRIES]
 
     # video_batch.per_row_encode finds this through the encode_prompt wrappers' ``__wrapped__`` chain.
     encode_prompt._unsloth_encode_rows = encode_rows_once
