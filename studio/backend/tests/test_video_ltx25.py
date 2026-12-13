@@ -2164,8 +2164,21 @@ def test_balanced_fit_leaves_other_families_and_modes_alone():
         SimpleNamespace(**{**vars(tight), "offload_policy": "model"}),
         SimpleNamespace(**{**vars(tight), "estimates": {"safe_device_budget_mib": 20000}}),
         SimpleNamespace(**{**vars(tight), "secondary_ordinal": 1}),
+        SimpleNamespace(**{**vars(tight), "stream_transformer": False}),
     ):
         assert vid._video_sidecar_balanced_fit(fam, other) is other
+
+
+def test_balanced_fit_honours_the_fit_check_kill_switch(monkeypatch):
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import BALANCED_FIT_CHECK_ENV
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 24576, te_gb = 23.9)
+    assert plan.stream_text_encoders
+    monkeypatch.setenv(BALANCED_FIT_CHECK_ENV, "0")
+    tight = vid.dataclasses.replace(plan, stream_text_encoders = False)
+    assert vid._video_sidecar_balanced_fit(fam, tight) is tight
 
 
 def test_load_plan_runs_the_balanced_fit():

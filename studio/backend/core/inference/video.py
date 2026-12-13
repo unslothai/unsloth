@@ -6631,17 +6631,20 @@ def _video_sidecar_balanced_fit(
     plan: Any,
     logger: Any = None,
 ) -> Any:
-    """Balanced keeps a sidecar encoder resident only when the plan's resident floor fits the card.
+    """Balanced streams a sidecar encoder whose resident floor exceeds the budget, as auto does.
 
-    ``plan_diffusion_memory`` answers balanced with group offload and resident companions without a fit check; the
-    in-process path re-checks on the loaded encoders (``refine_balanced_plan_for_components``), but the sidecar's
-    encoder is never in the pipe, so the worker would onload all of it (23.9 GB bf16 Gemma 4) and hold it through
-    the denoise. Streams the text encoders instead, the tier auto picks for the same floor."""
-    if getattr(fam, "name", None) not in _VIDEO_SIDECAR_ENCODER_FAMILIES:
+    ``refine_balanced_plan_for_components`` fit-checks only encoders in the pipe; the worker's never is."""
+    from .diffusion_memory import _balanced_fit_check_enabled
+
+    if (
+        getattr(fam, "name", None) not in _VIDEO_SIDECAR_ENCODER_FAMILIES
+        or not _balanced_fit_check_enabled()
+    ):
         return plan
     if (
         getattr(plan, "requested_mode", None) != MEMORY_MODE_BALANCED
         or getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or not bool(getattr(plan, "stream_transformer", True))
         or bool(getattr(plan, "stream_text_encoders", False))
         or getattr(plan, "secondary_ordinal", None) is not None
     ):
