@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On the CPU backend the stock TRL DPO / KTO / GRPO / RLOO configs take optim = "muon", "muon_8bit" and
+"""On the CPU backend the stock TRL DPO / KTO / ORPO / CPO / GRPO / RLOO configs take optim = "muon", "muon_8bit" and
 "adamw_4bit_unsloth" like SFTConfig does: muon_8bit used to fall back to torch AdamW ("needs a GPU") and the
 other two failed transformers' OptimizerNames validation."""
 
@@ -28,7 +28,7 @@ import trl
 from transformers import Trainer
 model = torch.nn.Sequential(torch.nn.Linear(256, 256), torch.nn.Linear(256, 8))
 out = {}
-for name in ("SFTConfig", "DPOConfig", "KTOConfig", "GRPOConfig", "RLOOConfig"):
+for name in ("SFTConfig", "DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
     cls = getattr(trl, name, None)
     if cls is None:
         continue
