@@ -1501,6 +1501,34 @@ def _cp_gather_for_metrics(accelerator, size: int):
     return gather
 
 
+def _gather_cp_shard_scalars(accelerator, size: int) -> None:
+    """Keep every shard's scalar in accelerator.gather_for_metrics under pure context parallelism.
+
+    TRL's SFT metrics gather per-rank scalars (token counts, correct tokens). On a partial final batch
+    accelerate trims the gathered vector to the number of real rows, but under CP each entry is one
+    sequence shard of the same rows, so a one-row tail kept rank 0's shard only. Pure CP has no
+    duplicated data replicas, so every entry is real. Mixed data parallel groups are left alone."""
+    if getattr(accelerator, "num_processes", None) != size or getattr(
+        accelerator, "_unsloth_cp_shard_scalars", False
+    ):
+        return
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if (
+            isinstance(input_data, torch.Tensor)
+            and input_data.ndim == 0
+            and not args
+            and not kwargs
+        ):
+            return accelerator.gather(input_data)
+        return gather_metrics(input_data, *args, **kwargs)
+
+    accelerator.gather_for_metrics = gather_for_metrics
+    accelerator._unsloth_cp_shard_scalars = True
+
+
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     return distributed_type == "FSDP" and getattr(plugin, "fsdp_version", 1) == 2
@@ -2494,6 +2522,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             _bind_instance_methods(self, cp_methods)
         manager.attach_attention_hooks(self.model)
         _install_accelerator_state(self)
+        _gather_cp_shard_scalars(self.accelerator, size)
         # The ring calls the flash ops FA3 / FA4 override, so scope them to train() here too.
         from .utils.packing import _scope_flash_attention_impl
 
