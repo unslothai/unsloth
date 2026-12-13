@@ -428,6 +428,7 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 
 def restart_remote_access(app_state) -> dict:
+    """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
     from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)

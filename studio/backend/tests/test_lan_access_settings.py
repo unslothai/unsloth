@@ -1869,6 +1869,7 @@ def test_run_py_wires_the_listener_into_the_server_lifecycle():
 
 @pytest.fixture
 def fake_listener(monkeypatch):
+    """A listener on 10.0.0.7:8888 whose start binds every detected address on its first port."""
     state = {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None}
     detected = ["10.0.0.7"]
     events = []
