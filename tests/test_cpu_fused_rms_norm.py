@@ -227,6 +227,22 @@ def test_compile_failure_falls_back(fused, monkeypatch):
     torch.testing.assert_close(y, _reference(model[1], _reference(model[0], x)), atol = 0, rtol = 0)
 
 
+@pytest.mark.parametrize("name", ["_StopRecomputationError", "CheckpointError"])
+def test_checkpoint_errors_are_not_kernel_failures(fused, name):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3)
+    fused.patch_model_rms_norms(model)
+    error = getattr(torch.utils.checkpoint, name)
+
+    def stop(*args, **kwargs):
+        raise error()
+
+    fused.STATE[1] = (stop, stop)
+    with pytest.raises(error):
+        model(torch.randn(2, 64, 128).to(torch.bfloat16).requires_grad_())
+    assert fused.STATE[1] == (stop, stop)
+
+
 def test_cpu_loader_patches_after_load():
     source = (ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8")
     assert "_patch_cpu_rms_norms(model)" in source

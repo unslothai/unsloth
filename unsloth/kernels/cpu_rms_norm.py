@@ -32,9 +32,10 @@ class _NoCheckpointControlFlow(Exception):
     pass
 
 
-# torch.utils.checkpoint raises this from the saved-tensor hook to end a recompute early; it must reach checkpoint.
-_CHECKPOINT_CONTROL_FLOW = getattr(
-    torch.utils.checkpoint, "_StopRecomputationError", _NoCheckpointControlFlow
+# torch.utils.checkpoint raises these from its saved-tensor hooks (early stop, save-count mismatch): not kernel failures.
+_CHECKPOINT_CONTROL_FLOW = tuple(
+    getattr(torch.utils.checkpoint, name, _NoCheckpointControlFlow)
+    for name in ("_StopRecomputationError", "CheckpointError")
 )
 
 _CANONICAL = (
@@ -335,7 +336,7 @@ def _make_forward(original):
                     out = kernels[0](*_plain(x2), self.weight, eps)[0]
                 out = out.view(*hidden_states.shape[:-1], out.shape[-1])
         except _CHECKPOINT_CONTROL_FLOW:
-            # Non-reentrant checkpoint recompute stops here once its last tensor is saved: not a kernel failure.
+            # Non-reentrant checkpoint recompute stops here once its last tensor is saved.
             raise
         except Exception:
             STATE[1] = False
