@@ -29,7 +29,45 @@ def _groups(module, count):
     return [{"params": params[:half]}, {"params": params[half:]}]
 
 
+def _reverse_case(native, dist, rank, tmp, width, mode):
+    # torchao saves a tensor lr: torch's foreach AdamW refuses it, and dcp.load refused it into a float.
+    import torchao.optim
+
+    warnings.simplefilter("ignore")
+    cls = {4: torchao.optim.AdamW4bit, 8: torchao.optim.AdamW8bit}[width]
+    path = os.path.join(tmp, "optimizer.pt" if mode == "reverse_pt" else "optimizer_dcp")
+    cfg = native.FSDP2Config(param_dtype = torch.float32)
+    src = native.shard_model(_model(1), cfg)
+    src_opt = cls(src.parameters(), lr = 1e-2, weight_decay = 0.01)
+    for step in (1, 2):
+        _step(src, src_opt, step, rank)
+    save = (
+        native.native_save_optimizer
+        if mode == "reverse_pt"
+        else native.native_save_optimizer_sharded
+    )
+    save(src, src_opt, path)
+    dist.barrier()
+    model = native.shard_model(_model(1), cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr = 3e-3, weight_decay = 0.01, foreach = True)
+    res = {}
+    try:
+        native.native_load_optimizer(model, opt, path)
+    except Exception as exc:
+        res["load_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return res
+    res["lr"] = [(type(g["lr"]).__name__, float(g["lr"])) for g in opt.param_groups]
+    res["steps"] = sorted({int(e["step"]) for e in opt.state.values()})
+    try:
+        res["loss"] = _step(model, opt, 3, rank).item()
+    except Exception as exc:
+        res["step_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return res
+
+
 def _case(native, dist, rank, tmp, width, mode):
+    if mode.startswith("reverse"):
+        return _reverse_case(native, dist, rank, tmp, width, mode)
     sharded = mode == "dcp_dir"
     # split: one saved group becomes two live ones (mixed groups split under FSDP2); merge: the reverse.
     from torch.distributed.tensor import DTensor, distribute_tensor
@@ -156,4 +194,16 @@ def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatc
         assert r["packed"] and r["dense"] and r["mismatch"] == [], (rank, r)
         assert r["steps"] == [2], (rank, r)
         assert all(t == "Tensor" and abs(v - 1e-2) < 1e-8 for t, v in r["lr"]), r["lr"]
+        assert "step_error" not in r and torch.isfinite(torch.tensor(r["loss"])), r
+
+
+@pytest.mark.parametrize("mode", ["reverse_pt", "reverse_dcp"])
+def test_torchao_low_bit_optimizer_resumes_into_torch_foreach_adamw(tmp_path, monkeypatch, mode):
+    pytest.importorskip("transformers")
+    pytest.importorskip("torchao.optim")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
+    for rank, r in _run(str(tmp_path), 8, mode).items():
+        assert "load_error" not in r, (rank, r)
+        assert r["steps"] == [2], (rank, r)
+        assert all(t == "float" and abs(v - 1e-2) < 1e-8 for t, v in r["lr"]), r["lr"]
         assert "step_error" not in r and torch.isfinite(torch.tensor(r["loss"])), r
