@@ -1137,7 +1137,7 @@ def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
-    # 960x704, 33 frames at 1 fps. Half-size stage one and 25 audio latents/s both give 825.
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
     keep = (15 * 11, 15 * 11 * 5)
     video.keep_tokens = [keep, None] if per_row else keep
     video.noise_generator = torch.Generator().manual_seed(7)
