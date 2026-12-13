@@ -1465,6 +1465,7 @@ export const fa = {
       developer: "ابزارهای توسعه",
       apps: "برنامه‌ها",
       personal: "راه‌اندازی Google برای استفادهٔ شخصی",
+      personalAccount: "در حالت شخصی، با حساب Google که کلاینت OAuth را ساخته است وارد شوید.",
       importClient: "وارد کردن JSON کلاینت",
       invalidClient: "نوع کلاینت، اطلاعات ورود و نشانی تغییر مسیر را در فایل JSON گوگل بررسی کنید.",
       allowOnce: "فقط این بار اجازه بده",

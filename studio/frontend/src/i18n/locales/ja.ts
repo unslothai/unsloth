@@ -1370,6 +1370,7 @@ export const ja = {
       developer: "開発者ツール",
       apps: "アプリ",
       personal: "個人用に Google を設定",
+      personalAccount: "個人モードでは、OAuth クライアントを作成した Google アカウントでログインしてください。",
       importClient: "クライアントの JSON を読み込む",
       invalidClient: "Google の JSON ファイルでクライアントの種類、認証情報、リダイレクト URL を確認してください。",
       allowOnce: "今回のみ許可",

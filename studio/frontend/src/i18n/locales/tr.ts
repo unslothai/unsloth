@@ -1469,6 +1469,7 @@ export const tr = {
       developer: "Geliştirici araçları",
       apps: "Uygulamalar",
       personal: "Google’ı kişisel kullanım için ayarlayın",
+      personalAccount: "Kişisel modda OAuth istemcisini oluşturduğunuz Google hesabıyla oturum açın.",
       importClient: "İstemci JSON dosyasını içe aktar",
       invalidClient: "Google JSON dosyasındaki istemci türünü, kimlik bilgilerini ve yönlendirme URL’sini kontrol edin.",
       allowOnce: "Bir kez izin ver",

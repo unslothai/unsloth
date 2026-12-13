@@ -1487,6 +1487,7 @@ export const nl = {
       developer: "Ontwikkeltools",
       apps: "Apps",
       personal: "Google instellen voor persoonlijk gebruik",
+      personalAccount: "Log in de persoonlijke modus in met het Google-account waarmee je de OAuth-client hebt gemaakt.",
       importClient: "Client-JSON importeren",
       invalidClient: "Controleer het clienttype, de inloggegevens en de omleidings-URL in het JSON-bestand van Google.",
       allowOnce: "Eenmalig toestaan",

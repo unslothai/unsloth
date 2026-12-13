@@ -1373,6 +1373,7 @@ export const ru = {
       developer: "Инструменты разработчика",
       apps: "Приложения",
       personal: "Настроить Google для личного использования",
+      personalAccount: "В личном режиме войдите в аккаунт Google, с которого был создан клиент OAuth.",
       importClient: "Импортировать JSON клиента",
       invalidClient: "Проверьте тип клиента, учётные данные и URL перенаправления в JSON-файле Google.",
       allowOnce: "Разрешить один раз",

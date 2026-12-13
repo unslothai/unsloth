@@ -1369,6 +1369,7 @@ export const ar = {
       developer: "أدوات المطوّرين",
       apps: "التطبيقات",
       personal: "إعداد Google للاستخدام الشخصي",
+      personalAccount: "في الوضع الشخصي، سجّل الدخول باستخدام حساب Google الذي أنشأ عميل OAuth.",
       importClient: "استيراد ملف JSON للعميل",
       invalidClient: "تحقق من نوع العميل وبيانات الاعتماد وعنوان إعادة التوجيه في ملف Google JSON.",
       allowOnce: "السماح مرة واحدة",

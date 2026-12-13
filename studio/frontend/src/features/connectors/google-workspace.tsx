@@ -276,6 +276,12 @@ export function GoogleWorkspace({
           )
         ) : null}
 
+        {needsClient && (editing || connected < entries.length) ? (
+          <p className="text-sm text-muted-foreground">
+            {t("settings.connectors.personalAccount")}
+          </p>
+        ) : null}
+
         {error ? (
           <p role="alert" className="text-xs leading-snug text-destructive" data-connector-error="">
             {error}

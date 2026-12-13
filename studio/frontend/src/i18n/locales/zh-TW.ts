@@ -1415,6 +1415,7 @@ export const zhTW = {
       developer: "開發人員工具",
       apps: "應用程式",
       personal: "設定 Google 供個人使用",
+      personalAccount: "在個人模式下，請使用建立 OAuth 用戶端的 Google 帳戶登入。",
       importClient: "匯入用戶端 JSON",
       invalidClient: "請檢查 Google JSON 檔案中的用戶端類型、憑證和重新導向網址。",
       allowOnce: "僅允許一次",

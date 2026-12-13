@@ -1373,6 +1373,7 @@ export const ptBR = {
       developer: "Ferramentas de desenvolvimento",
       apps: "Aplicativos",
       personal: "Configurar o Google para uso pessoal",
+      personalAccount: "No modo pessoal, faça login com a conta do Google que criou o cliente OAuth.",
       importClient: "Importar JSON do cliente",
       invalidClient: "Confira o tipo de cliente, as credenciais e o URL de redirecionamento no arquivo JSON do Google.",
       allowOnce: "Permitir uma vez",

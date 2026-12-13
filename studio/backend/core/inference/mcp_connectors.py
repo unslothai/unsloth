@@ -709,6 +709,13 @@ def complete_callback(flow: SignInFlow, params: dict[str, str]) -> None:
         description = params.get("error_description") or ""
         if error == "access_denied":
             message = f"You declined access to {flow.server_name}."
+        elif error == "client_user_mismatch" and (flow.authorization_url or "").startswith(
+            "https://accounts.google.com/"
+        ):
+            message = (
+                "This Google app is in Personal mode. Sign in with the account that created "
+                "the app or set up a personal client with the account you want to connect."
+            )
         else:
             message = f"{flow.server_name} returned an error: {error}"
             if description:
@@ -817,7 +824,9 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     )
 
     async def authorize(authorization_url: str):
-        await flow.authorize(auth, authorization_url + "&access_type=offline&prompt=consent")
+        # Personal mode only accepts the Google account that created the client.
+        # Let the user choose it even if the browser has a different default.
+        await flow.authorize(auth, authorization_url + "&access_type=offline&prompt=select_account%20consent")
 
     auth.context.redirect_handler = authorize
     request = await auth._perform_authorization()

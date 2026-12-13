@@ -531,7 +531,9 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
     async def authorize(auth, url):
         query = parse_qs(urlsplit(url).query)
         assert urlsplit(url).hostname == "accounts.google.com"
-        assert query["access_type"] == ["offline"] and query["prompt"] == ["consent"]
+        assert query["access_type"] == ["offline"]
+        assert query["prompt"] == ["select_account consent"]
+        assert "login_hint" not in query
         assert query["redirect_uri"] == [CALLBACK] and query["code_challenge_method"] == ["S256"]
         scopes = query["scope"][0].split()
         assert scopes == list(mcp_connectors.get_connector(app).scopes)
@@ -576,6 +578,21 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
         assert parse_qs(refresh.content.decode())["refresh_token"] == ["r"]
 
     asyncio.run(exercise())
+
+
+def test_google_personal_account_error_is_actionable_and_provider_specific(studio):
+    async def exercise(url):
+        flow = mcp_connectors.SignInFlow("s", CALLBACK, "Example", authorization_url = url)
+        flow.callback = asyncio.get_running_loop().create_future()
+        mcp_connectors.complete_callback(flow, {"error": "client_user_mismatch"})
+        with pytest.raises(mcp_connectors.SignInError) as error:
+            await flow.wait_for_callback()
+        return str(error.value)
+
+    google = asyncio.run(exercise("https://accounts.google.com/o/oauth2/v2/auth"))
+    assert "Personal mode" in google and "account that created" in google
+    other = asyncio.run(exercise("https://accounts.google.com.example.org/authorize"))
+    assert "client_user_mismatch" in other and "Google" not in other
 
 
 def test_google_credentials_follow_only_matching_catalog_rows(studio, monkeypatch):

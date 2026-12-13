@@ -1474,6 +1474,7 @@ export const id = {
       developer: "Alat developer",
       apps: "Aplikasi",
       personal: "Siapkan Google untuk penggunaan pribadi",
+      personalAccount: "Dalam mode pribadi, login dengan akun Google yang digunakan untuk membuat klien OAuth.",
       importClient: "Impor JSON klien",
       invalidClient: "Periksa jenis klien, kredensial, dan URL pengalihan dalam file JSON Google.",
       allowOnce: "Izinkan sekali",

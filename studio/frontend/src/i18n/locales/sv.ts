@@ -1425,6 +1425,7 @@ export const sv = {
       developer: "Utvecklarverktyg",
       apps: "Appar",
       personal: "Konfigurera Google för personligt bruk",
+      personalAccount: "I personligt läge loggar du in med det Google-konto som du skapade OAuth-klienten med.",
       importClient: "Importera klientens JSON-fil",
       invalidClient: "Kontrollera klienttyp, inloggningsuppgifter och omdirigeringsadress i Googles JSON-fil.",
       allowOnce: "Tillåt en gång",

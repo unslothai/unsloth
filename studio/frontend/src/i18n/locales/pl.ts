@@ -1483,6 +1483,7 @@ export const pl = {
       developer: "Narzędzia programistyczne",
       apps: "Aplikacje",
       personal: "Skonfiguruj Google do użytku osobistego",
+      personalAccount: "W trybie osobistym zaloguj się na konto Google użyte do utworzenia klienta OAuth.",
       importClient: "Importuj plik JSON klienta",
       invalidClient: "Sprawdź typ klienta, dane logowania i adres URL przekierowania w pliku JSON Google.",
       allowOnce: "Zezwól raz",

@@ -1366,6 +1366,7 @@ export const zhCN = {
       developer: "开发者工具",
       apps: "应用",
       personal: "设置 Google 供个人使用",
+      personalAccount: "在个人模式下，请使用创建 OAuth 客户端的 Google 账号登录。",
       importClient: "导入客户端 JSON",
       invalidClient: "请检查 Google JSON 文件中的客户端类型、凭据和重定向网址。",
       allowOnce: "仅允许一次",

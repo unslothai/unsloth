@@ -1473,6 +1473,7 @@ export const vi = {
       developer: "Công cụ phát triển",
       apps: "Ứng dụng",
       personal: "Thiết lập Google cho mục đích cá nhân",
+      personalAccount: "Trong chế độ cá nhân, hãy đăng nhập bằng tài khoản Google đã tạo ứng dụng khách OAuth.",
       importClient: "Nhập JSON ứng dụng khách",
       invalidClient: "Kiểm tra loại ứng dụng khách, thông tin đăng nhập và URL chuyển hướng trong tệp JSON của Google.",
       allowOnce: "Cho phép một lần",

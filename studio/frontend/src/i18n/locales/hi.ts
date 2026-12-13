@@ -1373,6 +1373,7 @@ export const hi = {
       developer: "डेवलपर टूल",
       apps: "ऐप्लिकेशन",
       personal: "निजी इस्तेमाल के लिए Google सेट अप करें",
+      personalAccount: "निजी मोड में उसी Google खाते से साइन इन करें जिससे आपने OAuth क्लाइंट बनाया था।",
       importClient: "क्लाइंट JSON आयात करें",
       invalidClient: "Google की JSON फ़ाइल में क्लाइंट का प्रकार, क्रेडेंशियल और रीडायरेक्ट URL जाँचें।",
       allowOnce: "एक बार अनुमति दें",

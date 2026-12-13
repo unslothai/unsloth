@@ -1475,6 +1475,7 @@ export const cs = {
       developer: "Vývojářské nástroje",
       apps: "Aplikace",
       personal: "Nastavit Google pro osobní použití",
+      personalAccount: "V osobním režimu se přihlaste účtem Google, ve kterém jste vytvořili klienta OAuth.",
       importClient: "Importovat JSON klienta",
       invalidClient: "Zkontrolujte typ klienta, přihlašovací údaje a adresu pro přesměrování v souboru JSON od Googlu.",
       allowOnce: "Povolit jednou",

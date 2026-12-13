@@ -1404,6 +1404,7 @@ export const he = {
       developer: "כלים למפתחים",
       apps: "אפליקציות",
       personal: "הגדרת Google לשימוש אישי",
+      personalAccount: "במצב אישי, יש להיכנס עם חשבון Google ששימש ליצירת לקוח OAuth.",
       importClient: "ייבוא קובץ JSON של הלקוח",
       invalidClient: "יש לבדוק את סוג הלקוח, פרטי הכניסה וכתובת ההפניה בקובץ ה-JSON של Google.",
       allowOnce: "אישור חד-פעמי",

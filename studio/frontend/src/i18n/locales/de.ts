@@ -1376,6 +1376,7 @@ export const de = {
       developer: "Entwicklertools",
       apps: "Apps",
       personal: "Google für die persönliche Nutzung einrichten",
+      personalAccount: "Melde dich im persönlichen Modus mit dem Google-Konto an, mit dem du den OAuth-Client erstellt hast.",
       importClient: "Client-JSON importieren",
       invalidClient: "Überprüfe Clienttyp, Anmeldedaten und Weiterleitungs-URL in der JSON-Datei von Google.",
       allowOnce: "Einmal erlauben",

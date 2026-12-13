@@ -1481,6 +1481,7 @@ export const uk = {
       developer: "Інструменти розробника",
       apps: "Застосунки",
       personal: "Налаштувати Google для особистого користування",
+      personalAccount: "В особистому режимі ввійдіть в обліковий запис Google, з якого створено клієнт OAuth.",
       importClient: "Імпортувати JSON клієнта",
       invalidClient: "Перевірте тип клієнта, облікові дані та URL переспрямування у файлі JSON Google.",
       allowOnce: "Дозволити один раз",

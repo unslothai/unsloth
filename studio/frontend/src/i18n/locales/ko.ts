@@ -1368,6 +1368,7 @@ export const ko = {
       developer: "개발자 도구",
       apps: "앱",
       personal: "개인용 Google 설정",
+      personalAccount: "개인 모드에서는 OAuth 클라이언트를 만든 Google 계정으로 로그인하세요.",
       importClient: "클라이언트 JSON 가져오기",
       invalidClient: "Google JSON 파일에서 클라이언트 유형, 사용자 인증 정보 및 리디렉션 URL을 확인하세요.",
       allowOnce: "한 번만 허용",

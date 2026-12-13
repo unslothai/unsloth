@@ -1420,6 +1420,7 @@ export const th = {
       developer: "เครื่องมือสำหรับนักพัฒนา",
       apps: "แอป",
       personal: "ตั้งค่า Google สำหรับการใช้งานส่วนตัว",
+      personalAccount: "ในโหมดส่วนตัว ให้ลงชื่อเข้าใช้ด้วยบัญชี Google ที่ใช้สร้างไคลเอนต์ OAuth",
       importClient: "นำเข้า JSON ของไคลเอนต์",
       invalidClient: "ตรวจสอบประเภทไคลเอนต์ ข้อมูลเข้าสู่ระบบ และ URL เปลี่ยนเส้นทางในไฟล์ JSON ของ Google",
       allowOnce: "อนุญาตครั้งเดียว",
