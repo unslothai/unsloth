@@ -36,7 +36,7 @@ test("leaving the chat restores the draft once, then stops", () => {
 test("another writer wins: the rewrite stops without touching its text", () => {
   assert.match(
     RUN,
-    /if \(!ours\.has\(composer\.getState\(\)\.text\)\) \{\n\s+settled = true;\n\s+controller\.abort\(\);/,
+    /if \(!ours\.includes\(composer\.getState\(\)\.text\)\) \{\n\s+settled = true;\n\s+controller\.abort\(\);/,
   );
   assert.match(RUN, /if \(!settled\) write\(before\);/);
 });
@@ -166,12 +166,22 @@ test("a pasted chip alone enables Enhance prompt", () => {
 });
 
 test("a long local draft leaves the budget to the window, not its length", () => {
+  const SRC_ENHANCE = readSrc("features/chat/prompt-enhance.ts");
   assert.match(
-    readSrc("features/chat/prompt-enhance.ts"),
-    /max_tokens: enhanceMaxTokens\(\n\s+isExternalModelId\(model\),\n\s+base\.max_tokens,\n\s+draft\.length,\n\s+\),/,
+    SRC_ENHANCE,
+    /max_tokens: enhanceMaxTokens\(windowSized, base\.max_tokens, draft\.length\),/,
   );
-  assert.equal(enhanceMaxTokens(false, 24, 8000), undefined);
-  assert.equal(enhanceMaxTokens(false, 24, 500), 2048);
-  assert.equal(enhanceMaxTokens(true, 24, 8000), 2048);
-  assert.equal(enhanceMaxTokens(true, 4096, 100), 4096);
+  assert.match(SRC_ENHANCE, /windowSized: Boolean\(status\.is_gguf\)/);
+  assert.match(SRC_ENHANCE, /return \{ model: picked, windowSized: false \}/);
+  assert.equal(enhanceMaxTokens(true, 24, 8000), undefined);
+  assert.equal(enhanceMaxTokens(true, 24, 500), 2048);
+  // Text-diffusion and external models fall back to a small default when unset.
+  assert.equal(enhanceMaxTokens(false, 24, 8000), 2048);
+  assert.equal(enhanceMaxTokens(false, 4096, 100), 4096);
+});
+
+test("a long streamed rewrite keeps only the last few written prefixes", () => {
+  assert.match(RUN, /const ours = \[before\];/);
+  assert.match(RUN, /if \(ours\.length > 8\) ours\.splice\(1, 1\);/);
+  assert.doesNotMatch(RUN, /new Set\(\[before\]\)/);
 });

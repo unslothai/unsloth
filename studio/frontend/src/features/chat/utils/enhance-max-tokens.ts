@@ -3,12 +3,12 @@
 
 const MAX_TOKENS = 2048;
 
-// Unset: a local backend sizes it to the window left after the prompt.
+// Unset: a window-sized backend (llama-server) fits it to what the prompt leaves.
 export function enhanceMaxTokens(
-  external: boolean,
+  windowSized: boolean,
   baseMaxTokens: number | undefined,
   draftLength: number,
 ): number | undefined {
-  if (!external && draftLength > MAX_TOKENS) return undefined;
+  if (windowSized && draftLength > MAX_TOKENS) return undefined;
   return Math.max(baseMaxTokens ?? 0, MAX_TOKENS);
 }

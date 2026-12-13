@@ -95,20 +95,24 @@ async function runEnhance(
   // `own` stays on the starting chat; `shown` follows the open one.
   const target = (): Composer | null => own ?? (sameChat() ? shown : null);
   const controller = new AbortController();
-  // Composer state can trail setText.
-  const ours = new Set([before]);
+  // Composer state can trail setText by a few writes; keeping every streamed prefix grows quadratically.
+  const ours = [before];
+  const remember = (text: string) => {
+    ours.push(text);
+    if (ours.length > 8) ours.splice(1, 1);
+  };
   let settled = false;
   // Another writer won: stop and keep its text.
   const write = (text: string) => {
     const composer = target();
     if (!composer) return;
     try {
-      if (!ours.has(composer.getState().text)) {
+      if (!ours.includes(composer.getState().text)) {
         settled = true;
         controller.abort();
         return;
       }
-      ours.add(text);
+      remember(text);
       composer.setText(text);
     } catch {
       settled = true;
