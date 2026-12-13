@@ -907,11 +907,14 @@ def plan_stream_merge(
     }, None
 
 
+_COPY_CHUNK = 64 << 20
+
+
 def _copy_range(src, dst, offset, count):
     src.seek(offset)
     remaining = count
     copy_file_range = getattr(os, "copy_file_range", None)
-    if copy_file_range is not None:
+    if remaining and copy_file_range is not None:
         dst.flush()
         out_position = dst.tell()
         try:
@@ -928,12 +931,28 @@ def _copy_range(src, dst, offset, count):
         # copy_file_range leaves file positions alone; sync them to where it stopped.
         dst.seek(out_position)
         src.seek(offset)
+    if not remaining:
+        return
+    # Reuse one buffer: a fresh read() per chunk would briefly hold two chunks in memory.
+    buffer = memoryview(bytearray(min(remaining, _COPY_CHUNK)))
     while remaining:
-        chunk = src.read(min(remaining, 64 << 20))
-        if not chunk:
+        done = src.readinto(buffer[:remaining])
+        if not done:
             raise StreamMergeFallback("the source GGUF ended early")
-        dst.write(chunk)
-        remaining -= len(chunk)
+        dst.write(buffer[:done])
+        remaining -= done
+
+
+# Devices whose matmul runs in float64 (MPS has no float64; some XPUs emulate it slowly).
+_FLOAT64_DELTA_DEVICES = ("cpu", "cuda")
+
+
+# Minimum float64 budget (elements, 4 MiB) for an adapter's blocks: max(full tile elements, this), else float32.
+_FLOAT64_DELTA_FLOOR = 1 << 19
+
+
+def _delta_dtype(device):
+    return torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
 
 
 def _lora_delta(
@@ -941,17 +960,78 @@ def _lora_delta(
     adapters,
     device,
     rows = None,
+    cols = None,
 ):
+    """Float32 LoRA delta for `rows` (and `cols`) of the weight: each adapter's term in float64, rounded once to
+    float32, then summed in adapter order. A float32 matmul picks its kernel (and so its summation order) by shape:
+    one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2 path).
+    Float32 products are exact in float64, so the block only moves the last float64 bit; after the rounding about 1
+    element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
+    dtype = _delta_dtype(device)
     delta = None
     for adapter in adapters:
-        A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = torch.float32)
+        A = layer.lora_A[adapter].weight.detach()
+        if cols is not None:
+            A = A[:, cols]
+        A = A.to(device = device, dtype = dtype)
         B = layer.lora_B[adapter].weight.detach()
         if rows is not None:
             B = B[rows]
-        B = B.to(device = device, dtype = torch.float32)
-        term = (B @ A) * float(layer.scaling[adapter])
-        delta = term if delta is None else delta + term
+        B = B.to(device = device, dtype = dtype)
+        term = (B @ A).mul_(float(layer.scaling[adapter])).to(torch.float32)
+        delta = term if delta is None else delta.add_(term)
+        del term
     return delta
+
+
+def _add_lora_delta(
+    weight,
+    layer,
+    adapters,
+    device,
+    rows,
+    tile_rows = None,
+):
+    """`weight += _lora_delta(...)` for `rows`, one adapter at a time and in float64 blocks of at most an eighth of
+    this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
+    short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
+    factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
+    copy, whatever the shape, rank or number of adapters. An adapter whose float64 blocks would still exceed the tile
+    (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32 delta instead, so its rows can
+    round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that choice once per tensor, so a
+    short last tile cannot switch precision."""
+    n, cols = weight.shape
+    budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
+    # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
+    total = weight if len(adapters) <= 1 else torch.empty_like(weight)
+    for index, adapter in enumerate(adapters):
+        B = layer.lora_B[adapter].weight.detach()[rows].to(device = device)
+        A = layer.lora_A[adapter].weight.detach().to(device = device)
+        scaling = float(layer.scaling[adapter])
+        col_block = min(cols, max(256, n * cols // (16 * max(1, int(A.shape[0])))))
+        row_block = max(1, min(n, (n * cols // 8) // col_block))
+        rank = int(A.shape[0])
+        dtype = _delta_dtype(device)
+        full = tile_rows or n
+        full_col = min(cols, max(256, full * cols // (16 * max(1, rank))))
+        full_row = max(1, min(full, (full * cols // 8) // full_col))
+        if rank * full_col + full_row * (rank + full_col) > budget:
+            dtype = torch.float32
+        for col in range(0, cols, col_block):
+            col_part = slice(col, min(col + col_block, cols))
+            A_part = A[:, col_part].to(dtype)
+            for start in range(0, n, row_block):
+                stop = min(start + row_block, n)
+                term = (B[start:stop].to(dtype) @ A_part).mul_(scaling)
+                if total is weight or index:
+                    total[start:stop, col_part] += term.to(torch.float32)
+                else:
+                    total[start:stop, col_part] = term
+                del term
+            del A_part
+        del A, B
+    if total is not weight:
+        weight += total
 
 
 def _float32_math(device):
@@ -970,14 +1050,14 @@ _FP16_MAX = 65504.0
 _ENCODABLE_MAGNITUDE = {0: math.inf, 30: 3.3895313892515355e38}
 
 
-def _row_order(packed, source, rows, config, name):
-    """GGUF row order of `packed` (None = identity). Repeated rows (e.g. all zeros) match several orders: ambiguous."""
-    if packed.shape != source.shape:
-        raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
-    matches = []
+_ROTARY_TENSORS = ("attn_q.weight", "attn_k.weight")
+
+
+def _row_candidates(rows, config, name, device):
+    candidates = []
     seen = []
     # llama.cpp's converters reorder only the query and key rows; every other tensor is stored in model order.
-    rotary = name.endswith(("attn_q.weight", "attn_k.weight"))
+    rotary = name.endswith(_ROTARY_TENSORS)
     for candidate in _llama_row_orders(rows, config) if rotary else [None]:
         key = None if candidate is None else candidate.tolist()
         if key == list(range(rows)):
@@ -985,18 +1065,40 @@ def _row_order(packed, source, rows, config, name):
         if key in seen:
             continue
         seen.append(key)
-        device_candidate = None if candidate is None else candidate.to(packed.device)
-        stored = packed if candidate is None else packed[device_candidate]
-        if stored.shape == source.shape and torch.equal(stored, source):
-            matches.append(device_candidate)
-    if not matches:
+        candidates.append(None if key is None else candidate.to(device))
+    return candidates
+
+
+def _eliminate_row_orders(candidates, tiles, packed, name):
+    """The one candidate matching every tile, else fallback; repeated rows (e.g. all zeros) can match several."""
+    alive = list(candidates)
+    for start, source in tiles:
+        stop = start + source.shape[0]
+        alive = [
+            candidate
+            for candidate in alive
+            if torch.equal(
+                packed[start:stop] if candidate is None else packed[candidate[start:stop]], source
+            )
+        ]
+        if not alive:
+            break
+    if not alive:
         raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's rows")
-    if len(matches) > 1:
+    if len(alive) > 1:
         raise StreamMergeFallback(f"{name}: the loaded blocks match several row orders")
-    return matches[0]
+    return alive[0]
 
 
-def _merged_tensor_bytes(
+def _row_order(packed, source, rows, config, name):
+    if packed.shape != source.shape:
+        raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
+    candidates = _row_candidates(rows, config, name, packed.device)
+    return _eliminate_row_orders(candidates, [(0, source.to(packed.device))], packed, name)
+
+
+def _write_rotary_tensor(
+    dst,
     src,
     info,
     layer,
@@ -1016,15 +1118,33 @@ def _merged_tensor_bytes(
     nbytes = _tensor_nbytes(info)
     rows = int(info["ne"][1])
     cols = int(info["ne"][0])
-    src.seek(info["offset"])
-    raw = bytearray(nbytes)
-    if src.readinto(raw) != nbytes:
-        raise StreamMergeFallback(f"{info['name']} is cut short in the source GGUF")
-    source = torch.frombuffer(raw, dtype = torch.uint8).reshape(rows, nbytes // rows).to(device)
-    order = _row_order(packed, source, rows, config, info["name"])
-    del source, raw
-    blocks = torch.empty_like(packed)
+    row_bytes = nbytes // rows
+    if row_bytes * rows != nbytes or tuple(packed.shape) != (rows, row_bytes):
+        raise StreamMergeFallback(
+            f"{info['name']}: the loaded blocks are not the source tensor's shape"
+        )
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
+    buffer = bytearray(min(step, rows) * row_bytes)
+
+    def file_tiles():
+        src.seek(info["offset"])
+        for start in range(0, rows, step):
+            n = min(step, rows - start)
+            view = memoryview(buffer)[: n * row_bytes]
+            if src.readinto(view) != len(view):
+                raise StreamMergeFallback(f"{info['name']} is cut short in the source GGUF")
+            yield start, torch.frombuffer(view, dtype = torch.uint8).reshape(n, row_bytes).to(device)
+
+    candidates = _row_candidates(rows, config, info["name"], device)
+    order = _eliminate_row_orders(candidates, file_tiles(), packed, info["name"])
+    del candidates, buffer
+    inverse = None
+    if order is not None:
+        order = order.cpu()
+        inverse = torch.empty_like(order)
+        inverse[order] = torch.arange(rows, dtype = order.dtype)
+        del order
+    base = dst.tell()
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
@@ -1032,20 +1152,95 @@ def _merged_tensor_bytes(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            weight += _lora_delta(layer, adapters, device, part)
-            low, high = torch.aminmax(weight)
-            magnitude = max(-float(low), float(high))
-            if not math.isfinite(magnitude):
-                raise StreamMergeFallback(f"{info['name']}: the merged weight is not finite")
-            if magnitude > _ENCODABLE_MAGNITUDE.get(info["type"], _FP16_MAX):
-                raise StreamMergeFallback(
-                    f"{info['name']}: the merged weight ({magnitude:.3g}) overflows its GGUF type's scales"
-                )
-            blocks[part] = quantize_rows(weight, info["type"])
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
+            _check_encodable(weight, info)
+            blocks = quantize_rows(weight, info["type"])
             del weight
-    if order is not None:
-        blocks = blocks[order]
-    return blocks.cpu().numpy().tobytes()
+            if tuple(blocks.shape) != (n, row_bytes):
+                raise StreamMergeFallback(f"{info['name']} requantized to a different size")
+            blocks = blocks.cpu()
+            if inverse is None:
+                dst.write(blocks.numpy())
+                continue
+            targets, by_target = torch.sort(inverse[part])
+            blocks = blocks[by_target].numpy()
+            breaks = (torch.nonzero(targets[1:] - targets[:-1] != 1).flatten() + 1).tolist()
+            for first, last in zip([0] + breaks, breaks + [n]):
+                dst.seek(base + int(targets[first]) * row_bytes)
+                dst.write(blocks[first:last])
+            del blocks
+    dst.seek(base + nbytes)
+    return nbytes
+
+
+def _check_encodable(weight, info):
+    low, high = torch.aminmax(weight)
+    magnitude = max(-float(low), float(high))
+    if not math.isfinite(magnitude):
+        raise StreamMergeFallback(f"{info['name']}: the merged weight is not finite")
+    if magnitude > _ENCODABLE_MAGNITUDE.get(info["type"], _FP16_MAX):
+        raise StreamMergeFallback(
+            f"{info['name']}: the merged weight ({magnitude:.3g}) overflows its GGUF type's scales"
+        )
+
+
+def _write_merged_tensor(
+    dst,
+    src,
+    info,
+    layer,
+    adapters,
+    config,
+    resident = None,
+    owner = None,
+):
+    nbytes = _tensor_nbytes(info)
+    if info["name"].endswith(_ROTARY_TENSORS):
+        return _write_rotary_tensor(dst, src, info, layer, adapters, config, resident, owner)
+    from .gguf_packed import _effective_weight, _resident_packed
+    from .gguf_requant import quantize_rows
+
+    if resident is not None:
+        resident.hold(owner)
+    base_layer = layer.get_base_layer()
+    packed = _resident_packed(base_layer)
+    device = packed.device
+    rows = int(info["ne"][1])
+    cols = int(info["ne"][0])
+    row_bytes = nbytes // rows
+    if row_bytes * rows != nbytes or tuple(packed.shape) != (rows, row_bytes):
+        raise StreamMergeFallback(
+            f"{info['name']}: the loaded blocks are not the source tensor's shape"
+        )
+    step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
+    buffer = bytearray(min(step, rows) * row_bytes)
+    src.seek(info["offset"])
+    with _float32_math(device):
+        for start in range(0, rows, step):
+            part = slice(start, min(start + step, rows))
+            n = part.stop - part.start
+            view = memoryview(buffer)[: n * row_bytes]
+            if src.readinto(view) != len(view):
+                raise StreamMergeFallback(f"{info['name']} is cut short in the source GGUF")
+            source = torch.frombuffer(view, dtype = torch.uint8).reshape(n, row_bytes)
+            same = torch.equal(packed[part], source.to(device))
+            del source
+            if not same:
+                raise StreamMergeFallback(
+                    f"{info['name']}: the loaded blocks are not the source tensor's rows"
+                )
+            weight = _effective_weight(
+                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            )
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
+            _check_encodable(weight, info)
+            blocks = quantize_rows(weight, info["type"])
+            del weight
+            if tuple(blocks.shape) != (n, row_bytes):
+                raise StreamMergeFallback(f"{info['name']} requantized to a different size")
+            dst.write(blocks.cpu().numpy())
+            del blocks
+    return nbytes
 
 
 def _pad(n, alignment):
@@ -1123,7 +1318,8 @@ def _write_split_source(plan, output_path, chat_template):
                 if target is None:
                     _copy_range(src, dst, start, nbytes)
                 else:
-                    payload = _merged_tensor_bytes(
+                    _write_merged_tensor(
+                        dst,
                         src,
                         dict(info, offset = start),
                         target[1],
@@ -1132,9 +1328,6 @@ def _write_split_source(plan, output_path, chat_template):
                         resident,
                         f"{target[3]}.base_layer",
                     )
-                    if len(payload) != nbytes:
-                        raise StreamMergeFallback(f"{info['name']} requantized to a different size")
-                    dst.write(payload)
                 dst.write(b"\0" * (_pad(nbytes, alignment) - nbytes))
         for handle, identity in zip(handles, identities):
             _check_open_source(handle, identity)
@@ -1185,7 +1378,8 @@ def _write_single_source(plan, layout, header, data_start, identity, output_path
                 if offset < cursor:
                     raise StreamMergeFallback(f"{info['name']} overlaps another tensor")
                 _copy_range(src, dst, layout["data_start"] + cursor, offset - cursor)
-                payload = _merged_tensor_bytes(
+                written = _write_merged_tensor(
+                    dst,
                     src,
                     dict(info, offset = layout["data_start"] + offset),
                     layer,
@@ -1194,9 +1388,6 @@ def _write_single_source(plan, layout, header, data_start, identity, output_path
                     resident,
                     f"{name}.base_layer",
                 )
-                if len(payload) != _tensor_nbytes(info):
-                    raise StreamMergeFallback(f"{info['name']} requantized to a different size")
-                dst.write(payload)
-                cursor = offset + len(payload)
+                cursor = offset + written
         _copy_range(src, dst, layout["data_start"] + cursor, data_size - cursor)
         _check_open_source(src, identity)

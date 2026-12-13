@@ -825,6 +825,27 @@ class MergedLoRAWeightFakeQuantizer(torch.nn.Module):
         return _residual_op(W.detach(), A.detach(), B.detach(), float(scale), self.__dict__["_key"])
 
 
+class _MergedAdapterGrad(torch.autograd.Function):
+    """The merged base already includes B. Only the two derivatives of B(z) are needed."""
+
+    @staticmethod
+    def forward(ctx, out, z, weight, scale):
+        ctx.save_for_backward(z, weight)
+        ctx.scale = scale
+        # The old `out + 0`: a fresh tensor (in-place consumers) and -0.0 becomes +0.0, bitwise.
+        return out + 0.0
+
+    @staticmethod
+    def backward(ctx, grad):
+        z, weight = ctx.saved_tensors
+        g = grad.to(z.dtype).reshape(-1, weight.shape[0])
+        if ctx.scale != 1:
+            g = g * ctx.scale
+        dz = (g @ weight).view_as(z) if ctx.needs_input_grad[1] else None
+        dw = g.t() @ z.reshape(-1, z.shape[-1]) if ctx.needs_input_grad[2] else None
+        return grad, dz, dw, None
+
+
 def _exact_lora_forward(self, x, *args, **kwargs):
     """LoRA Linear over an activation quantized base (fake quant int8 / fp8 activations): the base forward, whose
     weight quantizer returns Q(W + s B A) here, is bit for bit the exported layer; the adapter branch is added with
@@ -841,7 +862,37 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     A, _, scale = adapter
     out = base(x)
     name = next(a for a in self.active_adapters if a in self.lora_A)
-    lora = self.lora_B[name](self.lora_A[name](x.detach().to(A.dtype))) * scale
+    proj = self.lora_B[name]
+    z = self.lora_A[name](x.detach().to(A.dtype))
+    # Keep module calls for customized or instrumented adapters. Preserve FP16
+    # overflow behavior and leave sharded weights to their normal dispatch.
+    hooks = torch.nn.modules.module
+    if (
+        type(proj) is torch.nn.Linear
+        and "forward" not in proj.__dict__
+        and type(proj.weight) is torch.nn.Parameter
+        and proj.bias is None
+        and proj.weight.device == z.device
+        and type(scale) in (int, float)
+        and z.dtype in (torch.float32, torch.bfloat16)
+        and (
+            torch.get_autocast_dtype(z.device.type) == z.dtype
+            if torch.is_autocast_enabled(z.device.type)
+            else proj.weight.dtype == z.dtype
+        )
+        and not (
+            proj._forward_hooks
+            or proj._forward_pre_hooks
+            or proj._backward_hooks
+            or proj._backward_pre_hooks
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+            or hooks._global_backward_hooks
+            or hooks._global_backward_pre_hooks
+        )
+    ):
+        return _MergedAdapterGrad.apply(out, z, proj.weight.to(z.dtype), scale)
+    lora = proj(z) * scale
     return out + (lora - lora.detach()).to(out.dtype)
 
 

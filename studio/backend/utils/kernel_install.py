@@ -28,6 +28,7 @@ from utils.wheel_utils import (
     direct_wheel_url,
     flash_attn_wheel_url,
     install_wheel,
+    mslk_wheel_url,
     package_installs_offline_env,
     probe_torch_wheel_env,
     redact_url_credentials,
@@ -378,9 +379,12 @@ def uninstall_command(
 # proof: `import causal_conv1d` never loads it, and `import mamba_ssm` fails on einops under --no-deps.
 # Install order: mamba_ssm's fast path imports causal_conv1d.
 KERNELS = {
+    # The same steps as `import unsloth`: xFormers 0.0.36+ registers its extension fine without
+    # mslk, yet then has no memory_efficient_attention.
     "xformers": (
         "xformers",
-        "from xformers._cpp_lib import _register_extensions; _register_extensions()",
+        "from xformers._cpp_lib import _register_extensions; _register_extensions()\n"
+        "import xformers.ops.fmha as fmha; fmha.memory_efficient_attention",
     ),
     "flash_attn": ("flash-attn", "import torch, flash_attn_2_cuda"),
     "causal_conv1d": ("causal-conv1d", "import torch, causal_conv1d_cuda"),
@@ -565,6 +569,51 @@ def _uninstall(distribution: str, run: Callable[..., subprocess.CompletedProcess
     return run(cmd, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL).returncode == 0
 
 
+def _xformers_requires_mslk() -> bool:
+    """Whether the installed xformers declares mslk, which a --no-deps install leaves out."""
+    try:
+        declared = importlib.metadata.requires("xformers") or []
+    except Exception:
+        return False
+    for line in declared:
+        requirement, _, marker = line.partition(";")
+        if "extra" in marker:
+            continue
+        head = requirement.strip()
+        for stop in "<>=!~[( ":
+            head = head.split(stop, 1)[0]
+        if head.lower() == "mslk":
+            return True
+    return False
+
+
+def _install_mslk(
+    env: dict[str, str] | None,
+    run: Callable[..., subprocess.CompletedProcess],
+    exists: Callable[[str], bool | None],
+) -> bool:
+    """Install the PyTorch-index mslk for this torch when xformers needs it; True once installed."""
+    if not _xformers_requires_mslk():
+        return False
+    url = mslk_wheel_url(env)
+    if url is None or exists(url) is False:
+        return False
+    for _installer, result in install_wheel(
+        url,
+        python_executable = sys.executable,
+        use_uv = True,
+        uv_needs_system = _outside_venv(),
+        reinstall = True,
+        run = run,
+    ):
+        if getattr(result, "returncode", 1) == 0:
+            print(
+                f"Unsloth: installed mslk ({redact_url_credentials(url).rsplit('/', 1)[-1]}), which xformers needs."
+            )
+            return True
+    return False
+
+
 def install_kernel(
     name: str,
     env: dict[str, str] | None | Callable[[], dict[str, str] | None],
@@ -598,6 +647,19 @@ def install_kernel(
     # A callable env is probed only here, so a kernel that already loads costs no torch probe.
     if callable(env):
         env = env()
+    # An installed xformers missing only mslk is repaired in place rather than replaced.
+    if (
+        name == "xformers"
+        and not dry_run
+        and _installed_version(distribution) is not None
+        and _xformers_requires_mslk()
+    ):
+        with kernel_install_lock(
+            name,
+            on_wait = lambda: print(f"Unsloth: waiting for another process installing {name}..."),
+        ) as held:
+            if held and _install_mslk(env, run, exists) and _loads(check, run):
+                return 0
     url = resolve_wheel_url(name, env)
     if name in _GPU_GATED and url is not None:
         capability = _gpu_capability(run)
@@ -641,7 +703,8 @@ def install_kernel(
         outcome = install_prebuilt(
             url,
             install = install_wheel,
-            verify = lambda: _loads(check, run),
+            verify = lambda: _loads(check, run)
+            or (name == "xformers" and _install_mslk(env, run, exists) and _loads(check, run)),
             on_failed = lambda _installer, result: failures.append(result),
             use_uv = True,
             uv_needs_system = _outside_venv(),

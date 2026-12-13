@@ -199,28 +199,105 @@ def _training_sdpa_call(
                 return scaled_dot_product_attention(*args, **kwargs)
     if _no_flash_cudnn and len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
         # Length-bucketed to bound cuDNN's per-length plans; aligned lengths are not padded.
-        backends = _CUDNN_FIRST_BY_INDEX[_cudnn_first_index()]
-        if backends is not None:
-            if torch.compiler.is_compiling():
-                return _cudnn_first_sdpa(backends, *args, **kwargs)
-            # Restore the full order: sdpa_kernel(set_priority) leaves disabled backends (flash) last.
-            order = torch._C._get_sdp_priority_order()
-            try:
-                return _cudnn_first_sdpa(backends, *args, **kwargs)
-            finally:
-                torch._C._set_sdp_priority_order(order)
+        if torch.compiler.is_compiling():
+            return _cudnn_first_graph_node(*args, **kwargs)
+        out = _cudnn_first_eager(*args, **kwargs)
+        if out is not None:
+            return out
     if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
         return _cudnn_length_bucketed_sdpa(*args, **kwargs)
     return scaled_dot_product_attention(*args, **kwargs)
 
 
-def _cudnn_first_sdpa(backends, *args, **kwargs):
+def _cudnn_first_sdpa(*args, **kwargs):
     q_len = args[0].shape[-2]
     aligned = type(q_len) is int and q_len % max(_CUDNN_LENGTH_BUCKET, 1) == 0
-    with _sdpa_kernel(backends, set_priority = True):
-        if _CUDNN_LENGTH_BUCKET and not aligned:
+    if _CUDNN_LENGTH_BUCKET and not aligned:
+        return _cudnn_length_bucketed_sdpa(*args, **kwargs)
+    return scaled_dot_product_attention(*args, **kwargs)
+
+
+# Shape classes whose cuDNN-first call raised (plan rejected; out of memory is not kept): they keep
+# the caller's order. Keyed on (device, dtype, batch, heads, kv heads, head_dim, length bucket).
+_NO_FLASH_CUDNN_FAILED = set()
+
+
+def _cudnn_first_class(Q, K):
+    bucket = max(_CUDNN_LENGTH_BUCKET, 1)
+    q_len = Q.shape[-2]
+    return (
+        Q.device.index,
+        Q.dtype,
+        Q.shape[0],
+        Q.shape[1],
+        K.shape[1],
+        Q.shape[-1],
+        (q_len + bucket - 1) // bucket,
+    )
+
+
+def _cudnn_first_eager(*args, **kwargs):
+    """cuDNN ahead of mem-efficient only for this call; None when the caller's order must run instead."""
+    if _NO_FLASH_CUDNN_FAILED and _cudnn_first_class(args[0], args[1]) in _NO_FLASH_CUDNN_FAILED:
+        return None
+    orders = _cudnn_first_orders()
+    if orders is None:
+        return None
+    # Only the priority order changes: the caller's enabled backends are never written.
+    torch._C._set_sdp_priority_order(orders[1])
+    try:
+        return _cudnn_first_sdpa(*args, **kwargs)
+    except RuntimeError as error:
+        # The probe ran one small shape; a larger one can still be rejected. Running out of memory is
+        # transient (fragmentation, a neighbour's tensors): that shape class tries cuDNN again later.
+        if not _is_out_of_memory(error):
+            _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
+    finally:
+        torch._C._set_sdp_priority_order(orders[0])
+    return _cudnn_free_retry(*args, **kwargs)
+
+
+def _is_out_of_memory(error):
+    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
+
+
+def _cudnn_free_retry(*args, **kwargs):
+    """The call cuDNN-first raised on, again without cuDNN (the caller's order could pick it once more);
+    the caller's own policy is only narrowed. A caller that enabled only cuDNN keeps it."""
+    backends = [
+        b
+        for b, flag in (
+            (_SDPBackend.FLASH_ATTENTION, torch.backends.cuda.flash_sdp_enabled),
+            (_SDPBackend.EFFICIENT_ATTENTION, torch.backends.cuda.mem_efficient_sdp_enabled),
+            (_SDPBackend.MATH, torch.backends.cuda.math_sdp_enabled),
+        )
+        if flag()
+    ]
+    if not backends:
+        return scaled_dot_product_attention(*args, **kwargs)
+    with _sdpa_kernel(backends):
+        return scaled_dot_product_attention(*args, **kwargs)
+
+
+def _cudnn_first_graph_node(*args, **kwargs):
+    """One graph node (allow_in_graph): reads the caller's policy at run time, and restores the order
+    even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace).
+    A declining policy takes the eager fallthrough: bucketed only if the caller's pick is cuDNN, so
+    sdpa_kernel(MATH) runs unpadded and sdpa_kernel(CUDNN_ATTENTION) keeps its length buckets."""
+    orders = _cudnn_first_orders()
+    if orders is None:
+        if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
             return _cudnn_length_bucketed_sdpa(*args, **kwargs)
         return scaled_dot_product_attention(*args, **kwargs)
+    torch._C._set_sdp_priority_order(orders[1])
+    try:
+        return _cudnn_first_sdpa(*args, **kwargs)
+    finally:
+        torch._C._set_sdp_priority_order(orders[0])
+
+
+if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "allow_in_graph"):
+    _cudnn_first_graph_node = torch._dynamo.allow_in_graph(_cudnn_first_graph_node)
 
 
 def _no_flash_cudnn_applies(
@@ -245,9 +322,16 @@ def _no_flash_cudnn_applies(
     # Sequence shards under context parallelism must not be length-padded.
     if get_cp_manager() is not None:
         return False
+    # Eager: the caller's policy before the probe, so under sdpa_kernel(MATH) and the like nothing else
+    # runs. Compiled: a graph replays with no guard on the policy, so _cudnn_first_graph_node reads
+    # it at run time instead of baking the policy seen while tracing.
+    if not torch.compiler.is_compiling() and _cudnn_first_orders() is None:
+        return False
     enable_gqa = True if kwargs.get("enable_gqa", False) else False
+    # Compiled: the answer is baked into the graph, so the probe must settle it (no transient decline).
+    settle = True if torch.compiler.is_compiling() else False
     return _no_flash_cudnn_ok(
-        str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], enable_gqa
+        str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], enable_gqa, settle
     )
 
 
@@ -418,22 +502,49 @@ try:
         if _CUDNN_CHOICE is not None
         else None
     )
-    _CUDNN_FIRST_BY_INDEX = (
-        (None,)
-        + tuple(
-            [_SDPBackend.CUDNN_ATTENTION]
-            + [b for j, b in enumerate(_CUDNN_FIRST_BACKENDS[1:]) if i >> j & 1]
-            for i in range(4)
-        )
-        if _CUDNN_FIRST_BACKENDS is not None
-        else (None,) * 5
-    )
 except Exception:
     _rerouted_sdpa = scaled_dot_product_attention
     _CUDNN_FREE_BACKENDS = (None,) * 8
     _CUDNN_CHOICE = None
     _CUDNN_FIRST_BACKENDS = None
-    _CUDNN_FIRST_BY_INDEX = (None,) * 5
+
+# torch's built-in priority order (ATen's sdp_priority_order initialiser), never the order seen at
+# import: unsloth can be imported inside a caller's sdpa_kernel(set_priority = True) scope.
+_DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
+if _CUDNN_FIRST_BACKENDS is not None:
+    try:
+        _stock = tuple(
+            int(getattr(_SDPBackend, name))
+            for name in (
+                "FLASH_ATTENTION",
+                "EFFICIENT_ATTENTION",
+                "MATH",
+                "CUDNN_ATTENTION",
+                "OVERRIDEABLE",
+            )
+            if hasattr(_SDPBackend, name)
+        )
+        _current = tuple(torch._C._get_sdp_priority_order())
+        # torch < 2.9 lists 4 backends in a 5-slot array, so the last slot is zero (MATH): [1, 2, 0, 3, 0].
+        _legacy = _stock[:4] + (int(_SDPBackend.MATH),) * (len(_current) - 4)
+        for _candidate in (_stock, _legacy):
+            if sorted(_current) == sorted(_candidate):
+                _DEFAULT_SDP_ORDER = _candidate
+                break
+        else:
+            # A torch whose order holds other backends has another default: the route stays off.
+            raise ValueError
+        _EFFICIENT_CHOICE = int(_SDPBackend.EFFICIENT_ATTENTION)
+        _SDP_ENABLED_FLAGS = (
+            (int(_SDPBackend.MATH), torch.backends.cuda.math_sdp_enabled),
+            (int(_SDPBackend.FLASH_ATTENTION), torch.backends.cuda.flash_sdp_enabled),
+            (_EFFICIENT_CHOICE, torch.backends.cuda.mem_efficient_sdp_enabled),
+            (_CUDNN_CHOICE, torch.backends.cuda.cudnn_sdp_enabled),
+        )
+        if _CUDNN_CHOICE not in _DEFAULT_SDP_ORDER or _EFFICIENT_CHOICE not in _DEFAULT_SDP_ORDER:
+            raise ValueError
+    except Exception:
+        _DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
 
 
 def _per_device_backends(capabilities):
@@ -504,7 +615,11 @@ def _no_flash_cudnn_training_devices():
             return frozenset()
     except Exception:
         return frozenset()
-    if _CUDNN_FIRST_BACKENDS is None or not _sdpa_kernel_takes_priority():
+    if (
+        _CUDNN_FIRST_BACKENDS is None
+        or _DEFAULT_SDP_ORDER is None
+        or not _sdpa_kernel_takes_priority()
+    ):
         return frozenset()
     return frozenset(
         i
@@ -950,17 +1065,27 @@ def _constant_probe(fn):
     return probe
 
 
-def _cudnn_first_index():
-    cuda = torch.backends.cuda
-    if not cuda.cudnn_sdp_enabled():
-        return 0
-    return (
-        1 + (1 if cuda.mem_efficient_sdp_enabled() else 0) + (2 if cuda.math_sdp_enabled() else 0)
-    )
+def _cudnn_first_orders():
+    """(caller's order, that order with cuDNN moved just ahead of mem-efficient), or None when the
+    caller's policy must stay: cuDNN or mem-efficient disabled, or any priority order other than
+    torch's built-in one. The whole order is compared: sdpa_kernel(set_priority = True) appends the
+    backends it was not given, so an explicit list matching the stock order of the enabled backends
+    still differs there. (sdpa_kernel's exit also moves globally disabled backends last; that state
+    cannot be told apart from an explicit order, so it keeps the caller's order too.)"""
+    if _SDP_ENABLED_FLAGS is None:
+        return None
+    enabled = {b for b, is_enabled in _SDP_ENABLED_FLAGS if is_enabled()}
+    if _CUDNN_CHOICE not in enabled or _EFFICIENT_CHOICE not in enabled:
+        return None
+    order = list(torch._C._get_sdp_priority_order())
+    if tuple(order) != _DEFAULT_SDP_ORDER:
+        return None
+    first = [b for b in order if b != _CUDNN_CHOICE]
+    first.insert(first.index(_EFFICIENT_CHOICE), _CUDNN_CHOICE)
+    return order, first
 
 
 _sdpa_backend_state = _constant_probe(_sdpa_backend_state)
-_cudnn_first_index = _constant_probe(_cudnn_first_index)
 _sdpa_masked_choice = _constant_probe(_sdpa_masked_choice)
 _cudnn_free_index = _constant_probe(_cudnn_free_index)
 
@@ -1336,6 +1461,21 @@ SDPA = "sdpa"
 
 
 XFORMERS_BLOCK_DIAG_CLS = xformers.attn_bias.BlockDiagonalCausalMask if HAS_XFORMERS else None
+_XFORMERS_SQUARE_LOCAL_CACHE = {}
+
+
+def _xformers_square_local_bias(bsz, q_len, window, device):
+    key = (bsz, q_len, window, device, torch.is_inference_mode_enabled())
+    bias = _XFORMERS_SQUARE_LOCAL_CACHE.get(key)
+    if bias is None:
+        if len(_XFORMERS_SQUARE_LOCAL_CACHE) >= 16:
+            _XFORMERS_SQUARE_LOCAL_CACHE.clear()
+        bias = XFORMERS_BLOCK_DIAG_CLS.from_seqlens([q_len] * bsz).make_local_attention(
+            window_size = window
+        )
+        bias = move_xformers_attention_bias(bias, device)
+        _XFORMERS_SQUARE_LOCAL_CACHE[key] = bias
+    return bias
 
 
 # flash-attn 2 varlen backward: int32 dq_accum at 2**31 elements poisons CUDA; forward safe.
@@ -1613,21 +1753,75 @@ def applies_prefix_seg_info(forward):
 _WINDOW_MASK_CACHE: dict = {}
 
 
-def _windowed_causal_mask(q_len: int, k_len: int, sliding_window: int, device) -> Tensor:
-    """Causal band mask of shape (1, 1, q_len, k_len). Read-only: callers must not mutate it."""
-    params = (q_len, k_len, sliding_window)
+def _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset) -> Tensor:
+    q_pos = torch.arange(q_offset, q_offset + q_len, device = device)
+    k_pos = torch.arange(k_len, device = device)
+    mask = k_pos[None, :] <= q_pos[:, None]
+    if sliding_window is not None:
+        mask = mask & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
+    return mask[None, None, :, :]
+
+
+def _capturing_cuda_graph(device) -> bool:
+    return torch.device(device).type == "cuda" and torch.cuda.is_current_stream_capturing()
+
+
+try:
+    from torch.backends.cuda import (
+        SDPAParams as _SDPAParams,
+        can_use_efficient_attention as _can_use_efficient_attention,
+        can_use_flash_attention as _can_use_flash_attention,
+    )
+    from torch.nn.attention.bias import CausalBias as _CausalBias, causal_lower_right
+except Exception:
+    _CausalBias = None
+# ROCm keeps the dense mask: CausalBias hands Flash a non-square is_causal call, unverified there.
+_LOWER_RIGHT_BIAS_OK = _CausalBias is not None and torch.version.hip is None
+
+
+def _lower_right_causal_bias(Q, K, V, enable_gqa, dropout_p):
+    """Eager CUDA suffix whose queries are K's last rows: a lower right CausalBias keeps Flash and
+    mem-efficient SDPA eligible and allocates no (q_len, k_len) mask. None when neither kernel takes
+    the call (the bias would materialise the mask anyway) or when traced / captured (unsupported)."""
+    if not _LOWER_RIGHT_BIAS_OK or not Q.is_cuda or torch.compiler.is_compiling():
+        return None
+    if torch.cuda.is_current_stream_capturing() or _ring_attention_active():
+        return None
+    try:
+        params = _SDPAParams(Q, K, V, None, float(dropout_p or 0.0), False, bool(enable_gqa))
+        if not (_can_use_flash_attention(params) or _can_use_efficient_attention(params)):
+            return None
+    except Exception:
+        return None
+    return causal_lower_right(Q.shape[-2], K.shape[-2])
+
+
+def _windowed_causal_mask(
+    q_len: int,
+    k_len: int,
+    sliding_window: Optional[int],
+    device,
+    q_offset = None,
+) -> Tensor:
+    """Causal band mask (1, 1, q_len, k_len), cached and shared: callers must not mutate it."""
+    if q_offset is None:
+        q_offset = k_len - q_len
+    if torch.compiler.is_compiling():
+        # Traced: a cached hit guards on its Python params, which specialises dynamic suffix and decode
+        # lengths (marked dims then raise). Square prefill keeps the one mask shared by all layers.
+        if q_offset != 0 or q_len != k_len:
+            return _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
+    elif _capturing_cuda_graph(device):
+        # A capture must own its mask: replay reads the address, and the cache drops it on a shape change.
+        return _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
+    params = (q_len, k_len, sliding_window, q_offset)
     entry = _WINDOW_MASK_CACHE.get(device)
     if entry is not None and entry["params"] == params and _cache_hit(entry):
         return entry["mask"]
     # Drop the outgoing mask first so a shape change does not peak a whole mask higher.
     _WINDOW_MASK_CACHE.pop(device, None)
     entry = None
-    q_pos = torch.arange(k_len - q_len, k_len, device = device)
-    k_pos = torch.arange(k_len, device = device)
-    mask = (
-        (k_pos[None, :] <= q_pos[:, None])
-        & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
-    )[None, None, :, :]
+    mask = _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
     _WINDOW_MASK_CACHE[device] = {
         "params": params,
         "mask": mask,
@@ -1702,6 +1896,8 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 
 _NO_FLASH_CUDNN_OK = {}
+_NO_FLASH_CUDNN_OOMS = {}
+_OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
@@ -1746,6 +1942,12 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                             and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
                             for a, b in zip(*grads)
                         )
+            except _OUT_OF_MEMORY:
+                # Transient: decline this call, retry later; a shape that keeps failing is declined for good.
+                _NO_FLASH_CUDNN_OOMS[key] = _NO_FLASH_CUDNN_OOMS.get(key, 0) + 1
+                if _NO_FLASH_CUDNN_OOMS[key] < 3:
+                    return False
+                ok = False
             except Exception:
                 ok = False
             finally:
@@ -1754,7 +1956,19 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
     return _NO_FLASH_CUDNN_OK[key]
 
 
-_no_flash_cudnn_ok = _constant_probe(_no_flash_cudnn_ok_eager)
+def _no_flash_cudnn_ok_settled(*key_and_settle):
+    """_no_flash_cudnn_ok_eager; with settle, out-of-memory attempts are retried at once until the
+    answer is cached (three OOMs cache False), so a traced graph never keeps a transient decline."""
+    *key, settle = key_and_settle
+    ok = _no_flash_cudnn_ok_eager(*key)
+    while settle and tuple(key) not in _NO_FLASH_CUDNN_OK:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        ok = _no_flash_cudnn_ok_eager(*key)
+    return ok
+
+
+_no_flash_cudnn_ok = _constant_probe(_no_flash_cudnn_ok_settled)
 
 
 # Pre-Ampere CUDA (T4 / V100) has no flash varlen, so packed rows ran each block uncompiled. aten's
@@ -2517,6 +2731,22 @@ def _run_attention(
     ):
         backend = SDPA
         xformers_rerouted = True
+    # Windowed suffix: no xformers backward takes the bottom-right local bias before sm80; grad calls use SDPA.
+    if (
+        backend == XFORMERS
+        and context.seq_info is None
+        and context.attention_mask is None
+        and context.causal_mask is None
+        and context.is_causal
+        and context.sliding_window is not None
+        and 0 < context.sliding_window < context.kv_seq_len
+        and context.q_len < context.kv_seq_len
+        and (
+            context.requires_grad
+            or (torch.is_grad_enabled() and (Q.requires_grad or K.requires_grad or V.requires_grad))
+        )
+    ):
+        backend = SDPA
     flash_dense_kwargs = config.flash_dense_kwargs or {}
     flash_varlen_kwargs = config.flash_varlen_kwargs or {}
     sdpa_kwargs = config.sdpa_kwargs or {}
@@ -2630,14 +2860,36 @@ def _run_attention(
             and q_len == kv_seq_len
         ):
             base_mask = xformers.attn_bias.LowerTriangularMask()
-        attn_bias = build_xformers_block_causal_mask(
-            context.seq_info,
-            sliding_window = sliding_window,
-            base_mask = base_mask,
-            total_tokens = K.shape[-2],
-            **direction,
-        )
-        attn_bias = move_xformers_attention_bias(attn_bias, Q.device)
+        elif (
+            base_mask is None
+            and context.is_causal
+            and xformers is not None
+            and context.seq_info is None
+            and (q_len > 1 or sliding_window is not None)
+            and 0 < q_len < kv_seq_len == K.shape[-2]
+            and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
+        ):
+            # Queries are the last q_len keys: bottom-right aligned, unlike SDPA's top-left is_causal.
+            base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
+        if (
+            sliding_window is not None
+            and context.seq_info is None
+            and q_len == kv_seq_len > sliding_window
+            and type(base_mask).__name__ == "LowerTriangularMask"
+            and XFORMERS_BLOCK_DIAG_CLS is not None
+        ):
+            # LowerTriangularMask has no make_local_attention, so the window would be dropped.
+            # Per-row block-diagonal local mask instead: CUTLASS backward takes it, not the bottom-right one.
+            attn_bias = _xformers_square_local_bias(bsz, q_len, sliding_window, Q.device)
+        else:
+            attn_bias = build_xformers_block_causal_mask(
+                context.seq_info,
+                sliding_window = sliding_window,
+                base_mask = base_mask,
+                total_tokens = K.shape[-2],
+                **direction,
+            )
+            attn_bias = move_xformers_attention_bias(attn_bias, Q.device)
 
         Q_t = Q.transpose(1, 2)
         K_t = K.transpose(1, 2)
@@ -2663,6 +2915,10 @@ def _run_attention(
             attn_bias, XFORMERS_BLOCK_DIAG_CLS
         )
 
+        if config.n_groups == 1 and has_block and bsz != 1:
+            Q_mod = Q_mod.reshape(1, bsz * q_len, n_heads, head_dim)
+            K_mod = K_mod.reshape(1, bsz * kv_seq_len, n_heads, head_dim)
+            V_mod = V_mod.reshape(1, bsz * kv_seq_len, n_heads, head_dim)
         if config.n_groups != 1 and has_block:
             if not requires_grad:
                 Q_mod = Q_mod.view(1, bsz * q_len, config.n_kv_heads, config.n_groups, head_dim)
@@ -2816,7 +3072,30 @@ def _run_attention(
                         no_allowed = ~local_mask.any(dim = -1, keepdim = True)  # (bsz,1,q_len,1)
                         local_mask = local_mask | no_allowed
 
-            if local_mask is None and sliding_window is not None and k_len_local > sliding_window:
+            if local_mask is None and context.is_causal:
+                # SDPA's is_causal is top-left and windowless: only square prefill or 1-token decode needs no mask.
+                windowed = sliding_window is not None and k_len_local > sliding_window
+                native = q_offset_local + q_len_local == k_len_local and (
+                    q_offset_local == 0 or q_len_local == 1
+                )
+                if windowed or not native:
+                    if (
+                        not windowed
+                        and not torch.compiler.is_compiling()
+                        and q_offset_local + q_len_local == k_len_local
+                    ):
+                        local_mask = _lower_right_causal_bias(
+                            Q,
+                            K,
+                            V,
+                            config.n_groups != 1,
+                            sdpa_kwargs.get("dropout_p", 0.0),
+                        )
+                    if local_mask is None:
+                        local_mask = _windowed_causal_mask(
+                            q_len_local, k_len_local, sliding_window, Q.device, q_offset_local
+                        )
+            elif local_mask is None and sliding_window is not None and k_len_local > sliding_window:
                 # SDPA's is_causal has no window, so build the windowed mask explicitly.
                 local_mask = _windowed_causal_mask(
                     q_len_local, k_len_local, sliding_window, Q.device
@@ -2845,6 +3124,7 @@ def _run_attention(
             use_sdpa_gqa
             and (not requires_grad)
             and isinstance(local_mask, torch.Tensor)
+            and not (_CausalBias is not None and isinstance(local_mask, _CausalBias))
             and local_mask.dim() >= 3
             and local_mask.shape[0] > 1
         ):
@@ -2896,6 +3176,33 @@ def _run_attention(
             )
         out = out.transpose(1, 2).contiguous()
         return out if cp_out_dtype is None else out.to(cp_out_dtype)
+
+
+_ROCM_SDPA_GUARD_FLAG = "_unsloth_rocm_sdpa_guard"
+
+
+def _install_rocm_sdpa_guard():
+    """Hugging Face attention calls F.scaled_dot_product_attention itself: guard it too. Compiled, the verdict is a constant."""
+    original = F.scaled_dot_product_attention
+    if not _ROCM_SDPA_GUARD or getattr(original, _ROCM_SDPA_GUARD_FLAG, False):
+        return
+
+    @functools.wraps(original)
+    def guarded(*args, **kwargs):
+        query = args[0] if args else kwargs.get("query")
+        if isinstance(query, Tensor) and query.is_cuda:
+            backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(query.device.index)]
+            if backends is not None:
+                with _sdpa_kernel(backends):
+                    return original(*args, **kwargs)
+        return original(*args, **kwargs)
+
+    guarded.__wrapped__ = original
+    setattr(guarded, _ROCM_SDPA_GUARD_FLAG, True)
+    F.scaled_dot_product_attention = guarded
+
+
+_install_rocm_sdpa_guard()
 
 
 __all__ = [

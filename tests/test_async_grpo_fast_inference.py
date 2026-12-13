@@ -18,6 +18,7 @@ import weakref
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_grpo_vllm.py"
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
@@ -1100,6 +1101,38 @@ def test_a_failed_slot_reload_puts_the_previous_version_back(served):
     assert seen[-1][1].lora_path == "/tmp/v1"
 
 
+def test_a_reload_that_fails_after_registering_does_not_leave_the_new_version_in_the_slot(served):
+    server, llm = served
+    engine = llm.llm_engine
+    # Like vLLM's LRU worker manager: the id is registered before its layers are written, and adding an id
+    # that is already registered only touches the registered entry.
+    registry = {}
+    original_add, original_remove = engine.add_lora, engine.remove_lora
+
+    def add_lora(lora):
+        original_add(lora)
+        if lora.lora_int_id in registry:
+            return True
+        registry[lora.lora_int_id] = lora.lora_path
+        if lora.lora_path == "/tmp/v2":
+            raise RuntimeError("layer write failed")
+        return True
+
+    def remove_lora(lora_id):
+        original_remove(lora_id)
+        return registry.pop(lora_id, None) is not None
+
+    engine.add_lora, engine.remove_lora = add_lora, remove_lora
+    _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _post(
+            server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"}
+        )
+    assert error.value.code == 400
+    (slot,) = set(engine.added_loras)
+    assert registry == {slot: "/tmp/v1"}
+
+
 def test_unloading_the_newest_version_puts_the_previous_one_back_in_the_slot(served):
     server, llm = served
     engine = llm.llm_engine
@@ -1776,7 +1809,7 @@ def _snapshot_inputs(torch, device):
 @pytest.mark.parametrize("dtype", [None, "bfloat16"])
 def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
     torch = pytest.importorskip("torch")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if has_real_cuda() else "cpu"
     dtype = getattr(torch, dtype) if dtype else None
     tensors = _snapshot_inputs(torch, device)
     expected = _snapshot_reference(tensors, dtype)
@@ -1801,8 +1834,11 @@ def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
 @pytest.mark.parametrize("dtype", [None, "bfloat16"])
 def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.fail("needs a CUDA device")
+    # Repo tests (CPU) select `not server and not e2e`, so this gpu-marked test is collected there: skip, not fail.
+    if not has_real_cuda():
+        pytest.skip(
+            reason = "needs a real CUDA device: this gpu-marked test is collected on CPU-only shards"
+        )
     dtype = getattr(torch, dtype) if dtype else None
     tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
     expected = _snapshot_reference(tensors, dtype)

@@ -1827,3 +1827,30 @@ def test_position_bound_is_the_callers_before_alignment_padding(backend):
     assert inputs["position_ids"].shape[1] == 8
     assert int(inputs["position_ids"].max()) == 7
     assert int(manager.position_bound) == 5
+
+
+def test_pure_cp_sft_trainer_keeps_every_shard_scalar_in_metrics(monkeypatch):
+    import types
+
+    def make(num_processes):
+        calls = []
+        accelerator = types.SimpleNamespace(
+            distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
+            state = types.SimpleNamespace(device_mesh = None),
+            num_processes = num_processes,
+            gather = lambda x: calls.append("gather") or x,
+            gather_for_metrics = lambda x, *a, **k: calls.append("trimmed") or x,
+        )
+        return accelerator, calls
+
+    accelerator, calls = make(2)
+    Trainer, _, built = _gated_trainer(monkeypatch, accelerator = accelerator)
+    trainer = Trainer()
+    assert built == [(2, "ulysses", "allgather")]
+    trainer.accelerator.gather_for_metrics(torch.tensor(3.0))
+    trainer.accelerator.gather_for_metrics(torch.ones(2))
+    assert calls == ["gather", "trimmed"]
+    accelerator, calls = make(4)
+    Trainer, _, _ = _gated_trainer(monkeypatch, accelerator = accelerator)
+    Trainer().accelerator.gather_for_metrics(torch.tensor(3.0))
+    assert calls == ["trimmed"]

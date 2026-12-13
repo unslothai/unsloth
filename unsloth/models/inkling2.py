@@ -529,9 +529,28 @@ def save_inkling2_merged_16bit(
         dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
     expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
     expert_lora = sorted(set(deltas) & expert_names)
+    # Experts-only NF4 trained against NF4 experts. Like every QLoRA merged_16bit export, LoRA merges into the
+    # released weights by default; UNSLOTH_QLORA_MERGE_BASE=dequant merges into what training saw instead.
+    from unsloth.models.inkling2_packed import inkling2_nf4_expert_dense, inkling2_nf4_expert_stacks
+
+    nf4_experts = {_peft_name(k): p for k, p in inkling2_nf4_expert_stacks(model).items()}
+    nf4_base = bool(nf4_experts) and os.environ.get(
+        "UNSLOTH_QLORA_MERGE_BASE", "auto"
+    ).strip().lower() in ("dequant", "dequantized", "4bit")
+    if nf4_base:
+        print(
+            f"Unsloth: merging into the {len(nf4_experts)} NF4 Inkling 2 expert stacks this model trained against "
+            "(UNSLOTH_QLORA_MERGE_BASE=dequant), not the released ones."
+        )
+    elif nf4_experts:
+        print(
+            "Unsloth: the merged export reads the released Inkling 2 experts, not the NF4 copies this model trained "
+            "against, as QLoRA merged exports do; UNSLOTH_QLORA_MERGE_BASE=dequant merges into the NF4 ones."
+        )
     keep_experts = (
         not float32
         and not dequantize_experts
+        and not nf4_base
         and not expert_lora
         and os.path.isfile(os.path.join(source, "hf_quant_config.json"))
         and any(_EXPERT_KEY.search(key) and key + "_scale" in weight_map for key in weight_map)
@@ -548,19 +567,25 @@ def save_inkling2_merged_16bit(
 
     def merged_experts(key):
         name, converter = hf_name(key)
-        found = {
-            p: tensor(key + p[len("weight") :])
-            for p in patterns
-            if key + p[len("weight") :] in weight_map
-        }
-        W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
+        interleaved = converter is not None and any(
+            isinstance(op, Interleave) for op in converter.operations
+        )
+        live = nf4_experts.get(name) if nf4_base else None
+        if live is not None:
+            W = inkling2_nf4_expert_dense(live).to(expert_dtype)
+            if interleaved:  # the model holds gate / up halved, the checkpoint interleaves them
+                W = Interleave(dim = 1, inverse = True).convert({"x": W}, ["x"], ["x"])["x"]
+        else:
+            found = {
+                p: tensor(key + p[len("weight") :])
+                for p in patterns
+                if key + p[len("weight") :] in weight_map
+            }
+            W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
         used.add(name)
-        interleaved = converter is not None and any(
-            isinstance(op, Interleave) for op in converter.operations
-        )
         step = 8
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)
@@ -1348,6 +1373,34 @@ class _CheckpointedMessageInput:
         self._module = _weak_or_dead(state.pop("_module"))
         self.__dict__.update(state)
 
+    def _fused(self, mi, args, kwargs):
+        """Kernel result for ``mi``'s stock forward, else None; never bypasses an instance forward (accelerate hook)."""
+        import torch
+
+        if (
+            self._forward is not None
+            or kwargs
+            or len(args) != 3
+            or isinstance(args[2], bool)
+            or torch.compiler.is_compiling()
+        ):
+            return None
+        block_states, partial_block_states, loop_layer_idx = args
+        query = getattr(mi, "query", None)
+        if not isinstance(loop_layer_idx, int) or query is None or query.dim() != 3:
+            return None
+        if not 0 <= loop_layer_idx < query.shape[0]:
+            return None
+        if query.requires_grad and torch.is_grad_enabled():
+            return None
+        layer_query = query[loop_layer_idx]
+        eps = _fused_residual_eps(mi, block_states, partial_block_states, layer_query)
+        if eps is None:
+            return None
+        return _residual_kernels().inkling2_fused_residual(
+            block_states, partial_block_states, layer_query, eps
+        )
+
     def __call__(self, *args, **kwargs):
         import os
 
@@ -1358,6 +1411,9 @@ class _CheckpointedMessageInput:
             raise RuntimeError(
                 "Unsloth: the Inkling 2 message residual this forward belongs to was freed."
             )
+        fused = self._fused(mi, args, kwargs)
+        if fused is not None:
+            return fused
         if (
             tm is None
             or kwargs
@@ -1424,6 +1480,123 @@ def checkpoint_inkling2_message_inputs(model) -> int:
     return n
 
 
+# Attention keys whose residual forward is the plain math the fused kernel reproduces.
+_FUSED_RESIDUAL_ATTENTION = ("eager", "sdpa", "unsloth_inkling2_flex")
+
+
+def _residual_kernels():
+    """kernels/inkling2_residual.py, also when this file is loaded on its own (tests)."""
+    try:
+        from ..kernels import inkling2_residual
+    except ImportError:
+        import importlib.util
+        import pathlib
+        import sys
+
+        name = "_unsloth_inkling2_residual_kernels"
+        if name not in sys.modules:
+            path = pathlib.Path(__file__).resolve().parents[1] / "kernels" / "inkling2_residual.py"
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        inkling2_residual = sys.modules[name]
+    return inkling2_residual
+
+
+_NORM_PROBED = {}
+
+
+def _stock_norm_eps(norm):
+    """eps of a hook-free unweighted RMSNorm (5.24 names it eps, later variance_epsilon); probed once per class."""
+    import torch
+    from torch.nn.modules import module as torch_module
+
+    cls = type(norm)
+    if not cls.__name__.endswith("UnweightedRMSNorm"):
+        return None
+    if (
+        "forward" in norm.__dict__
+        or norm._forward_hooks
+        or norm._forward_pre_hooks
+        or torch_module._global_forward_hooks
+        or torch_module._global_forward_pre_hooks
+        or any(True for _ in norm.parameters())
+    ):
+        return None
+    eps = getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
+    if not isinstance(eps, (int, float)):
+        return None
+    key = (cls, cls.forward, float(eps))
+    ok = _NORM_PROBED.get(key)
+    if ok is None:
+        try:
+            g = torch.Generator().manual_seed(0)
+            x = torch.randn(3, 2, 40, generator = g, dtype = torch.float32) * 3
+            want = x * torch.rsqrt(x.square().mean(-1, keepdim = True) + float(eps))
+            with torch.no_grad():
+                got = cls.forward(norm, x)
+            ok = (
+                isinstance(got, torch.Tensor)
+                and got.shape == want.shape
+                and torch.allclose(got.float(), want, rtol = 1e-6, atol = 1e-6)
+            )
+        except Exception:
+            ok = False
+        _NORM_PROBED[key] = ok
+    return float(eps) if ok else None
+
+
+def _fused_residual_eps(module, block_states, partial_block_states, query):
+    fused_residual_supported = _residual_kernels().fused_residual_supported
+    config = getattr(module, "config", None)
+    if (
+        config is not None
+        and getattr(config, "_attn_implementation", "eager") not in _FUSED_RESIDUAL_ATTENTION
+    ):
+        return None
+    eps = _stock_norm_eps(getattr(module, "norm", None))
+    if eps is None or not fused_residual_supported(block_states, partial_block_states, query):
+        return None
+    return eps
+
+
+def _fused_block_residual_forward(original):
+    import functools
+
+    import torch
+
+    @functools.wraps(original)
+    def forward(self, *args, **kwargs):
+        # torch.compile traces the stock forward: the probe and kernel lookup would break the graph.
+        if len(args) == 2 and not kwargs and not torch.compiler.is_compiling():
+            query = getattr(self, "query", None)
+            eps = _fused_residual_eps(self, args[0], args[1], query)
+            if eps is not None:
+                return (
+                    _residual_kernels()
+                    .inkling2_fused_residual(args[0], args[1], query, eps)
+                    .unbind(-2)
+                )
+        return original(self, *args, **kwargs)
+
+    forward._unsloth_fused_residual = True
+    forward._unsloth_original = original
+    return forward
+
+
+def fuse_inkling2_block_residuals(model) -> int:
+    n = 0
+    for cls in {type(m) for m in model.modules()}:
+        if not cls.__name__.endswith("BlockAttentionResidual"):
+            continue
+        if getattr(cls.forward, "_unsloth_fused_residual", False):
+            continue
+        cls.forward = _fused_block_residual_forward(cls.forward)
+        n += 1
+    return n
+
+
 def patch_inkling2_model(model) -> bool:
     """Give a loaded Inkling 2 model Unsloth's LoRA target mapping. Returns True when the model is Inkling 2."""
     config = getattr(model, "config", None)
@@ -1433,6 +1606,7 @@ def patch_inkling2_model(model) -> bool:
     if getattr(cls, "unsloth_lora_target_modules", None) is not _unsloth_lora_target_modules:
         cls.unsloth_lora_target_modules = _unsloth_lora_target_modules
     checkpoint_inkling2_message_inputs(model)
+    fuse_inkling2_block_residuals(model)
     return True
 
 

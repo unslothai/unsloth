@@ -76,10 +76,13 @@ export interface TrainingStartRequest {
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
+  offload_expert_lora_lower_rank?: boolean;
   prefetch_depth: number | "auto";
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;
   qat_scheme: Exclude<QatScheme, "none"> | null;
+  qat_distill: number | null;
   full_finetuning_precision: FullFinetuningPrecision;
   offload_optimizer_state: boolean;
   async_checkpoint: boolean;
@@ -108,7 +111,7 @@ export interface TrainingStartRequest {
 
 export interface DrafterTrainingRequest {
   enabled: boolean;
-  strategy: "auto" | "mtp" | "eagle3";
+  strategy: "auto" | "mtp" | "eagle3" | "dspark";
   data_source: "dataset" | "regenerate";
   max_examples: number;
   epochs: number;
@@ -125,6 +128,8 @@ export interface DrafterCapability {
   reason: string | null;
   vllm: boolean;
   llama_cpp: boolean;
+  dspark?: boolean;
+  dspark_reason?: string | null;
   /** The probe could not run (timeout, crash): retried, never a refusal. */
   inconclusive?: boolean;
 }

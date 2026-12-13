@@ -377,8 +377,15 @@ def _is_oom(exc: BaseException) -> bool:
     return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
 
 
-def _launch_failed(what: str, exc: BaseException) -> None:
+def _launch_failed(
+    what: str,
+    exc: BaseException,
+    raise_oom: bool = False,
+) -> None:
     if _is_oom(exc):
+        # FLUX.3 re-raises (stock ops would allocate more on this device); no latch either way.
+        if raise_oom:
+            raise exc
         _log().info(
             "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
         )
@@ -458,7 +465,13 @@ def _mod_operand(t: Any, x: Any) -> Optional[Any]:
     return e
 
 
-def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
+def _fused_ln_mod(
+    norm: Any,
+    x: Any,
+    scale: Any,
+    shift: Any,
+    raise_oom: bool = False,
+) -> Optional[Any]:
     eps = _plain_layer_norm(norm)
     if (
         eps is None
@@ -479,7 +492,7 @@ def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
     try:
         out = _launch_ln_mod(x, sc, sh, eps)
     except Exception as exc:  # noqa: BLE001
-        _launch_failed("ln_mod", exc)
+        _launch_failed("ln_mod", exc, raise_oom)
         return None
     STATS["adaln"] += 1
     return out
@@ -585,8 +598,15 @@ def _addcmul_form(cls: type) -> bool:
     )
 
 
-def _ln_mod(norm: Any, x: Any, scale: Any, shift: Any, addcmul: bool) -> Any:
-    out = _fused_ln_mod(norm, x, scale, shift)
+def _ln_mod(
+    norm: Any,
+    x: Any,
+    scale: Any,
+    shift: Any,
+    addcmul: bool,
+    raise_oom: bool = False,
+) -> Any:
+    out = _fused_ln_mod(norm, x, scale, shift, raise_oom)
     if out is not None:
         return out
     STATS["fallback"] += 1
@@ -945,7 +965,7 @@ def _fused_norm_real_rope(x: Any, norm: Any, cos: Any, sin: Any) -> Optional[Any
     try:
         out = _launch_rope(x, cos, sin, cos.stride(0), sin.stride(0), 0, weight, mode, eps)
     except Exception as exc:  # noqa: BLE001
-        _launch_failed("norm+rope", exc)
+        _launch_failed("norm+rope", exc, raise_oom = True)
         return None
     STATS["qk_norm_rope"] += 1
     return out
@@ -979,6 +999,7 @@ def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
             if fused_q is not None:
                 fused_k = _fused_norm_real_rope(key, attn.norm_k, cos, sin)
         if fused_k is None:
+            fused_q = None  # free fused Q before stock's fp32 copies
             STATS["fallback"] += 1
             query = attn.norm_q(query.float())
             key = attn.norm_k(key.float())
@@ -1013,7 +1034,9 @@ def _make_flux3_mode(prev: Callable) -> Callable:
         import torch
 
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
-        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        norm_hidden_states = _ln_mod(
+            self.norm, hidden_states, mod_scale, mod_shift, False, raise_oom = True
+        )
         attn_output = self.attn(hidden_states = norm_hidden_states, image_rotary_emb = image_rotary_emb)
         ff_output = self.ff(norm_hidden_states)
         return hidden_states + mod_gate * (attn_output + ff_output)
@@ -1054,9 +1077,11 @@ def _make_flux3_single(prev: Callable) -> Callable:
 
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
         c_mod_shift, c_mod_scale, c_mod_gate = torch.chunk(temb_mod_context, 3, dim = -1)
-        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        norm_hidden_states = _ln_mod(
+            self.norm, hidden_states, mod_scale, mod_shift, False, raise_oom = True
+        )
         norm_encoder_hidden_states = _ln_mod(
-            self.norm, encoder_hidden_states, c_mod_scale, c_mod_shift, False
+            self.norm, encoder_hidden_states, c_mod_scale, c_mod_shift, False, raise_oom = True
         )
         combined = torch.cat([norm_encoder_hidden_states, norm_hidden_states], dim = 1)
         attn_output = self.attn(hidden_states = combined, image_rotary_emb = image_rotary_emb)

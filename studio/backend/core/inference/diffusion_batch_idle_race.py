@@ -421,7 +421,11 @@ def _work_in_flight() -> int:
 def _int8_defer_busy() -> bool:
     try:
         from . import diffusion_int8_cutlass_defer as defer
-        return bool(defer.pending()) or bool(defer.status().get("running"))
+
+        # A pending refresh: the next render drops and re-records the graphs, so it is a user's, not the race's.
+        return (
+            bool(defer.pending()) or bool(defer.status().get("running")) or defer.refresh_pending()
+        )
     except Exception:  # noqa: BLE001
         return False
 

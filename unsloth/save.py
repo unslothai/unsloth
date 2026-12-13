@@ -399,9 +399,13 @@ def _save_bare_params4bit_quant_state(model):
                 prefix,
                 local_metadata,
                 _names = tuple(names),
+                _dense = _saves_params4bit_dequantized(module),
             ):
                 for name in _names:
                     if prefix + name not in state_dict:
+                        continue
+                    if _dense:
+                        state_dict[prefix + name] = _dequantized_params4bit(getattr(module, name))
                         continue
                     quant_state = getattr(module, name).quant_state
                     for key, value in quant_state.as_dict(packed = True).items():
@@ -412,6 +416,21 @@ def _save_bare_params4bit_quant_state(model):
     finally:
         for handle in handles:
             handle.remove()
+
+
+def _saves_params4bit_dequantized(module):
+    """Inkling 2's experts-only NF4 stacks: the model has no bitsandbytes quantization config, so a checkpoint
+    holding their NF4 bytes and quant state could not be reloaded. Saved as the 16-bit values they decode to."""
+    try:
+        from .models.inkling2_packed import is_inkling2_nf4_experts
+    except Exception:
+        return False
+    return is_inkling2_nf4_experts(module)
+
+
+def _dequantized_params4bit(param):
+    from .models.inkling2_packed import inkling2_nf4_expert_dense
+    return inkling2_nf4_expert_dense(param, device = "cpu")
 
 
 def _add_bare_params4bit_quant_state(model, state_dict):
@@ -438,6 +457,9 @@ def _add_bare_params4bit_quant_state(model, state_dict):
             if key not in state_dict:
                 continue
             supplied = state_dict[key]
+            if _saves_params4bit_dequantized(module) and _is_live_params4bit_data(param, supplied):
+                added[key] = _dequantized_params4bit(param)
+                continue
             quant_state = _supplied_params4bit_quant_state(param, supplied)
             if quant_state is None:
                 continue
@@ -6985,7 +7007,7 @@ def _lora_gguf_converter_input(
         {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
     )
     live = {
-        n: m.scaling["default"]
+        n: m
         for n, m in model.named_modules()
         if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
     }
@@ -7006,10 +7028,13 @@ def _lora_gguf_converter_input(
             continue
         prefix = key[: -len(suffix)]
         name = prefix.removeprefix("base_model.model.")
-        r = ranks.get(get_pattern_key(ranks, name), config["r"])
-        if prefix in live and prefix not in converted:
-            scale = live[prefix]
+        module = live.get(prefix) if prefix not in converted else None
+        # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
+        # saved at rank 2r with r / alpha doubled, so they keep the saved config.
+        if module is not None and "default" in getattr(module, "r", {}):
+            r, scale = module.r["default"], module.scaling["default"]
         else:
+            r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.

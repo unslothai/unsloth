@@ -136,7 +136,8 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    strategy: Literal["auto", "mtp", "eagle3"] = "auto"
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
+    strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
     epochs: float = Field(1.0, ge = 0.1, le = 20)
@@ -268,7 +269,7 @@ class TrainingStartRequest(BaseModel):
     )
     drafter: Optional[DrafterTrainingConfig] = Field(
         None,
-        description = "Train a speculative-decoding drafter (MTP head or EAGLE-3) after the fine-tune",
+        description = "Train a speculative-decoding drafter (MTP head, EAGLE-3 or DSpark) after the fine-tune",
     )
     dataset_slice_start: Optional[int] = Field(
         None,
@@ -650,6 +651,14 @@ class TrainingStartRequest(BaseModel):
         le = 4096,
         description = "VRAM this run may use, in GiB; offload_layers = 'auto' sizes to it",
     )
+    offload_expert_lora_lower_rank: bool = Field(
+        False,
+        description = "With offload_layers = 'auto' on an MoE model: when no layer count leaves room for the requested "
+        "LoRA rank on the expert stacks, train them at the highest lower rank that fits (8, then 4) with the same "
+        "update scale instead of adapters on the attention / dense linears only "
+        "(UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK). More trainable parameters, slower steps. Off by default; "
+        "needs an Unsloth that applies the planned rank",
+    )
     offload_vram_gb_per_device: Optional[List[Optional[Annotated[float, Field(gt = 0, le = 4096)]]]] = (
         Field(
             None,
@@ -704,6 +713,18 @@ class TrainingStartRequest(BaseModel):
             "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
         ),
     )
+    qat_distill: Optional[float] = Field(
+        None,
+        ge = 0.0,
+        le = 1.0,
+        allow_inf_nan = False,
+        description = (
+            "LoRA with qat_scheme only: quantization-aware distillation. The loss becomes "
+            "(1 - qat_distill) * CE + qat_distill * KD, where the teacher is the same model with its adapters "
+            "and fake quantizers off (the 16-bit base, no second copy of the weights). 1.0 is pure KD. "
+            "0 = off (plain QAT); null = off unless UNSLOTH_QAT_DISTILL is set"
+        ),
+    )
     offload_optimizer_state: bool = Field(
         False,
         description = (
@@ -726,6 +747,14 @@ class TrainingStartRequest(BaseModel):
             "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
             "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
             "unless a profiler is attached"
+        ),
+    )
+    fp8_experts_keep_sm80: bool = Field(
+        False,
+        description = (
+            "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
+            "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
+            "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
@@ -801,6 +830,15 @@ class TrainingStartRequest(BaseModel):
         None,
         max_length = 200,
         description = 'With parallel_mode "custom": the UNSLOTH_PARALLEL layout, e.g. "dp=2,tp=2".',
+    )
+    fsdp2_row_sharded_embedding: bool = Field(
+        False,
+        description = (
+            "Native FSDP2 runs only: serve a trainable input embedding from each rank's own rows "
+            "(UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1), so the whole table is never all-gathered. Off by default as "
+            "in Unsloth; Unsloth ignores it, with a log line, where the embedding unit is CPU offloaded or not a "
+            "plain nn.Embedding."
+        ),
     )
 
     s3_config: Optional[S3Config] = Field(
@@ -880,6 +918,15 @@ class TrainingStartRequest(BaseModel):
                 raise ValueError(
                     f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
                     "replace the Linear layers. Pick one."
+                )
+        if getattr(self, "qat_distill", None):
+            if qat is None:
+                raise ValueError(
+                    "qat_distill distills a QAT model from its own 16-bit base; set qat_scheme too."
+                )
+            if getattr(self, "training_type", None) == "Full Finetuning":
+                raise ValueError(
+                    "qat_distill is for LoRA with qat_scheme; Full Finetuning has no adapter-off teacher."
                 )
         if precision == "default" and qat is None and full_precision == "default":
             return self

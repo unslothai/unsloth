@@ -4,6 +4,7 @@
 import pytest
 import torch
 import torch.nn.functional as F
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
 
@@ -47,7 +48,7 @@ def _record(
                 "cudnn": torch.backends.cuda.cudnn_sdp_enabled(),
                 "flash": torch.backends.cuda.flash_sdp_enabled(),
                 "efficient": torch.backends.cuda.mem_efficient_sdp_enabled(),
-                "order": tuple(order())[:1],
+                "order": tuple(order()),
                 "q_len": q.shape[-2],
                 "kwargs": kwargs,
             }
@@ -68,9 +69,13 @@ def test_causal_training_call_runs_cudnn_first(monkeypatch):
     out = ad._training_sdpa(q, k, v, is_causal = True, enable_gqa = True)
     assert out.shape[-2] == 6
     (call,) = seen
-    assert call["cudnn"] and not call["flash"]
-    if call["order"]:
-        assert call["order"][0] == int(torch.nn.attention.SDPBackend.CUDNN_ATTENTION)
+    # Only the priority order changes: cuDNN ahead of mem-efficient, the enabled set untouched.
+    assert call["cudnn"] and call["flash"] and call["efficient"]
+    order = call["order"]
+    SDPBackend = torch.nn.attention.SDPBackend
+    assert order.index(int(SDPBackend.CUDNN_ATTENTION)) < order.index(
+        int(SDPBackend.EFFICIENT_ATTENTION)
+    )
     assert call["q_len"] % ad._CUDNN_LENGTH_BUCKET == 0
     assert torch.backends.cuda.flash_sdp_enabled()
 
@@ -129,9 +134,7 @@ def test_device_set_gates(monkeypatch):
     assert ad._no_flash_cudnn_training_devices() == frozenset()
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "the probe runs a real cuDNN forward and backward"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "the probe runs a real cuDNN forward and backward")
 def test_probe_on_gpu():
     dev = str(torch.device("cuda", torch.cuda.current_device()))
     ok = ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)

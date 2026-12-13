@@ -170,6 +170,34 @@ def test_activation_quant_is_shared_and_invalidated():
     IL.clear_int8_lora_cache()
 
 
+def test_activation_codes_are_freed_with_their_input():
+    import gc
+    import weakref
+
+    M, K = 2048, 4096
+    x = torch.randn((2, M // 2, K), device = "cuda", dtype = torch.bfloat16)
+    IL.clear_int8_lora_cache()
+    IL.reset_int8_lora_stats()
+    q, s = IL.quantize_x(x[1])
+    IL.quantize_x(x[1])
+    assert IL.INT8_LORA_STATS["x_quant_shared"] == 1
+    codes = weakref.ref(q)
+    del q, s
+    assert codes() is not None
+    del x
+    gc.collect()
+    assert codes() is None and IL._XQ[0] is None
+    a = torch.randn((M, K), device = "cuda", dtype = torch.bfloat16)
+    b = torch.randn((M, K), device = "cuda", dtype = torch.bfloat16)
+    IL.quantize_x(a)
+    IL.quantize_x(b)
+    del a
+    gc.collect()
+    IL.quantize_x(b)
+    assert IL.INT8_LORA_STATS["x_quant_shared"] == 2
+    IL.clear_int8_lora_cache()
+
+
 def test_state_routes_and_row_gate(monkeypatch):
     lin = torch.nn.Linear(
         2048, 1024, bias = False, device = "cuda", dtype = torch.bfloat16
