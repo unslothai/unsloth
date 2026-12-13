@@ -365,16 +365,27 @@ function mutateHistory(
 
 function savedSettings(
   raw: string | undefined,
-): Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> | null {
+):
+  | (Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> &
+      Pick<TranslatePrefs, "temperature" | "topP">)
+  | null {
   try {
-    const [modelKey, mode, tone, keepNames] = JSON.parse(raw ?? "");
+    const [modelKey, mode, tone, keepNames, , sampling] = JSON.parse(raw ?? "");
     if (
       typeof modelKey === "string" &&
       TRANSLATE_MODES.includes(mode) &&
       TRANSLATE_TONES.includes(tone) &&
       typeof keepNames === "boolean"
     )
-      return { modelKey, mode, tone, keepNames };
+      // No sampling entry: the run used the model's defaults.
+      return {
+        modelKey,
+        mode,
+        tone,
+        keepNames,
+        temperature: parseSampling(sampling?.temperature, "temperature"),
+        topP: parseSampling(sampling?.top_p, "topP"),
+      };
   } catch {
     return null;
   }
@@ -767,6 +778,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         request.tone,
         request.keepNames,
         request.custom,
+        // Only when set, so a default run keeps the settings older entries were saved with.
+        ...(request.sampling === "{}" ? [] : [JSON.parse(request.sampling)]),
       ]);
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
@@ -882,6 +895,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         mode: saved.mode,
         tone: saved.tone,
         keepNames: saved.keepNames,
+        temperature: saved.temperature,
+        topP: saved.topP,
         ...(modelId && { modelId }),
       });
       set({ prefs: next });

@@ -195,6 +195,23 @@ test("a result from other sampling reads as stale and is not the current attempt
   assert.equal(translationIsStale(state()), false);
 });
 
+test("history keeps runs with other sampling apart and restores their sampling", async () => {
+  state().setSource("Sampling");
+  state().setPrefs({ temperature: 0.3 });
+  await state().translate();
+  await settle();
+  state().setPrefs({ temperature: null });
+  await state().translate();
+  await settle();
+  const entries = state().history.filter((entry: Entry) => entry.source === "Sampling");
+  assert.equal(entries.length, 2);
+  const tuned = entries.find((entry: Entry) => entry.settings?.includes("0.3"));
+  state().restore(tuned);
+  assert.equal(state().prefs.temperature, 0.3);
+  state().restore(entries.find((entry: Entry) => entry !== tuned));
+  assert.equal(state().prefs.temperature, null);
+});
+
 test("temperature and top-p overrides reach the run only when set", async () => {
   const seen: (Record<string, number> | undefined)[] = [];
   runner = async (options) => {
