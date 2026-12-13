@@ -1842,3 +1842,16 @@ def test_strata_passes_an_override_with_no_known_target(strata_on_rocm, monkeypa
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx90c"])
     monkeypatch.setenv(key, value)
     assert engine_install.support_reason("strata") is None
+
+
+def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monkeypatch):
+    import types
+
+    torch = types.SimpleNamespace(cuda = types.SimpleNamespace(device_count = lambda: 2))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1034"})
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    torch.cuda.device_count = lambda: 1
+    assert "found gfx1034" in engine_install.support_reason("strata")
+

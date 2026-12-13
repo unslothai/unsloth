@@ -919,6 +919,13 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
     )
 
 
+def _torch_gpu_count() -> int:
+    try:
+        return sys.modules["torch"].cuda.device_count()
+    except Exception:
+        return 0
+
+
 def _hsa_override_unmappable() -> bool:
     """A per-node override, or one ROCr accepts with no gfx name; a rejected value leaves the real target."""
     if any(key.startswith("HSA_OVERRIDE_GFX_VERSION_") for key in os.environ):
@@ -935,6 +942,9 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets, hsa_override_gfx_target
 
     arches = _known_rocm_gpu_arches(wait = wait)
+    if arches and gpu_id is None and len(arches) < _torch_gpu_count():
+        # torch named only some GPUs; an unnamed one may be supported.
+        return None
     if not arches:
         kernel = amd_kfd_gpu_gfx_targets()
         override = hsa_override_gfx_target()
