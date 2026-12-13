@@ -141,7 +141,9 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
     )
     text = out.stdout + out.stderr
     if "SWAPPED False" in text:
-        pytest.skip("this unsloth_zoo does not compile Phi3Attention")
+        pytest.skip(
+            reason = "this unsloth_zoo leaves Phi3Attention.forward uncompiled, so there is no delegation to follow"
+        )
     assert out.returncode == 0, text[-4000:]
     tail = text[-4000:]
     assert "SWAPPED True" in text and "HEAD_READS True" in text and "REGIONS 4" in text, tail
