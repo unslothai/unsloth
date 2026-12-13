@@ -625,6 +625,9 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
+        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
+        # inventory is built in the chat render every area measures.
+        "openChatFiles",
     ],
 }
 

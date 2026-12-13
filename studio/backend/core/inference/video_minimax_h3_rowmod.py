@@ -480,11 +480,14 @@ def _row_mod_block_forward(
     residual = hidden_states
     norm_hidden_states = modulate(self.norm1(hidden_states), scale_msa, shift_msa, adaln_indices)
     attn_output = self.attn(norm_hidden_states, rotary_emb, attention_mask)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_msa, attn_output, adaln_indices)
+    del attn_output
 
     residual = hidden_states
     norm_hidden_states = modulate(self.norm2(hidden_states), scale_mlp, shift_mlp, adaln_indices)
     ff_output = self.ff(norm_hidden_states)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_mlp, ff_output, adaln_indices)
 
     return hidden_states

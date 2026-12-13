@@ -4169,6 +4169,8 @@ def wrappers_over(model: Any) -> tuple:
 def _holds_graphs(handle: Any) -> bool:
     if getattr(handle, "cache", None):
         return True
+    if any(getattr(seg, "cache", None) for seg in getattr(handle, "segments", None) or ()):
+        return True
     fallback = getattr(handle, "fallback_handle", None)
     return fallback is not None and fallback is not handle and _holds_graphs(fallback)
 

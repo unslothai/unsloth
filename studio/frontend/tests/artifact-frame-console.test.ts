@@ -255,11 +255,11 @@ test("opening straight to the source view does not run the page", () => {
   assert.match(index, /store\.openFile\([\s\S]*?\);\s*const tabId = useBrowserStore\.getState\(\)\.activeTabId;\s*if \(tabId\) store\.setFileView\(tabId, \{ mode: view \}\);/);
 });
 
-test("the source view hides the frame instead of unmounting it", () => {
+test("the source and changes views hide the frame instead of unmounting it", () => {
   const fileView = readBrowserSource("file-view.tsx");
   const frameAt = fileView.indexOf("<ArtifactHtmlFrame");
   assert.ok(frameAt > 0);
-  const wrapperAt = fileView.lastIndexOf('source && "hidden"', frameAt);
+  const wrapperAt = fileView.lastIndexOf('(source || changes) && "hidden"', frameAt);
   assert.ok(wrapperAt > 0, "the frame is not rendered inside a hidden wrapper");
 });
 

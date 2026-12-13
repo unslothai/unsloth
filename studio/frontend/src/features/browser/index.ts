@@ -80,14 +80,16 @@ export function openHtmlInBrowser({
   name,
   code,
   view = "preview",
+  diff,
 }: {
   key: string;
   name: string;
   code: string;
   view?: FileViewMode;
+  diff?: string;
 }): void {
   const store = useBrowserStore.getState();
-  store.openFile({ blob: new Blob([code], { type: "text/html" }), name, contentType: "text/html", key: `html:${key}` });
+  store.openFile({ blob: new Blob([code], { type: "text/html" }), name, contentType: "text/html", diff, key: `html:${key}` });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

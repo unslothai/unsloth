@@ -658,6 +658,9 @@ def install_untiled_decode(
     latch_stats = {"latched": 0, "fallback": 0}
     vae.__dict__["_unsloth_tile_latch_stats"] = latch_stats
 
+    def _can_pair(shape: tuple, device: Any) -> bool:
+        return pair_ready and len(shape) == 5 and shape[2] >= 3 and _pair_frames_enabled(device)
+
     def _natural(
         shape: tuple, itemsize: int, device: Any, need: Optional[int], budget: Optional[int]
     ) -> tuple[tuple, Optional[int]]:
@@ -668,7 +671,7 @@ def install_untiled_decode(
             and need * _MARGIN + _MARGIN_BYTES <= budget
             and not (oom_need and need >= oom_need[0])
         )
-        pairable = pair_ready and len(shape) == 5 and shape[2] >= 3 and _pair_frames_enabled(device)
+        pairable = _can_pair(shape, device)
         extra = (
             pair_frames_extra_bytes(family, shape, itemsize = itemsize)
             if pairable and (fits or need is not None)
@@ -767,7 +770,7 @@ def install_untiled_decode(
                 if extra is None:
                     extra = (
                         pair_frames_extra_bytes(family, shape, itemsize = itemsize)
-                        if known[0] == "pair"
+                        if known[0] == "pair" and _can_pair(shape, device)
                         else None
                     )
                 if _usable(known, shape, itemsize, need, extra, free):
@@ -782,7 +785,7 @@ def install_untiled_decode(
                     latch_stats["fallback"] += 1
                     if logger is not None:
                         logger.warning(
-                            "video.vae_untiled: the %s plan this shape keeps on this card does not fit %s MiB free;"
+                            "video.vae_untiled: the %s plan is unavailable for this call (%s MiB free);"
                             " decoding %s this time (the frames can differ from the kept plan's)",
                             "x".join(str(v) for v in known),
                             "?" if free is None else int(free / 2**20),

@@ -6993,6 +6993,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Why the loaded model cannot apply LoRA adapters on its current engine, shown on the "
         "Images page in place of the LoRA picker. Null when supports_lora is true or nothing is loaded.",
     )
+    tp_lora: bool = Field(
+        False,
+        description = "Whether the tensor-parallel denoiser runs LoRA adapters as side branches on its shards: "
+        "adapters apply per request (no load-time bake), whatever the transformer quantization.",
+    )
     supports_controlnet: bool = Field(
         False,
         description = "Whether the loaded model can apply a ControlNet (drives the ControlNet "
