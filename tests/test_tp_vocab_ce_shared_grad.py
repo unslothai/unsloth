@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vocab-parallel CE chunk: the row sum of exp(logits - m) and the target logit share one dense local gradient,
-so backward allocates a single [rows, width] fp32 tile instead of the exp's, the gather's zero filled one and
-their sum."""
-
 import os
 import sys
 
@@ -20,8 +16,6 @@ ROWS, HIDDEN, VOCAB = 24, 16, 512
 
 
 class _DenseTiles(TorchDispatchMode):
-    """Counts fresh [ROWS, VOCAB] fp32 outputs of out of place ops."""
-
     def __init__(self):
         super().__init__()
         self.count = 0
@@ -96,7 +90,6 @@ def test_backward_allocates_one_dense_tile():
     loss = _chunk_loss(head, x, labels, 0, 0)
     with _DenseTiles() as tiles:
         loss.backward()
-    # The logits gradient only: no separate gather gradient or accumulation sum.
     assert tiles.count == 1, tiles.count
 
 

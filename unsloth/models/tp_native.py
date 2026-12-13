@@ -4565,8 +4565,7 @@ def _check_vocab_labels(labels, vocab):
 
 
 class _VocabCELocal(torch.autograd.Function):
-    """Row sum of exp(logits - m) and the target logit sharing one dense gradient: autograd would add the gather's
-    zero filled tile to the exp's."""
+    """Row sum of exp(logits - m) and the target logit share one dense gradient; autograd would add a second tile."""
 
     @staticmethod
     def forward(ctx, logits, m, index):
