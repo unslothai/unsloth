@@ -2457,7 +2457,6 @@ def _archive_and_recall(
                 for index in sorted(keys)
                 if index != newest and index not in pinned and keys[index] in blocks
             ]
-            # Dropping any block but the previous turn's moves the cache break back: keep those first.
             held = sum(blocks[keys[index]]["cost"] for index in earlier[:-1])
             found = None
             if newest is not None and newest not in pinned:
@@ -2465,7 +2464,6 @@ def _archive_and_recall(
                 if reused is not None and reused["cost"] <= room:
                     found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
                 elif force_recall:
-                    # Checkpoint mode past the first turn skips this: auto lookup only on the reset turn.
                     found = lookup(room)
                     if found is not None and held and room > held and (found[2] or 0) + held > room:
                         found = lookup(room - held) or found
@@ -2496,7 +2494,6 @@ def _archive_and_recall(
 
         found, kept, updated = assemble(blocks)
         if blocks and updated is not conversation and count_tokens is not None and budget > 0:
-            # Kept costs come from the counter they were sent under; another model's may disagree.
             try:
                 over = count_tokens(updated) - count_tokens(conversation) > budget
             except Exception:
@@ -2535,7 +2532,6 @@ def _search_recall(
     if top_k <= 0:
         return None
 
-    # Exact recount decides; on overflow halve the turn count (4 -> 2 -> 1) instead of giving up.
     attempts = []
     attempt_k = top_k
     while True:
@@ -2547,7 +2543,6 @@ def _search_recall(
     recall_kwargs = {"branch_messages": branch_messages}
     if query_messages is not None:
         recall_kwargs["query_messages"] = query_messages
-    # Retries re-ask the same queries: encode each once and reuse lexical passes and branch checks.
     with query_vector_memo(), conversation_archive.recall_session():
         for index, k in enumerate(attempts):
             recall = build_conversation_recall(
@@ -2626,7 +2621,6 @@ def _without_recall(message: dict, prefixes: list[str]) -> dict:
 def _sticky_recall_state(
     thread_id: str, conversation: list[dict]
 ) -> tuple[str, dict[int, str], set[int], dict[str, dict]]:
-    # Taken without the blocks: a new summary or eviction moves the head and resets them.
     with _STICKY_RECALL_LOCK:
         state = _STICKY_RECALL.get(thread_id) or {}
     stored = state.get("blocks") or {}
@@ -2642,7 +2636,6 @@ def _sticky_recall_state(
         len(plain),
     )
     head = _message_digest(digests[: first + 1])
-    # Chained over the whole prefix: a repeated exchange later on is a different turn.
     keys = {}
     chain = head
     for index, digest in enumerate(digests):
