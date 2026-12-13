@@ -52,6 +52,7 @@ import {
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
 import { InternetGlyph } from "@/lib/internet-icon";
@@ -2650,33 +2651,8 @@ export function SharedComposer({
         />
       </DropdownMenuItem>
     ),
-    mcp: (
-      <DropdownMenuItem
-        disabled={!supportsTools}
-        className={mcpEnabledForChat ? "text-primary font-medium" : undefined}
-        onSelect={() => setMcpEnabledForChat(searchOn(mcpEnabledForChat))}
-      >
-        <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        <PlusItemText
-          label="MCP"
-          description={
-            !supportsTools ? NEEDS_TOOL_MODEL : mcpEnabledForChat ? plusOffText("MCP") : PLUS_ITEM_DESCRIPTIONS.mcp
-          }
-        />
-      </DropdownMenuItem>
-    ),
-    skills: (
-      <DropdownMenuItem
-        className={skillsOn ? "text-primary font-medium" : undefined}
-        onSelect={() => setSkillsOn(searchOn(skillsOn))}
-      >
-        <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        <PlusItemText
-          label="Skills"
-          description={skillsOn ? plusOffText("Skills") : PLUS_ITEM_DESCRIPTIONS.skills}
-        />
-      </DropdownMenuItem>
-    ),
+    mcp: <PlusMcpSubmenu disabled={!supportsTools} disabledHint={NEEDS_TOOL_MODEL} />,
+    skills: <PlusSkillsSubmenu />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (

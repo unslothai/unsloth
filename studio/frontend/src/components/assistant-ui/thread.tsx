@@ -550,6 +550,7 @@ import {
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -7580,37 +7581,8 @@ const ComposerToolsMenu: FC<{
         />
       </DropdownMenuItem>
     ),
-    mcp: (
-      <DropdownMenuItem
-        disabled={mcpDisabled}
-        className={
-          mcpEnabledForChat && !mcpDisabled
-            ? "text-primary font-medium"
-            : undefined
-        }
-        onSelect={() => setMcpEnabledForChat(searchOn(mcpEnabledForChat))}
-      >
-        <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        <PlusItemText
-          label="MCP"
-          description={
-            mcpDisabled ? NEEDS_TOOL_MODEL : mcpEnabledForChat ? plusOffText("MCP") : PLUS_ITEM_DESCRIPTIONS.mcp
-          }
-        />
-      </DropdownMenuItem>
-    ),
-    skills: (
-      <DropdownMenuItem
-        className={skillsOn ? "text-primary font-medium" : undefined}
-        onSelect={() => setSkillsOn(searchOn(skillsOn))}
-      >
-        <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        <PlusItemText
-          label="Skills"
-          description={skillsOn ? plusOffText("Skills") : PLUS_ITEM_DESCRIPTIONS.skills}
-        />
-      </DropdownMenuItem>
-    ),
+    mcp: <PlusMcpSubmenu disabled={mcpDisabled} disabledHint={NEEDS_TOOL_MODEL} />,
+    skills: <PlusSkillsSubmenu />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>

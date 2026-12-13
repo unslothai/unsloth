@@ -4096,6 +4096,12 @@ html[data-chat-font] .aui-root {
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
 	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-sub-label {
+		padding: calc(8px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(4px * var(--plus-s, 1));
+		font-size: calc(12px * var(--plus-s, 1));
+		font-weight: 400;
+		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+	}
 	.plus-menu-empty {
 		padding: calc(6px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1));
 		font-size: calc(13px * var(--plus-s, 1));

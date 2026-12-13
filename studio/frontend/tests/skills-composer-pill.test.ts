@@ -37,10 +37,12 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   assert.equal(skillsSwitchedOn(true, 0), true);
   assert.equal(skillsSwitchedOn(false, 2), false);
   assert.match(PILL, /role="button"[\s\S]*?setSkillsOn\(false\);[\s\S]*?<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/);
+  // The + panel's Skills row is a submenu whose first item is the switch; a plain pick flips it,
+  // a pick from a + menu search only switches it on.
+  const submenu = await read("../src/features/chat/plus-menu-submenus.tsx");
+  assert.match(submenu, /onSelect=\{\(\) => setSkillsOn\(toggle\(skillsOn\)\)\}/);
   for (const source of [THREAD, SHARED]) {
-    // A plain pick flips it; a pick from a + menu search only switches it on.
-    assert.match(source, /onSelect=\{\(\) => setSkillsOn\(searchOn\(skillsOn\)\)\}/);
-    assert.match(source, /const searchOn = \(on: boolean\) => search\.query !== "" \|\| !on;/);
+    assert.match(source, /skills: <PlusSkillsSubmenu \/>,/);
   }
 });
 

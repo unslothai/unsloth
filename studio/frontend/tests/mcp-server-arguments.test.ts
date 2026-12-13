@@ -813,6 +813,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     "chat-mcp-servers-dialog.tsx",
     "components/edit-project-dialog.tsx",
     "mcp-composer-button.tsx",
+    "plus-menu-submenus.tsx",
     "runtime-provider.tsx",
   ]);
 
