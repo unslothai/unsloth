@@ -200,3 +200,8 @@ test("a template whose added assistant was deleted offers Add again", () => {
   const dialog = read("features/characters/components/assistant-templates-dialog.tsx");
   assert.match(dialog, /const characterId = library\[added\[template\.id\]\] \? added\[template\.id\] : undefined;/);
 });
+
+test("an assistant's opening message stays editable while it is being cleared", () => {
+  const editor = read("features/characters/pages/character-editor-page.tsx");
+  assert.match(editor, /greeting: !assistant \|\| Boolean\(original\?\.firstMes\.trim\(\) \|\| original\?\.alternateGreetings\.length\)/);
+});

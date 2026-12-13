@@ -82,7 +82,8 @@ export function CharacterEditorPage({
     note: !assistant || Boolean(draft.depthPrompt?.prompt.trim()),
     examples: !assistant || Boolean(draft.mesExample.trim()),
     lorebook: !assistant || Boolean(draft.characterBook?.entries.length),
-    greeting: !assistant || Boolean(draft.firstMes.trim() || draft.alternateGreetings.length),
+    // From the saved card, so clearing the field while typing does not unmount it.
+    greeting: !assistant || Boolean(original?.firstMes.trim() || original?.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
   const title = original
