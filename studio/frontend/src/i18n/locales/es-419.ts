@@ -1792,14 +1792,12 @@ export const es419 = {
     },
     keyboardShortcuts: {
       title: "Atajos de teclado",
-      intro:
-        "Para cambiar un atajo, selecciona la combinación de teclas y luego presiona las nuevas teclas",
+      intro: "Revisa y cambia los atajos de teclado",
       searchPlaceholder: "Buscar atajos…",
       keystrokePlaceholder: "Presiona un atajo para buscar",
       searchByKeystrokes: "Buscar por teclas",
       searchByName: "Buscar por nombre",
       noResults: "Ningún atajo coincide con esa búsqueda.",
-      unassigned: "Sin asignar",
       recording: "Presiona la secuencia de teclas",
       needsModifier:
         "Agrega ⌘, Ctrl o Alt. Una tecla sola capturaría lo que escribes.",
@@ -1815,6 +1813,9 @@ export const es419 = {
       altGraphUnsupported:
         "Las combinaciones con AltGr no se pueden usar como atajos.",
       desktopOnly: "Solo en la aplicación de escritorio",
+      all: "Todos",
+      addShortcut: "Agregar atajo",
+      remove: "Quitar atajo",
       groups: {
         composer: "Redactor",
         chat: "Chat",

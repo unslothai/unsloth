@@ -976,7 +976,7 @@ test("every locale overlay carries the shortcut strings", async () => {
       `${locale} is missing the settings.keyboardShortcuts subtree`,
     );
     const subtree = source.slice(at, source.indexOf("\n    },", at));
-    for (const key of ["title", "resetAll", "conflictShadowed", "unassigned"]) {
+    for (const key of ["title", "resetAll", "conflictShadowed", "addShortcut", "remove"]) {
       assert.ok(
         subtree.includes(`${key}:`),
         `${locale} is missing settings.keyboardShortcuts.${key}`,
@@ -995,11 +995,15 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
-test("a cleared alternate keeps its row, so it can be restored", async () => {
-  // Clearing a slot stores null, so keying off the resolved value would hide its restore control.
+test("a cleared chord leaves + and the row's restore control", async () => {
+  // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
-    /hasAlternate =\s*\n\s*defaultBindingFor\(def, "alternate", mac\) !== null/,
+    /const freeSlot = SHORTCUT_SLOTS\.find\(\(slot\) => !shownSlots\.includes\(slot\)\);/,
+  );
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /\{Object\.hasOwn\(overrides, def\.id\) && !isRecording \? \(\s*<IconButton\s+icon=\{UndoIcon\}/,
   );
 });
 

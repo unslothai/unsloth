@@ -1782,14 +1782,12 @@ export const vi = {
     },
     keyboardShortcuts: {
       title: "Phím tắt",
-      intro:
-        "Để thay đổi một phím tắt, hãy chọn tổ hợp phím rồi nhập các phím mới",
+      intro: "Xem và thay đổi phím tắt",
       searchPlaceholder: "Tìm kiếm phím tắt…",
       keystrokePlaceholder: "Nhấn phím tắt để tìm kiếm",
       searchByKeystrokes: "Tìm theo tổ hợp phím",
       searchByName: "Tìm theo tên",
       noResults: "Không có phím tắt nào khớp với tìm kiếm.",
-      unassigned: "không có",
       recording: "Nhấn chuỗi phím",
       needsModifier:
         "Thêm ⌘, Ctrl hoặc Alt. Một phím đơn sẽ chặn việc nhập văn bản.",
@@ -1804,6 +1802,9 @@ export const vi = {
       metaUnsupported: "Không thể dùng phím Windows trong phím tắt.",
       altGraphUnsupported: "Không thể dùng tổ hợp AltGr làm phím tắt.",
       desktopOnly: "Chỉ có trong ứng dụng máy tính",
+      all: "Tất cả",
+      addShortcut: "Thêm phím tắt",
+      remove: "Xóa phím tắt",
       groups: {
         composer: "Khung soạn thảo",
         chat: "Trò chuyện",

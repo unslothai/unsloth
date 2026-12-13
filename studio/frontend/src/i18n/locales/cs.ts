@@ -1785,14 +1785,12 @@ export const cs = {
     },
     keyboardShortcuts: {
       title: "Klávesové zkratky",
-      intro:
-        "Pokud chcete zkratku změnit, vyberte kombinaci kláves a potom stiskněte nové klávesy",
+      intro: "Zkontrolujte a změňte klávesové zkratky",
       searchPlaceholder: "Hledat zkratky…",
       keystrokePlaceholder: "Stiskněte zkratku, kterou chcete vyhledat",
       searchByKeystrokes: "Hledat podle kláves",
       searchByName: "Hledat podle názvu",
       noResults: "Hledání neodpovídají žádné zkratky.",
-      unassigned: "žádná",
       recording: "Stiskněte posloupnost kláves",
       needsModifier:
         "Přidejte ⌘, Ctrl nebo Alt. Samotná klávesa by zachytávala psaní.",
@@ -1806,6 +1804,9 @@ export const cs = {
       metaUnsupported: "Klávesu Windows nelze ve zkratkách použít.",
       altGraphUnsupported: "Kombinace s AltGr nelze použít jako zkratky.",
       desktopOnly: "Pouze v desktopové aplikaci",
+      all: "Vše",
+      addShortcut: "Přidat zkratku",
+      remove: "Odebrat zkratku",
       groups: {
         composer: "Pole zprávy",
         chat: "Chat",
