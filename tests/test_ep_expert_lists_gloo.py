@@ -1227,7 +1227,12 @@ def _case_cast_after_shard(
             if ".experts." in n:
                 live[n] = t.detach().clone()
     merged = lists.gather_list_state(model, mesh.get_group(), dst = 0)
-    return {"range": (shard.lo, shard.hi), "live": live, "merged": merged}
+    # Experts holding different buffers: an adapter save gathers no buffers, so it neither reads nor needs them.
+    if shard.lo < shard.hi:
+        del model[0].experts._modules[str(shard.lo)]._buffers["scale"]
+    shard.uniform_buffers = False
+    adapter = lists.gather_list_state(model, mesh.get_group(), dst = 0, adapter = True)
+    return {"range": (shard.lo, shard.hi), "live": live, "merged": merged, "adapter": adapter}
 
 
 def _case_agree_upcast(rank, world, tmp):
@@ -1259,6 +1264,10 @@ def test_ep_expert_lists_gather_follows_a_cast_after_sharding(mixed):
     for k, v in live.items():
         assert merged[k].dtype == v.dtype, k
         assert torch.equal(merged[k], v), k
+    adapter = results[0]["adapter"]
+    assert set(adapter) == {k for k in live if not k.endswith(".scale")}
+    for k, v in adapter.items():
+        assert torch.equal(v, live[k]), k
 
 
 def test_ep_resume_upcast_is_agreed_across_ranks():

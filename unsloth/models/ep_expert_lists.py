@@ -931,7 +931,7 @@ def gather_list_state(
     names = {id(m): n for n, m in model.named_modules()}
     receives = dst is None or dist.get_rank() == dst
     merged = {} if receives else None
-    live = _live_dtypes(model, group)
+    live = _live_dtypes(model, group, adapter)
     for (block, shard, lst), (actual, slots) in zip(_containers(model), live):
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
@@ -1001,7 +1001,7 @@ def gather_list_state(
     return merged
 
 
-def _live_dtypes(model, group):
+def _live_dtypes(model, group, adapter):
     """Per container: ({(global expert, name): dtype} of every expert, {(slot j, name): dtype} the slot is sent
     as). The meta template keeps sharding-time dtypes, but an in place cast afterwards (the CPU trainer's float32
     LoRA upcast, a resume's) changes the live ones, possibly for only some experts (frozen ones keep theirs). A
@@ -1014,7 +1014,10 @@ def _live_dtypes(model, group):
     for _, shard, lst in containers:
         template = lst.__dict__["_template"]
         names = [n for n, _ in template.named_parameters()]
-        names += [n for n, _, _ in _persistent_buffer_layout(template)]
+        if not adapter and getattr(
+            shard, "uniform_buffers", True
+        ):  # else not gathered (or refused below)
+            names += [n for n, _, _ in _persistent_buffer_layout(template)]
         local.append(
             {
                 (e, n): _tensor(lst._modules[str(e)], n).dtype
