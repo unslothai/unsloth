@@ -185,6 +185,22 @@ def test_the_cached_decoder_follows_the_fold_switch(tmp_path, monkeypatch):
     assert all(isinstance(u, torch.nn.ConvTranspose2d) for u in _upsamplers(tv._load_decoder(path)))
 
 
+@pytest.mark.parametrize("fold_env", [None, "0"])
+def test_a_cold_load_under_inference_mode_builds_the_decoder(tmp_path, monkeypatch, fold_env):
+    if fold_env is not None:
+        monkeypatch.setenv(_FOLD_ENV, fold_env)
+    vae, path = _tiny_vae_file(tmp_path)
+    with torch.inference_mode():
+        tv.prepare(path)
+    dec = tv._load_decoder(path)
+    assert all(
+        isinstance(u, torch.nn.ConvTranspose2d) == (fold_env is None) for u in _upsamplers(dec)
+    )
+    torch.manual_seed(3)
+    z = torch.randn(1, _TINY["latent_channels"], 12, 10)
+    assert (_raw_decode(dec, z) - _raw_decode(vae.eval(), z)).abs().max().item() < 1e-5
+
+
 def test_cuda_strip_gate_is_unchanged_on_cpu_tensors():
     from core.inference import diffusion_vae_strips as strips
     assert strips._fold_on(torch.zeros(1, 4, 2, 2)) is False
