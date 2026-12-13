@@ -429,3 +429,33 @@ def test_real_torchao_int8_weight_counts_its_inner_tensors():
         pytest.skip("not a traceable subclass in this torchao")
     counted = sum(n for _dev, _key, n in U._device_storages(w))
     assert 1024 * 1024 <= counted < 1024 * 1024 * 2  # int8 codes plus scales, not the bf16 size
+
+
+def _fresh_decode(
+    monkeypatch,
+    z,
+    free_gib,
+    vae = None,
+):
+    vae = _gate(monkeypatch, [free_gib], vae)  # a fresh wrapper, as in a new process
+    vae.decode(z)
+    return vae.seen
+
+
+def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path):
+    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later
+    process, after the pressure was gone."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 11, 44, 80)
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+    oom = _gate(monkeypatch, [10.0], _FakeVae(oom_wide = True))
+    oom.decode(z)
+    assert oom.seen == [(704, 704, True), (256, 256, True)]
+    oom.oom_wide = False
+    oom.decode(z)
+    assert oom.seen[2] == (
+        256,
+        256,
+        True,
+    )  # this process keeps the plan that did not run out of memory
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]

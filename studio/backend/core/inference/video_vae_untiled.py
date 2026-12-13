@@ -392,7 +392,8 @@ STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
 # fixed by the card and placement (total memory minus the VRAM Budget reserve, the resident weights and a context
 # allowance), never from a free-memory reading, which moves with the CUDA graph speed check, torch's cache and earlier
 # renders; off CUDA it comes from free memory. The plan is then fixed on this card: more free memory no longer
-# upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it.
+# upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it; an
+# out-of-memory fallback inside it replaces it in this process only, never in the stored plan.
 # "0": the sticky plan as before (upgrades on more free memory, a shortfall replaces it).
 TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
 # "0": keep plans in this process only; a path: store them in that file instead of the Studio cache root.
@@ -830,10 +831,11 @@ def install_untiled_decode(
                     if used[-1] != known:
                         _store_plan(key, used[-1])
                 elif plan == known:
-                    # the kept (or newly latched) plan ran; an out-of-memory fallback inside it replaces it
+                    # the kept (or newly latched) plan ran; an out-of-memory fallback inside it replaces it in this
+                    # process only: the pressure behind it can be gone in the next one, which keeps the stored plan
                     plans[key] = used[-1]
-                    if used[-1] != known or latch_new is not None:
-                        _store_plan(key, used[-1])
+                    if latch_new is not None:
+                        _store_plan(key, latch_new)
                 elif latch_new is not None:
                     # the new latch did not fit this decode: keep it for the decodes it does fit
                     plans[key] = latch_new
