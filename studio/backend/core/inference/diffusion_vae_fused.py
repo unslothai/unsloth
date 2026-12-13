@@ -1547,9 +1547,15 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` there fails the trace's own guard on it, and the
+            # next call recompiles the enclosing graph.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
