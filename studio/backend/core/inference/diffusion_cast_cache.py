@@ -1115,12 +1115,11 @@ def map_zimage_from_source(
         ):
             continue
         try:
-            # Only a writable disk, never tmpfs. _persist checks space again under the writer lock.
+            # Writable non-tmpfs disk only; _persist rechecks under the writer lock.
             free = spill_capacity_mib(_cache.cache_root())
             if free is None or (free << 20) < cand.nbytes + _cache._DISK_MARGIN_BYTES:
                 return None
-            # Allow one fp32 input (150 MiB on Turbo), its half cast and the writer's 256 MiB
-            # flush interval above the normal host reserve. Decline oversized custom checkpoints.
+            # One <=256 MiB fp32 tensor, its half cast and the 256 MiB flush must fit the 1 GiB room.
             for shard in cand.shards:
                 header = _shard_header(shard)
                 if not header:

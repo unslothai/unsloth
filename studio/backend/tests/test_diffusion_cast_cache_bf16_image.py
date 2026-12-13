@@ -254,8 +254,7 @@ def test_rocm_zimage_cold_cast(image_dir, monkeypatch, case):
 
     from core.inference import diffusion as D, diffusion_small_host as sh
 
-    # Price the tiny real shards like the 15 GiB RX 7900 XTX pod. Keep the real refusal,
-    # source writer, manifest, cache reader and Diffusers model construction.
+    # Tiny real shards priced like a 15 GiB-host RX 7900 XTX; real refusal, writer and reader.
     host = {"fits": (32768, 20000), "no_room": (15360, 3300)}.get(case, (15360, 13256))
     monkeypatch.setattr(D, "host_ram_mib", lambda: host)
     monkeypatch.setattr(

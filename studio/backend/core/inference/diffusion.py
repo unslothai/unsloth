@@ -17011,7 +17011,6 @@ class DiffusionBackend:
                     target,
                     dtype,
                     lora_active = lora_active,
-                    # variant is None here (refuse_rocm requires it)
                     dense_denoiser = dense_denoiser,
                     force = force,
                     cast_cached = cast_cached,
