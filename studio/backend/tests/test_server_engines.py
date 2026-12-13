@@ -1865,8 +1865,9 @@ def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, m
         {"vendor": "amd", "name": "AMD Radeon RX 5700 XT"},
         {"vendor": "amd", "name": "AMD Radeon RX6500 XT", "gfx": "gfx1034"},
     ]
-    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices})
+    monkeypatch.setattr(
+        hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices}
+    )
     assert "found gfx1010, gfx1034" in engine_install.support_reason("strata")
     devices[0]["name"] = "AMD Radeon RX 6800"
     assert engine_install.support_reason("strata") is None
-
