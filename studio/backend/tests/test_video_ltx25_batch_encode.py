@@ -426,7 +426,6 @@ def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
     def render():
         return r.batched(prompts) if size > 1 else r.encode(prompts[0])
 
-    # Room for one pair, not four; the guard-off control runs under the same limit.
     fs = SimpleNamespace(f_frsize = 4096, f_bavail = 4 if size > 1 else 1)
     monkeypatch.setattr(
         worker,
@@ -438,7 +437,6 @@ def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
 
     def send(msg):
         messages.append(msg["type"])
-        # The rig uses a thread queue: round-trip through the multiprocessing pickler.
         if msg["type"] == "conditioning_bytes" or "inline_rows" in msg:
             msg = ForkingPickler.loads(ForkingPickler.dumps(msg))
         put(msg)
@@ -471,7 +469,7 @@ def test_conditioning_chunks_skip_abandoned_reply_and_check_completeness():
         worker._send_inline(q, {"id": seq, "type": "embeds"}, [(x, mask)])
 
     send(1)
-    q.get()  # cancelled after the first chunk
+    q.get()
     send(2)
     read = v25.Ltx25TextEncoderClient._get
     msg = read(client, None, "test", request_id = 2)

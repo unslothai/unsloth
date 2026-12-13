@@ -1662,8 +1662,7 @@ def _bind_device(config: dict) -> None:
 
 
 def _send_conditioning(queue: Any, reply: dict) -> None:
-    """Keep a reply too large for Linux /dev/shm off it: torch shares CPU storages in the queue's
-    feeder thread, where an allocation failure drops the reply silently and the server waits forever."""
+    """Keep oversized replies off /dev/shm: torch's feeder-thread shm sharing drops them silently when it fails."""
     if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
         try:
             fs = os.statvfs("/dev/shm")
@@ -1682,7 +1681,6 @@ def _send_conditioning(queue: Any, reply: dict) -> None:
 def _send_inline(queue: Any, reply: dict, rows: list) -> None:
     import torch
 
-    # uint8 numpy views: keep bf16 bytes, skip torch's shm reducer, and copy one chunk at a time in the feeder.
     chunk = 4 << 20
     for pair in rows:
         for t in pair:
