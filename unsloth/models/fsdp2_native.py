@@ -6077,7 +6077,7 @@ def _decode_dcp_adamw4bit(
                         entry[key] = entry[key][rows]
                 entry = AdamW4bit._export_shard(p, entry, group, codebook)
             if torchao is not None:
-                # Match a dense DCP load into torchao's live buffers, including small dense shards.
+                # Match a dense DCP load into torchao's live buffers.
                 for key in ("exp_avg", "exp_avg_sq"):
                     buffer = torchao._new_buffer(p, key == "exp_avg")
                     buffer.copy_(entry[key])
@@ -6137,8 +6137,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
 
 
 def _torchao_dcp_copy_mode(optimizer):
-    """DCP copies directly between the saved shard and the destination buffer.
-    torchao's cross-format copy_ paths expect an ordinary tensor as the source."""
+    """torchao's cross-format copy_ expects an ordinary tensor as source, so dequantize it first."""
     from .portable_resume import _torchao_low_bit
 
     if not _torchao_low_bit(optimizer):
@@ -6236,8 +6235,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         is_local_shard_bnb_optimizer(optimizer)
         and getattr(optimizer, "optimizer_name", None) == "adam"
     ):
-        # Packed AdamW4bit codes have no state1 / state2: the bitsandbytes loader would keep the step
-        # and zero both moments.
+        # Packed AdamW4bit codes have no state1 / state2; bitsandbytes would keep the step and zero both moments.
         _decode_dcp_adamw4bit(root, state)
     elif _torchao_low_bit(optimizer):
         _decode_dcp_adamw4bit(root, state, torchao = optimizer)
