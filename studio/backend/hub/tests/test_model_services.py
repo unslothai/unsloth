@@ -7919,6 +7919,88 @@ def test_update_before_its_manifest_does_not_count_the_old_revision(
     assert result["target_present"] is True, result
 
 
+def _copy_layout_update_progress(monkeypatch, tmp_path, *, manifest_hash, new_hash, state):
+    """Progress of an update whose old quant sits in a Windows copy-layout snapshot (no blobs, no symlink) that an earlier Studio download recorded a manifest for."""
+    old_commit = "a" * 40
+    entry = tmp_path / "models--Org--Model-GGUF"
+    (entry / "snapshots" / old_commit).mkdir(parents = True)
+    (entry / "blobs").mkdir()
+    (entry / "snapshots" / old_commit / "model-Q4_K_M.gguf").write_bytes(b"x" * 1000)
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text(old_commit)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    assert download_manifest.write_manifest(
+        "model",
+        "Org/Model-GGUF",
+        "Q4_K_M",
+        [download_manifest.ExpectedFile("model-Q4_K_M.gguf", 1000, manifest_hash)],
+        "http",
+        hub_cache = entry.parent,
+        commit_hash = old_commit,
+        metadata_derived = True,
+    )
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    expected = (download_manifest.ExpectedFile("model-Q4_K_M.gguf", 1000, new_hash),)
+    return snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        registry = SimpleNamespace(
+            get_job = lambda _key: SimpleNamespace(state = state),
+            get_job_metadata = lambda _key: SimpleNamespace(completed_baseline_bytes = 0),
+        ),
+        metadata_resolver = lambda *_a: (1000, frozenset({new_hash})),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path,
+        expected_files_resolver = lambda *_a: expected,
+        manifest_before_transfer = True,
+    )
+
+
+def test_update_ignores_the_previous_downloads_manifest(monkeypatch, tmp_path):
+    """Until the update's worker writes its own manifest, the one an earlier Studio download left names the old revision, and read as that revision being this download, finished (#23195)."""
+    result = _copy_layout_update_progress(
+        monkeypatch, tmp_path, manifest_hash = "old" * 8, new_hash = "new" * 8, state = "running"
+    )
+
+    assert result["downloaded_bytes"] == 0, result
+    assert result["progress"] == 0, result
+    assert result["complete_on_disk"] is False, result
+    assert result["target_present"] is True, result
+
+
+def test_running_download_keeps_its_own_manifest(monkeypatch, tmp_path):
+    """A manifest naming the hashes this download fetches is this download's: the finished copy still reads complete."""
+    result = _copy_layout_update_progress(
+        monkeypatch, tmp_path, manifest_hash = "new" * 8, new_hash = "new" * 8, state = "running"
+    )
+
+    assert result["downloaded_bytes"] == 1000, result
+    assert result["progress"] == 1.0, result
+    assert result["complete_on_disk"] is True, result
+
+
+def test_manifest_names_other_hashes():
+    manifest = download_manifest.Manifest(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        variant = "Q4_K_M",
+        started_at = "",
+        expected_files = (
+            download_manifest.ExpectedFile("model-Q4_K_M.gguf", 10, "old"),
+            download_manifest.ExpectedFile("mmproj-F16.gguf", 5, None),
+        ),
+    )
+
+    assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset({"new"})) is True
+    assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset({"old", "x"})) is False
+    # Nothing to compare against is no evidence of another revision.
+    assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset()) is False
+    assert snapshot_progress.manifest_names_other_hashes(None, frozenset({"new"})) is False
+
+
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
     """Classification must not block unrelated event-loop work."""
     from hub.services.models import local_inventory
