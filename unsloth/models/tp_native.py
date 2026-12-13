@@ -8499,13 +8499,7 @@ def _tp_forward_set_epoch(data_loader):
 
 
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
-    """TRL's GRPO RepeatSampler sized for one shared tensor parallel batch.
-
-    TRL sizes generation_batch_size with every process, so its prompt block (generation_batch_size /
-    num_generations) counts each tp rank as a separate data rank. The tp ranks read the same rows, and each
-    loads and generates only per_device_train_batch_size * steps_per_generation of them: a block tp times too
-    large repeats one part and never reaches the rest (tp 2 saw half the prompts of an epoch, with or without
-    dp). Only the stock sampler with local generation is resized here; context parallel keeps TRL's block."""
+    """Resize TRL's GRPO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args
     num_generations = getattr(args, "num_generations", None)
     steps = getattr(args, "steps_per_generation", None)

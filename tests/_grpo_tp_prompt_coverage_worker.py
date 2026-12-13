@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchrun --nproc-per-node 2 worker for test_grpo_tp_prompt_coverage_gloo.py: GRPO under UNSLOTH_TP_SIZE=2 on CPU."""
-
 import json
 import os
 import sys

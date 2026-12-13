@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO under tensor parallel covers every prompt of an epoch (gloo CPU ranks, UNSLOTH_TP_SIZE=2, dp 1 and 2).
-
-TRL sizes generation_batch_size with every process, so its RepeatSampler prompt block counted each tp rank as a
-separate data rank. The tp ranks read the same rows and generate only per_device_train_batch_size *
-steps_per_generation of them, so batch 1 x accumulation 2 repeated one prompt and never reached the next: 4 of
-8 prompts per epoch (dp 2 too). Batch 1 x accumulation 1 paired each completion with its own tp copy in the group mean
-(zero advantage, zero gradient every step); it is now refused before training."""
+"""GRPO under tensor parallel reaches every prompt of an epoch (gloo CPU ranks, dp 1 and 2)."""
 
 import json
 import os
@@ -82,7 +76,6 @@ def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc):
     aligned = [res["1x2"] for res in replicas]
     for res in aligned:
         assert res["error"] is None, res["error"]
-        # Every generation scores one complete group of the same prompt.
         assert all(len(group) == 2 and group[0] == group[1] for group in res["seen"]), res["seen"]
         assert all(g > 0 for g in res["grad_norms"]), res["grad_norms"]
     scored = sorted(group[0] for res in aligned for group in res["seen"])
