@@ -698,7 +698,10 @@ class H3StreamEncode(StreamEncode):
             for values in self._pixel:
                 host = torch.tensor(values, dtype = torch.float32)
                 if device.type == "cuda" and host_pinning_allowed(device):
-                    host = host.pin_memory()
+                    try:
+                        host = host.pin_memory()
+                    except Exception:  # noqa: BLE001 - pin refused: the pageable constants are the same values
+                        pass
                 pair.append(host.to(device, non_blocking = True).view(1, -1, 1, 1, 1))
             held = (device, tuple(pair))
             self._pixel_on = held

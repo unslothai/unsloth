@@ -270,3 +270,28 @@ def test_a_refused_encoder_thread_keeps_the_passive_stream_closable(monkeypatch)
     # close() must not join a thread that never started
     assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
     assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_pin_keeps_the_pixel_constants(monkeypatch):
+    pipe = _Pipe(_vae())
+    session = _open(pipe)
+    cuda = torch.device("cuda")
+    real_to = torch.Tensor.to
+
+    def refuse_pin(self, *args, **kwargs):
+        raise RuntimeError("host pin refused")
+
+    def to(self, *args, **kwargs):
+        # this host has no CUDA: the copy to the card is the identity
+        if args and args[0] == cuda:
+            return self
+        return real_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(vse, "host_pinning_allowed", lambda device: True)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", refuse_pin)
+    monkeypatch.setattr(torch.Tensor, "to", to)
+    mean, std = session._pixel_tensors(cuda)
+    monkeypatch.undo()
+    assert mean.flatten().tolist() == pytest.approx(list(_PIXEL[0]))
+    assert std.flatten().tolist() == pytest.approx(list(_PIXEL[1]))
+    session.close()
