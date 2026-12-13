@@ -86,6 +86,11 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   permissions: "Sandbox and approval mode",
 } as const;
 
+/** An on toggle's description: what picking it now does, as ChatGPT's rows say. */
+export function plusOffText(label: string): string {
+  return `Turn ${/^[A-Z]{2,}/.test(label) ? label : label.toLowerCase()} off`;
+}
+
 const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
   addFiles: "Add photos & files",
@@ -213,6 +218,39 @@ export function usePlusMenuSearch(
     const first = content?.querySelector<HTMLElement>(FIRST_RESULT);
     (first ?? content)?.focus();
   }, [query]);
+
+  // Fade the bottom edge while rows sit below it, as ChatGPT's panel does.
+  useEffect(() => {
+    if (!open) return;
+    let detach: (() => void) | undefined;
+    let frame = 0;
+    // The portaled content mounts a frame after `open`, so wait for it.
+    const attach = () => {
+      const content = contentRef.current;
+      const viewport = content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-viewport"]');
+      if (!content || !viewport) {
+        frame = requestAnimationFrame(attach);
+        return;
+      }
+      const update = () => {
+        const below = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 1;
+        content.toggleAttribute("data-more-below", below);
+      };
+      update();
+      viewport.addEventListener("scroll", update, { passive: true });
+      const observer = new ResizeObserver(update);
+      observer.observe(viewport);
+      detach = () => {
+        viewport.removeEventListener("scroll", update);
+        observer.disconnect();
+      };
+    };
+    attach();
+    return () => {
+      cancelAnimationFrame(frame);
+      detach?.();
+    };
+  }, [open, query]);
 
   return { query, onKeyDown, reset, contentRef };
 }

@@ -538,6 +538,7 @@ import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import {
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
+  plusOffText,
   PlusMenuFooter,
   PlusComposerSettingsItem,
   PlusMenuNoResults,
@@ -7545,16 +7546,11 @@ const ComposerToolsMenu: FC<{
               ? "Off in temporary chats"
               : researchDisabled
                 ? NEEDS_TOOL_MODEL
-                : PLUS_ITEM_DESCRIPTIONS.deepResearch
+                : deepResearchEnabled
+                  ? plusOffText("Deep research")
+                  : PLUS_ITEM_DESCRIPTIONS.deepResearch
           }
         />
-        {deepResearchEnabled && !researchDisabled ? (
-          <HugeiconsIcon
-            icon={Tick02Icon}
-            strokeWidth={2}
-            className="ml-auto"
-          />
-        ) : null}
       </DropdownMenuItem>
     ) : null,
     browserUse: <BrowserAgentMenuItem />,
@@ -7576,10 +7572,12 @@ const ComposerToolsMenu: FC<{
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
-        <PlusItemText label="Chat with files" description={PLUS_ITEM_DESCRIPTIONS.chatWithFiles} />
-        {ragEnabled && !ragDisabled ? (
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
-        ) : null}
+        <PlusItemText
+          label="Chat with files"
+          description={
+            ragEnabled && !ragDisabled ? plusOffText("Chat with files") : PLUS_ITEM_DESCRIPTIONS.chatWithFiles
+          }
+        />
       </DropdownMenuItem>
     ),
     mcp: (
@@ -7595,11 +7593,10 @@ const ComposerToolsMenu: FC<{
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
         <PlusItemText
           label="MCP"
-          description={mcpDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.mcp}
+          description={
+            mcpDisabled ? NEEDS_TOOL_MODEL : mcpEnabledForChat ? plusOffText("MCP") : PLUS_ITEM_DESCRIPTIONS.mcp
+          }
         />
-        {mcpEnabledForChat && !mcpDisabled ? (
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
-        ) : null}
       </DropdownMenuItem>
     ),
     skills: (
@@ -7608,10 +7605,10 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setSkillsOn(searchOn(skillsOn))}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
-        {skillsOn ? (
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
-        ) : null}
+        <PlusItemText
+          label="Skills"
+          description={skillsOn ? plusOffText("Skills") : PLUS_ITEM_DESCRIPTIONS.skills}
+        />
       </DropdownMenuItem>
     ),
     memory: <MemoryMenuItem threadId={activeThreadId} />,
@@ -7867,15 +7864,14 @@ const ComposerToolsMenu: FC<{
           <InternetGlyph />
           <PlusItemText
             label="Web search"
-            description={searchDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.webSearch}
+            description={
+              searchDisabled
+                ? NEEDS_TOOL_MODEL
+                : toolsEnabled
+                  ? plusOffText("Web search")
+                  : PLUS_ITEM_DESCRIPTIONS.webSearch
+            }
           />
-          {toolsEnabled && !searchDisabled ? (
-            <HugeiconsIcon
-              icon={Tick02Icon}
-              strokeWidth={2}
-              className="ml-auto"
-            />
-          ) : null}
         </DropdownMenuItem>
         ) : null}
         {shows("tools") ? (
@@ -7896,15 +7892,14 @@ const ComposerToolsMenu: FC<{
           />
           <PlusItemText
             label="Tools"
-            description={codeDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.tools}
+            description={
+              codeDisabled
+                ? NEEDS_TOOL_MODEL
+                : codeToolsEnabled
+                  ? plusOffText("Tools")
+                  : PLUS_ITEM_DESCRIPTIONS.tools
+            }
           />
-          {codeToolsEnabled && !codeDisabled ? (
-            <HugeiconsIcon
-              icon={Tick02Icon}
-              strokeWidth={2}
-              className="ml-auto"
-            />
-          ) : null}
         </DropdownMenuItem>
         ) : null}
         {deepResearchWithTools && shows("deepResearch") ? plusMenuNodes.deepResearch : null}
@@ -7921,15 +7916,14 @@ const ComposerToolsMenu: FC<{
             <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
             <PlusItemText
               label="Images"
-              description={imageDisabled ? "Load a model first" : PLUS_ITEM_DESCRIPTIONS.images}
+              description={
+                imageDisabled
+                  ? "Load a model first"
+                  : imageToolsEnabled
+                    ? plusOffText("Images")
+                    : PLUS_ITEM_DESCRIPTIONS.images
+              }
             />
-            {imageToolsEnabled && !imageDisabled ? (
-              <HugeiconsIcon
-                icon={Tick02Icon}
-                strokeWidth={2}
-                className="ml-auto"
-              />
-            ) : null}
           </DropdownMenuItem>
         )}
         {isDictating && shows("permissions") ? <BypassPermissionsMenuItem /> : null}

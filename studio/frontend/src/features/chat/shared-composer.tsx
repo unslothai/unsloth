@@ -40,6 +40,7 @@ import { AiSpeechIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-deri
 import {
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
+  plusOffText,
   PlusMenuFooter,
   PlusComposerSettingsItem,
   PlusMenuNoResults,
@@ -55,7 +56,6 @@ import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { MicIcon } from "@/lib/mic-icon";
-import { MenuTickIcon } from "@/lib/tick-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
@@ -2643,10 +2643,12 @@ export function SharedComposer({
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
-        <PlusItemText label="Chat with files" description={PLUS_ITEM_DESCRIPTIONS.chatWithFiles} />
-        {ragEnabled && !ragDisabled ? (
-          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-        ) : null}
+        <PlusItemText
+          label="Chat with files"
+          description={
+            ragEnabled && !ragDisabled ? plusOffText("Chat with files") : PLUS_ITEM_DESCRIPTIONS.chatWithFiles
+          }
+        />
       </DropdownMenuItem>
     ),
     mcp: (
@@ -2658,11 +2660,10 @@ export function SharedComposer({
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
         <PlusItemText
           label="MCP"
-          description={supportsTools ? PLUS_ITEM_DESCRIPTIONS.mcp : NEEDS_TOOL_MODEL}
+          description={
+            !supportsTools ? NEEDS_TOOL_MODEL : mcpEnabledForChat ? plusOffText("MCP") : PLUS_ITEM_DESCRIPTIONS.mcp
+          }
         />
-        {mcpEnabledForChat ? (
-          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-        ) : null}
       </DropdownMenuItem>
     ),
     skills: (
@@ -2671,10 +2672,10 @@ export function SharedComposer({
         onSelect={() => setSkillsOn(searchOn(skillsOn))}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
-        {skillsOn ? (
-          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-        ) : null}
+        <PlusItemText
+          label="Skills"
+          description={skillsOn ? plusOffText("Skills") : PLUS_ITEM_DESCRIPTIONS.skills}
+        />
       </DropdownMenuItem>
     ),
     // Two chats at once, so this is the account-wide switch only.
@@ -2721,8 +2722,7 @@ export function SharedComposer({
         onSelect={handleExitCompare}
       >
         <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={2} />
-        <PlusItemText label="Compare chat" description="On. Select to go back to one chat" />
-        <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+        <PlusItemText label="Compare chat" description={plusOffText("Compare chat")} />
       </DropdownMenuItem>
     ),
     exportChat: (
@@ -3010,15 +3010,14 @@ export function SharedComposer({
                   <InternetGlyph />
                   <PlusItemText
                     label="Web search"
-                    description={searchDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.webSearch}
+                    description={
+                      searchDisabled
+                        ? NEEDS_TOOL_MODEL
+                        : toolsEnabled
+                          ? plusOffText("Web search")
+                          : PLUS_ITEM_DESCRIPTIONS.webSearch
+                    }
                   />
-                  {toolsEnabled && !searchDisabled ? (
-                    <HugeiconsIcon
-                      icon={MenuTickIcon}
-                      strokeWidth={2}
-                      className="ml-auto"
-                    />
-                  ) : null}
                 </DropdownMenuItem>
                 ) : null}
                 {shows("tools") ? (
@@ -3039,15 +3038,14 @@ export function SharedComposer({
                   />
                   <PlusItemText
                     label="Tools"
-                    description={codeDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.tools}
+                    description={
+                      codeDisabled
+                        ? NEEDS_TOOL_MODEL
+                        : codeToolsEnabled
+                          ? plusOffText("Tools")
+                          : PLUS_ITEM_DESCRIPTIONS.tools
+                    }
                   />
-                  {codeToolsEnabled && !codeDisabled ? (
-                    <HugeiconsIcon
-                      icon={MenuTickIcon}
-                      strokeWidth={2}
-                      className="ml-auto"
-                    />
-                  ) : null}
                 </DropdownMenuItem>
                 ) : null}
                 {showImagePill && shows("images") && (
@@ -3063,15 +3061,14 @@ export function SharedComposer({
                     <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
                     <PlusItemText
                       label="Images"
-                      description={imageDisabled ? "Load a model first" : PLUS_ITEM_DESCRIPTIONS.images}
+                      description={
+                        imageDisabled
+                          ? "Load a model first"
+                          : imageToolsEnabled
+                            ? plusOffText("Images")
+                            : PLUS_ITEM_DESCRIPTIONS.images
+                      }
                     />
-                    {imageToolsEnabled && !imageDisabled ? (
-                      <HugeiconsIcon
-                        icon={MenuTickIcon}
-                        strokeWidth={2}
-                        className="ml-auto"
-                      />
-                    ) : null}
                   </DropdownMenuItem>
                 )}
                 {/* Browser use sits right under Chat with files, or leads this section without it. */}

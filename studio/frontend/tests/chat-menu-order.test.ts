@@ -224,3 +224,18 @@ test("pins only rank items now; unpinned ones still show, after the pinned", () 
   const footer = css.slice(css.indexOf(".plus-menu-footer {"), css.indexOf("}", css.indexOf(".plus-menu-footer {")));
   assert.ok(!footer.includes("sticky"), "the hint should only show at the end of the list");
 });
+
+test("on rows say how to turn them off instead of showing a tick", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /return `Turn \$\{\/\^\[A-Z\]\{2,\}\/\.test\(label\) \? label : label\.toLowerCase\(\)\} off`;/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    const menu = src.slice(src.indexOf("const plusMenuNodes"), src.indexOf("<PlusMenuFooter />"));
+    assert.ok(!/Tick02Icon|MenuTickIcon/.test(menu), `${file}: a + menu row still draws a tick`);
+    assert.match(menu, /plusOffText\("Web search"\)/);
+  }
+  const css = readSrc("index.css");
+  // Headings stick while their rows scroll; only the bottom fades, and only with more below.
+  assert.match(css, /\.plus-menu-section \{\s*position: sticky;/);
+  assert.match(css, /\.composer-plus-menu\[data-slot\]\[data-more-below\] > \[data-slot="dropdown-menu-viewport"\] \{\s*mask-image: linear-gradient\(to bottom, #000/);
+});

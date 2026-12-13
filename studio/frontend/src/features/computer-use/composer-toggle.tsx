@@ -2,13 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Cursor02Icon } from "@hugeicons/core-free-icons";
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { parseExternalModelId } from "@/features/chat/external-providers";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
-import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect } from "react";
 import { computerUseReady, refreshComputerUseStatus, useComputerUseStore } from "./store";
@@ -56,9 +55,14 @@ export function ComputerUseMenuItem() {
       <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} />
       <PlusItemText
         label={t("computerUse.label")}
-        description={ready ? PLUS_ITEM_DESCRIPTIONS.computerUse : "Set it up in Settings"}
+        description={
+          on
+            ? plusOffText(t("computerUse.label"))
+            : ready
+              ? PLUS_ITEM_DESCRIPTIONS.computerUse
+              : "Set it up in Settings"
+        }
       />
-      {on ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
   );
 }

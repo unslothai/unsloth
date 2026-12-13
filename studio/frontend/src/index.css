@@ -4046,7 +4046,7 @@ html[data-chat-font] .aui-root {
 	}
 	.unsloth-plus-menu.composer-plus-menu[data-slot] {
 		border-radius: calc(18px * var(--plus-s)) !important;
-		padding: calc(3px * var(--plus-s)) calc(8px * var(--plus-s)) 0;
+		padding: 0 calc(8px * var(--plus-s));
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
@@ -4083,7 +4083,12 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu.composer-plus-menu :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
 		margin-block: 0;
 	}
+	/* Headings stay put while their rows scroll under them; the next one slides over. */
 	.unsloth-plus-menu.composer-plus-menu .plus-menu-section {
+		position: sticky;
+		top: calc(-3px * var(--plus-s));
+		z-index: 1;
+		background-color: inherit;
 		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
 		font-size: calc(13px * var(--plus-s));
 		line-height: calc(18px * var(--plus-s));
@@ -5509,6 +5514,17 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		#000 calc(100% - 12px * var(--ui-space-scale, 1)),
 		transparent
 	);
+}
+/* The + panel: its 3px top inset moves in here (a stuck heading would show rows through the 8px
+   bleed), and only the bottom fades, only while rows sit below it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
+	margin-top: 0;
+	padding-top: calc(3px * var(--ui-space-scale, 1));
+	background-color: inherit;
+	mask-image: none;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-more-below] > [data-slot="dropdown-menu-viewport"] {
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 56px * var(--ui-space-scale, 1)), transparent);
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
