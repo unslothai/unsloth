@@ -435,6 +435,38 @@ test("ShareGPT import prefers non-empty role/content over empty from/value", () 
   );
 });
 
+test("ShareGPT turns under messages import as they do under conversations", () => {
+  for (const messages of [
+    [
+      { from: "system", value: "Be brief" },
+      { from: "human", value: "Hi" },
+      { from: "gpt", value: "Hello" },
+    ],
+    [
+      { role: "system", content: "Be brief" },
+      { role: " Human ", content: "Hi" },
+      { role: "GPT", content: "Hello" },
+    ],
+  ]) {
+    const [conversation] = parseImportText(
+      JSON.stringify({ messages }),
+      "sharegpt.jsonl",
+    );
+
+    assert.deepEqual(
+      conversation?.messages.map(({ role, content }) => ({
+        role,
+        text: (content as ReadonlyArray<{ text: string }>)[0]?.text,
+      })),
+      [
+        { role: "system", text: "Be brief" },
+        { role: "user", text: "Hi" },
+        { role: "assistant", text: "Hello" },
+      ],
+    );
+  }
+});
+
 test("null entries in an import record are skipped, not fatal", () => {
   for (const record of [
     { conversations: [null, { from: "gpt", value: "Hello" }] },
