@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** engine id -> repo id -> accepted? (absent = the engine has no opinion). */
-export type HubEngineVerdicts = Partial<Record<string, Record<string, boolean>>>;
+/**
+ * engine id -> repo id -> accepted? Explicit null = looked up, no opinion (row
+ * stays); absent = not looked up yet. The distinction lets completed
+ * no-opinion pages settle pagination instead of pending forever.
+ */
+export type HubEngineVerdicts = Partial<
+  Record<string, Record<string, boolean | null>>
+>;
 
 /** Sentinel for “no engine facet”: every row stays, verdicts or not. */
 export const ANY_ENGINE = "any";
@@ -25,8 +31,10 @@ export function engineAcceptsRepo(
 }
 
 /**
- * Whether every current row already has a verdict for the selected engine.
- * While verdicts are pending, freshly fetched rows show provisionally, so
+ * Whether every current row has been looked up for the selected engine.
+ * A completed lookup counts settled even when the answer is an explicit null
+ * (no opinion): presence in the map, not a boolean value, is the signal.
+ * While lookups are pending, freshly fetched rows show provisionally, so
  * pagination progress must not be measured on the visible (filtered) count:
  * a rejected page shrinking that count would reset the auto-fill budget and
  * let automatic paging walk the whole listing. Datasets and "Any" settle
@@ -40,7 +48,7 @@ export function engineVerdictsSettled(
 ): boolean {
   if (isDataset || !engine || engine === ANY_ENGINE) return true;
   const decided = verdicts?.[engine];
-  return repoIds.every((id) => decided?.[id] !== undefined);
+  return repoIds.every((id) => id in (decided ?? {}));
 }
 
 export interface HubEngineOption {

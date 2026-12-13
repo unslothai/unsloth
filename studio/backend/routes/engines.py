@@ -45,23 +45,23 @@ class HubAcceptsRequest(BaseModel):
 async def hub_accepts(payload: HubAcceptsRequest):
     """Per-engine Hub verdicts for one page of rows (#23159): true/false/null per repo.
 
-    Only engines with an opinion appear; a missing engine/repo means "no opinion"
-    and the row stays unfiltered. Pure metadata — no downloads, no installs.
+    Every managed engine reports every requested repo: an explicit null means
+    "looked up, no opinion" (the row stays unfiltered), which the client must
+    be able to tell apart from "not looked up yet" so completed no-opinion
+    pages settle instead of freezing pagination progress. Pure metadata —
+    no downloads, no installs.
     """
     verdicts: dict[str, dict[str, Optional[bool]]] = {}
     for engine_id in managed_engine_ids():
         engine = server_engine(engine_id)
         if engine is None:
             continue
-        rows: dict[str, Optional[bool]] = {}
-        for repo in payload.repos:
-            verdict = engine.accepts_hub_repo(
+        verdicts[engine_id] = {
+            repo.id: engine.accepts_hub_repo(
                 repo.id, is_gguf = repo.is_gguf, quant_method = repo.quant_method
             )
-            if verdict is not None:
-                rows[repo.id] = verdict
-        if rows:
-            verdicts[engine_id] = rows
+            for repo in payload.repos
+        }
     return verdicts
 
 

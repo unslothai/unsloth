@@ -63,3 +63,11 @@ test("no facet, no engine, or dataset mode settles immediately", () => {
   assert.equal(engineVerdictsSettled(null, null, ["org/new"]), true);
   assert.equal(engineVerdictsSettled(null, "strata", ["org/new"], true), true);
 });
+
+test("an explicit null keeps the row but counts as looked up", () => {
+  const verdicts = { vllm: { "org/plain": null } };
+  assert.equal(engineAcceptsRepo(verdicts, "vllm", "org/plain"), true);
+  assert.equal(engineVerdictsSettled(verdicts, "vllm", ["org/plain"]), true);
+  // Absent (not yet fetched) is still pending.
+  assert.equal(engineVerdictsSettled(verdicts, "vllm", ["org/plain", "org/new"]), false);
+});

@@ -42,7 +42,7 @@ def test_default_engine_has_no_opinion():
     assert server_engine("vllm") is None
 
 
-def test_hub_accepts_route_reports_only_opinions():
+def test_hub_accepts_route_reports_explicit_no_opinions():
     from routes.engines import HubAcceptsRequest, hub_accepts
 
     payload = HubAcceptsRequest(
@@ -54,9 +54,18 @@ def test_hub_accepts_route_reports_only_opinions():
         ]
     )
     verdicts = __import__("asyncio").run(hub_accepts(payload))
+    # Explicit nulls mark looked-up no-opinion rows, distinct from absent
+    # (not yet looked up): the client settles pagination on presence.
     assert verdicts["strata"] == {
         "unsloth/Qwen4-35B-A3B-GGUF": True,
         "someone/other-gguf": False,
+        "org/plain": None,
+        "org/bnb": None,
     }
-    assert verdicts["tabbyapi"] == {"org/bnb": False}
+    assert verdicts["tabbyapi"] == {
+        "unsloth/Qwen4-35B-A3B-GGUF": None,
+        "someone/other-gguf": None,
+        "org/plain": None,
+        "org/bnb": False,
+    }
     assert "vllm" not in verdicts and "sglang" not in verdicts
