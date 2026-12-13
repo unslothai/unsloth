@@ -120,7 +120,7 @@ with open(os.path.join(out, f"{tag}_{rank}.json"), "w") as f:
             "adapter": digest,
             "trl": trl.__version__,
             "trainer": type(trainer).__name__,
-            "resumable": hasattr(trainer._get_train_sampler(data), "set_epoch"),
+            "resumable": hasattr(trainer._get_train_sampler(data), "_unsloth_set_epoch"),
         },
         f,
     )

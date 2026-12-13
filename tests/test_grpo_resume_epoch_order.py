@@ -79,8 +79,11 @@ def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
             pytest.skip(f"{name} is not installed")
     import torch
 
-    if torch.cuda.device_count() < nproc:
-        pytest.skip(f"needs {nproc} CUDA device(s)")
+    from real_accelerator import has_real_cuda
+
+    # Other tests spoof torch.cuda process wide; the workers run in fresh processes and need the real devices.
+    if not has_real_cuda() or torch.cuda.device_count() < nproc:
+        pytest.skip(f"needs {nproc} real CUDA device(s)")
     if kind == "rloo":
         import trl
         config = getattr(trl, "RLOOConfig", None)
@@ -116,25 +119,32 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         return trl_utils.RepeatSampler(list(range(8)), **options)
 
     plain = sampler()
-    expected = [list(plain) for _ in range(4)]
+    expected = [list(plain) for _ in range(4)]  # TRL's own order: one draw per epoch
     assert expected[1] != expected[0]
     fixed = helper.make_repeat_sampler_resumable(sampler())
-    assert hasattr(fixed, "set_epoch")
+    # Private hook: a public set_epoch would make accelerate skip the dataset's own set_epoch.
+    assert not hasattr(fixed, "set_epoch") and callable(fixed._unsloth_set_epoch)
     got = []
     for epoch in range(4):
-        fixed.set_epoch(epoch)
-        fixed.set_epoch(epoch)  # the Trainer and Accelerate both call it
+        fixed._unsloth_set_epoch(epoch)
+        fixed._unsloth_set_epoch(epoch)  # the Trainer and Accelerate both call it
         got.append(list(fixed))
     assert got == expected
     for epoch in range(1, 4):
         resumed = helper.make_repeat_sampler_resumable(sampler())
-        resumed.set_epoch(epoch)
+        resumed._unsloth_set_epoch(epoch)
+        resumed._unsloth_set_epoch(0)  # accelerate < 1.15: the skip loader sends set_epoch(0) late
         assert list(resumed) == expected[epoch], epoch
+    # A sampler that already has set_epoch keeps it; unshuffled or unseeded samplers need nothing.
     own = sampler()
-    own.set_epoch = marker = lambda epoch: None
-    assert helper.make_repeat_sampler_resumable(own).set_epoch is marker
-    assert not hasattr(helper.make_repeat_sampler_resumable(sampler(shuffle = False)), "set_epoch")
-    assert not hasattr(helper.make_repeat_sampler_resumable(sampler(seed = None)), "set_epoch")
+    own.set_epoch = lambda epoch: None
+    assert not hasattr(helper.make_repeat_sampler_resumable(own), "_unsloth_set_epoch")
+    assert not hasattr(
+        helper.make_repeat_sampler_resumable(sampler(shuffle = False)), "_unsloth_set_epoch"
+    )
+    assert not hasattr(
+        helper.make_repeat_sampler_resumable(sampler(seed = None)), "_unsloth_set_epoch"
+    )
 
 
 def test_train_sampler_source_is_wrapped():
@@ -187,44 +197,81 @@ def test_train_sampler_source_is_wrapped():
     assert instance.get_train_dataloader() == ("forwarded", "loader")
 
 
-@pytest.mark.parametrize("process_index", [0, 1])
-def test_multi_process_resume_reaches_the_sampler(process_index):
-    trl_utils = pytest.importorskip("trl.trainer.utils")
-    accelerate_data_loader = pytest.importorskip("accelerate.data_loader")
+class _EpochDataset(list):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.epochs = []
+
+    def set_epoch(self, epoch):
+        self.epochs.append(epoch)
+
+
+def _loader(
+    helper,
+    trl_utils,
+    accelerate_data_loader,
+    ranks,
+    process_index,
+    dataset = None,
+):
     from torch.utils.data import BatchSampler
 
-    helper = _load_helper()
+    sampler = trl_utils.RepeatSampler(
+        list(range(8)), mini_repeat_count = 2, batch_size = 1, repeat_count = 1, shuffle = True, seed = 321
+    )
+    helper.make_repeat_sampler_resumable(sampler)
+    batch_sampler = BatchSampler(sampler, batch_size = 2, drop_last = False)
+    if ranks > 1:
+        batch_sampler = accelerate_data_loader.BatchSamplerShard(
+            batch_sampler, num_processes = ranks, process_index = process_index
+        )
+    dataset = list(range(8)) if dataset is None else dataset
+    dataloader = accelerate_data_loader.DataLoaderShard(dataset, batch_sampler = batch_sampler)
+    return helper.forward_repeat_sampler_set_epoch(dataloader)
 
-    def loader():
-        sampler = trl_utils.RepeatSampler(
-            list(range(8)),
-            mini_repeat_count = 2,
-            batch_size = 1,
-            repeat_count = 1,
-            shuffle = True,
-            seed = 321,
-        )
-        helper.make_repeat_sampler_resumable(sampler)
-        shard = accelerate_data_loader.BatchSamplerShard(
-            BatchSampler(sampler, batch_size = 2, drop_last = False),
-            num_processes = 2,
-            process_index = process_index,
-        )
-        dataloader = accelerate_data_loader.DataLoaderShard(list(range(8)), batch_sampler = shard)
-        return helper.forward_repeat_sampler_set_epoch(dataloader)
+
+# Upstream resume orders: transformers 4.x sets the epoch before skip_first_batches, and accelerate < 1.15 builds
+# the skip loader at iteration 0 (a late set_epoch(0)); 5.0-5.16 set it on the skip loader only; 5.17+ also on the
+# skip loader's inner batch sampler.
+@pytest.mark.parametrize("order", ["tf4_old_accelerate", "tf4", "tf5_16", "tf5_17"])
+@pytest.mark.parametrize("ranks, process_index", [(1, 0), (2, 0), (2, 1)])
+def test_resume_reaches_the_sampler_in_every_trainer_order(order, ranks, process_index):
+    trl_utils = pytest.importorskip("trl.trainer.utils")
+    accelerate_data_loader = pytest.importorskip("accelerate.data_loader")
+    helper = _load_helper()
 
     def batches(dataloader):
         return [batch.tolist() for batch in dataloader]
 
-    uninterrupted = loader()
+    uninterrupted = _loader(helper, trl_utils, accelerate_data_loader, ranks, process_index)
     expected = []
     for epoch in range(2):
         uninterrupted.set_epoch(epoch)
         expected.append(batches(uninterrupted))
     assert expected[0] != expected[1]
-    # transformers 5.x: set_epoch on the resumed loader and its shard.
-    resumed = accelerate_data_loader.skip_first_batches(loader(), 2)
-    resumed.set_epoch(1)
-    if hasattr(resumed.batch_sampler.batch_sampler, "set_epoch"):
-        resumed.batch_sampler.batch_sampler.set_epoch(1)
-    assert batches(resumed) == expected[1][2:]
+    original = _loader(helper, trl_utils, accelerate_data_loader, ranks, process_index)
+    if order.startswith("tf4"):
+        original.set_epoch(1)
+        resumed = accelerate_data_loader.skip_first_batches(original, 1)
+        if order == "tf4_old_accelerate":
+            resumed.iteration = 0
+    else:
+        resumed = accelerate_data_loader.skip_first_batches(original, 1)
+        resumed.set_epoch(1)
+        if order == "tf5_17":
+            inner = getattr(resumed.batch_sampler, "batch_sampler", None)
+            if hasattr(inner, "set_epoch"):
+                inner.set_epoch(1)
+    assert batches(resumed) == expected[1][1:]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_dataset_set_epoch_still_runs(ranks):
+    trl_utils = pytest.importorskip("trl.trainer.utils")
+    accelerate_data_loader = pytest.importorskip("accelerate.data_loader")
+    helper = _load_helper()
+    dataset = _EpochDataset(range(8))
+    dataloader = _loader(helper, trl_utils, accelerate_data_loader, ranks, 0, dataset)
+    dataloader.set_epoch(1)
+    list(dataloader)
+    assert 1 in dataset.epochs
