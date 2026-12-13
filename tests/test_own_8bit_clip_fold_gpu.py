@@ -489,9 +489,12 @@ def _fake_trainer(optimizer):
 
 def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
     from accelerate.optimizer import AcceleratedOptimizer
-    from accelerate.state import PartialState
+    from accelerate import Accelerator
+    from accelerate.state import AcceleratorState
 
-    PartialState()  # accelerate's wrapper needs its state, also when this test runs alone
+    # accelerate's wrapper needs an initialized AcceleratorState, also when this test runs alone
+    if not AcceleratorState._shared_state:
+        Accelerator()
     params, opt = _build(torch.float32, 0)
     S = _stand_in_of(opt)
     for p, g in zip(params, _grads(params, 0, False)):
@@ -562,3 +565,32 @@ def test_decorated_step_is_not_the_routed_step():
 
     assert S._unwrapped(routed)
     assert not S._unwrapped(decorated)
+
+
+def test_decorator_around_lr_counter_declines():
+    import functools
+
+    params, opt = _build(torch.float32, 0)
+    S = _stand_in_of(opt)
+    for p, g in zip(params, _grads(params, 0, False)):
+        p.grad = g
+    opt.step()
+    for p, g in zip(params, _grads(params, 1, False)):
+        p.grad = g
+    norm = torch.nn.utils.get_total_norm([p.grad for p in params])
+    torch.optim.lr_scheduler.LambdaLR(opt, lambda step: 1.0)
+    counter = vars(opt)["step"]
+    assert S._defer_target(_fake_trainer(opt), params, norm) is not None
+
+    # decorated after the scheduler: functools.wraps copies the counter's flag onto code that changes the gradients
+    @functools.wraps(counter)
+    def decorated(*a, **k):
+        for p in params:
+            p.grad.add_(1)
+        return counter(*a, **k)
+
+    assert getattr(decorated, "_wrapped_by_lr_sched", False)
+    opt.step = decorated
+    assert S._defer_target(_fake_trainer(opt), params, norm) is None
+    opt.step = counter
+    assert S._defer_target(_fake_trainer(opt), params, norm) is not None

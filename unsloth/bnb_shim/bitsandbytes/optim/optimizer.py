@@ -501,10 +501,8 @@ def _defer_target(trainer, params, total_norm):
     # GradScaler path stores it back after each step); anything else may read the gradients first
     own = vars(optimizer).get("step")
     if own is not None and not (
-        (
-            getattr(own, "_wrapped_by_lr_sched", False)
-            and _unwrapped(getattr(own, "__wrapped__", None))
-        )
+        # by code, from the outermost layer: a functools.wraps decorator around the counter copies its flag
+        (getattr(own, "_wrapped_by_lr_sched", False) and _unwrapped(own))
         or (
             getattr(own, "__self__", None) is optimizer
             and _unwrapped(getattr(own, "__func__", None))
