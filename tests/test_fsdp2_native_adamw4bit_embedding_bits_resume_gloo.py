@@ -92,7 +92,8 @@ def raw(st):
 
 
 def trial(bits, source = None, only = ""):
-    # only = "emb": train just the embedding and lm_head, so the Trainer's no-decay group is empty
+    # only = "emb": train just the embedding and lm_head, so the Trainer's no-decay group is empty;
+    # only = "q": one frozen-embedding weight, so 32-bit only drops that empty group (no embedding split)
     tag = f"{only}bits{bits}" if source is None else f"{only}{source}to{bits}"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
@@ -100,8 +101,9 @@ def trial(bits, source = None, only = ""):
         full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
     )
     if only:
+        names = {"emb": ("model.embed_tokens.weight", "lm_head.weight"), "q": ("model.layers.0.self_attn.q_proj.weight",)}
         for n, p in model.named_parameters():
-            p.requires_grad_(n in ("model.embed_tokens.weight", "lm_head.weight"))
+            p.requires_grad_(n in names[only])
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
@@ -219,6 +221,10 @@ results.update(trial(b, only = "emb") for b in (32, 8))
 for src, dst in ((32, 8), (8, 32)):
     tag, r = trial(dst, src, only = "emb")
     results[tag] = r
+results.update(trial(b, only = "q") for b in (32, 8))
+for src, dst in ((32, 8), (8, 32), (32, 32)):
+    tag, r = trial(dst, src, only = "q")
+    results[tag] = r
 (out / f"result{rank}.json").write_text(json.dumps(results))
 dist.destroy_process_group()
 """
@@ -270,6 +276,8 @@ def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path, fmt):
             assert "error" not in r and not r["bad"], (rank, tag, r)
             assert r["steps"] == ([2, 3, 4] if "to" in tag else [1, 2, 3, 4]), (rank, tag, r)
             if "to" in tag:
-                src_bits, dst_bits = tag.removeprefix("emb").split("to")
+                src_bits, dst_bits = tag.removeprefix("emb").removeprefix("q").split("to")
                 assert r["exact"] + r["converted"] == r["n"], (rank, tag, r)
-                assert (r["converted"] > 0) == (src_bits != dst_bits), (rank, tag, r)
+                # frozen embeddings: no state changes precision
+                converted = src_bits != dst_bits and not tag.startswith("q")
+                assert (r["converted"] > 0) == converted, (rank, tag, r)

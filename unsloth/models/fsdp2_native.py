@@ -5300,7 +5300,9 @@ def _embedding_load_state(root, optimizer, state):
         return state
     saved = state.get("param_groups", [])
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
-    if any(g.get("optim_bits") == 32 for g in saved) == live_split:
+    # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
+    same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
+    if same_split and len(saved) == len(optimizer.param_groups):
         return state
     from .portable_resume import _check_merged_groups
 
@@ -6014,7 +6016,8 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
-    if not saved or any("optim_bits" in g for g in saved.values()) == live_split:
+    same_split = any("optim_bits" in g for g in saved.values()) == live_split
+    if not saved or (same_split and len(saved) == len(optimizer.param_groups)):
         return
     state["param_groups"] = [saved[i] for i in range(len(saved))]
 
