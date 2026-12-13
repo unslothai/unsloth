@@ -1457,6 +1457,37 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
 @pytest.mark.parametrize(
     "body, expected",
     [
+        ('<p>inter<span epub:type="pagebreak" id="p12">12</span>rupted</p>', "interrupted"),
+        ('<p>quick<a role="doc-pagebreak"> <b>Page 12</b> </a>brown</p>', "quick brown"),
+        ('<p>quick<span role="doc-pagebreak">12 </span>brown</p>', "quick brown"),
+        ('<pre>A<span role="doc-pagebreak"> 12\n </span>B</pre>', "A \n B"),
+        ('A<div epub:type="pagebreak">13</div>B', "A\nB"),
+        ('<ol><li><span epub:type="pagebreak">12</span>Start</li></ol>', "1. Start"),
+        (
+            '<p>A <span epub:type="pagebreak"><span role="doc-pagebreak">1</span>2</span> B</p>',
+            "A B",
+        ),
+        ('<p>A <span role="doc-pagebreak">Read this</span> B</p>', "A Read this B"),
+        ('<p>A <span epub:type="pagebreak">12 B</p>', "A 12 B"),
+        ('<p>A <span epub:type="pagebreak">12</p><p>B</p>', "A 12\nB"),
+        ('<p role="doc-pagebreak">12<p>B</p>', "12\nB"),
+        ('<p role="doc-pagebreak">12<p hidden>Skip</p><p>B</p>', "12\nB"),
+        ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
+    ],
+)
+def test_html_print_page_markers_preserve_prose_and_spacing(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize("tag", ["textarea", "plaintext"])
+def test_html_print_page_markers_keep_literal_text(tmp_path, tag):
+    body = f'<{tag}>A<span epub:type="pagebreak">12</span>B</{tag}>'
+    assert "12" in _parse_html(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
         ("<p>Current</p><div hidden><p>Obsolete</p></div><p>After</p>", "Current\nAfter"),
         ('<p>A<span hidden="">obsolete<b>nested</b></span>B</p>', "AB"),
         ('<p>Current</p><div hidden="false">Obsolete</div>', "Current"),

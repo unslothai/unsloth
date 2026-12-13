@@ -128,6 +128,12 @@ _HTML_IMPLIED_BY = {
 }
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
+_HTML_PAGE_MARKER_TAGS = frozenset(("a", "div", "p", "span"))
+_HTML_PAGE_LABEL_TAGS = frozenset(
+    "a abbr b bdi bdo cite code del dfn em font i img ins kbd mark q s samp small span"
+    " strong sub sup time u var wbr".split()
+)
+_HTML_PAGE_NUMBER = re.compile(r"(?:page\s+)?\d+", re.IGNORECASE)
 
 
 class _HtmlPre(str):
@@ -184,6 +190,7 @@ class _Stripper(HTMLParser):
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
+        self._page_marker: tuple[int, list[str], int] | None = None
         self.out: list[str] = []
         self._tables: list[_HtmlTable] = []
         self._span_budget = span_budget
@@ -311,6 +318,8 @@ class _Stripper(HTMLParser):
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
             self._tag_positions[self._open_tags.pop()].pop()
+        if self._page_marker is not None and self._page_marker[0] >= index:
+            self._page_marker = None
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -331,7 +340,7 @@ class _Stripper(HTMLParser):
         if index == len(self._open_tags):
             return
         if preserve_boundary and (self._hidden_at is None or index < self._hidden_at):
-            self.handle_endtag(self._open_tags[index])
+            self.handle_endtag(self._open_tags[index], explicit = False)
         else:
             self._pop_tags(index)
 
@@ -417,6 +426,19 @@ class _Stripper(HTMLParser):
             self._anchor = (index, self._line, len(self._line))
             for sup in self._sups:
                 sup[3] = True
+        if self._page_marker is not None:
+            if tag not in _HTML_PAGE_LABEL_TAGS:
+                self._page_marker = None
+        elif tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
+            attrs = dict(attrs)
+            if (
+                "pagebreak" in (attrs.get("epub:type") or "").split()
+                or "doc-pagebreak" in (attrs.get("role") or "").split()
+            ) and not (
+                self._tag_positions.get("plaintext")
+                or any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
+            ):
+                self._page_marker = (index, self._line, len(self._line))
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -426,11 +448,18 @@ class _Stripper(HTMLParser):
         if tag not in _HTML_VOID_TAGS or not _html_hidden(tag, attrs):
             self.handle_endtag(tag)
 
-    def handle_endtag(self, tag):
+    def handle_endtag(
+        self,
+        tag,
+        *,
+        explicit = True,
+    ):
         positions = self._tag_positions.get(tag)
         if positions:
             index = positions[-1]
             muted = self._hidden_at is not None and index >= self._hidden_at
+            if explicit and (marker := self._page_marker) is not None and marker[0] == index:
+                self._drop_page_number(marker[1], marker[2])
             self._pop_tags(index)
             if muted:
                 return
@@ -478,11 +507,21 @@ class _Stripper(HTMLParser):
             if line is self._line and not linked:
                 _raise_superscript(line, start)
 
+    def _drop_page_number(self, line: list[str], start: int) -> None:
+        if line is not self._line:
+            return
+        text = "".join(line[start:])
+        if _HTML_PAGE_NUMBER.fullmatch(text.strip()):
+            # Whitespace in the marker may be the only separator between words.
+            line[start:] = [text[: len(text) - len(text.lstrip())] + text[len(text.rstrip()) :]]
+
     def handle_data(self, data):
         if not self._skip and self._hidden_at is None:
             if self._label and data.strip():
                 self._line.append(self._label)
                 self._label = None
+                if self._page_marker is not None and self._page_marker[1] is self._line:
+                    self._page_marker = (self._page_marker[0], self._line, len(self._line))
             self._line.append(data)
 
     def close(self):
