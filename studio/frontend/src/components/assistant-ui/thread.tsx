@@ -7382,8 +7382,12 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
-  const composerHasText = useAuiState(
-    ({ composer }) => composer.text.trim().length > 0,
+  const composerHasDraft = useAuiState(
+    ({ composer }) =>
+      composer.text.trim().length > 0 ||
+      composer.attachments.some((attachment) =>
+        isPastedTextFile((attachment as { file?: File }).file),
+      ),
   );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
@@ -7497,11 +7501,11 @@ const ComposerToolsMenu: FC<{
   const enhancePromptNode = (
     <PromptEnhanceSubmenu
       inputRef={inputRef}
-      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      disabled={!modelLoaded || !composerHasDraft || menuIsDictating || audioUploadBusy}
       disabledHint={
         !modelLoaded
           ? t("chatComposer.enhanceNeedsModel")
-          : !composerHasText
+          : !composerHasDraft
             ? t("chatComposer.enhanceNeedsText")
             : undefined
       }
