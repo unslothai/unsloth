@@ -77,3 +77,35 @@ def test_adamw4bit_state_still_resumes_into_adamw4bit():
     for key, value in saved_opt.state[saved_param].items():
         if torch.is_tensor(value):
             assert torch.equal(opt.state[param][key], value), key
+
+
+@pytest.mark.parametrize("cls", [torch.optim.Adam, torch.optim.AdamW])
+def test_adamw4bit_packed_state_resumes_into_amsgrad(cls):
+    from unsloth.optimizers.adamw_4bit import _dequantize_4bit, _table
+
+    saved_param, saved_opt = _stepped_adamw4bit(1e-8)
+    raw = {k: v.clone() for k, v in saved_opt.state[saved_param].items() if torch.is_tensor(v)}
+    want_m, want_v = _dequantize_4bit(raw, saved_param.numel(), _table(), 1e-8)
+    saved = tpn._optimizer_local_state(saved_opt)
+
+    param = torch.nn.Parameter(saved_param.detach().clone())
+    opt = cls([param], lr = 1e-2, amsgrad = True)
+    tpn._load_optimizer_local_state(opt, saved)
+    group = opt.param_groups[0]
+    assert group["amsgrad"] is True
+    assert torch.equal(opt.state[param]["max_exp_avg_sq"], want_v.view_as(param))
+
+    # The restored group keeps the saved weight_decay (0.01, also for Adam).
+    ref = torch.nn.Parameter(param.detach().clone())
+    ref_opt = cls([ref], lr = 1e-2, amsgrad = True, weight_decay = group["weight_decay"])
+    ref_opt.state[ref] = {
+        "step": torch.tensor(3.0),
+        "exp_avg": want_m.view_as(ref).clone(),
+        "exp_avg_sq": want_v.view_as(ref).clone(),
+        "max_exp_avg_sq": want_v.view_as(ref).clone(),
+    }
+    grad = torch.randn_like(param)
+    param.grad, ref.grad = grad.clone(), grad.clone()
+    opt.step()
+    ref_opt.step()
+    assert torch.equal(param.detach(), ref.detach())
