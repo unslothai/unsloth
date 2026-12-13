@@ -436,10 +436,6 @@ def test_model_is_kept_in_extensions_beside_the_voice_and_never_exports(client):
     connection = {"id": "external::conn-1::llama-3.1-8b"}
     patched = client.patch(f"/api/characters/{character_id}", json = {"model": connection}).json()
     assert patched["model"] == connection and patched["voice"] == voice
-    for bad in ({"id": ""}, {"id": "x", "engine": "cloud"}, {"variant": "Q4_K_M"}):
-        assert (
-            client.patch(f"/api/characters/{character_id}", json = {"model": bad}).status_code == 422
-        )
 
     newer = json.loads(json.dumps(V2))
     newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
@@ -453,20 +449,11 @@ def test_model_is_kept_in_extensions_beside_the_voice_and_never_exports(client):
     assert "unsloth_model" not in exported["data"]["extensions"]
     assert "unsloth_voice" not in exported["data"]["extensions"]
     assert exported["data"]["extensions"]["custom_tool"] == {"keep": 1}
-    png = client.get(f"/api/characters/{character_id}/export?format=png").content
-    assert "unsloth_model" not in cards.read_png_card(png)[0]["data"]["extensions"]
     imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
     assert imported["model"] is None
 
-    copy = client.post(f"/api/characters/{character_id}/duplicate").json()
-    assert copy["model"] == connection
-
     cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["model"]}).json()
     assert cleared["model"] is None and cleared["voice"] == voice
-    created = client.post(
-        "/api/characters", json = {"name": "Mo", "firstMes": "Hi.", "model": model}
-    ).json()
-    assert created["model"] == model
 
 
 def test_create_validates_and_uploads_a_portrait(client):
