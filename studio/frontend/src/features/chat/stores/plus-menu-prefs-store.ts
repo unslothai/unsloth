@@ -24,6 +24,23 @@ export type PlusMenuItemId =
 
 // Default order; Settings > Chat lets the user reorder it.
 export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
+  "chatWithFiles",
+  "skills",
+  "browserUse",
+  "mcp",
+  "deepResearch",
+  "computerUse",
+  "memory",
+  "projects",
+  "enhancePrompt",
+  "savedPrompts",
+  "compareChat",
+  "exportChat",
+  "characters",
+];
+
+// The default before the panel lost More; a saved order still equal to it is moved to the new one.
+const PLUS_MENU_ORDER_V1: readonly PlusMenuItemId[] = [
   "deepResearch",
   "chatWithFiles",
   "browserUse",
@@ -156,11 +173,21 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 1,
-      // Saved pins hold every default, so older installs would keep MCP on top without this.
+      version: 2,
       migrate: (persisted, version) => {
-        const saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
-        if (version < 1 && saved.pins) return { ...saved, pins: { ...saved.pins, mcp: false } };
+        let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
+        // Saved pins hold every default, so older installs would keep MCP on top without this.
+        if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
+        // Every save writes the order, so an untouched default would otherwise pin the old one.
+        const order = saved.order;
+        if (
+          version < 2 &&
+          Array.isArray(order) &&
+          order.length === PLUS_MENU_ORDER_V1.length &&
+          order.every((id, index) => id === PLUS_MENU_ORDER_V1[index])
+        ) {
+          saved = { ...saved, order: [...PLUS_MENU_ORDER] };
+        }
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a

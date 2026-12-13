@@ -5559,8 +5559,8 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	position: absolute;
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
-	height: calc(56px * var(--ui-space-scale, 1));
-	background: linear-gradient(to bottom, transparent, var(--plus-bg));
+	height: calc(24px * var(--ui-space-scale, 1));
+	background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--plus-bg) 85%, transparent));
 	pointer-events: none;
 }
 .unsloth-plus-menu.composer-plus-menu .plus-menu-dock [data-slot="dropdown-menu-item"].plus-customize-btn {

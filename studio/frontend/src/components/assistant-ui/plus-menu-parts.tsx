@@ -299,16 +299,19 @@ const TOOL_ITEMS = new Set<PlusMenuItemId>([
   "memory",
 ]);
 
-/** Every item, in the Tools or Chat section by kind. Pinned items lead, then the rest, each in the
- *  Settings order: there is no More submenu, so pins only rank. */
-export function sectionPlusItems(
-  pinned: readonly PlusMenuItemId[],
-  overflow: readonly PlusMenuItemId[],
-): { tools: PlusMenuItemId[]; chat: PlusMenuItemId[] } {
-  const all = [...pinned, ...overflow];
+const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
+
+/** Every item, in the Add, Tools or Chat section by kind, in the Settings order. Nothing hides
+ *  under More any more, so the Settings switches no longer move items. */
+export function sectionPlusItems(order: readonly PlusMenuItemId[]): {
+  add: PlusMenuItemId[];
+  tools: PlusMenuItemId[];
+  chat: PlusMenuItemId[];
+} {
   return {
-    tools: all.filter((id) => TOOL_ITEMS.has(id)),
-    chat: all.filter((id) => !TOOL_ITEMS.has(id)),
+    add: order.filter((id) => ADD_ITEMS.has(id)),
+    tools: order.filter((id) => TOOL_ITEMS.has(id)),
+    chat: order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id)),
   };
 }
 

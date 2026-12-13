@@ -372,7 +372,6 @@ import {
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { saveMarkdownAsProjectSource } from "@/features/rag";
 import {
-  splitPlusMenuItems,
   CONVERSATION_MARKDOWN_LABEL,
   CONVERSATION_HTML_LABEL,
   CONVERSATION_PDF_LABEL,
@@ -533,6 +532,7 @@ import {
   PlusSignIcon,
   Cancel01Icon,
   MaskTheater02Icon,
+  LibrariesIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import {
@@ -7394,7 +7394,6 @@ const ComposerToolsMenu: FC<{
     ({ composer }) => composer.text.trim().length > 0,
   );
 
-  const plusPins = usePlusMenuPrefsStore((s) => s.pins);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
 
   const [recentPrompts, setRecentPrompts] = useState<PromptEntry[]>([]);
@@ -7740,10 +7739,6 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ),
   };
-  const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
-    splitPlusMenuItems(plusOrder, plusPins);
-  // Deep research keeps its slot under Tools wherever Settings ranks it.
-  const deepResearchWithTools = plusMenuNodes.deepResearch != null;
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
   const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
@@ -7751,16 +7746,17 @@ const ComposerToolsMenu: FC<{
     id === "characters" ? t("characters.plusMenu") : undefined;
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
-  const sections = sectionPlusItems(pinnedPlusItems, overflowPlusItems);
+  const sections = sectionPlusItems(plusOrder);
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id, itemLabel(id));
-  const toolPlusItems = sections.tools.filter((id) => id !== "deepResearch" && visible(id));
+  const addPlusItems = sections.add.filter(visible);
+  const toolPlusItems = sections.tools.filter(visible);
   const chatPlusItems = sections.chat.filter(visible);
   const noResults =
     !!query &&
+    addPlusItems.length === 0 &&
     toolPlusItems.length === 0 &&
     chatPlusItems.length === 0 &&
     !["addFiles", "library", "webSearch", "tools"].some((key) => shows(key)) &&
-    !(deepResearchWithTools && shows("deepResearch")) &&
     !(imageToolShown && shows("images")) &&
     !(isDictating && shows("permissions"));
 
@@ -7840,10 +7836,13 @@ const ComposerToolsMenu: FC<{
           disabled={!composerCanAddAttachments}
           onSelect={() => { libraryPickerRequested.current = true; }}
         >
-          <HugeiconsIcon icon={FolderAttachmentIcon} strokeWidth={2} />
+          <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
           <PlusItemText label="Attach from Library" description={PLUS_ITEM_DESCRIPTIONS.library} />
         </DropdownMenuItem>
         ) : null}
+        {addPlusItems.map((id) => (
+          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+        ))}
         {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
         {shows("webSearch") ? (
         <DropdownMenuItem
@@ -7904,7 +7903,6 @@ const ComposerToolsMenu: FC<{
           />
         </DropdownMenuItem>
         ) : null}
-        {deepResearchWithTools && shows("deepResearch") ? plusMenuNodes.deepResearch : null}
         {imageToolShown && shows("images") && (
           <DropdownMenuItem
             disabled={imageDisabled}

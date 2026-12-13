@@ -260,7 +260,6 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import {
-  splitPlusMenuItems,
   type PlusMenuItemId,
   usePlusMenuPrefsStore,
 } from "./stores/plus-menu-prefs-store";
@@ -835,7 +834,6 @@ export function SharedComposer({
       if (seq === recentSeqRef.current) setRecentLists([]);
     }
   }, []);
-  const plusPins = usePlusMenuPrefsStore((s) => s.pins);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueProgress, setQueueProgress] = useState({ current: 0, total: 0 });
@@ -2793,18 +2791,18 @@ export function SharedComposer({
       </DropdownMenuSub>
     ),
   };
-  const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
-    splitPlusMenuItems(plusOrder, plusPins);
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  const sections = sectionPlusItems(pinnedPlusItems, overflowPlusItems);
+  const sections = sectionPlusItems(plusOrder);
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
+  const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
   const chatPlusItems = sections.chat.filter(visible);
   const noResults =
     !!query &&
+    addPlusItems.length === 0 &&
     toolPlusItems.length === 0 &&
     chatPlusItems.length === 0 &&
     !["addFiles", "webSearch", "tools"].some(shows) &&
@@ -2989,6 +2987,9 @@ export function SharedComposer({
                     <PlusItemText label="Upload audio" description={PLUS_ITEM_DESCRIPTIONS.uploadAudio} />
                   </DropdownMenuItem>
                 )}
+                {addPlusItems.map((id) => (
+                  <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+                ))}
                 {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
                 {shows("webSearch") ? (
                 <DropdownMenuItem
