@@ -212,7 +212,6 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
         live.append(rot.inv_freq.data_ptr() != group.cpu_param_dict[rot.inv_freq].data_ptr())
         return original(*args, **kwargs)
 
-    # CPU clones stand for device copies. Observe the buffer inside the real offload hook.
     monkeypatch.setattr(rot, "forward", observe)
     stream = SimpleNamespace(synchronize = lambda: None)
     backend = SimpleNamespace(

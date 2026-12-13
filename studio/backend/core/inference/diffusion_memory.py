@@ -8691,10 +8691,7 @@ def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any)
 
 
 def _install_qwen3vl_text_prefetch(module: Any) -> None:
-    """An image-first trace links the vision merger to language RoPE. A text call skips that
-    merger, and Diffusers checks only parameters for missed prefetches. RoPE has only buffers.
-    Route the same stream directly to RoPE during text calls, including H3's host lookup.
-    """
+    """Text calls skip the vision merger, so RoPE (buffers only) needs its prefetch routed explicitly."""
     model = getattr(module, "model", module)
     if (
         type(model).__name__ != "Qwen3VLModel"
@@ -8718,7 +8715,6 @@ def _install_qwen3vl_text_prefetch(module: Any) -> None:
 
     def route(current, args, kwargs):
         nonlocal changed
-        # Both callers pass pixels by keyword. Leave unfamiliar positional signatures alone.
         if len(args) > 1 or any(
             kwargs.get(k) is not None
             for k in ("pixel_values", "pixel_values_videos", "inputs_embeds")
@@ -8756,7 +8752,6 @@ def _install_qwen3vl_text_prefetch(module: Any) -> None:
 
 
 def _pin_vision_embedding_device(module: Any) -> int:
-    """Set up the streamed vision path and return the number of position interpolators patched."""
     import types
 
     _install_qwen3vl_text_prefetch(module)
