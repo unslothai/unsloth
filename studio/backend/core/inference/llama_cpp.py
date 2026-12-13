@@ -6533,6 +6533,11 @@ def _distinct_device_count(devices) -> int:
 
 def _fit_measures_borrowed_drafts(bin_path: Optional[str]) -> bool:
     """Whether ``bin_path``'s fitter sizes a borrowed-tensor draft itself; fails closed."""
+    return _fitter_has_marker(bin_path, _FIT_MEASURES_BORROWED_DRAFT_MARKERS)
+
+
+def _fitter_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> bool:
+    """Probe the chosen server and its linked fitter, including shared-library builds."""
     if not bin_path:
         return False
     candidates = [Path(bin_path)]
@@ -6556,9 +6561,7 @@ def _fit_measures_borrowed_drafts(bin_path: Optional[str]) -> bool:
             st = candidate.stat()
         except OSError:
             continue
-        if _binary_has_any_marker(
-            str(candidate), st.st_mtime_ns, st.st_size, _FIT_MEASURES_BORROWED_DRAFT_MARKERS
-        ):
+        if _binary_has_any_marker(str(candidate), st.st_mtime_ns, st.st_size, markers):
             return True
     return False
 
@@ -10246,6 +10249,12 @@ _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
 # Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
 _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
+# Inkling-2-Mini UD-Q4_K_XL about half resident behind a PCIe 3 x8 link (RTX 5060 Ti 16 GB, 15 decode
+# threads, 54% projected): with no expert cache a fitter that keeps the twelve three-visit loop banks on the
+# GPU first (unslothai/llama.cpp#637) beat Auto's cache: 8K prompt 1.24x, decode 1.10-1.11x, chat 1.09x.
+# Only a server whose linked fitter carries the #637 marker qualifies; "0" keeps the expert cache.
+_INKLING_LOOP_FIT_ENV = "UNSLOTH_INKLING_LOOP_FIT"
+_INKLING_LOOP_FIT_MARKERS = (b"Inkling loop experts first, first overflow block",)
 # A 6 GiB card on the same weak link with fewer decode threads: Qwen4 keeps under 8% of its experts on the GPU, so most
 # cache lookups cross the link (RTX 2060, PCIe 3 x8, EPYC 7402P 24 cores; UD-Q4_K_XL 3.4% projected, 56.75% hits, 217 GiB
 # uploaded per run; UD-IQ3_XXS 6.4%, 73.2% hits). CPU experts at the same context and KV decoded 2.2-2.3x (Q4_K_XL) and
@@ -23422,6 +23431,40 @@ class LlamaCppBackend:
             max(1, n_parallel),
         )
         return bounded
+
+    def _inkling_loop_prefers_fit(
+        self,
+        binary: str,
+        model_path: Optional[str],
+        share: Optional[float],
+        n_threads: Optional[int],
+    ) -> bool:
+        """Whether the linked #637 fitter should place this Inkling-2 spill instead of the expert cache."""
+        # On a 16 GiB Gen3 x8 host Studio projected 54.5% and the fitter kept 50.8% of expert weights.
+        # The loop needs 43.5% of expert bytes. Leave room for estimator error and
+        # keep lighter spills on the cache until those are measured.
+        if not (
+            getattr(self, "_architecture", None) == "inkling2_loop"
+            and (self._n_layers, self._loop_start, self._loop_end, self._loop_count)
+            == (48, 6, 18, 3)
+            and self._n_experts == 128
+            and self._expert_used_count == 8
+            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+            and share is not None
+            and 0.52 <= share <= 0.60
+            and os.environ.get("LLAMA_FIT_LOOP_EXPERTS") != "0"
+            and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+            and not os.environ.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
+            and not os.environ.get("LLAMA_ARG_N_GPU_LAYERS")
+            and not any(
+                os.environ.get(k) for k in (*_MOE_CACHE_USER_OWNED_ENV, *_VRAM_FIT_VOIDING_ENV_VARS)
+            )
+            and (_spilled_decode_threads(n_threads) or 0) >= 15
+            and _fitter_has_marker(binary, _INKLING_LOOP_FIT_MARKERS)
+        ):
+            return False
+        link = self._nvidia_host_link()
+        return link is not None and 0 < link[0] <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
 
     def _moe_cache_weak_link_max_share(
         self, model_path: Optional[str], *, drafter: bool
@@ -40969,6 +41012,37 @@ class LlamaCppBackend:
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
+                if (
+                    _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                    and _placed_by_fitter
+                    and _moe_cache_switch == "auto"
+                    and not _moe_cache_lazy_table
+                    and not extra_args
+                    and not explicit_ctx
+                    and not _user_named_batch
+                    and n_batch is None
+                    and n_ubatch == 2048
+                    and n_parallel == 2
+                    and _scratch_cache_type_kv == "q8_0"
+                    and _spec_canon_requested == "auto"
+                    and spec_flags[:2] == ["--spec-type", "ngram-mod"]
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and sys.platform.startswith("linux")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and self._inkling_loop_prefers_fit(binary, model_path, _moe_share, n_threads)
+                ):
+                    _moe_cache_candidate = False
+                    # Preserve the measured prompt width. The fitter places whole loop
+                    # banks within the same memory budget at this width.
+                    _raise_rides_cache = False
+                    logger.info(
+                        "Inkling 2: preferring loop experts on the GPU over an expert cache "
+                        "on a weak link (UNSLOTH_INKLING_LOOP_FIT=0 restores the cache)."
+                    )
                 # Decided after Auto has fixed the capped context, batch and spec flags: pricing "cache off"
                 # earlier would also change the KV type and the context.
                 if (
