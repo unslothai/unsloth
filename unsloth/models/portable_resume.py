@@ -392,13 +392,18 @@ def _torchao_low_bit(optimizer):
 def _requantize(inner, key, value, local):
     """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
     signed = _TORCHAO_MOMENTS.get(key)
-    if signed is None or type(value) is not torch.Tensor:
+    if signed is None or not torch.is_tensor(value):
         return value
     like = torch.empty(value.shape, dtype = local.dtype, device = value.device)
     buffer = inner._new_buffer(like, signed)
-    if type(buffer) is torch.Tensor:
+    if type(buffer) is type(value) and getattr(buffer, "block_size", None) == getattr(
+        value, "block_size", None
+    ):
         return value
-    buffer.copy_(value)
+    if type(buffer) is torch.Tensor:
+        return _dense(value)
+    # torchao packs float32 moments: a bf16 / fp16 one would scale (and underflow) in its own dtype.
+    buffer.copy_(_dense(value).float().contiguous())
     return buffer
 
 
@@ -1039,6 +1044,11 @@ def _bnb_import(inner, state_dict):
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
+    # As in _LocalShardMixin.load_state_dict: resolve per-module overrides (FP32 embeddings) before init_state.
+    if not getattr(inner, "initialized", True) and callable(
+        getattr(inner, "check_overrides", None)
+    ):
+        inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
         for gindex, group in enumerate(inner.param_groups)
@@ -1096,6 +1106,52 @@ def _saved_hyper(live, saved):
     if isinstance(live, float) and isinstance(saved, torch.Tensor) and saved.numel() == 1:
         return float(saved)
     return saved
+
+
+def _adapt_torchao_adam(inner, saved):
+    quantized = _torchao_low_bit(inner)
+    state = saved.get("state", {})
+    groups = saved.get("param_groups", [])
+    if not quantized and not (
+        isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+        and (
+            any(
+                isinstance(entry, dict)
+                and type(entry.get("exp_avg")).__module__.startswith("torchao.optim.")
+                for entry in state.values()
+            )
+            or any(
+                isinstance(live.get("lr"), float) and torch.is_tensor(group.get("lr"))
+                for live, group in zip(inner.param_groups, groups)
+            )
+        )
+    ):
+        return saved
+    if len(groups) != len(inner.param_groups):
+        return saved
+    state = dict(state)
+    groups = [dict(group) for group in groups]
+    from .fsdp2_bnb_optim import _align_param_group_keys
+
+    _align_param_group_keys(inner, {"param_groups": groups})
+    for live, group in zip(inner.param_groups, groups):
+        for key in ("lr", "initial_lr"):
+            if key in live and key in group:
+                group[key] = _saved_hyper(live[key], group[key])
+        for p, index in zip(live["params"], group["params"]):
+            entry = state.get(index)
+            if not entry or "exp_avg" not in entry:
+                continue
+            entry = state[index] = dict(entry)
+            for key in _TORCHAO_MOMENTS:
+                if key not in entry:
+                    continue
+                value = entry[key]
+                if quantized:
+                    entry[key] = _requantize(inner, key, value, _local(p))
+                else:
+                    entry[key] = _dense(value)
+    return dict(saved, state = state, param_groups = groups)
 
 
 def _check_merged_groups(group_names, group_of, first):
@@ -1238,13 +1294,34 @@ def remap_scheduler_state(optimizer, state):
     """An LR scheduler state saved over the checkpoint's optimizer groups, re-indexed to this optimizer's groups
     after a portable load (a group split in two by tensor parallel / native FSDP2 takes its origin's entries)."""
     inner = _inner(optimizer) if optimizer is not None else None
+    if not isinstance(state, dict):
+        return state
     mapping = getattr(inner, "__dict__", {}).get("_unsloth_portable_groups")
-    if mapping is None or not isinstance(state, dict):
-        return state
-    origin, saved = mapping
-    if origin == list(range(saved)):
-        return state
-    return _remap_scheduler(state, origin, saved)
+    if mapping is not None and mapping[0] != list(range(mapping[1])):
+        state = _remap_scheduler(state, *mapping)
+    return _scheduler_lr_types(inner, state)
+
+
+_SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")
+
+
+def _scheduler_lr_types(inner, state):
+    groups = getattr(inner, "param_groups", None) or []
+    out = None
+    for key in _SCHEDULER_LR_KEYS:
+        values = state.get(key)
+        if not isinstance(values, list) or len(values) != len(groups):
+            continue
+        fixed = [
+            float(v)
+            if isinstance(g.get("lr"), float) and torch.is_tensor(v) and v.numel() == 1
+            else v
+            for g, v in zip(groups, values)
+        ]
+        if any(a is not b for a, b in zip(fixed, values)):
+            out = dict(state) if out is None else out
+            out[key] = fixed
+    return state if out is None else out
 
 
 # Allowlist, not list length: SequentialLR's `_milestones` can match the group count by chance.
@@ -1322,7 +1399,12 @@ def _sharded_trainer(trainer):
     return False
 
 
-def _remap_embedding_bits(trainer, inner, state_dict):
+def _remap_embedding_bits(
+    trainer,
+    inner,
+    state_dict,
+    split_groups = None,
+):
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
@@ -1340,6 +1422,18 @@ def _remap_embedding_bits(trainer, inner, state_dict):
     for name, p in trainer.model.named_parameters():
         if p.requires_grad:
             plain[int(name not in decay)].append(p)
+    if split_groups is not None:
+        # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older ones leave it to TP.
+        import transformers.trainer as trainer_module
+        mixed = getattr(trainer_module, "has_mixed_dtensor", None)
+        if mixed is not None and mixed(p for group in plain for p in group):
+            meshes = []
+            for group in plain:
+                by_mesh = {}
+                for p in group:
+                    by_mesh.setdefault(getattr(p, "device_mesh", None), []).append(p)
+                meshes.extend(by_mesh.values())
+            plain = meshes
     parts = []
     for emb in (False, True):
         for group in plain:
@@ -1347,6 +1441,16 @@ def _remap_embedding_bits(trainer, inner, state_dict):
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
+    if split_groups is not None:
+
+        def split(layout):
+            return [
+                (group["params"], emb)
+                for ps, emb in layout
+                for group in split_groups([{"params": ps}])
+            ]
+
+        plain, parts = split(plain), split(parts)
     before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
@@ -1360,6 +1464,15 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         for i, ((ps, _), g) in enumerate(zip(before, saved))
         for p, k in zip(ps, g["params"])
     }
+    if split_groups is not None:
+        sharded = {i for i, key in state_dict["dtensor"]}
+        for ps, _ in before:
+            for p in ps:
+                i = slots[id(p)][1]
+                if i in state_dict["state"] and (i in sharded) != hasattr(p, "_local_tensor"):
+                    raise RuntimeError(
+                        "Unsloth: TP optimizer shard order differs from the checkpoint."
+                    )
     source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
     for live in inner.param_groups:
         # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.
@@ -1377,6 +1490,28 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         origin.append(index)
     inner._unsloth_portable_groups = (origin, len(saved))
     return dict(state_dict, param_groups = groups)
+
+
+def _adam_backend_switch(inner, state_dict):
+    # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
+    state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
+    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+        return False
+    if _is_bnb(inner):
+        return _is_bnb_adam(inner) and all(
+            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            for v in state.values()
+        )
+    return (
+        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        and not any(g.get("amsgrad") for g in inner.param_groups)
+        and all(
+            isinstance(v, dict)
+            and {"state1", "state2"}
+            <= (v.get(_BNB_WRAPPED) if isinstance(v.get(_BNB_WRAPPED), dict) else v).keys()
+            for v in state.values()
+        )
+    )
 
 
 def install_portable_resume(trainer):
@@ -1428,7 +1563,21 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                if _adam_backend_switch(inner, state_dict):
+                    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+                    if migrate is not None:
+                        state_dict = migrate(state_dict)
+                    state_dict = dict(
+                        state_dict,
+                        state = {k: v for k, v in state_dict["state"].items() if v},
+                    )
+                    return _load_named(
+                        trainer.model,
+                        inner,
+                        _named_from_positional(trainer.model, inner, state_dict),
+                    )
                 from ..optimizers.cpu_offload_step import float_moments_of
+
                 state = float_moments_of(
                     inner,
                     state_dict,
@@ -1436,6 +1585,7 @@ def install_portable_resume(trainer):
                     dense_8bit = not isinstance(inner, AdamW4bit) and not _is_bnb(inner),
                 )
                 state_dict = dict(state_dict, state = state)
+                state_dict = _adapt_torchao_adam(inner, state_dict)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 
         scheduler = getattr(trainer, "lr_scheduler", None)

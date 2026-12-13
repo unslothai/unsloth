@@ -310,7 +310,6 @@ export function useTextareaSkillMentions({
   composingRef: MutableRefObject<boolean>;
   enabled: boolean;
   only?: readonly string[] | null;
-  /** "below" for a field near the top of a dialog, where "above" would be cut off. */
   placement?: "above" | "below";
 }) {
   const t = useT();
@@ -318,7 +317,6 @@ export function useTextareaSkillMentions({
   const [range, setRange] = useState<MentionRange>(null);
   const listboxId = useId();
   const [highlighted, setHighlighted] = useState(0);
-  // Joined, so an equal array doesn't re-rank on every render.
   const onlyKey = only ? only.join("\n") : null;
   const results = useMemo(() => {
     if (!range || !mentionsEnabled) return [];

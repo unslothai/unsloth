@@ -74,7 +74,6 @@ class _Schedule(BaseModel):
 
     @model_serializer(mode = "wrap")
     def _omit_the_defaults(self, handler: SerializerFunctionWrapHandler):
-        # So a stored schedule equals a resubmitted one that omits the defaults.
         fields = type(self).model_fields
         data = {key: value for key, value in handler(self).items() if value != fields[key].default}
         return {"kind": data.pop("kind"), **data}
@@ -88,7 +87,6 @@ class OnceSchedule(_Schedule):
 class HourlySchedule(_Schedule):
     kind: Literal["hourly"]
     hours: int = Field(strict = True, ge = 1, le = 24)
-    # With between or days: from, from + hours, ... to inclusive; otherwise every `hours` elapsed.
     between: Optional[Annotated[list[Clock], Field(min_length = 2, max_length = 2)]] = None
     days: Optional[Weekdays] = None
     until: Optional[LocalDay] = None
@@ -159,7 +157,6 @@ def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:
 def _next_calendar(
     schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule], zone: ZoneInfo, after: datetime
 ) -> Optional[datetime]:
-    """Weeks are Monday-based; `start` defaults to today."""
     if isinstance(schedule, MonthlySchedule):
         matches = lambda d: d.day == min(schedule.day, calendar.monthrange(d.year, d.month)[1])
         unit = lambda d: d.year * 12 + d.month - 1

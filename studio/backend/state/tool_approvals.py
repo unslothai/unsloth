@@ -191,7 +191,6 @@ def wait_tool_decision(
     cancel_event = None,
     timeout = _DECISION_TIMEOUT,
 ):
-    """Blocks until the user decides, recording why in slot reason; parks nobody answers expire at UNSLOTH_STUDIO_TOOL_APPROVAL_TIMEOUT_S; a scheduled run and Stop deny at once."""
     park = bool(getattr(cancel_event, "durable", False))
     run_id = getattr(cancel_event, "durable_run_id", "") or ""
     # Run ids are account-local, so ask attendance under the same account, or one tenant follower answers for another tenant run.

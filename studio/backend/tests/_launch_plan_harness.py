@@ -66,6 +66,8 @@ PROFILES = {
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
+    "x8": {"width": 8},
+    "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
     "txt32_pair_off": {
@@ -74,6 +76,13 @@ PROFILES = {
         "disable_vision": True,
         "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
     },
+    "txt32_mtp_cache_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
+    },
+    "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
 }
 
 
@@ -138,11 +147,17 @@ def cells(full = None):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
+        add("cuda-linux", model, 8, 4, 64, "x8")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
@@ -689,6 +704,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "load_mode" in prof:
+        req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):
         req_kw["disable_vision"] = True
     request = LoadRequest(**req_kw)
@@ -732,6 +749,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         env_removed = caught.get("env_removed"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
+        requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
+        spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
+        spec_mtp_dropped_for_cache = getattr(backend, "_spec_mtp_dropped_for_cache", None),
     )
 
 

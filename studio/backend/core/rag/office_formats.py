@@ -665,6 +665,10 @@ def xlsx(path: str) -> list[Section]:
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
                         value = raw
+                    elif kind == "n" and not raw:
+                        # Spreadsheet writers can save a formula without a computed value.
+                        formula = c.findtext(_q("s", "f"), "").strip()
+                        value = f"={formula}" if formula else ""
                     else:
                         try:
                             number = float(raw)
