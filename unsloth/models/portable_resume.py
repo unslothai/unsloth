@@ -399,7 +399,7 @@ def _requantize(inner, key, value, local):
     if type(buffer) is type(value) and getattr(buffer, "block_size", None) == getattr(
         value, "block_size", None
     ):
-        return value  # preserve matching packed codes and scales exactly
+        return value
     if type(buffer) is torch.Tensor:
         return _dense(value)
     buffer.copy_(_dense(value).contiguous())
@@ -1103,7 +1103,7 @@ def _saved_hyper(live, saved):
 
 
 def _adapt_torchao_adam(inner, saved):
-    """Match positional Adam state to its receiver, before TP wraps the local moments in DTensors."""
+    """Must run before TP wraps the local moments in DTensors."""
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
     if not quantized and not (
@@ -1117,7 +1117,7 @@ def _adapt_torchao_adam(inner, saved):
         return saved
     groups = saved.get("param_groups", [])
     if len(groups) != len(inner.param_groups):
-        return saved  # let the optimizer report the mismatch
+        return saved
     state = dict(state)
     groups = [dict(group) for group in groups]
     from .fsdp2_bnb_optim import _align_param_group_keys

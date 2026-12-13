@@ -1,14 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Trainer resume of a positional optimizer.pt across torch AdamW and torchao AdamW4bit / AdamW8bit (CPU).
-
-torchao only allocates its packed moments for empty slots, and refuses a step once its tensor lr is a
-float, so a switch loaded the saved representation as is: torch AdamW -> torchao raised "lr was changed
-to a non-Tensor object", torchao -> torch AdamW ran aten.lerp_ on an OptimState4bit / OptimState8bit,
-and 8-bit <-> 4-bit silently kept the old moment format. The plain Trainer loader now converts each
-moment to what the receiving optimizer allocates (exactly: same codes and scales as packing the
-decoded saved moment), restores the saved lr in the receiver's type, and keeps a same-optimizer resume
-bit for bit."""
 
 from __future__ import annotations
 
@@ -169,5 +160,5 @@ def test_torchao_adamw_switch_on_resume(tmp_path):
         assert all(t == ("float" if dst == "t" else "Tensor") for t, _ in r["lr"]), (spec, r)
         assert [v for _, v in r["lr"]] == pytest.approx(r["saved_lr"], rel = 1e-6), (spec, r)
         assert r["end_types"] == res["0" + dst]["end_types"], (spec, r)
-    for spec in _SAME:  # an unchanged optimizer resumes bit for bit
+    for spec in _SAME:
         assert res[spec]["end_weights"] == res["0" + spec[0]]["end_weights"], (spec, res[spec])
