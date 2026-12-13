@@ -6754,6 +6754,13 @@ def _install_trainer_hooks():
 
     @functools.wraps(original_create_optimizer)
     def create_optimizer(self, *args, **kwargs):
+        if (
+            is_native_fsdp2(getattr(self, "model", None))
+            and getattr(self, "optimizer", None) is None
+        ):
+            # Eval/predict before train leave units gathered: the optimizer must bind shards, not copies.
+            from .fsdp2_save import _reshard_units, fsdp2_units
+            _reshard_units(fsdp2_units(self.model))
         optimizer = original_create_optimizer(self, *args, **kwargs)
         if is_native_fsdp2(getattr(self, "model", None)):
             # Before the LR scheduler records one base LR per group.
@@ -8139,6 +8146,29 @@ def _hold_reference_root(function):
     return wrapped
 
 
+def _restore_shards_after_eval(trainer, method):
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        model = trainer.model
+        if getattr(trainer, "is_in_train", False) or not is_native_fsdp2(model):
+            return method(*args, **kwargs)
+        from .fsdp2_save import _reshard_units, fsdp2_units
+
+        # Eval leaves units gathered; adapter switches can clear shard requires_grad.
+        units = fsdp2_units(model)
+        _reshard_units(units)
+        saved = [(p, p.requires_grad) for p in model.parameters()] if _is_peft(model) else ()
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _reshard_units(units)
+            for p, enabled in saved:
+                if p.requires_grad != enabled:
+                    p.requires_grad_(enabled)
+
+    return wrapped
+
+
 def native_fsdp2_trainer_setup(
     trainer = None,
     model = None,
@@ -8208,4 +8238,9 @@ def native_fsdp2_trainer_setup(
         return shard_model(model, config)
     if trainer is not None and is_native_fsdp2(getattr(trainer, "model", None)):
         _scaler_for_native(trainer)
+        # Generated TRL trainers may already have captured the base Trainer methods.
+        for name in ("evaluate", "predict"):
+            method = getattr(trainer, name, None)
+            if callable(method):
+                setattr(trainer, name, _restore_shards_after_eval(trainer, method))
     return model
