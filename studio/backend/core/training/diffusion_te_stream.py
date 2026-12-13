@@ -372,7 +372,7 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
         )
         from core.inference.host_pinning import host_pinning_allowed
 
-        pin_budget = _pin_budget() if host_pinning_allowed() else 0
+        pin_budget = _pin_budget() if host_pinning_allowed(device) else 0
         streamed_attrs = []
         for attr, enc, layers in cands:
             sizes = [_module_bytes(layer) for layer in layers]

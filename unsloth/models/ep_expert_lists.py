@@ -708,6 +708,8 @@ def _grouped_locals(shard, lst, got_x, perm, counts):
         x, offsets, lambda: zoo._build_gate_up_stack(experts, spec, dtype, projs), True
     )
     gate, up = gate_up.chunk(2, dim = -1)
+    # With gate and up LoRA both active the sums below replace both views, so the packed rows can go before down.
+    del gate_up
     if lora["gate"] is not None:
         gate = gate + zoo._lora_delta(x, offsets, projs.gate, lora["gate"], dtype)
     if lora["up"] is not None:

@@ -357,18 +357,23 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved")
+    __slots__ = ("plan", "_saved", "stage_prefill")
 
-    def __init__(self, plan):
+    def __init__(
+        self,
+        plan,
+        stage_prefill = False,
+    ):
         self.plan = plan
+        self.stage_prefill = stage_prefill
 
     def __enter__(self):
-        self._saved = getattr(_TLS, "plan", None)
-        _TLS.plan = self.plan
+        self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
+        _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
         return self
 
     def __exit__(self, *exc):
-        _TLS.plan = self._saved
+        _TLS.plan, _TLS.stage_prefill = self._saved
         return False
 
 
@@ -839,6 +844,34 @@ def _no_inference_tensors():
     return stack
 
 
+def _stage_prefill_kv(attn, kv):
+    """Write a layer's prefill KV into its warm decode buffer and return views of it; else return kv."""
+    if not getattr(_TLS, "stage_prefill", False):
+        return kv
+    store = getattr(attn, "_unsloth_graph_buffers", None)
+    if not store or not isinstance(kv, tuple) or len(kv) != 2:
+        return kv
+    k, v = kv
+    if not (isinstance(k, torch.Tensor) and isinstance(v, torch.Tensor)):
+        return kv
+    if k.ndim != 4 or v.shape != k.shape or v.device != k.device or v.dtype != k.dtype:
+        return kv
+    bsz, heads, length, width = k.shape
+    bufs = store.get((bsz, k.dtype, k.device))
+    if bufs is None:
+        return kv
+    paged = bufs[0]
+    need = max(length + KV_CACHE_INCREMENT + 1, MAX_LEN_HINT + 1 if PREALLOC else 0)
+    if paged.shape[0] < _round_up(need, BUCKET) or paged.shape[1:] != (2, bsz, heads, width):
+        return kv
+    vmm = _vmm_buffer(paged)
+    if vmm is not None and not vmm.awake:
+        return kv
+    keys = paged[:length, 0].permute(1, 2, 0, 3)
+    values = paged[:length, 1].permute(1, 2, 0, 3)
+    return keys.copy_(k), values.copy_(v)
+
+
 def alloc_decode_buffers(
     attn, K1, V1, bsz, n_heads, n_kv_heads, head_dim, hidden_size, dtype, device, increment
 ):
@@ -917,8 +950,18 @@ def alloc_decode_buffers(
         attn.paged_attention = paged
         attn.paged_attention_K = paged[:, 0]
         attn.paged_attention_V = paged[:, 1]
-        attn.paged_attention_K[:seq_len] = K1.permute(2, 0, 1, 3)
-        attn.paged_attention_V[:seq_len] = V1.permute(2, 0, 1, 3)
+        # A staged prefill (_stage_prefill_kv) already wrote the prefix in place: skip the self copy.
+        for dst, src in (
+            (attn.paged_attention_K[:seq_len], K1),
+            (attn.paged_attention_V[:seq_len], V1),
+        ):
+            src = src.permute(2, 0, 1, 3)
+            if not (
+                src.data_ptr() == dst.data_ptr()
+                and src.shape == dst.shape
+                and src.stride() == dst.stride()
+            ):
+                dst.copy_(src)
         attn.temp_QA, attn.temp_KV, attn.RH_Q, attn.temp_O, attn.attention = (
             temp_QA,
             temp_KV,

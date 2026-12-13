@@ -560,6 +560,7 @@ class _LocalShardMixin:
         p,
         raw,
         slot = None,
+        writer_rank = None,
     ):
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
@@ -567,6 +568,8 @@ class _LocalShardMixin:
         if slot is not None:
             group, gindex, pindex = slot
             self._export_aux(p, raw, self._aux_keys(group, gindex, pindex), out)
+        if writer_rank is not None:
+            out = _gather_to_cpu(out, writer_rank)
         for key in _state_keys(self):
             lead = _state_lead(self, key)
             if key in raw:
@@ -592,7 +595,13 @@ class _LocalShardMixin:
                     shape = shape,
                     stride = stride,
                 )
-            out[key] = value
+            if writer_rank is None:
+                out[key] = value
+            else:
+                # Gather each moment as soon as it is decoded (same collective order): its float32 shard
+                # is freed before the next moment or parameter is dequantized.
+                out.update(_gather_to_cpu({key: value}, writer_rank))
+                del value
         return out
 
     def state_dict(self):
@@ -605,12 +614,81 @@ class _LocalShardMixin:
         ]
         to_cpu = getattr(self, "_unsloth_full_cpu_export", False)
         writer_rank = getattr(self, "_unsloth_full_cpu_export_rank", 0)
+        packed = _packed_gather_votes(self, slots, state_dict["state"]) if to_cpu else set()
         exported = {}
         for index, raw in state_dict["state"].items():
-            out = self._export_state(slots[index][0], raw, slots[index][1])
-            exported[index] = _gather_to_cpu(out, writer_rank) if to_cpu else out
+            if index in packed:
+                exported[index] = self._gather_packed(*slots[index], raw, writer_rank)
+                continue
+            p, slot = slots[index]
+            exported[index] = self._export_state(
+                p, raw, slot, writer_rank = writer_rank if to_cpu else None
+            )
         state_dict["state"] = exported
         return state_dict
+
+    def _gather_packed(self, p, slot, raw, writer_rank):
+        dist = torch.distributed
+        mesh = p.device_mesh
+        group = mesh.get_group(0)
+        world = mesh.size()
+        local = p._local_tensor
+        aux = {"step": int(raw.get("step", 0))}
+        self._export_aux(p, raw, self._aux_keys(*slot), aux)
+        out = _gather_to_cpu(aux, writer_rank)
+        keep = dist.get_rank() == writer_rank
+        sizes = _shard_numels(p.shape, world)
+        most = max(sizes)
+        blocks = -(-most // _BLOCKSIZE)
+        head = -(-most // 4) * 4  # float32 absmax and qmap after the codes need 4-byte alignment
+        device = torch.device(mesh.device_type)
+        n = local.numel()
+        # Only the writer keeps the packets, so the other ranks need not receive them.
+        writer_only = _gather_supported(
+            group, device
+        ) and writer_rank in dist.get_process_group_ranks(group)
+        for key in _state_keys(self):
+            index = key[-1]
+            payload = torch.zeros(head + 4 * blocks + 4 * 256, dtype = torch.uint8, device = device)
+            if n:
+                payload[:n] = raw[key].reshape(-1).to(device)
+                absmax = raw[f"absmax{index}"].reshape(-1).to(device, torch.float32)
+                payload[head : head + 4 * absmax.numel()] = absmax.view(torch.uint8)
+                qmap = raw[f"qmap{index}"].reshape(-1).to(device, torch.float32)
+                payload[head + 4 * blocks :] = qmap.view(torch.uint8)
+            if writer_only:
+                parts = [torch.empty_like(payload) for _ in range(world)] if keep else None
+                dist.gather(payload, gather_list = parts, dst = writer_rank, group = group)
+            else:
+                parts = [torch.empty_like(payload) for _ in range(world)]
+                dist.all_gather(parts, payload, group = group)
+            del payload
+            if not keep:
+                del parts
+                out[key] = None
+                continue
+            full = torch.empty(p.numel(), dtype = torch.float32)
+            start = 0
+            # Decode each shard a block-aligned slice at a time straight into `full`: the float32 temporary stays
+            # at one slice instead of a whole shard (plus its host staging copy).
+            step = _CHUNK_BLOCKS * _BLOCKSIZE
+            shard = None
+            for size, part in zip(sizes, parts):
+                qmap = part[head + 4 * blocks :].view(torch.float32)
+                for lo in range(0, size, step):
+                    hi = min(lo + step, size)
+                    shard = {
+                        key: part[lo:hi],
+                        f"absmax{index}": part[
+                            head + 4 * (lo // _BLOCKSIZE) : head + 4 * (-(-hi // _BLOCKSIZE))
+                        ].view(torch.float32),
+                        f"qmap{index}": qmap,
+                    }
+                    full[start + lo : start + hi].copy_(_dequantize(shard, key, device))
+                start += size
+            del parts, part, qmap, shard
+            out[key] = full.view(p.shape)
+        return out
 
     def _import_state(self, group, p, gindex, pindex, saved):
         DTensor = _dtensor_class()
@@ -701,6 +779,93 @@ def _shift_placement(placement, by):
     if isinstance(placement, Shard):
         return Shard(placement.dim + by)
     return placement
+
+
+def _shard_numels(shape, world):
+    rows = shape[0] if len(shape) else 1
+    per_row = 1
+    for d in shape[1:]:
+        per_row *= d
+    chunk = -(-rows // world)
+    return [max(0, min(rows, (k + 1) * chunk) - k * chunk) * per_row for k in range(world)]
+
+
+def _packed_gather_local_ok(optimizer, p, raw):
+    DTensor = _dtensor_class()
+    local = _local(p, DTensor)
+    if local is None or not isinstance(raw, dict):
+        return False
+    from torch.distributed.tensor import Shard
+
+    if p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return False
+    if type(p.placements[0]) is not Shard or p.placements[0].dim != 0 or p.dim() == 0:
+        return False
+    if (
+        _shard_numels(p.shape, p.device_mesh.size())[p.device_mesh.get_local_rank()]
+        != local.numel()
+    ):
+        return False
+    for key in _state_keys(optimizer):
+        if _state_lead(optimizer, key):
+            return False
+        index = key[-1]
+        value = raw.get(key)
+        if value is None:
+            if local.numel():
+                return False
+            continue
+        absmax, qmap = raw.get(f"absmax{index}"), raw.get(f"qmap{index}")
+        if (
+            value.dtype != torch.uint8
+            or value.numel() != local.numel()
+            or not torch.is_tensor(absmax)
+            or absmax.dim() != 1
+            or absmax.numel() != -(-local.numel() // _BLOCKSIZE)
+            or not torch.is_tensor(qmap)
+            or qmap.numel() != 256
+        ):
+            return False
+    return True
+
+
+def _packed_gather_votes(optimizer, slots, state):
+    """Indices of weights every rank can send packed; shards can differ (empty or 32-bit), so the ranks vote."""
+    if os.environ.get("UNSLOTH_BNB_PACKED_EXPORT", "1") == "0":
+        return set()
+    dist = torch.distributed
+    if not (dist.is_available() and dist.is_initialized()):
+        return set()
+    DTensor = _dtensor_class()
+    by_mesh = []
+    for index in state:
+        p = slots[index][0]
+        if _local(p, DTensor) is None or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+            continue
+        flag = _packed_gather_local_ok(optimizer, p, state[index])
+        for mesh, entries in by_mesh:
+            if mesh is p.device_mesh or mesh == p.device_mesh:
+                entries.append((index, flag))
+                break
+        else:
+            by_mesh.append((p.device_mesh, [(index, flag)]))
+    chosen = set()
+    for mesh, entries in by_mesh:
+        device = torch.device(mesh.device_type)
+        flags = torch.tensor([int(f) for _, f in entries], dtype = torch.int32, device = device)
+        dist.all_reduce(flags, op = dist.ReduceOp.MIN, group = mesh.get_group(0))
+        chosen.update(i for (i, _), f in zip(entries, flags.tolist()) if f)
+    return chosen
+
+
+def _gather_supported(group, device):
+    """True when `group`'s backend for `device` is one with a native gather (NCCL / RCCL on GPUs, Gloo on the CPU)."""
+    try:
+        backend = str(torch.distributed.get_backend(group))
+    except Exception:
+        return False
+    names = {part.split(":")[-1].strip().lower() for part in backend.split(",")}
+    return ("gloo" if device.type == "cpu" else "nccl") in names and device.type in ("cpu", "cuda")
 
 
 def _gather_to_cpu(entry, writer_rank = 0):

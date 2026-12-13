@@ -680,29 +680,42 @@ class GroupPrefetcher:
             staged = sum(sum(_storage_nbytes(cpu[t])) for t, p in zip(tensors, pinned) if not p)
             self._bound_staging(staged)
         # compiled blocks guard on dispatch keys: inference-mode copies would recompile every block (FLUX.1)
-        with _normal_tensors(), torch.cuda.stream(stream):
-            # made on the copy stream: a block the compute stream freed but has not finished reading is never handed
-            # to these copies (the allocator orders reuse per stream)
-            buffers = self._views_for(group, where) if where is not None else None
-            for i, t in enumerate(tensors):
-                src = cpu[t]
-                if not pinned[i]:
-                    if getattr(self, "capturing", False):
-                        # a graph would replay this copy from a temporary pinned buffer reused after the call
-                        raise RuntimeError("a streamed group's host copy is not pinned")
-                    src = src.pin_memory()
-                if buffers is not None:
-                    _copy_into(buffers[i], src)
-                    _point_at(t, buffers[i], is_torchao(t), swap)
-                    continue
-                # a wrapper already on the device takes the new inner tensors: swap_tensors would refuse a weight a
-                # compile traced (its fake-mode memo keeps a weakref to it after the compile)
-                _point_at(t, _to_device(src, self.device), is_torchao(t), swap)
-        if buffers is not None:
-            self.slot_owner[where] = id(group)
-            self.stats["slot_fills"] = self.stats.get("slot_fills", 0) + 1
-        ready = torch.cuda.Event()
-        ready.record(stream)
+        touched = 0
+        try:
+            with _normal_tensors(), torch.cuda.stream(stream):
+                # on the copy stream: the allocator never hands these copies a block the compute stream still reads
+                buffers = self._views_for(group, where) if where is not None else None
+                for i, t in enumerate(tensors):
+                    src = cpu[t]
+                    if not pinned[i]:
+                        if getattr(self, "capturing", False):
+                            raise RuntimeError("a streamed group's host copy is not pinned")
+                        src = src.pin_memory()
+                    if buffers is not None:
+                        _copy_into(buffers[i], src)
+                        touched = i + 1
+                        _point_at(t, buffers[i], is_torchao(t), swap)
+                        continue
+                    # not swap_tensors: it refuses a weight a compile traced (its fake-mode memo holds a weakref to it)
+                    buf = _to_device(src, self.device)
+                    touched = i + 1
+                    _point_at(t, buf, is_torchao(t), swap)
+                    del buf
+            if buffers is not None:
+                self.slot_owner[where] = id(group)
+                self.stats["slot_fills"] = self.stats.get("slot_fills", 0) + 1
+            ready = torch.cuda.Event()
+            ready.record(stream)
+        except BaseException:
+            # end() drains only published groups: undo a partial upload here, before a retry can reuse its slot
+            if not getattr(self, "capturing", False):
+                from .diffusion_memory import _undo_partial_resident_move
+                if where is not None and self.slot_owner.get(where) == id(group):
+                    self.slot_owner.pop(where)
+                with _normal_tensors():
+                    undo = [(t, None, cpu[t]) for t in tensors[:touched]]
+                    _undo_partial_resident_move(self.module, undo, [], is_torchao, go, go_compat)
+            raise
         gid = id(group)
         self.ready[gid] = ready
         self.inflight_bytes += self.nbytes.get(gid, 0)

@@ -271,3 +271,100 @@ def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
     for res in results:
         assert res["manager"] is not None and res["manager"]["size"] == 2, res
         assert len(res["losses"]) == 2, res
+
+
+_PACKED_WORKER = r"""
+import json, os
+import unsloth
+assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
+import torch, trl
+from datasets import Dataset
+from unsloth import FastLanguageModel
+
+torch.manual_seed(0)
+model, tok = FastLanguageModel.from_pretrained(REPO, max_seq_length = 128, load_in_4bit = False)
+if tok.pad_token is None:
+    tok.pad_token = tok.eos_token
+gen = torch.Generator().manual_seed(0)
+vocab = min(int(model.config.vocab_size), 1000)
+ds = Dataset.from_list([
+    {"input_ids": torch.randint(10, vocab, (n,), generator = gen).tolist()} for n in (35, 29, 25, 20)
+])
+packed = MODE == "bfd"
+cfg = trl.SFTConfig(
+    output_dir = OUT, max_steps = 2, per_device_train_batch_size = 2 if packed else 4,
+    learning_rate = 1e-3, report_to = "none", logging_steps = 1, save_strategy = "no",
+    dataset_num_proc = 1, max_length = 64 if packed else 128, packing = packed, packing_strategy = "bfd",
+    padding_free = not packed, ddp_find_unused_parameters = False,
+)
+cfg.context_parallel_size = 2
+cfg.context_parallel_backend = "ulysses"
+trainer = trl.SFTTrainer(model = model, args = cfg, train_dataset = ds, processing_class = tok)
+manager = getattr(trainer, "_context_parallel_manager", None)
+from unsloth_zoo.cpu.trainer import cpu_packing_supported
+if not cpu_packing_supported():
+    # Older transformers / TRL cannot keep flattened examples apart on CPU, so Unsloth turns packing and
+    # padding_free off and no packed batch reaches context parallelism.
+    assert not trainer.args.packing and not trainer.args.padding_free
+    print("RESULT " + json.dumps({"rank": int(os.environ["RANK"]), "skip": "CPU packing unsupported"}), flush = True)
+    raise SystemExit(0)
+rows = [trainer.train_dataset[i] for i in range(len(trainer.train_dataset))]
+# BFD at max_length 64 packs two rows (35 + 29, 25 + 20): a two-row batch.
+assert len(rows) == (2 if packed else 4), len(rows)
+batch = trainer.data_collator(rows)
+lengths = batch.get("packed_seq_lengths")
+error = None
+try:
+    trainer.train()
+except ValueError as e:
+    error = str(e)
+losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
+print("RESULT " + json.dumps({
+    "rank": int(os.environ["RANK"]),
+    "manager": None if manager is None else {"size": manager.size, "backend": str(manager.backend)},
+    "lengths": None if lengths is None else lengths.tolist(),
+    "error": error,
+    "losses": losses,
+}), flush = True)
+"""
+
+
+@pytest.mark.parametrize("mode", ["bfd", "padding_free"])
+def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
+    # TRL flattens BFD packs and padding-free batches into one row with restarting position_ids;
+    # Ulysses needs the document lengths, else it refuses the batch before the first update.
+    pytest.importorskip("trl")
+    port = _free_port()
+    code = f"REPO = {_REPO!r}\nOUT = {str(tmp_path / 'out')!r}\nMODE = {mode!r}\n" + _PACKED_WORKER
+    extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdout = subprocess.PIPE,
+            stderr = subprocess.PIPE,
+            text = True,
+            env = _env({**extra, "RANK": str(r), "LOCAL_RANK": str(r)}),
+            cwd = str(tmp_path),
+        )
+        for r in range(2)
+    ]
+    outs = []
+    for p in procs:
+        try:
+            stdout, stderr = p.communicate(timeout = 900)
+        except subprocess.TimeoutExpired:
+            for q in procs:
+                q.kill()
+            raise
+        outs.append(subprocess.CompletedProcess(p.args, p.returncode, stdout, stderr))
+    for out in outs:
+        assert out.returncode == 0, out.stderr[-6000:]
+    results = [_result(out) for out in outs]
+    if all("skip" in res for res in results):
+        pytest.skip(reason = f"no packed batch reaches CP on this stack: {results[0]['skip']}")
+    for res in results:
+        assert res["manager"] is not None and "ulysses" in res["manager"]["backend"], res
+        assert res["error"] is None, res
+        assert sorted(res["lengths"]) == [20, 25, 29, 35], res
+        assert len(res["losses"]) == 2, res
+    assert results[0]["losses"] == pytest.approx(results[1]["losses"], rel = 1e-5)

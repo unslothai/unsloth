@@ -2271,12 +2271,23 @@ _DYNAMIC_BATCH = os.environ.get("UNSLOTH_BLOCK_COMPILE_DYNAMIC_BATCH", "1") != "
 _PACKED_LENGTH_KWARGS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "cu_seqlens")
 
 
-def _mark_packed_dynamic(kwargs):
+def _mark_packed_dynamic(kwargs, seq_len = None):
     # Doc count changes between packed batches; unmarked, blocks recompile on the second batch.
     for key in _PACKED_LENGTH_KWARGS:
         value = kwargs.get(key)
         if isinstance(value, torch.Tensor) and value.dim() == 1:
             torch._dynamo.maybe_mark_dynamic(value, 0)
+    # Qwen4 QSA int counts masks run past seq_len by alignment slots, so the match above misses them.
+    mask = kwargs.get("attention_mask")
+    if (
+        seq_len is not None
+        and isinstance(mask, torch.Tensor)
+        and mask.dim() in (1, 2)
+        and not mask.is_floating_point()
+        and mask.dtype != torch.bool
+        and mask.shape[-1] > seq_len
+    ):
+        torch._dynamo.maybe_mark_dynamic(mask, mask.dim() - 1)
 
 
 # fla's opaque op state: None until a GatedDeltaNet layer ran its self-check, then True / False.
@@ -2384,6 +2395,9 @@ def _hub_forwarded_params(fn):
 
 
 def _gdn_fp32_fn_id(original):
+    # The registry keeps its callables for the process: only a host with a gfx11 GPU can take the route.
+    if not (_GDN_FP32_FAULTS[0] or _rocm_fp32_fault_devices()):
+        return None
     try:
         from . import _gdn_op
         return None if _gdn_op._gdn_fp32 is None else _gdn_op.fp32_fn_id(original)
@@ -2853,6 +2867,9 @@ def _gdn_check_inputs(
         qk_heads = heads
     B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
     dev, dt = hidden_states.device, hidden_states.dtype
+    # fla's float32 kernels fault on gfx11, so check bfloat16: a float32 check fails and leaves the op off.
+    if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
@@ -4261,7 +4278,7 @@ def _wrap(
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], marked)
-            _mark_packed_dynamic(kwargs)
+            _mark_packed_dynamic(kwargs, hidden_states.shape[1])
         # Bit 2 runs every op; bit 4 skips the MLP down projection, since a checkpoint replay never
         # reads this layer's output in backward; a no-grad call trials the graph replay uses.
         skip_down = _skip_down_eligible(self, original)

@@ -34,6 +34,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "ggufInt8Base",
   "loraBasePrecision",
   "qatScheme",
+  "qatDistill",
   "fullFinetuningPrecision",
   "offloadOptimizerState",
   "asyncCheckpoint",

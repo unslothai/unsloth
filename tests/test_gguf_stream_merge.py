@@ -3,10 +3,12 @@
 
 import hashlib
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+from torch import nn
 from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.kernels import gguf_reference as ref
@@ -738,8 +740,8 @@ def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
     assert any(bool(p.abs().sum()) for n, p in model.named_parameters() if "lora_B" in n)
     plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
     calls = []
-    delta = sm._lora_delta
-    monkeypatch.setattr(sm, "_lora_delta", lambda *a, **k: calls.append(1) or delta(*a, **k))
+    delta = sm._add_lora_delta
+    monkeypatch.setattr(sm, "_add_lora_delta", lambda *a, **k: calls.append(1) or delta(*a, **k))
     whole = _write(plan, tmp_path / "whole.gguf")
     whole_calls = len(calls)
     monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
@@ -771,6 +773,102 @@ class _RecordedFile:
     def readinto(self, buffer):
         self._record(buffer)
         return self._handle.readinto(buffer)
+
+
+@pytest.mark.parametrize("rank, cols", [(8, 512), (16, 1000), (64, 256)])
+def test_lora_delta_rows_do_not_depend_on_their_tile(rank, cols):
+    # A float32 matmul rounds one row (gemv) or a few rows differently from the whole matrix (up to ~80% of the
+    # elements), so the requantized bytes would depend on the tile size and the CPU's BLAS path. The float64 delta
+    # leaves ~1 element in 1e8 one ulp off, so allow a handful rather than pin one BLAS build's rounding.
+    gen = torch.Generator().manual_seed(rank)
+    rows = 256
+    layer = SimpleNamespace(
+        lora_A = {"a": nn.Linear(cols, rank, bias = False), "b": nn.Linear(cols, rank, bias = False)},
+        lora_B = {"a": nn.Linear(rank, rows, bias = False), "b": nn.Linear(rank, rows, bias = False)},
+        scaling = {"a": 2.0, "b": 0.5},
+    )
+    with torch.no_grad():
+        for module in (*layer.lora_A.values(), *layer.lora_B.values()):
+            module.weight.copy_(torch.randn(module.weight.shape, generator = gen) * 0.02)
+    cpu = torch.device("cpu")
+    whole = sm._lora_delta(layer, ("a", "b"), cpu)
+    assert whole.dtype == torch.float32 and whole.shape == (rows, cols)
+
+    def added(part, step):
+        weight = torch.zeros(part.stop - part.start, cols)
+        sm._add_lora_delta(weight, layer, ("a", "b"), cpu, part, step)
+        return weight
+
+    for build in (lambda part, step: sm._lora_delta(layer, ("a", "b"), cpu, part), added):
+        for step in (1, 2, 3, 7, 64):
+            tiled = torch.cat(
+                [
+                    build(slice(start, min(start + step, rows)), step)
+                    for start in range(0, rows, step)
+                ]
+            )
+            differ = tiled != whole
+            assert int(differ.sum()) <= 2, (step, int(differ.sum()))
+            torch.testing.assert_close(tiled, whole, rtol = 2**-23, atol = 0)
+
+
+def test_lora_delta_added_in_row_and_column_blocks_matches_the_whole_delta():
+    # A high rank next to a short tile makes the float64 slice of LoRA A the larger buffer, so it is cut by columns.
+    gen = torch.Generator().manual_seed(0)
+    rows, cols, rank = 8, 1000, 64
+    layer = SimpleNamespace(
+        lora_A = {"a": nn.Linear(cols, rank, bias = False), "b": nn.Linear(cols, 8, bias = False)},
+        lora_B = {"a": nn.Linear(rank, 64, bias = False), "b": nn.Linear(8, 64, bias = False)},
+        scaling = {"a": 2.0, "b": 0.5},
+    )
+    with torch.no_grad():
+        for module in (*layer.lora_A.values(), *layer.lora_B.values()):
+            module.weight.copy_(torch.randn(module.weight.shape, generator = gen) * 0.02)
+    part = slice(16, 16 + rows)
+    base = torch.randn(rows, cols, generator = gen)
+    for adapters in (("a",), ("a", "b")):
+        weight = base.clone()
+        sm._add_lora_delta(weight, layer, adapters, torch.device("cpu"), part)
+        whole = base + sm._lora_delta(layer, adapters, "cpu")[part]
+        assert int((weight != whole).sum()) <= 2, adapters
+        torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
+
+
+def test_lora_delta_falls_back_to_float32_once_per_tensor_when_float64_blocks_outgrow_the_tile(
+    monkeypatch,
+):
+    # Rank 2048 beside a 128 x 4096 tile: the float64 copies of A and B would pass the float32 path's buffers.
+    gen = torch.Generator().manual_seed(0)
+    rows, cols, rank = 128, 4096, 2048
+    layer = SimpleNamespace(
+        lora_A = {"a": nn.Linear(cols, rank, bias = False)},
+        lora_B = {"a": nn.Linear(rank, rows, bias = False)},
+        scaling = {"a": 2.0},
+    )
+    with torch.no_grad():
+        for module in (*layer.lora_A.values(), *layer.lora_B.values()):
+            module.weight.copy_(torch.randn(module.weight.shape, generator = gen) * 0.02)
+    dtypes = []
+    real = torch.Tensor.to
+    monkeypatch.setattr(
+        torch.Tensor,
+        "to",
+        lambda self, *a, **k: dtypes.extend(x for x in a if isinstance(x, torch.dtype))
+        or real(self, *a, **k),
+    )
+    weight = torch.zeros(rows, cols)
+    sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), slice(0, rows))
+    assert torch.float64 not in dtypes
+    torch.testing.assert_close(weight, sm._lora_delta(layer, ("a",), "cpu"), rtol = 1e-5, atol = 1e-6)
+    # The same rows as the short last tile of a 4096-row tensor keep the float64 delta its full tiles chose.
+    dtypes.clear()
+    weight = torch.zeros(rows, cols)
+    sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), slice(0, rows), 4096)
+    monkeypatch.undo()
+    assert torch.float64 in dtypes
+    whole = sm._lora_delta(layer, ("a",), "cpu")
+    assert int((weight != whole).sum()) <= 2
+    torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
 
 
 @pytest.mark.parametrize("split", (False, True))
@@ -807,6 +905,56 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
         assert sizes.count(tile) >= 2, info["name"]
 
     info, _, layer, _ = next(t for t in plan["targets"] if t[0]["name"].endswith("ffn_down.weight"))
+    with torch.no_grad():
+        gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1
+    with pytest.raises(sm.StreamMergeFallback, match = "not the source tensor's rows"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
+
+
+@pytest.mark.parametrize("split", (False, True))
+def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
+    model = _packed_lora(tmp_path, split = split)
+    # Multiples of 2**-8 keep float32 sums exact under any matmul kernel, so only row placement can differ.
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                parameter.copy_((parameter * 256).round() / 256)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    rotary = ("attn_q.weight", "attn_k.weight")
+    targets = [t for t in plan["targets"] if t[0]["name"].endswith(rotary)]
+    assert targets
+    for info, _, layer, _ in targets:
+        rows = int(info["ne"][1])
+        orders = [o for o in sm._llama_row_orders(rows, plan["config"]) if o is not None]
+        packed = gp._resident_packed(layer.get_base_layer())
+        assert any(not torch.equal(packed[o], packed) for o in orders), info["name"]
+    whole = _write(plan, tmp_path / "whole.gguf")
+    sizes, copying = [], []
+    copy_range = sm._copy_range
+
+    def recorded_copy(*args):
+        copying.append(1)
+        try:
+            return copy_range(*args)
+        finally:
+            copying.pop()
+
+    monkeypatch.setattr(sm, "_copy_range", recorded_copy)
+    monkeypatch.setattr(
+        sm, "open", lambda *a, **k: _RecordedFile(open(*a, **k), sizes, copying), raising = False
+    )
+    # 3 rows per tile: not a whole head, so a tile's GGUF rows split into several runs.
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
+    assert _write(plan, tmp_path / "tiled.gguf") == whole
+    for info, *_ in targets:
+        nbytes = sm._tensor_nbytes(info)
+        rows = int(info["ne"][1])
+        assert 3 * (nbytes // rows) < nbytes
+        assert nbytes not in sizes, info["name"]
+
+    monkeypatch.setattr(sm, "open", open, raising = False)
+    info, _, layer, _ = targets[0]
     with torch.no_grad():
         gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1
     with pytest.raises(sm.StreamMergeFallback, match = "not the source tensor's rows"):

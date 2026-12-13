@@ -388,6 +388,11 @@ class _Stripper(HTMLParser):
                 if start is not None:
                     # leaving foreign content closes all MathML up to the HTML integration point
                     self._pop_tags(start)
+        in_ruby = tag in ("rb", "rp", "rt", "rtc") and bool(self._tag_positions.get("ruby"))
+        if in_ruby:
+            closes = ("rb", "rp", "rt", "rtc") if tag in ("rb", "rtc") else ("rb", "rp", "rt")
+            while self._open_tags[-1] in closes:
+                self._pop_tags(len(self._open_tags) - 1)
         alternate = False
         if self._semantics_started:
             parent = len(self._open_tags) - 1
@@ -395,9 +400,12 @@ class _Stripper(HTMLParser):
                 alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]
                 self._semantics_started[parent] = True
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = (_html_hidden(tag, attrs) or tag in _HTML_UNRENDERED or alternate) and not any(
-            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
-        )
+        hidden = (
+            _html_hidden(tag, attrs)
+            or (in_ruby and tag != "rb")
+            or tag in _HTML_UNRENDERED
+            or alternate
+        ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
         self._close_implied(tag, self._hidden_at is not None or hidden)
         if tag not in _HTML_VOID_TAGS:
             index = len(self._open_tags)

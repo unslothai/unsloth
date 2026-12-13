@@ -77,6 +77,7 @@ def _run(
     user_float32 = None,
     device_type = "cuda",
     forced_stamp = None,
+    embed_dtype = None,
 ):
     """Execute the block and report what it decided."""
     config = types.SimpleNamespace(dtype = model_dtype, torch_dtype = model_dtype)
@@ -87,6 +88,9 @@ def _run(
             (model_dtype is torch.float32) if user_float32 is None else user_float32 == "1"
         ),
     )
+    if embed_dtype is not None:
+        embedding = types.SimpleNamespace(weight = torch.empty(0, dtype = embed_dtype))
+        model.get_input_embeddings = lambda: embedding
     # Every Unsloth load stamps the forced-float32 decision on the model it returns, and the trainer
     # reads that stamp, not the process-wide UNSLOTH_FORCE_FLOAT32 (#19442). Stamp it the way the
     # loader would for this env; forced_stamp = "none" leaves the model unstamped (not loaded by Unsloth).
@@ -284,6 +288,29 @@ def test_the_request_is_read_from_the_model_not_the_environment():
 def test_a_model_without_the_marker_keeps_the_old_behaviour():
     """Anything the loaders did not touch must not opt into the new branch."""
     args, _ = _run(torch.float32, bf16_supported = False, user_float32 = "0")
+    assert (args.fp16, args.bf16) == (True, False)
+
+
+def test_float32_load_of_bf16_checkpoint_on_cpu_stays_float32():
+    args, env = _run(
+        torch.bfloat16,
+        bf16_supported = False,
+        user_float32 = "1",
+        device_type = "cpu",
+        embed_dtype = torch.float32,
+    )
+    assert (args.fp16, args.bf16) == (False, False)
+    assert env["ACCELERATE_MIXED_PRECISION"] == "no"
+
+
+def test_bf16_checkpoint_without_float32_request_unchanged():
+    args, _ = _run(torch.bfloat16, bf16_supported = True, user_float32 = "0", embed_dtype = torch.float32)
+    assert (args.fp16, args.bf16) == (False, True)
+    args, _ = _run(
+        torch.bfloat16, bf16_supported = True, user_float32 = "1", embed_dtype = torch.bfloat16
+    )
+    assert (args.fp16, args.bf16) == (False, True)
+    args, _ = _run(torch.float16, bf16_supported = False, user_float32 = "0", embed_dtype = torch.float32)
     assert (args.fp16, args.bf16) == (True, False)
 
 

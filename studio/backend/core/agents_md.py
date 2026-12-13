@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import tempfile
@@ -14,10 +15,12 @@ from typing import Any, Optional
 from utils.account_context import is_owner_context
 from utils.paths import ensure_dir, workspace_root
 
-# Codex's project_doc_max_bytes default, for the global and project text together.
+logger = logging.getLogger(__name__)
+
 MAX_AGENTS_MD_BYTES = 32 * 1024
 TRUNCATED_NOTE = "\n[AGENTS.md truncated at 32 KiB]"
 _DISABLE_ENV = "UNSLOTH_STUDIO_AGENTS_MD"
+_MAX_BYTES_ENV = "UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES"
 MEMORY_ENABLED_KEY = "chat_memory_enabled"
 # The editor loads the whole file, not the chat's 32 KiB cut: saving a prefix would drop the rest.
 MAX_MEMORY_EDIT_BYTES = 1024 * 1024
@@ -25,6 +28,19 @@ MAX_MEMORY_EDIT_BYTES = 1024 * 1024
 
 def agents_md_enabled() -> bool:
     return os.environ.get(_DISABLE_ENV, "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def max_agents_md_bytes() -> int:
+    try:
+        value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
+    except ValueError:
+        return MAX_AGENTS_MD_BYTES
+    # The editor loads at most MAX_MEMORY_EDIT_BYTES, so a larger cap could save a cut file.
+    return min(value, MAX_MEMORY_EDIT_BYTES) if value > 0 else MAX_AGENTS_MD_BYTES
+
+
+def _kib(limit: int) -> str:
+    return f"{limit // 1024} KiB" if limit % 1024 == 0 else f"{limit / 1024:.1f} KiB"
 
 
 def _owner_home() -> Path:
@@ -60,10 +76,12 @@ def _read(
             return b""
 
 
-def _first(paths: tuple[Path, ...], confine: Optional[Path] = None) -> tuple[Optional[Path], bytes]:
+def _first(
+    paths: tuple[Path, ...], confine: Optional[Path], limit: int
+) -> tuple[Optional[Path], bytes]:
     # A later name only stands in for a missing or empty earlier one, never adds to it.
     for path in paths:
-        raw = _read(path, confine).strip()
+        raw = _read(path, confine, limit).strip()
         if raw:
             return path, raw
     return None, b""
@@ -110,8 +128,9 @@ def write_memory(text: str) -> str:
     """Replace the global file with ``text``; empty text removes it. Saving the same text twice is a no-op."""
     body = text.replace("\r\n", "\n").strip()
     data = (body + "\n").encode("utf-8") if body else b""
-    if len(data) > MAX_AGENTS_MD_BYTES:
-        raise ValueError("Memory is limited to 32 KiB.")
+    limit = max_agents_md_bytes()
+    if len(data) > limit:
+        raise ValueError(f"Memory is limited to {_kib(limit)}.")
     path = global_agents_md_path()
     # Replacing a link would cut it from the file the user keeps elsewhere.
     if path.is_symlink():
@@ -133,9 +152,8 @@ def write_memory(text: str) -> str:
     return data.decode("utf-8")
 
 
-def _sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Optional[Path]]]:
-    # Studio's own file for every account: another tool's ~/.claude or ~/.codex rules would change existing chats.
-    sources = [((global_agents_md_path(),), None)] if memory_enabled() else []
+def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Optional[Path]]]:
+    sources: list[tuple[tuple[Path, ...], Optional[Path]]] = []
     # Host project folders are single-user only (see tools._get_project_workdir).
     if (
         not project
@@ -162,18 +180,47 @@ def _sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Optional[P
     return sources
 
 
+_warned_truncations: set[tuple[str, ...]] = set()
+
+
+def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) -> str:
+    sections, cut = [], []
+    remaining = limit
+    for candidates, confine in sources:
+        path, raw = _first(candidates, confine, limit)
+        if path is None:
+            continue
+        label = _label(path)
+        truncated = len(raw) > remaining
+        body = raw[:remaining].decode("utf-8", errors = "ignore")
+        remaining -= min(len(raw), remaining)
+        if truncated:
+            cut.append(label)
+            body = body.rstrip()
+            if body:
+                sections.append(
+                    f"# Source: {label}\n\n{body}\n[AGENTS.md truncated at {_kib(limit)}]"
+                )
+            continue
+        sections.append(f"# Source: {label}\n\n{body}")
+    key = (str(limit), *cut)
+    if cut and key not in _warned_truncations:
+        _warned_truncations.add(key)
+        logger.warning(
+            "AGENTS.md over the %s chat limit was cut or left out: %s. Shorten it or raise %s.",
+            _kib(limit),
+            ", ".join(cut),
+            _MAX_BYTES_ENV,
+        )
+    return "\n\n".join(sections)
+
+
 def agents_md_text(project: Optional[dict]) -> str:
-    """Global then project AGENTS.md, each under its source, capped at 32 KiB; "" when there is none."""
+    """Global then project AGENTS.md, capped separately at max_agents_md_bytes(); "" if none."""
     if not agents_md_enabled():
         return ""
-    sections = []
-    for candidates, confine in _sources(project):
-        path, raw = _first(candidates, confine)
-        if path is not None:
-            sections.append(f"# Source: {_label(path)}\n\n".encode("utf-8") + raw)
-    if not sections:
-        return ""
-    joined = b"\n\n".join(sections)
-    truncated = len(joined) > MAX_AGENTS_MD_BYTES
-    text = joined[:MAX_AGENTS_MD_BYTES].decode("utf-8", errors = "ignore").rstrip()
-    return text + TRUNCATED_NOTE if truncated else text
+    limit = max_agents_md_bytes()
+    # Studio's own file only: other tools' ~/.claude or ~/.codex rules would change existing chats.
+    global_sources = [((global_agents_md_path(),), None)] if memory_enabled() else []
+    parts = [_capped(global_sources, limit), _capped(_project_sources(project), limit)]
+    return "\n\n".join(part for part in parts if part)
