@@ -8916,6 +8916,62 @@ def grpo_trainer_scalerl_hooks(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_scalerl_hooks)
 
 
+def rl_trainer_resumable_repeat_sampler(function_name, function):
+    if function_name == "get_train_dataloader":
+        signature = re.search(r"^([ \t]*)def get_train_dataloader\(self\b", function, re.MULTILINE)
+        if signature is None or "_unsloth_trl_get_train_dataloader" in function:
+            return function
+        spacing = signature.group(1)
+        return (
+            function.replace(
+                "def get_train_dataloader(self", "def _unsloth_trl_get_train_dataloader(self", 1
+            ).rstrip("\n")
+            + f"\n\n{spacing}def get_train_dataloader(self, *args, **kwargs):\n"
+            + f"{spacing}    return _unsloth_forward_repeat_sampler_set_epoch(\n"
+            + f"{spacing}        self._unsloth_trl_get_train_dataloader(*args, **kwargs)\n"
+            + f"{spacing}    )\n"
+        )
+    if (
+        function_name != "_get_train_sampler"
+        or "_unsloth_make_repeat_sampler_resumable(" in function
+    ):
+        return function
+    pieces, cursor = [], 0
+    for match in re.finditer(r"\bRepeatSampler\(", function):
+        if match.start() < cursor:
+            continue
+        depth, end = 0, None
+        for i in range(match.end() - 1, len(function)):
+            if function[i] == "(":
+                depth += 1
+            elif function[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is None:
+            return function
+        pieces.append(function[cursor : match.start()])
+        pieces.append(
+            "_unsloth_make_repeat_sampler_resumable(" + function[match.start() : end + 1] + ")"
+        )
+        cursor = end + 1
+    if not pieces:
+        return function
+    return "".join(pieces) + function[cursor:]
+
+
+_RESUMABLE_REPEAT_SAMPLER_IMPORT = (
+    "from unsloth.utils.repeat_sampler import (\n"
+    "    make_repeat_sampler_resumable as _unsloth_make_repeat_sampler_resumable,\n"
+    "    forward_repeat_sampler_set_epoch as _unsloth_forward_repeat_sampler_set_epoch,\n"
+    ")"
+)
+for _sampler_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_FUNCTIONS[_sampler_trainer].append(rl_trainer_resumable_repeat_sampler)
+    RL_PRE_ITEMS[_sampler_trainer].append(_RESUMABLE_REPEAT_SAMPLER_IMPORT)
+
+
 def _unsloth_grpo_is_metric_values(delta, flat_is_ratio, mask, sequence_level):
     # Inputs are zero-filled outside the mask; TRL reduces over masked tokens only, else min ratio reads 0.
     if mask is None or delta.shape != mask.shape or flat_is_ratio.shape != mask.shape:
