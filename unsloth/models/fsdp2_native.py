@@ -5981,6 +5981,29 @@ def _dcp_export(optimizer):
         optimizer._unsloth_dcp_export = False
 
 
+def _decode_dcp_adamw4bit(root, state):
+    """Torch Adam needs dense moments. Decode only this rank's rows with the saved epsilon."""
+    entries = state.get("state", {})
+    if not any("m_codes" in entry for entry in entries.values()):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
+    from ..optimizers.cpu_offload_step import float_moments
+
+    params = _model_tensors_by_fqn(root)
+    codebook = _table()
+    for group in state["param_groups"]:
+        for name in group["params"]:
+            entry = entries.get(name, {})
+            if "m_codes" not in entry:
+                continue
+            p = params[name]
+            if _is_dtensor(p):
+                raw = AdamW4bit._import_packed(p, entry, group["eps"], codebook)
+                entries[name] = AdamW4bit._export_shard(p, raw, group, codebook)
+            else:
+                entries[name] = float_moments(entry, p.shape, group["eps"])
+
+
 def _per_shard_load_targets(optimizer, state, directory):
     keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
     if not keys:
@@ -6047,6 +6070,8 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     from .fsdp2_bnb_optim import rename_optimizer_state_for
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+        _decode_dcp_adamw4bit(root, state)
     rename_optimizer_state_for(optimizer, state)
     set_optimizer_state_dict(root, optimizer, state, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
@@ -6158,6 +6183,18 @@ def _match_saved_optimizer_keys(
                 continue
             if like is not None and tuple(like.shape) == tuple(size):
                 entry[name] = torch.empty_like(like, dtype = dtype)
+            elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and len(size) == 2
+                and hasattr(like, "placements")
+                and size[0] == like.shape[0]
+                and all(p.is_replicate() or p.is_shard(0) for p in like.placements)
+            ):
+                # Packed codes and scales have fewer columns but the same row partition.
+                from torch.distributed.tensor import empty as dtensor_empty
+                entry[name] = dtensor_empty(
+                    size, dtype = dtype, device_mesh = like.device_mesh, placements = like.placements
+                )
             else:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
     return unstepped
