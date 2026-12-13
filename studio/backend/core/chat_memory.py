@@ -12,6 +12,12 @@ from core.memory import extraction
 from storage import studio_db
 
 MAX_BYTES = 2048
+# Sent outside the byte-capped facts block on ordinary chats.
+MEMORY_GUIDANCE = (
+    "Only report a persistent memory change as successful when a memory tool confirms it. "
+    "Background capture, if enabled, runs separately after the chat is saved. "
+    "You cannot confirm its results from this reply."
+)
 _snapshot = ContextVar("chat_memory_snapshot", default = None)
 
 
@@ -528,13 +534,8 @@ def apply_to_request(payload, resident_context_length = None):
     messages = list(payload.messages or [])
     selected_text = block["text"]
     if block.get("status") == "enabled" and scheduled is None:
-        memory_guidance = (
-            "Only report a persistent memory change as successful when a memory tool confirms it. "
-            "Background capture, if enabled, runs separately after the chat is saved. "
-            "You cannot confirm its results from this reply."
-        )
         block["text"] = (
-            f"{memory_guidance}\n\n{selected_text}" if selected_text else memory_guidance
+            f"{MEMORY_GUIDANCE}\n\n{selected_text}" if selected_text else MEMORY_GUIDANCE
         )
     elif not selected_text:
         if (

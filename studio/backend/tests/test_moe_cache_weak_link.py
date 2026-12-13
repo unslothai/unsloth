@@ -72,3 +72,112 @@ def test_host_link_failure_is_unpriceable(monkeypatch):
 
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", boom)
     assert LlamaCppBackend._nvidia_host_link() is None
+
+
+@pytest.mark.parametrize(
+    "share, link_gbps, threads, expected",
+    [
+        (0.232, 7.88, 64, True),
+        (0.25, 7.88, 64, False),
+        (0.232, 15.75, 64, False),
+        (0.232, 7.88, 42, False),
+    ],
+)
+def test_looped_inkling_cache_loses_below_the_all_moe_floor_on_a_weak_link(
+    share, link_gbps, threads, expected
+):
+    got = lc._moe_cache_loses_to_cpu_experts(
+        share, link_gbps, threads, max_share = lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP
+    )
+    assert got is expected
+    assert lc._moe_cache_loses_to_cpu_experts(share, link_gbps, threads) is False
+
+
+def _backend(arch, qwen4, all_moe):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = arch
+    backend._moe_cache_on_any_spill = lambda _path: qwen4
+    backend._moe_cache_all_moe = lambda _path: all_moe
+    return backend
+
+
+@pytest.mark.parametrize(
+    "arch, qwen4, all_moe, drafter, expected",
+    [
+        ("qwen4exp", True, False, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
+        ("qwen4exp", True, False, True, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
+        ("inkling2_loop", False, True, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP),
+        ("inkling2_loop", False, True, True, None),
+        ("inkling2_loop", False, False, False, None),
+        ("gemma4", False, False, False, None),
+        ("gpt_oss", False, True, False, None),
+    ],
+)
+def test_weak_link_share_bound_per_family(arch, qwen4, all_moe, drafter, expected):
+    backend = _backend(arch, qwen4, all_moe)
+    assert backend._moe_cache_weak_link_max_share("m.gguf", drafter = drafter) == expected
+
+
+@pytest.mark.parametrize(
+    "env, switch, expected",
+    [
+        ({}, {}, "48"),
+        ({"A": "1"}, {"UNSLOTH_MOE_SHORT_CPU": "1"}, "48"),
+        ({}, {"UNSLOTH_MOE_SHORT_CPU": "0"}, None),
+        ({}, {"UNSLOTH_MOE_SHORT_CPU": "off"}, None),
+        ({"GGML_OP_OFFLOAD_MIN_BATCH": "41"}, {}, None),
+        ({"GGML_OP_OFFLOAD_MIN_BATCH": ""}, {}, None),
+    ],
+)
+def test_short_cpu_env_scopes_the_offload_threshold_to_the_child(env, switch, expected):
+    out = lc._moe_short_cpu_env(env, switch)
+    if expected is None:
+        assert out is None
+        return
+    assert out == {**env, "GGML_OP_OFFLOAD_MIN_BATCH": expected}
+    assert "GGML_OP_OFFLOAD_MIN_BATCH" not in env
+
+
+@pytest.mark.parametrize(
+    "thin, switch, override, expected",
+    [
+        (True, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {}, "48"),
+        (False, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, "48"),
+        (True, {"UNSLOTH_MOE_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {"GGML_OP_OFFLOAD_MIN_BATCH": "35"}, None),
+    ],
+)
+def test_short_cpu_thin_cache_opt_in(thin, switch, override, expected):
+    env = {"A": "1", **override}
+    out = lc._moe_short_cpu_env(env, switch, thin = thin)
+    assert env == {"A": "1", **override}
+    if expected is None:
+        assert out is None
+    else:
+        assert out == {**env, "GGML_OP_OFFLOAD_MIN_BATCH": expected}
+
+
+_NEW = {"ngram_mod_flavor": "new"}
+_STOCK_NGRAM = ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW)]
+
+
+@pytest.mark.parametrize(
+    "caps, flags, env, engaged",
+    [
+        (_NEW, _STOCK_NGRAM, {}, True),
+        (_NEW, _STOCK_NGRAM, {"UNSLOTH_INKLING_CPU_NGRAM": "1"}, True),
+        (_NEW, _STOCK_NGRAM, {"UNSLOTH_INKLING_CPU_NGRAM": "0"}, False),
+        (_NEW, _STOCK_NGRAM, {"GGML_OP_OFFLOAD_MIN_BATCH": "32"}, False),
+        ({"ngram_mod_flavor": "legacy"}, _STOCK_NGRAM, {}, False),
+        (_NEW, ["--spec-type", "none"], {}, False),
+        (_NEW, ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_max = 16)], {}, False),
+    ],
+)
+def test_inkling_cpu_ngram_keeps_the_verify_batch_under_32_rows(caps, flags, env, engaged):
+    out = lc._inkling_cpu_ngram_flags(caps, flags, env)
+    if not engaged:
+        assert out is None
+        return
+    assert out == ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_min = 30, n_max = 30)]
+    assert 1 + int(out[out.index("--spec-ngram-mod-n-max") + 1]) < 32

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 
 import {
@@ -58,6 +59,7 @@ async function dropOnCompare(files: File[]) {
     setPendingImages: (update: (prev: unknown[]) => unknown[]) => {
       images = update(images);
     },
+    translate: enText,
     toast: {
       error: (title: string, options?: { description?: string }) =>
         toasts.push([title, options?.description].filter(Boolean).join(" ")),

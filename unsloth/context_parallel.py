@@ -1501,6 +1501,29 @@ def _cp_gather_for_metrics(accelerator, size: int):
     return gather
 
 
+def _gather_cp_shard_scalars(accelerator, size: int) -> None:
+    # Pure CP only: row trimming drops shards' scalars; DP replicas need it to dedupe the last batch.
+    if getattr(accelerator, "num_processes", None) != size or getattr(
+        accelerator, "_unsloth_cp_shard_scalars", False
+    ):
+        return
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if (
+            isinstance(input_data, torch.Tensor)
+            and input_data.ndim == 0
+            and not args
+            and not kwargs
+        ):
+            return accelerator.gather(input_data)
+        return gather_metrics(input_data, *args, **kwargs)
+
+    accelerator.gather_for_metrics = gather_for_metrics
+    accelerator._unsloth_cp_shard_scalars = True
+
+
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     return distributed_type == "FSDP" and getattr(plugin, "fsdp_version", 1) == 2
@@ -2494,6 +2517,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             _bind_instance_methods(self, cp_methods)
         manager.attach_attention_hooks(self.model)
         _install_accelerator_state(self)
+        _gather_cp_shard_scalars(self.accelerator, size)
         # The ring calls the flash ops FA3 / FA4 override, so scope them to train() here too.
         from .utils.packing import _scope_flash_attention_impl
 
@@ -2592,6 +2616,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
 
     @functools.wraps(original_get_train_dataloader)
     def patched_get_train_dataloader(self, *args, **kwargs):
+        _share_rebalanced_batches(self)
         loader = original_get_train_dataloader(self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 
@@ -3445,6 +3470,25 @@ def _check_same_batch(inputs, manager) -> None:
         )
 
 
+def _share_rebalanced_batches(trainer) -> None:
+    """Build batch_rebalance over data ranks (mesh axis 0); transformers' global-rank split would desync CP peers."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env) takes the tensor parallel route, which already does this.
+    if (
+        mesh is None
+        or manager.size <= 1
+        or getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        != "batch_rebalance"
+        or trainer.__dict__.get("_unsloth_cp_rebalance_by_data_rank")
+    ):
+        return
+    from .models.tp_native import _tp_train_sampler
+
+    _tp_train_sampler(trainer, mesh.size(0), mesh.get_local_rank(0))
+    trainer.__dict__["_unsloth_cp_rebalance_by_data_rank"] = True
+
+
 def _seed_workers_by_data_rank(trainer, loader):
     """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
     manager = getattr(trainer, "_context_parallel_manager", None)
@@ -3452,6 +3496,13 @@ def _seed_workers_by_data_rank(trainer, loader):
     # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
     if mesh is None or manager.size <= 1:
         return loader
+    if (
+        getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        == "batch_rebalance"
+    ):
+        # A BatchSamplerShard around the rebuilt sampler hides set_epoch, so every epoch would repeat epoch 0.
+        from .models.tp_native import _tp_forward_set_epoch
+        _tp_forward_set_epoch(loader)
     # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
     for target in (loader, getattr(loader, "base_dataloader", None)):
         init_fn = getattr(target, "worker_init_fn", None)
@@ -3834,6 +3885,8 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         return originals["evaluation_loop"](self, *args, **kwargs)
 
     def patched_get_train_dataloader(self, *args, **kwargs):
+        if kind != "grpo_trainer":  # GRPO's RepeatSampler is resized by patched_train_sampler
+            _share_rebalanced_batches(self)
         loader = originals["get_train_dataloader"](self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 

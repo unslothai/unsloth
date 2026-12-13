@@ -195,6 +195,7 @@ export const DEFAULT_HYPERPARAMS = {
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
   qatScheme: "none" as QatScheme,
+  qatDistill: 0,
   fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,

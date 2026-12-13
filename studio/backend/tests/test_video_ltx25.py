@@ -1126,7 +1126,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
@@ -2062,6 +2089,129 @@ def test_encoder_worker_is_spawned_on_the_lifetime_thread(monkeypatch):
 def test_encoder_placement_follows_the_plan_tier(policy, stream_te, resident):
     plan = SimpleNamespace(offload_policy = policy, stream_text_encoders = stream_te)
     assert v25.encoder_resident_for_plan(plan) is resident
+
+
+def _balanced_sidecar_plan(
+    fam,
+    total_mib,
+    *,
+    te_gb,
+    mode = "balanced",
+    dit_gb = 13.6,
+):
+    import torch
+
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import (
+        DeviceMemory,
+        estimate_video_runtime_mib,
+        plan_diffusion_memory,
+    )
+
+    mib = 1000.0**3 / 2**20
+    target = SimpleNamespace(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        torch_device = "cuda",
+        ordinal = 0,
+        supports_model_cpu_offload = True,
+        backend = "cuda",
+    )
+    width, height = fam.resolution_presets[0]
+    runtime = estimate_video_runtime_mib(
+        width = width, height = height, num_frames = fam.default_num_frames
+    )
+    te, worker, dit = int(te_gb * mib), int(1.0 * mib), int(dit_gb * mib)
+    vae = int(9.2 * mib) + worker
+    plan = plan_diffusion_memory(
+        target = target,
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", total_mib - 600, total_mib),
+        model_dense_mib = dit + te + vae,
+        runtime_headroom_mib = runtime,
+        companion_dense_mib = te + vae,
+        text_encoder_dense_mib = te,
+        requested_mode = vid.normalize_memory_mode(mode),
+    )
+    plan = vid._video_prefer_whole_module(
+        plan,
+        denoiser_mib = dit,
+        text_encoder_mib = te,
+        vae_mib = vae - worker,
+        runtime_mib = runtime,
+        resident_mib = worker,
+    )
+    return vid._video_sidecar_balanced_fit(fam, vid._video_single_card_for_sidecar(fam, plan))
+
+
+@pytest.mark.parametrize("total_mib", [24560, 24564, 24576, 23034, 16376, 32624])
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_gb):
+    """Balanced leaves companions unchecked; the worker would onload all of Gemma 4 and hold it through the denoise."""
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb)
+    est = plan.estimates
+    assert est["group_floor_mib"] > est["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and plan.stream_transformer
+    assert plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is False
+    auto = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb, mode = None, dit_gb = 42.0)
+    assert v25.encoder_resident_for_plan(auto) is False
+
+
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_keeps_the_worker_encoder_resident_when_it_fits(te_gb):
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 49140, te_gb = te_gb)
+    assert plan.estimates["group_floor_mib"] <= plan.estimates["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and not plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is True
+
+
+def test_balanced_fit_leaves_other_families_and_modes_alone():
+    from core.inference import video as vid
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    tight = SimpleNamespace(
+        requested_mode = "balanced",
+        offload_policy = "group",
+        stream_text_encoders = False,
+        estimates = {"group_floor_mib": 40000, "safe_device_budget_mib": 20000},
+        reasons = (),
+    )
+    assert vid._video_sidecar_balanced_fit(wan, tight) is tight
+    for other in (
+        SimpleNamespace(**{**vars(tight), "requested_mode": "auto"}),
+        SimpleNamespace(**{**vars(tight), "offload_policy": "model"}),
+        SimpleNamespace(**{**vars(tight), "estimates": {"safe_device_budget_mib": 20000}}),
+        SimpleNamespace(**{**vars(tight), "secondary_ordinal": 1}),
+        SimpleNamespace(**{**vars(tight), "stream_transformer": False}),
+    ):
+        assert vid._video_sidecar_balanced_fit(fam, other) is other
+
+
+def test_balanced_fit_honours_the_fit_check_kill_switch(monkeypatch):
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import BALANCED_FIT_CHECK_ENV
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 24576, te_gb = 23.9)
+    assert plan.stream_text_encoders
+    monkeypatch.setenv(BALANCED_FIT_CHECK_ENV, "0")
+    tight = vid.dataclasses.replace(plan, stream_text_encoders = False)
+    assert vid._video_sidecar_balanced_fit(fam, tight) is tight
+
+
+def test_load_plan_runs_the_balanced_fit():
+    import inspect
+
+    from core.inference import video as vid
+
+    src = inspect.getsource(vid)
+    assert (
+        "_video_sidecar_balanced_fit(\n                    fam,\n"
+        "                    _video_single_card_for_sidecar(fam, planned, logger if log else None),"
+    ) in src
 
 
 def test_family_table_prices_the_worker_encoder():

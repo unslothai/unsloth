@@ -35,6 +35,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 
 from . import config
@@ -906,16 +907,18 @@ class LlamaServerBackend:
         # No graceful-shutdown step covers this backend, so gate every spawn on the shutdown latch.
         if is_process_shutting_down():
             raise RuntimeError("Unsloth is shutting down; not starting the embed server")
-        proc = subprocess.Popen(
-            cmd,
-            stdout = subprocess.PIPE,
-            stderr = subprocess.STDOUT,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            env = env,
-            **windows_hidden_subprocess_kwargs(),
-            **child_popen_kwargs(),
+        proc = spawn_on_lifetime_thread(
+            lambda: subprocess.Popen(
+                cmd,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.STDOUT,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+                **child_popen_kwargs(),
+            )
         )
         self._process = proc
         self._on_gpu = use_gpu

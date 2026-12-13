@@ -74,7 +74,8 @@ def pertap_conv3d(
     Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
     output is summed in fp32, bias added once, then cast to ``x.dtype``.
 
-    fp16: taps stay fp16 for speed; a chunk whose fp32 sum is non-finite is redone with fp32 taps (one tap can overflow)."""
+    fp16: taps stay fp16 for speed; a chunk whose fp16 output is non-finite is redone with fp32 taps (one tap can
+    overflow, or finite rounded taps can sum past fp16 max)."""
     import torch
     import torch.nn.functional as F
 
@@ -142,11 +143,12 @@ def pertap_conv3d(
     for t0 in range(0, tout, chunk):
         n = min(tout, t0 + chunk) - t0
         acc = _chunk(t0, n, taps, x.dtype)
-        if recheck:
-            spans.append((t0, n))
-            finite.append(torch.isfinite(acc).all())
         _store(t0, n, acc)
         del acc
+        if recheck:
+            # checked after the fp16 narrowing: finite fp16-rounded taps can still sum past fp16 max
+            spans.append((t0, n))
+            finite.append(torch.isfinite(out[:, :, t0 : t0 + n]).all())
     redo = (
         [span for span, ok in zip(spans, torch.stack(finite).tolist()) if not ok] if finite else []
     )

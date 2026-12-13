@@ -26,6 +26,7 @@ from core.inference.managed_engine import (
 from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     native_tool_format_for_parser,
@@ -86,7 +87,7 @@ class ManagedToolTransport:
 
         truncation_line = max_tokens = None
         if self._message_fitter is not None:
-            messages, max_tokens, truncation_line = await self._message_fitter(messages)
+            messages, max_tokens, truncation_line = await self._message_fitter(messages, tools)
         if self.before_send is not None:
             messages = self.before_send(messages)
         body = {
@@ -192,37 +193,43 @@ def _message_fitter(
             "max_completion_tokens": None,
         }
     )
-    estimate = api._external_token_counter(fit_payload, tools)
     continuing = api._continue_final_message(payload)
 
-    def count_tokens(messages):
-        if not _has_image(messages):
-            try:
-                return engine.count_tokens(
-                    messages,
-                    tools = tools,
-                    enable_thinking = payload.enable_thinking,
-                    reasoning_effort = payload.reasoning_effort,
-                    preserve_thinking = payload.preserve_thinking,
-                    continue_final_message = continuing,
-                )[0]
-            except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
-                pass
-        return estimate(messages)
+    def counter(sent_tools):
+        estimate = api._external_token_counter(fit_payload, sent_tools)
+
+        def count_tokens(messages):
+            if not _has_image(messages):
+                try:
+                    return engine.count_tokens(
+                        messages,
+                        tools = sent_tools,
+                        enable_thinking = payload.enable_thinking,
+                        reasoning_effort = payload.reasoning_effort,
+                        preserve_thinking = payload.preserve_thinking,
+                        continue_final_message = continuing,
+                    )[0]
+                except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+                    pass
+            return estimate(messages)
+
+        return count_tokens
 
     # Recall uses the original branch, even on later tool-loop passes.
     branch: list = []
     tool_loop = studio_loop and not api._tool_calls_are_disabled(payload)
 
-    async def fit(messages):
+    # A deferred MCP search loads schemas mid-turn, so each pass is fitted with the tools it sends.
+    async def fit(messages, sent_tools = None):
+        sent_tools = sent_tools or tools
         if not branch:
             branch.extend(messages)
         fitted, truncation, max_tokens = await asyncio.to_thread(
             api._fit_external_context,
             messages,
             fit_payload,
-            tools = tools,
-            count_tokens = count_tokens,
+            tools = sent_tools,
+            count_tokens = counter(sent_tools),
             branch = branch,
             tool_loop = tool_loop,
         )
@@ -308,6 +315,15 @@ async def managed_tool_chat(
     if not info.get("supports_tools"):
         raise reject(
             "No native tool parser is configured for this model's chat template. Use Default for tool calling with this model."
+        )
+    if tools_on or mcp_on:
+        from core.inference.tools import set_mcp_listing_context_tokens
+        set_mcp_listing_context_tokens(
+            backend._managed_engine.context,
+            payload.thread_id,
+            payload.messages,
+            payload.tool_choice,
+            getattr(payload, "mcp_image", None),
         )
     tools = (
         await api._select_request_tools(
@@ -435,6 +451,10 @@ async def managed_tool_chat(
                 request_body.get("tools"),
             )
 
+    loaded_mcp_tools = ()
+    if tools:
+        from core.inference.tools import mcp_restored_names
+        loaded_mcp_tools = mcp_restored_names(messages, tools, engine.context)
     cancel = api._chat_cancel_event(request)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:12]
     tracker = api._TrackedCancel.for_payload(
@@ -478,6 +498,7 @@ async def managed_tool_chat(
                         supports_vision = bool(info.get("is_vision")),
                         promoted_image_parts = promoted_image_parts,
                         continue_final_message = continuing,
+                        loaded_mcp_tools = loaded_mcp_tools,
                     ),
                     policy = ToolLoopPolicy(
                         tools = tools,
@@ -533,18 +554,18 @@ async def managed_tool_chat(
                         if isinstance(reasoning, str) and not message.get("reasoning_content"):
                             message["reasoning_content"] = reasoning
                     if isinstance(message, dict) and heal_allowed:
-                        if (
-                            heal_openai_message(
-                                message,
-                                heal_allowed,
-                                payload.tools,
-                                allow_incomplete = choice.get("finish_reason") != "length",
-                                native = heal_native,
-                                prefilled_thought_closers = thought_closers,
-                            )
-                            and choice.get("finish_reason") == "stop"
+                        if heal_openai_message(
+                            message,
+                            heal_allowed,
+                            payload.tools,
+                            allow_incomplete = choice.get("finish_reason") != "length",
+                            native = heal_native,
+                            prefilled_thought_closers = thought_closers,
                         ):
-                            choice["finish_reason"] = "tool_calls"
+                            for call in message["tool_calls"]:
+                                call["id"] = client_tool_call_id(call["id"])
+                            if choice.get("finish_reason") == "stop":
+                                choice["finish_reason"] = "tool_calls"
                     if isinstance(message, dict) and payload.parallel_tool_calls is False:
                         calls = message.get("tool_calls")
                         if isinstance(calls, list) and len(calls) > 1:

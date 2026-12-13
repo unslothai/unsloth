@@ -220,7 +220,7 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "reservation.cancelled = true" in THREAD
     assert "temporaryOnly && !reservation.temporary" in THREAD
     assert "onAborted?.()" in THREAD
-    assert 'toast.info("Saved list was not queued"' in THREAD
+    assert 'toast.info(translate("chatComposer.toast.listNotQueued")' in THREAD
     assert ".finally(() =>" in THREAD
     assert "anyPromptQueueRunning" not in submit
     assert "promptQueueAtCapacity" not in submit
@@ -322,7 +322,7 @@ def test_a_send_parked_on_the_settings_gate_queues_if_a_run_started_meanwhile():
             "follow-up to a thread that does not exist yet",
         ),
         (
-            "Only text prompts can be queued",
+            'translate("chatComposer.toast.queueTextOnly")',
             "a parked send carrying an attachment falls through to a direct "
             "send while a run is live, which is the collision this branch "
             "exists to avoid",
@@ -704,7 +704,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "temporary: promptQueueRunIsTemporary(run)" in THREAD
     assert "dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched)" in THREAD
     assert "queueEntry?.dispatched" in THREAD
-    assert 'aria-label="Stop queued message"' in THREAD
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in THREAD
     assert "entry.temporary" in QUEUE_BOUNDARY
     assert "localPromptQueueModelBoundary.advance()" in QUEUE_BOUNDARY
     assert "entry.local" in QUEUE_BOUNDARY

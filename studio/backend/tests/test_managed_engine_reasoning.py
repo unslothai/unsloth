@@ -536,7 +536,7 @@ def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
             sent.append(kwargs["json"])
             return _Stream()
 
-    async def fitter(messages):
+    async def fitter(messages, tools = None):
         return messages[1:], None, None
 
     engine = _Engine()
@@ -826,6 +826,29 @@ def test_managed_tool_fit_counts_template_and_tools_with_a_window_sized_cap():
     assert len(fitted) < len(messages)
     assert count_tokens(fitted, tools = tools)[0] < engine.context
     assert cap is None and "context_truncated" in line
+
+
+def test_managed_tool_fit_counts_the_tools_each_pass_sends():
+    import asyncio
+
+    from routes.managed_engine_chat import _message_fitter
+
+    engine = _Engine()
+    listed = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
+    loaded = listed + [{"type": "function", "function": {"name": "big", "parameters": {}}}]
+    seen = []
+
+    def count_tokens(messages, **kwargs):
+        seen.append([t["function"]["name"] for t in kwargs["tools"]])
+        return 100, "m"
+
+    engine.count_tokens = count_tokens
+    fit = _message_fitter(_tool_payload(context_overflow = "truncate_oldest"), engine, "m", listed)
+    messages = [{"role": "user", "content": "q"}]
+    asyncio.run(fit(messages))
+    asyncio.run(fit(messages, loaded))
+    assert seen[0] == ["mcp_tool_search"]
+    assert seen[-1] == ["mcp_tool_search", "big"]
 
 
 def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):

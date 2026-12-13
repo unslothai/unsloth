@@ -660,9 +660,12 @@ _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
 _INT32 = 1 << 31
 
 
+_HIP = is_rocm_torch(torch)
+
+
 def _key(kernel, device, args, constexprs):
     # what Triton specializes on: tensor dtype + 16 byte alignment; int width, == 1, % 16
-    return (
+    key = (
         kernel,
         device,
         *constexprs.values(),
@@ -673,6 +676,15 @@ def _key(kernel, device, args, constexprs):
             for a in args
         ],
     )
+    if _HIP:
+        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail.
+        # Triton <= 3.9 uses size <= 2**31 - 1, newer Triton size <= 2**31 - 2: key on both.
+        key += tuple(
+            (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
+            for a in args
+            if isinstance(a, torch.Tensor)
+        )
+    return key
 
 
 def _new_entry(kernel, grid, args, constexprs):
