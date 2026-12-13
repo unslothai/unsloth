@@ -9931,8 +9931,7 @@ _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
 # unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
 _GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
 _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
-# unslothai/llama.cpp#662: the scheduler places its device copy of the shared flash-attention mask with the
-# split inputs, freeing VRAM for the MoE cache; it gates itself (one CUDA GPU + CPU, Gemma-4, Q8_0 KV).
+# unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
 

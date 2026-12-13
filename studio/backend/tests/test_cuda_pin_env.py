@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
-down-bank DMA overlap for the Gemma-4 MoE cache, early flash-attention mask placement for Gemma-4 MTP."""
+and the Gemma-4 DMA and FA-mask pins."""
 
 from __future__ import annotations
 
@@ -254,7 +254,6 @@ def test_gemma_down_dma_skips_other_models():
 def test_gemma_q8_mtp_single_slot_gets_early_fa_mask():
     out = _pin(GEMMA_CMD, gemma4 = True)
     assert out["GGML_SCHED_EARLY_FA_MASK"] == "1"
-    # The mask pin needs no MoE cache: it rides the split-D condition alone.
     assert "--moe-cache-mib" not in GEMMA_CMD
 
 
@@ -301,10 +300,10 @@ def test_early_fa_mask_skips_other_models():
 @pytest.mark.parametrize(
     "edit",
     [
-        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 K/V
+        lambda c: [a if a != "q8_0" else "f16" for a in c],
         lambda c: [*c, "-ctv", "q4_0"],  # last-wins V type
-        lambda c: [a if a != "mtp" else "none" for a in c],  # no MTP
-        lambda c: [*c, "--parallel", "2"],  # two slots
+        lambda c: [a if a != "mtp" else "none" for a in c],
+        lambda c: [*c, "--parallel", "2"],
     ],
 )
 def test_early_fa_mask_needs_q8_kv_mtp_and_one_slot(edit):
@@ -313,7 +312,6 @@ def test_early_fa_mask_needs_q8_kv_mtp_and_one_slot(edit):
 
 
 def test_pin_log_line_reports_early_fa_mask():
-    """The "CUDA pins:" log filter keeps the mask name, not only the GGML_CUDA_ ones."""
     src = Path(lc.__file__).read_text()
     i = src.index('"CUDA pins: %s."')
     assert "_SCHED_EARLY_FA_MASK_ENV" in src[i : i + 800]
