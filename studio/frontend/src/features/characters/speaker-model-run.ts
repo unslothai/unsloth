@@ -58,6 +58,8 @@ export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, stat
     loadedIsGguf: context.loadedIsGguf,
     loadedIsMlx: context.loadedIsMlx,
     loadedIsMultimodal: isMultimodalResponse(status),
+    loadedVisionDisabledByUser: status.vision_disabled_by_user ?? false,
+    mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     models: mergeQueuedModelCapabilities(runtime.models, checkpoint, {
       isVision: status.is_vision ?? false,
       isGguf: status.is_gguf ?? false,
