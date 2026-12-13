@@ -10474,7 +10474,6 @@ def patch_datasets_audio_decoding_without_torchcodec():
 
 
 def _torchaudio_build_matches_torch():
-    """Same CUDA tag (+cu126) and a torchaudio that loads against this torch: its CUDA check cannot fail."""
     try:
         torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
             "torch"
@@ -10532,14 +10531,13 @@ def disable_torchaudio_if_cuda_mismatched():
 
     Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-    A matched pair is never imported: Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
+    A matched pair is skipped unless transformers imports torchaudio anyway; Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
 
         if importlib.util.find_spec("torchaudio") is None:
             return
-        # A blocked torchaudio must still be made absent before transformers imports it.
         if _torchaudio_build_matches_torch() and not _transformers_imports_torchaudio_at_import():
             return
         import torchaudio  # noqa: F401
