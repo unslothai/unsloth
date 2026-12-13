@@ -24930,8 +24930,20 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             # A live engine still holds its VRAM, so keep the chat claim, as training does.
             if managed and stopped is False:
                 raise HTTPException(status_code = 500, detail = "The inference engine did not stop.")
-            note_model_unloaded()
-            account_access.clear_resident("chat")
+            # A stale /unload naming another model must not clear shares or stash while a resident remains.
+            active_standard = getattr(backend, "active_model_name", None)
+            loaded_standard = getattr(backend, "models", None)
+            loading_standard = getattr(backend, "loading_models", None)
+            still_resident = (
+                bool(getattr(llama_backend, "is_active", False))
+                or (isinstance(active_standard, str) and bool(active_standard))
+                or (isinstance(loaded_standard, dict) and bool(loaded_standard))
+                or (isinstance(loading_standard, (set, list, tuple)) and bool(loading_standard))
+                or getattr(backend, "_managed_engine", None) is not None
+            )
+            if evicts or not still_resident:
+                note_model_unloaded()
+                account_access.clear_resident("chat")
             await asyncio.to_thread(release_chat_gpu_claim)
             # The no-op stays a 200 for stale tabs, but logging it read as an unload of whatever is resident.
             if evicts:

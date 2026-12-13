@@ -253,3 +253,128 @@ def test_single_account_installs_record_nothing(monkeypatch):
     access.join_resident("chat")
     assert access._resident_sharers == {}
     assert access.release_shared_resident("chat") is False
+
+
+def test_owner_stale_unload_for_other_model_preserves_shared_gguf_resident(
+    monkeypatch, shared, accounts
+):
+    # Matches InferenceOrchestrator.unload_model: returns True as a no-op when model_name is not loaded.
+    standard = SimpleNamespace(
+        active_model_name = None,
+        models = {},
+        get_loading_model = lambda: None,
+        loading_models = (),
+        unload_model = lambda name: True,
+    )
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: standard)
+    reuse_load(monkeypatch, accounts["alice"])
+
+    with client_for(accounts["unsloth"]) as client:
+        response = client.post("/api/inference/unload", json = {"model_path": "someone/stale-gguf"})
+
+    assert response.status_code == 200, response.text
+    assert not shared.unloaded
+    assert access._resident_sharers.get("chat") == {
+        accounts["alice"].account_id,
+        accounts["bob"].account_id,
+    }
+    assert sees_resident(accounts["alice"]) and sees_resident(accounts["bob"])
+    # Bob leaving afterwards must still only release his share and keep RESIDENT loaded for Alice.
+    with client_for(accounts["bob"]) as client:
+        bob_left = client.post("/api/inference/unload", json = {"model_path": RESIDENT})
+    assert bob_left.status_code == 200, bob_left.text
+    assert not shared.unloaded
+    assert access._resident_sharers.get("chat") == {accounts["alice"].account_id}
+    assert sees_resident(accounts["alice"])
+
+
+def test_owner_stale_unload_for_other_model_preserves_shared_standard_resident(
+    monkeypatch, accounts
+):
+    std_resident = "unsloth/shared-hf"
+    llama = FakeLlama()
+    llama.is_active = False
+    llama.is_loaded = False
+    llama.model_identifier = None
+
+    class _FakeStandard:
+        def __init__(self):
+            self.active_model_name = std_resident
+            self.models = {std_resident: object()}
+            self.loading_models = ()
+
+        def get_loading_model(self):
+            return None
+
+        def unload_model(self, name):
+            if name != self.active_model_name and name not in self.models:
+                return True
+            self.models.pop(name, None)
+            if self.active_model_name == name:
+                self.active_model_name = None
+            return True
+
+    standard = _FakeStandard()
+    for name in ("_resident_accounts", "_prior_resident_accounts", "_resident_sharers"):
+        monkeypatch.setattr(access, name, {})
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", accounts["bob"].account_id)
+    monkeypatch.setattr(gpu_arbiter, "_prior_account", None)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: standard)
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: standard)
+    monkeypatch.setattr(inference, "_running_load_attempt", None)
+    monkeypatch.setattr(inference, "_pending_load_attempts", {})
+    active_generations.reset_for_tests()
+    run_as(accounts["bob"], access.publish_resident, "chat", std_resident)
+    run_as(accounts["alice"], access.join_resident, "chat")
+
+    with client_for(accounts["unsloth"]) as client:
+        stale = client.post("/api/inference/unload", json = {"model_path": "someone/stale-hf"})
+    assert stale.status_code == 200, stale.text
+    assert standard.active_model_name == std_resident
+    assert access._resident_sharers.get("chat") == {
+        accounts["alice"].account_id,
+        accounts["bob"].account_id,
+    }
+    assert run_as(accounts["alice"], access.resident_hidden, "chat", std_resident) is False
+
+    # Naming the actual resident model still tears it down and clears shares.
+    with client_for(accounts["unsloth"]) as client:
+        real = client.post("/api/inference/unload", json = {"model_path": std_resident})
+    assert real.status_code == 200, real.text
+    assert standard.active_model_name is None
+    assert "chat" not in access._resident_sharers
+
+
+def test_unload_when_idle_still_clears_keepwarm_reload_stash(monkeypatch, accounts):
+    from core.inference import llama_keepwarm
+
+    llama = FakeLlama()
+    llama.is_active = False
+    llama.is_loaded = False
+    llama.model_identifier = None
+    standard = SimpleNamespace(
+        active_model_name = None,
+        models = {},
+        get_loading_model = lambda: None,
+        loading_models = (),
+        unload_model = lambda name: True,
+    )
+    for name in ("_resident_accounts", "_prior_resident_accounts", "_resident_sharers"):
+        monkeypatch.setattr(access, name, {})
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", None)
+    monkeypatch.setattr(gpu_arbiter, "_prior_account", None)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: standard)
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: standard)
+    monkeypatch.setattr(inference, "_running_load_attempt", None)
+    monkeypatch.setattr(inference, "_pending_load_attempts", {})
+    llama_keepwarm._set_last_unloaded(("org/idle-GGUF", "Q4_K_M"))
+
+    with client_for(accounts["unsloth"]) as client:
+        response = client.post("/api/inference/unload", json = {"model_path": "org/idle-GGUF"})
+
+    assert response.status_code == 200, response.text
+    assert llama_keepwarm.get_last_unloaded_model() is None
