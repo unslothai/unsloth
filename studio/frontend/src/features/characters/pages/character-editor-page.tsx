@@ -38,6 +38,7 @@ import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
+import type { Character, CharacterDraft } from "../types";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { cn } from "@/lib/utils";
 
@@ -75,14 +76,16 @@ export function CharacterEditorPage({
   const nameMissing = !draft.name.trim();
   const assistant = draft.assistant ?? null;
   const sectionScope = assistant ? "assistant" : "character";
-  // Roleplay-only: an assistant shows these only when an imported card fills them.
+  // Roleplay-only: an assistant shows these only when the card fills them. Saved values count,
+  // so clearing a field while typing does not unmount it.
+  const has = (pick: (c: Character | CharacterDraft) => unknown) =>
+    !assistant || Boolean((original && pick(original)) || pick(draft));
   const kept = {
-    systemPrompt: !assistant || Boolean(draft.systemPrompt.trim()),
-    postHistory: !assistant || Boolean(draft.postHistoryInstructions.trim()),
-    note: !assistant || Boolean(draft.depthPrompt?.prompt.trim()),
-    examples: !assistant || Boolean(draft.mesExample.trim()),
-    lorebook: !assistant || Boolean(draft.characterBook?.entries.length),
-    // From the saved card, so clearing the field while typing does not unmount it.
+    systemPrompt: has((c) => c.systemPrompt.trim()),
+    postHistory: has((c) => c.postHistoryInstructions.trim()),
+    note: has((c) => c.depthPrompt?.prompt.trim()),
+    examples: has((c) => c.mesExample.trim()),
+    lorebook: has((c) => c.characterBook?.entries.length),
     greeting: !assistant || Boolean(original?.firstMes.trim() || original?.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;

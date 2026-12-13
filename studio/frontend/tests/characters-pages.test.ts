@@ -205,3 +205,11 @@ test("an assistant's opening message stays editable while it is being cleared", 
   const editor = read("features/characters/pages/character-editor-page.tsx");
   assert.match(editor, /greeting: !assistant \|\| Boolean\(original\?\.firstMes\.trim\(\) \|\| original\?\.alternateGreetings\.length\)/);
 });
+
+test("an imported assistant's roleplay fields stay mounted while they are cleared", () => {
+  const editor = read("features/characters/pages/character-editor-page.tsx");
+  assert.match(editor, /!assistant \|\| Boolean\(\(original && pick\(original\)\) \|\| pick\(draft\)\)/);
+  for (const field of ["systemPrompt", "postHistory", "note", "examples", "lorebook"]) {
+    assert.match(editor, new RegExp(`${field}: has\\(`));
+  }
+});
