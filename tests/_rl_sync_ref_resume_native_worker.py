@@ -83,7 +83,7 @@ def run(resume):
         full_finetuning = True,
         use_gradient_checkpointing = False,
     )
-    # Mixing at steps 2 and 4, checkpoint at 2: resuming needs the step-2 mixed reference.
+    # Resuming from checkpoint-2 needs the step-2 mixed reference.
     common = dict(
         output_dir = os.path.join(out, "run"),
         use_cpu = True,
