@@ -525,5 +525,49 @@ def test_int4_row_blocks_skip_small_and_trainable_weights(monkeypatch):
     assert rows == [4096]
     rows.clear()
     trainable = torch.nn.Parameter(torch.randn(32768, 256, dtype = torch.bfloat16))
-    quantizer(trainable)
+    with torch.no_grad():
+        quantizer(trainable)
     assert rows == [32768]
+
+
+def _saved_float32_bytes(fn):
+    """Bytes of float32 tensors autograd saves for backward while fn runs."""
+    saved = []
+
+    def pack(t):
+        if t.dtype == torch.float32:
+            saved.append(t.untyped_storage().nbytes())
+        return t
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        out = fn()
+    return out, sum(saved)
+
+
+@pytest.mark.parametrize("memo_mode", ["0", "auto"])
+def test_int4_trainable_vocabulary_weight_recomputed_in_row_blocks(monkeypatch, memo_mode):
+    # Full fine-tuning trains the lm_head: torchao's bf16 INT4 path saves float32 copies of the whole weight.
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", memo_mode)
+    quantizer, rows = _int4_quantizer(monkeypatch)
+    quantizer.__dict__["_unsloth_qat_weight_memo"] = memo._WeightMemo()
+    torch.manual_seed(0)
+    w = torch.nn.Parameter(torch.randn(32768 + 3, 256, dtype = torch.bfloat16))
+    upstream = torch.randn(w.shape, dtype = torch.bfloat16)
+    ref, ref_saved = _saved_float32_bytes(lambda: type(quantizer).forward.__wrapped__(quantizer, w))
+    (ref_grad,) = torch.autograd.grad(ref, w, upstream)
+    rows.clear()
+    out, saved = _saved_float32_bytes(lambda: quantizer(w))
+    assert ref_saved >= 2 * w.numel() * 4 and saved == 0
+    assert torch.equal(out, ref) and out.requires_grad
+    forward_rows = list(rows)
+    assert (
+        len(forward_rows) > 1
+        and max(forward_rows) <= w.shape[0] // 4
+        and sum(forward_rows) == w.shape[0]
+    )
+    # Disabled before backward (QAT distillation): the replay still uses the forward's quantizer state.
+    quantizer.enabled = False
+    (grad,) = torch.autograd.grad(out, w, upstream)
+    assert torch.equal(grad, ref_grad)
+    # One replay per block in backward (autograd visits them in reverse).
+    assert sorted(rows[len(forward_rows) :]) == sorted(forward_rows)

@@ -447,9 +447,10 @@ def _patch_quantizer_class(cls):
     # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
     # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
     def weight_forward(self, w):
+        trainable = w.requires_grad
         if (
             type(w) not in _PLAIN_TENSOR_TYPES
-            or w.requires_grad
+            or (trainable and not torch.is_grad_enabled())
             or w.ndim != 2
             or w.shape[0] < 32768
             or w.numel() < 1 << 23
@@ -468,6 +469,24 @@ def _patch_quantizer_class(cls):
         ):
             return forward(self, w)
         rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        if trainable:
+            # Full fine-tuning: autograd would keep those float32 temporaries until backward. Recompute them
+            # per row block instead; the gradient through scale, clamp and rounding is the same per row.
+            from copy import copy
+            from .tp_native import _torch_checkpoint
+
+            # Backward replays with the enabled flag and config of this forward (QAT distillation toggles it).
+            quantizer = copy(self)
+            quantizer.config = copy(self.config)
+            checkpoint = _torch_checkpoint()
+            return torch.cat(
+                [
+                    checkpoint(
+                        forward, quantizer, part, use_reentrant = False, preserve_rng_state = False
+                    )
+                    for part in w.split(rows)
+                ]
+            )
         out = torch.empty_like(w)
         for start in range(0, w.shape[0], rows):
             part = slice(start, start + rows)
