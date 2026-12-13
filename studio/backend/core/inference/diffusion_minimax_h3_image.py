@@ -5233,6 +5233,9 @@ def _int8_float32_epilogue_forward(
         rotate_convrot_activation,
     )
 
+    if x.is_cuda and not torch.compiler.is_compiling() and not _env_off("UNSLOTH_H3_IMAGE_SPEED"):
+        from .diffusion_int8_fused import h3_fp16_quantizer
+        quantize = h3_fp16_quantizer(x, weight, quantize)
     if is_rotated_linear(self):
         group = self.convrot_groupsize
         x = rotate_convrot_activation(
