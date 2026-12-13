@@ -74,7 +74,6 @@ export interface AssistantSettings {
   preferredModel?: string;
 }
 
-/** The model a character speaks with in a chat: a local model kept loaded, or a connection's model. */
 export interface CharacterModel {
   /** A local checkpoint id, or a connection model id (`buildExternalModelId`). */
   id: string;
@@ -190,7 +189,6 @@ export type RoleplayMessageMeta =
       speakerName: string;
       greeting?: number;
       plan?: string[];
-      /** The model that wrote it, stamped when the speaker has a model of its own. */
       model?: string;
       modelFallback?: boolean;
     };

@@ -197,6 +197,8 @@ function turnOf(
 function chatRuntime() {
   return {
     params: { checkpoint: QWEN, temperature: 0.7 },
+    mmprojFallbackReason: "projector_startup_failure",
+    loadedVisionDisabledByUser: true,
     activeGgufVariant: "Q4_K_M",
     supportsTools: true,
     models: [],
@@ -212,6 +214,9 @@ test("each group turn runs on the speaker's own loaded model and the chat keeps 
   assert.equal(run.runtime.activeGgufVariant, "Q8_0");
   assert.equal(run.runtime.supportsTools, false);
   assert.equal(run.runtime.loadedContextLength, 4096);
+  // The image gate reads the serving model's vision state, not the chat model's.
+  assert.equal(run.runtime.mmprojFallbackReason, null);
+  assert.equal(run.runtime.loadedVisionDisabledByUser, false);
   assert.deepEqual(run.chatModel, { checkpoint: QWEN, variant: "Q4_K_M" });
   assert.deepEqual(run.meta, { model: "gemma-3-270m-it-GGUF (Q8_0)" });
   assert.ok(requests.includes(GEMMA));

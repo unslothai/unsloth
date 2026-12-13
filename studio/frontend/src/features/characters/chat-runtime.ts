@@ -145,7 +145,6 @@ export function promptHistoryOf(threadId: string, messages: readonly ThreadMessa
   };
 }
 
-/** Who answers next in a character chat, and with whom; null for ordinary chats. */
 export interface CharacterTurn {
   scene: ChatScene;
   cast: Character[];
