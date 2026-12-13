@@ -459,3 +459,27 @@ def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path
         True,
     )  # this process keeps the plan that did not run out of memory
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+
+
+def test_the_latch_switch_does_not_seed_the_latched_plan(monkeypatch, tmp_path):
+    """Real bug: a decode with the latch off stored its free-memory plan under the latch's key."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
+    low = _fresh_decode(monkeypatch, z, 6.0)
+    assert low != [(704, 704, True)]
+    monkeypatch.delenv(U.TILE_LATCH_ENV)
+    assert _fresh_decode(monkeypatch, z, 12.0) == [(704, 704, True)]
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
+    assert _fresh_decode(monkeypatch, z, 6.0) == low  # the switched-off policy keeps its own plans
+
+
+def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_path):
+    """Real bug: a load with wide tiles off stored stock tiles that the default load then kept."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 11, 44, 80)
+    monkeypatch.setenv(U.WIDE_TILES_ENV, "0")
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(256, 256, True)]
+    monkeypatch.delenv(U.WIDE_TILES_ENV)
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]

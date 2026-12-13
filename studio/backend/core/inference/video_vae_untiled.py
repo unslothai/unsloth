@@ -544,6 +544,20 @@ def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional
     )
 
 
+def _plan_policy(latching: bool) -> str:
+    """The switches that pick another plan for one shape on one card (tile latch, wide tiles, two frames per call):
+    each setting keeps its own plans, so a run with one switched never seeds the default's."""
+    tags = ["latch" if latching else "free"]
+    if not _wide_tiles_enabled():
+        tags.append("nowide")
+    pair = os.environ.get(PAIR_FRAMES_ENV, "").strip().lower()
+    if pair in _OFF_VALUES:
+        tags.append("nopair")
+    elif pair == "force":
+        tags.append("forcepair")
+    return "-".join(tags)
+
+
 def _read_plans(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding = "utf-8"))
@@ -739,6 +753,8 @@ def install_untiled_decode(
         free = _free_bytes(device)
         latching = _latch_enabled()
         key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
+        if key is not None:
+            key = f"{key}|{_plan_policy(latching)}"
         known = None
         if key is not None:
             known = plans.get(key) or _stored_plan(key)
