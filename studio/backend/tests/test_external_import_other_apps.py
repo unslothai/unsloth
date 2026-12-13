@@ -302,7 +302,6 @@ def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch,
     _write(path, [{**_PI_HEAD, "version": version}, *entries])
 
     def old_reader(path, thread_id, session_id):
-        # The old reader skipped shell entries as if they were not messages.
         bare = tmp_path / "bare.jsonl"
         records = [json.loads(line) for line in path.read_text().splitlines()]
         for record in records:
