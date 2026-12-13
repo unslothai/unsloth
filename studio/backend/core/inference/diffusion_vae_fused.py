@@ -3166,6 +3166,78 @@ def _ltx2_convs_fusable(vae: Any) -> bool:
     )
 
 
+def _install_ltx_up_stages(decoder: Any) -> int:
+    """Let each upsample input die before its block's resnets. Keep every child call and its hooks."""
+    import hashlib
+    import inspect
+
+    torch = _torch()
+    if "forward" in decoder.__dict__ or not getattr(decoder, "up_blocks", None):
+        return 0
+    # Only the non-timestep Diffusers decoder and block bodies reviewed here.
+    block_type = type(decoder.up_blocks[0])
+    try:
+        if (
+            hashlib.sha256(inspect.getsource(type(decoder).forward).encode()).hexdigest()
+            != "301b01e3d752c05235eb4ab01cf946a96175ff85947b76a35d0a16929f46813e"
+            or hashlib.sha256(inspect.getsource(block_type.forward).encode()).hexdigest()
+            != "9ff1969ec464aa6b236597a606b0c6e39d8986c4a28dd436fb07708c2129007a"
+        ):
+            return 0
+    except (OSError, TypeError):
+        return 0
+    stock = _stock_forward(decoder)
+
+    def forward(
+        hidden_states,
+        temb = None,
+        causal = None,
+    ):
+        hooks = torch.nn.modules.module
+        if (
+            _thread_compiling()
+            or torch.is_grad_enabled()
+            or decoder.training
+            or decoder.time_embedder is not None
+            or decoder.timestep_scale_multiplier is not None
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+        ):
+            return stock(hidden_states, temb, causal = causal)
+        causal = causal or decoder.is_causal
+        x = decoder.conv_in(hidden_states, causal = causal)
+        x = decoder.mid_block(x, temb, causal = causal)
+        for block in decoder.up_blocks:
+            if (
+                type(block) is not block_type
+                or "forward" in block.__dict__
+                or block._forward_hooks
+                or block._forward_pre_hooks
+                or block.time_embedder is not None
+                or not block.upsamplers
+            ):
+                x = block(x, temb, causal = causal)
+                continue
+            if block.conv_in is not None:
+                x = block.conv_in(x, temb, None, causal = causal)
+            for up in block.upsamplers:
+                x = up(x, causal = causal)
+            for resnet in block.resnets:
+                x = resnet(x, temb, None, causal = causal)
+            _count("ltx2_up_stages")
+        x = decoder.norm_out(x)
+        x = decoder.conv_act(x)
+        x = decoder.conv_out(x, causal = causal)
+        b, _, t, h, w = x.shape
+        p = decoder.patch_size
+        x = x.reshape(b, -1, decoder.patch_size_t, p, p, t, h, w)
+        return x.permute(0, 1, 5, 2, 6, 4, 7, 3).flatten(6, 7).flatten(4, 5).flatten(2, 3)
+
+    forward._unsloth_vae_fused = True
+    decoder.forward = forward
+    return 1
+
+
 def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
     torch = _torch()
     if vae is None or not runtime_ok():
@@ -3217,6 +3289,7 @@ def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
                     module, _fast_ltx_conv(module), _stock_forward(module), "causal conv", logger
                 )
                 n += 1
+        n += _install_ltx_up_stages(part)
     return n
 
 
