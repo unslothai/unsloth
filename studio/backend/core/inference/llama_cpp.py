@@ -554,13 +554,11 @@ from core.inference.tool_loop_controller import (
     tool_call_limit_nudge,
 )
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     new_approval_id,
     decision_reason,
+    denied_tool_message,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -1733,15 +1731,53 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
         default = max(0, len(messages) - 1),
     )
+    is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
-    live = {id(message) for message in conversation}
     count = 0
     for message in messages:
         if message.get("role") in ("system", "developer"):
             continue
-        if id(message) not in live:
+        if not is_live(message):
             count += 1
     return count
+
+
+def _user_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    for part in content if isinstance(content, list) else ():
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+            return str(part.get("text") or "")
+    return ""
+
+
+def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict], bool]:
+    # A turn sent with a recall block in front is a copy, so identity alone would count it evicted.
+    from core.inference.tools import _RECALL_BLOCK
+
+    opener, closer = _RECALL_BLOCK.split("{text}")
+    live = {id(message) for message in conversation}
+    recalled = [
+        (message, text)
+        for message in conversation
+        if message.get("role") == "user" and (text := _user_text(message)).startswith(opener)
+    ]
+    for message in reversed(branch):
+        if not recalled:
+            break
+        if id(message) in live or message.get("role") != "user":
+            continue
+        own = _user_text(message)
+        for index, (copy, text) in enumerate(recalled):
+            if text.endswith(closer + own) and _prefix_user_text(
+                message, text[: len(text) - len(own)]
+            )["content"] == copy.get("content"):
+                live.add(id(message))
+                del recalled[index]
+                break
+
+    return lambda message: id(message) in live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -1808,9 +1844,9 @@ def _branch_non_system(branch: Optional[list[dict]]) -> list[dict]:
 def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict]]) -> str:
     """Text, not id or index, taken after the last eviction (first survivor may be a pin). Only moves the boundary shallower; a stale anchor never evicts live turns."""
     messages = _branch_non_system(branch)
-    live = {id(message) for message in conversation}
+    is_live = _live_test(conversation, messages)
     last_dropped = max(
-        (index for index, message in enumerate(messages) if id(message) not in live),
+        (index for index, message in enumerate(messages) if not is_live(message)),
         default = -1,
     )
     first = last_dropped + 1
@@ -2361,14 +2397,16 @@ def _archive_and_recall(
     if not thread_id:
         return result
     try:
-        from core.inference.tools import build_conversation_recall
         from core.rag import conversation_archive
-        from core.rag.retrieval import query_vector_memo
 
         if not conversation_archive.enabled():
             return result
 
-        gone = evicted_messages(before, conversation)
+        # A refit can evict a turn still carrying a kept block: archive the client's wording.
+        prefixes = _stored_recall_prefixes(thread_id)
+        gone = [
+            _without_recall(message, prefixes) for message in evicted_messages(before, conversation)
+        ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -2397,80 +2435,260 @@ def _archive_and_recall(
         if recall_done or (cancel_check is not None and cancel_check()):
             result["counts"] = counts
             return result
-        if not force_recall:
-            # Checkpoint mode past the first turn: archiving still runs (the epoch stops being searchable otherwise); auto lookup only on the reset turn.
-            result["counts"] = counts
-            return result
 
-        top_k = _recall_top_k(recall_budget_tokens)
-        if top_k <= 0:
-            # No room, but archiving still runs so turns stay searchable and the next fit can recall them.
-            result["counts"] = counts
-            return result
+        head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
+        newest = max(keys, default = None)
+        budget = max(0, int(recall_budget_tokens or 0))
 
-        # Exact recount decides; on overflow halve the turn count (4 -> 2 -> 1) instead of giving up.
-        attempts = []
-        attempt_k = top_k
-        while True:
-            attempts.append(attempt_k)
-            if attempt_k <= 1:
-                break
-            attempt_k = max(1, attempt_k // 2)
+        def lookup(room: int):
+            return _search_recall(
+                conversation,
+                thread_id,
+                style = style,
+                budget_tokens = room,
+                count_tokens = count_tokens,
+                branch_messages = branch_messages,
+                query_messages = query_messages,
+            )
 
-        recall_kwargs = {"branch_messages": branch_messages}
-        if query_messages is not None:
-            recall_kwargs["query_messages"] = query_messages
-        # Retries re-ask the same queries: encode each once and reuse lexical passes and branch checks.
-        with query_vector_memo(), conversation_archive.recall_session():
-            for index, k in enumerate(attempts):
-                recall = build_conversation_recall(
-                    conversation,
-                    thread_id,
-                    style = style,
-                    top_k = k,
-                    **recall_kwargs,
-                )
-                if not recall:
-                    result["counts"] = counts
-                    return result
-
-                candidate = _inject_recall(conversation, recall, style)
-                if candidate is None:
-                    result["counts"] = counts
-                    return result
-
-                grew = None
-                if count_tokens is not None and recall_budget_tokens > 0:
-                    try:
-                        grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
-                    except Exception:
-                        grew = None
-                if grew is not None and grew > recall_budget_tokens:
-                    logger.info(
-                        "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
-                        grew,
-                        recall_budget_tokens,
-                        k,
+        def assemble(blocks: dict[str, dict]):
+            room = min(budget, _kept_recall_cap())
+            pinned = {index for index in attached if keys[index] in blocks}
+            earlier = [
+                index
+                for index in sorted(keys)
+                if index != newest and index not in pinned and keys[index] in blocks
+            ]
+            found = None
+            if newest is not None and newest not in pinned:
+                reused = blocks.get(keys[newest])
+                if reused is not None and reused["cost"] <= room:
+                    found = (
+                        _inject_recall(conversation, reused, "inline"),
+                        reused,
+                        reused["cost"],
+                        False,
                     )
-                    if index + 1 < len(attempts):
-                        continue
-                    logger.info(
-                        "conversation_recall.dropped_over_budget budget=%s", recall_budget_tokens
-                    )
-                    result["counts"] = counts
-                    return result
+                elif force_recall:
+                    # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
+                    left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
+                    if not earlier or _recall_top_k(left) >= _recall_top_k(budget):
+                        found = lookup(left if earlier else budget)
+                    if earlier and (found is None or found[3]):
+                        fresh = lookup(budget)
+                        if fresh is not None and (
+                            found is None or fresh[1].get("sources", 0) > found[1].get("sources", 0)
+                        ):
+                            found, earlier = fresh, []
+            kept = {}
+            updated = conversation
+            if found is not None:
+                candidate, recall, cost, _ = found
+                updated = candidate["conversation"]
+                room -= cost or 0
+                if recall.get("prefix") and cost is not None:
+                    kept[keys[newest]] = {
+                        "prefix": recall["prefix"],
+                        "cost": cost,
+                        "sources": int(recall.get("sources") or 0),
+                    }
+            for index in sorted(pinned):
+                kept[keys[index]] = blocks[keys[index]]
+            for index in earlier:
+                block = blocks[keys[index]]
+                if block["cost"] > room:
+                    continue
+                room -= block["cost"]
+                if updated is conversation:
+                    updated = list(conversation)
+                updated[index] = _prefix_user_text(updated[index], block["prefix"])
+                kept[keys[index]] = block
+            return found, kept, updated
 
-                result["conversation"] = candidate["conversation"]
-                result["events"] = candidate["events"]
-                result["anchored"] = candidate["anchored"]
-                break
-
-        counts["recalled_chunks"] = int(recall.get("sources") or 0)
+        found, kept, updated = assemble(blocks)
+        if blocks and updated is not conversation and count_tokens is not None and budget > 0:
+            try:
+                over = count_tokens(updated) - count_tokens(conversation) > budget
+            except Exception:
+                over = False
+            if over:
+                found, kept, updated = assemble({})
+        _remember_recall(thread_id, head, kept)
+        result["conversation"] = updated
+        if found is not None:
+            candidate, recall, _, _ = found
+            result["events"] = candidate["events"]
+            result["anchored"] = candidate["anchored"]
+            result["recalled"] = True
+            counts["recalled_chunks"] = int(recall.get("sources") or 0)
         result["counts"] = counts
-        result["recalled"] = True
     except Exception as exc:
         logger.warning("Could not archive or recall compacted turns: %s", exc)
     return result
+
+
+def _kept_recall_cap() -> int:
+    try:
+        from core.rag import config as rag_config
+        return 4 * max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
+    except Exception:
+        return 8192
+
+
+def _search_recall(
+    conversation: list[dict],
+    thread_id: str,
+    *,
+    style: str,
+    budget_tokens: int,
+    count_tokens: Optional[Callable[[list[dict]], int]],
+    branch_messages: Optional[list[dict]],
+    query_messages: Optional[list[dict]],
+) -> Optional[tuple[dict, dict, Optional[int], bool]]:
+    from core.inference.tools import build_conversation_recall
+    from core.rag import conversation_archive
+    from core.rag.retrieval import query_vector_memo
+
+    top_k = _recall_top_k(budget_tokens)
+    if top_k <= 0:
+        return None
+
+    attempts = []
+    attempt_k = top_k
+    while True:
+        attempts.append(attempt_k)
+        if attempt_k <= 1:
+            break
+        attempt_k = max(1, attempt_k // 2)
+
+    recall_kwargs = {"branch_messages": branch_messages}
+    if query_messages is not None:
+        recall_kwargs["query_messages"] = query_messages
+    with query_vector_memo(), conversation_archive.recall_session():
+        for index, k in enumerate(attempts):
+            recall = build_conversation_recall(
+                conversation,
+                thread_id,
+                style = style,
+                top_k = k,
+                **recall_kwargs,
+            )
+            if not recall:
+                return None
+
+            candidate = _inject_recall(conversation, recall, style)
+            if candidate is None:
+                return None
+
+            grew = None
+            if count_tokens is not None and budget_tokens > 0:
+                try:
+                    grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
+                except Exception:
+                    grew = None
+            if grew is not None and grew > budget_tokens:
+                logger.info(
+                    "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
+                    grew,
+                    budget_tokens,
+                    k,
+                )
+                if index + 1 < len(attempts):
+                    continue
+                logger.info("conversation_recall.dropped_over_budget budget=%s", budget_tokens)
+                return None
+            return candidate, recall, grew, index > 0
+    return None
+
+
+# The block each user turn was sent with, replayed so the prompt only grows (#22817).
+_STICKY_RECALL_LOCK = threading.Lock()
+_STICKY_RECALL: "collections.OrderedDict[tuple[str, str], dict]" = collections.OrderedDict()
+_STICKY_RECALL_THREADS = 32
+
+
+def _sticky_key(thread_id: str) -> tuple[str, str]:
+    # Thread ids are client-supplied: one account must never replay another's passages.
+    from utils.account_context import current_account_id
+    return current_account_id(), thread_id
+
+
+def _stored_recall_prefixes(thread_id: str) -> list[str]:
+    with _STICKY_RECALL_LOCK:
+        state = _STICKY_RECALL.get(_sticky_key(thread_id)) or {}
+    return [block["prefix"] for block in (state.get("blocks") or {}).values()]
+
+
+def _without_recall(message: dict, prefixes: list[str]) -> dict:
+    if not prefixes or message.get("role") != "user":
+        return message
+    content = message.get("content")
+    if isinstance(content, str):
+        for prefix in prefixes:
+            if content.startswith(prefix):
+                return {**message, "content": content[len(prefix) :]}
+        return message
+    if not isinstance(content, list):
+        return message
+    for index, part in enumerate(content):
+        if not isinstance(part, dict) or part.get("type") not in ("text", "input_text"):
+            continue
+        text = str(part.get("text") or "")
+        for prefix in prefixes:
+            if not text.startswith(prefix):
+                continue
+            rest = content[index + 1 :]
+            if text == prefix and index == 0 and part == {"type": "text", "text": prefix}:
+                if not any(
+                    isinstance(other, dict) and other.get("type") in ("text", "input_text")
+                    for other in rest
+                ):
+                    return {**message, "content": list(rest)}
+            parts = list(content)
+            parts[index] = {**part, "text": text[len(prefix) :]}
+            return {**message, "content": parts}
+        return message
+    return message
+
+
+def _sticky_recall_state(
+    thread_id: str, conversation: list[dict]
+) -> tuple[str, dict[int, str], set[int], dict[str, dict]]:
+    with _STICKY_RECALL_LOCK:
+        state = _STICKY_RECALL.get(_sticky_key(thread_id)) or {}
+    stored = state.get("blocks") or {}
+    prefixes = [block["prefix"] for block in stored.values()]
+    plain = [_without_recall(message, prefixes) for message in conversation]
+    digests = [_message_digest(message) for message in plain]
+    first = next(
+        (
+            index
+            for index, message in enumerate(plain)
+            if message.get("role") not in ("system", "developer")
+        ),
+        len(plain),
+    )
+    head = _message_digest(digests[: first + 1])
+    keys = {}
+    chain = head
+    for index, digest in enumerate(digests):
+        chain = _message_digest([chain, digest])
+        if plain[index].get("role") == "user":
+            keys[index] = chain
+    blocks = stored if state.get("head") == head else {}
+    attached = {
+        index for index in keys if plain[index] is not conversation[index] and keys[index] in blocks
+    }
+    return head, keys, attached, blocks
+
+
+def _remember_recall(thread_id: str, head: str, blocks: dict[str, dict]) -> None:
+    key = _sticky_key(thread_id)
+    with _STICKY_RECALL_LOCK:
+        _STICKY_RECALL.pop(key, None)
+        _STICKY_RECALL[key] = {"head": head, "blocks": blocks}
+        while len(_STICKY_RECALL) > _STICKY_RECALL_THREADS:
+            _STICKY_RECALL.popitem(last = False)
 
 
 def _inject_recall(conversation: list[dict], recall: dict, style: str) -> Optional[dict]:
@@ -9605,6 +9823,31 @@ _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 # Opt-in only (#22937): on PCIe 3 a full share cut decode 15-30%; CPU-computed misses are never cached.
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
+# 0.75 measured on RTX 3070 / PCIe 4 x8: decode 1.3-1.8x vs no share; 0.5 and 1 won less.
+_MOE_CACHE_THIN_CPU_SHARE = "0.75"
+_MOE_CACHE_THIN_MAX_GBPS = 16.0
+_MOE_CACHE_THIN_MIN_DECODE_THREADS = 6
+# I-quants lost 12% decode with the share (Qwen4 UD-IQ3_XXS), so they keep uploading every miss.
+_MOE_CACHE_THIN_IQUANT_RE = re.compile(r"(?<![a-z0-9])iq[1-4]", re.IGNORECASE)
+
+
+def _thin_cache_takes_cpu_share(
+    resident_share: Optional[float],
+    link_gbps: Optional[float],
+    decode_threads: Optional[int],
+    max_share: Optional[float],
+) -> bool:
+    return (
+        resident_share is not None
+        and max_share is not None
+        and 0 < resident_share < max_share
+        and link_gbps is not None
+        and 0 < link_gbps <= _MOE_CACHE_THIN_MAX_GBPS
+        and decode_threads is not None
+        and decode_threads >= _MOE_CACHE_THIN_MIN_DECODE_THREADS
+    )
+
+
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9649,6 +9892,43 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     if raw in _MOE_SWITCH_OFF:
         return "off"
     return "auto"
+
+
+# CUDA offloads host-weight ops from 32 rows; 33-47-row chunks re-upload routed experts every layer.
+_MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
+_OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
+_MOE_SHORT_CPU_MIN_BATCH = "48"
+
+
+def _moe_short_cpu_env(
+    env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
+) -> Optional[dict]:
+    if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
+        return None
+    return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
+
+
+_INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
+# n_min = n_max: require a full proposal before the server trims it to the remaining budget.
+_INKLING_CPU_NGRAM_N = 30
+
+
+def _inkling_cpu_ngram_flags(
+    caps,
+    spec_flags,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[list]:
+    env = os.environ if env is None else env
+    if (
+        _moe_switch(_INKLING_CPU_NGRAM_ENV, env) == "off"
+        or _OP_OFFLOAD_MIN_BATCH_ENV in env
+        or (caps or {}).get("ngram_mod_flavor") != "new"
+        or list(spec_flags[:2]) != ["--spec-type", "ngram-mod"]
+        or list(spec_flags[2:]) != _build_ngram_mod_flags(caps)
+    ):
+        return None
+    n = _INKLING_CPU_NGRAM_N
+    return ["--spec-type", "ngram-mod", *_build_ngram_mod_flags(caps, n_min = n, n_max = n)]
 
 
 # unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
@@ -9878,6 +10158,16 @@ _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
 # Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
 _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
+# A 6 GiB card on the same weak link with fewer decode threads: Qwen4 keeps under 8% of its experts on the GPU, so most
+# cache lookups cross the link (RTX 2060, PCIe 3 x8, EPYC 7402P 24 cores; UD-Q4_K_XL 3.4% projected, 56.75% hits, 217 GiB
+# uploaded per run; UD-IQ3_XXS 6.4%, 73.2% hits). CPU experts at the same context and KV decoded 2.2-2.3x (Q4_K_XL) and
+# 1.34-1.38x (IQ3_XXS), 8K prefill 0.98x / 0.96x. Set to 0 to keep the cache.
+_QWEN4_THIN_CACHE_ENV = "UNSLOTH_QWEN4_THIN_CACHE"
+_QWEN4_THIN_CACHE_MIN_FREE_MIB = 5632
+_QWEN4_THIN_CACHE_MAX_FREE_MIB = 6144
+_QWEN4_THIN_CACHE_MAX_SHARE = 0.08
+_QWEN4_THIN_CACHE_QUANTS = ("ud-q4_k_xl", "ud-iq3_xxs")
+_QWEN4_THIN_CACHE_MIN_DECODE_THREADS = 24
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 
 
@@ -9894,6 +10184,29 @@ def _moe_cache_loses_to_cpu_experts(
         and link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
         and decode_threads is not None
         and decode_threads >= _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS
+    )
+
+
+def _qwen4_thin_cache_cpu(
+    resident_share: Optional[float],
+    link_gbps: Optional[float],
+    decode_threads: Optional[int],
+    free_mib: int,
+) -> bool:
+    """Whether a 6 GiB card on a weak link should drop the expert cache for the fit split's CPU experts.
+
+    The share is Studio's projected one (it includes the draft reserve), not the server's cache size. Hosts with 48 or
+    more decode threads take the ordinary weak-link rule instead."""
+    return (
+        _QWEN4_THIN_CACHE_MIN_FREE_MIB <= free_mib <= _QWEN4_THIN_CACHE_MAX_FREE_MIB
+        and resident_share is not None
+        and 0 < resident_share < _QWEN4_THIN_CACHE_MAX_SHARE
+        and link_gbps is not None
+        and 0 < link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
+        and decode_threads is not None
+        and _QWEN4_THIN_CACHE_MIN_DECODE_THREADS
+        <= decode_threads
+        < _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS
     )
 
 
@@ -31955,6 +32268,7 @@ class LlamaCppBackend:
                 _gemma_pair = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
+                _moe_share: Optional[float] = None
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
@@ -39822,6 +40136,24 @@ class LlamaCppBackend:
                         self._vocab_size or "unknown",
                     )
                     spec_flags.extend(_no_backend_draft)
+                if (
+                    _weak_link_cpu_experts
+                    and getattr(self, "_architecture", None) == "inkling2_loop"
+                    and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                    and _spec_canon_requested == "auto"
+                    and spec_draft_n_max is None
+                    and not extra_args
+                    and n_parallel == 1
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and _placed_by_fitter
+                    and _fit_load_mode == "none"
+                    and sys.platform.startswith("linux")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and (_ink_ngram := _inkling_cpu_ngram_flags(server_caps, spec_flags))
+                ):
+                    spec_flags = _ink_ngram
+                    logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -40454,6 +40786,51 @@ class LlamaCppBackend:
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
+                # Decided after Auto has fixed the capped context, batch and spec flags: pricing "cache off"
+                # earlier would also change the KV type and the context.
+                if (
+                    _moe_switch(_QWEN4_THIN_CACHE_ENV) != "off"
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                    and _placed_by_fitter
+                    and _moe_cache_switch == "auto"
+                    and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+                    and not _moe_cache_lazy_table
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and not extra_args
+                    and not _user_named_batch
+                    and n_batch is None
+                    and n_ubatch is None
+                    and n_parallel == 1
+                    and _spill_cache_cap
+                    and not explicit_ctx
+                    and effective_ctx == 32768
+                    and _scratch_cache_type_kv == "f16"
+                    and _spec_canon_requested == "auto"
+                    and _spill_mtp_stands_down
+                    and spec_flags == ["--spec-type", "none"]
+                    and sys.platform.startswith("linux")
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and self._is_qwen4_model(model_path)
+                    and any(
+                        q in os.path.basename(model_path or "").lower()
+                        for q in _QWEN4_THIN_CACHE_QUANTS
+                    )
+                    and _qwen4_thin_cache_cpu(
+                        _moe_share,
+                        (self._nvidia_host_link() or (None, None))[0],
+                        _spilled_decode_threads(n_threads, extra_args),
+                        _detected_gpus[0][1],
+                    )
+                ):
+                    _moe_cache_candidate = False
+                    logger.info(
+                        "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
+                        "(set %s=0 to keep the expert cache).",
+                        100 * _moe_share,
+                        _QWEN4_THIN_CACHE_ENV,
+                    )
                 if (
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
@@ -40475,6 +40852,50 @@ class LlamaCppBackend:
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
                         _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
+                        if (
+                            not _cpu_share
+                            and (os.environ.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+                            in ("", "auto")
+                            and _moe_cache_cpu_share_tokens(
+                                cmd,
+                                server_caps,
+                                env = {
+                                    **os.environ,
+                                    _MOE_CACHE_CPU_SHARE_ENV: _MOE_CACHE_THIN_CPU_SHARE,
+                                },
+                            )
+                            and not extra_args
+                            and sys.platform.startswith("linux")
+                            and len(_detected_gpus or ()) == 1
+                            and not _MOE_CACHE_THIN_IQUANT_RE.search(
+                                os.path.basename(model_path or "")
+                            )
+                            and _moe_share is not None
+                            and (
+                                _thin_max := self._moe_cache_weak_link_max_share(
+                                    model_path, drafter = _mtp_will_engage
+                                )
+                            )
+                            is not None
+                            and _moe_share < _thin_max
+                            # The link query last: only a priced thin cache pays for nvidia-smi.
+                            and _thin_cache_takes_cpu_share(
+                                _moe_share,
+                                (self._nvidia_host_link() or (None, None))[0],
+                                _spilled_decode_threads(n_threads, extra_args),
+                                _thin_max,
+                            )
+                        ):
+                            _cpu_share = ["--moe-cache-cpu-share", _MOE_CACHE_THIN_CPU_SHARE]
+                            logger.info(
+                                "MoE cache: about %.0f%% of the routed experts fit the cache behind a "
+                                "PCIe link of %.0f GB/s or less, so the CPU computes %.0f%% of the misses "
+                                "instead of uploading them (%s=off uploads them all).",
+                                100 * _moe_share,
+                                _MOE_CACHE_THIN_MAX_GBPS,
+                                100 * float(_MOE_CACHE_THIN_CPU_SHARE),
+                                _MOE_CACHE_CPU_SHARE_ENV,
+                            )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
@@ -41935,6 +42356,29 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
+                        _attempt_env = env
+                        if (
+                            _weak_link_cpu_experts
+                            and not label
+                            and not _spawn_attempt
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and n_parallel == 1
+                            and _fit_devices == 1
+                            and len(_detected_gpus or ()) == 1
+                            and sys.platform.startswith("linux")
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                            and _spec_canon_requested == "auto"
+                            and spec_flags[:2]
+                            in (["--spec-type", "none"], ["--spec-type", "ngram-mod"])
+                            and "--moe-cache-mib" not in run_cmd
+                            and _argv_loads_pinned(run_cmd, env)
+                            and (_short_env := _moe_short_cpu_env(env)) is not None
+                        ):
+                            _attempt_env = _short_env
+                            logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
@@ -41959,14 +42403,14 @@ class LlamaCppBackend:
                                     text = True,
                                     encoding = "utf-8",
                                     errors = "replace",
-                                    env = env,
+                                    env = _attempt_env,
                                     cwd = _spawn_cwd,
                                     **_windows_hidden_subprocess_kwargs(),
                                     **_child_popen_kwargs(),
                                 )
                             )
                             self._process = _spawned
-                            self._process_env = (_spawned, env)
+                            self._process_env = (_spawned, _attempt_env)
                             self._launched_argv = list(run_cmd)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
@@ -52281,11 +52725,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             # Unanswered approval is not a user decision; this text is the call's only account once buttons go.
-                            _denied_text = (
-                                TOOL_APPROVAL_EXPIRED_MESSAGE
-                                if _decision_reason == DECISION_EXPIRED
-                                else TOOL_REJECTED_MESSAGE
-                            )
+                            _denied_text = denied_tool_message(_decision_reason)
                             yield {
                                 "type": "tool_end",
                                 "tool_name": decision.tool_name,

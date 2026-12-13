@@ -36,6 +36,7 @@ export interface McpServerConfig {
   connector_id?: string | null;
   oauth_flow?: "web" | null;
   disabled_tools?: string[];
+  probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }

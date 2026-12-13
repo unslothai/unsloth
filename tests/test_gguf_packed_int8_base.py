@@ -39,6 +39,7 @@ class _Fake:
 
     def __init__(self):
         self.calls = []
+        self.wqts = []
 
     def quantize_weight(self, w):
         self.calls.append("quantize")
@@ -57,6 +58,7 @@ class _Fake:
 
     def int8_lora_dgrad(self, dy, wq, ws, wqt, delta):
         self.calls.append("dgrad" if delta is None else "dgrad+delta")
+        self.wqts.append(wqt)
         dy.data_ptr()  # as the raw-pointer kernels read it
         y = dy @ wq
         return y if delta is None else y + delta
@@ -147,6 +149,50 @@ def test_dispatch_and_fallback(fake):
     torch.testing.assert_close(st.matmul(X[:2], W), plain.matmul(X[:2], W))
     torch.testing.assert_close(st.dgrad(dY[:2], W), plain.matmul(dY[:2], W.t()))
     assert fake.calls == []
+
+
+def test_cache_t_keeps_the_transposed_codes_for_dgrad(monkeypatch, fake):
+    # UNSLOTH_INT8_LORA_CACHE_T=1: every dgrad call site gets the kept wq.T instead of transposing per call.
+    m = _packed_linear()
+    st = m.mxfp4_quant_state()
+    W = m.weight_packed
+    dY, d = torch.randn(8, 256), torch.randn(8, 256)
+    st.dgrad(dY, W)
+    assert fake.wqts == [None]  # off (the default): transposed in the kernel call
+    m.__dict__.pop("_unsloth_gguf_int8_codes")
+    fake.wqts.clear()
+    fake._CACHE_T = True
+    fake._fp8 = types.SimpleNamespace(fp8_transpose = lambda w: w.t().contiguous())
+    w = m.dequantize_weight(torch.float32)
+    torch.testing.assert_close(st.matmul(dY, W.t()), dY @ w)
+    torch.testing.assert_close(
+        st.lora_first(dY, W.t(), torch.randn(8, 4), torch.zeros(4, 256), 0.5), dY @ w
+    )
+    torch.testing.assert_close(st.dgrad_accum(dY, W, d.clone()), dY @ w + d)
+    torch.testing.assert_close(st.dgrad(dY, W), dY @ w)
+    wq, _ = st._codes()
+    assert len(fake.wqts) == 4
+    assert all(t is not None and torch.equal(t, wq.t()) and t.is_contiguous() for t in fake.wqts)
+    # traced code reads the prepared transpose too
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    assert st._codes_t() is fake.wqts[0]
+
+
+def test_prepare_budgets_the_cached_transpose(monkeypatch, fake):
+    # UNSLOTH_INT8_LORA_CACHE_T=1 keeps one more byte per weight: the memory check counts it.
+    fake._CACHE_T = True
+    fake._fp8 = types.SimpleNamespace(fp8_transpose = lambda w: w.t().contiguous())
+    base = _packed_linear(prepared = False)
+    codes = 256 * (256 + 4)
+    transient = 256 * (2 * 256 + 12 * 256)
+    free = codes + transient + gp._GGUF_INT8_VRAM_MARGIN + 1024  # enough without the transpose only
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free, 1 << 40))
+    monkeypatch.setattr(gp, "_gguf_int8_usable_bytes", lambda device: free)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == []
+    base = _packed_linear(prepared = False)
+    free += 256 * 256
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 1
 
 
 def test_traced_code_never_quantizes(monkeypatch, fake):

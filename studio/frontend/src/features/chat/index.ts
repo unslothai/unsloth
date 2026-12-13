@@ -18,6 +18,7 @@ export {
 } from "./background-tasks";
 export {
   createMcpServer,
+  decodeMcpStdioCommand,
   deleteMcpServer,
   listMcpServers,
   listMcpServerTools,
@@ -30,6 +31,7 @@ export {
 } from "./api/mcp-servers-api";
 export { subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
 export { ConnectionStatusLine } from "./connection-row";
+export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,
@@ -529,7 +531,7 @@ export {
   pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
-export { insertAtCaret, richPasteMarkdown } from "./utils/rich-paste";
+export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
 export {
   type DocumentAnnotation,

@@ -5193,7 +5193,12 @@ def _int8_rescaled(self: Any, y: Any) -> Any:
     return y
 
 
-def _int8_float32_epilogue_forward(self: Any, x: Any) -> Any:
+def _int8_float32_epilogue_forward(
+    self: Any,
+    x: Any,
+    *,
+    share_with: tuple = (),
+) -> Any:
     """torchao's dynamic-int8 Int8Tensor linear, op for op, with the rescale kept in float32. torchao casts
     ``int32 acc * x_scale`` to the activation dtype before the weight scale: that product is the unscaled int8 sum,
     past 65504 in float16 on the H3 blocks, so attention reads inf. Anything it does not know (static activation
@@ -5219,6 +5224,8 @@ def _int8_float32_epilogue_forward(self: Any, x: Any) -> Any:
         except Exception:  # noqa: BLE001 - torchao without them: its own forward
             quantize = None
     if quantize is None:
+        if share_with:
+            return None
         return _int8_rescaled(self, type(self).forward(self, x))
     from .diffusion_convrot import (
         build_convrot_hadamard,
@@ -5226,14 +5233,35 @@ def _int8_float32_epilogue_forward(self: Any, x: Any) -> Any:
         rotate_convrot_activation,
     )
 
+    if x.is_cuda and not _thread_compiling() and not _env_off("UNSLOTH_H3_IMAGE_SPEED"):
+        from .diffusion_int8_fused import h3_fp16_quantizer
+        quantize = h3_fp16_quantizer(x, weight, quantize)
     if is_rotated_linear(self):
         group = self.convrot_groupsize
         x = rotate_convrot_activation(
             x, build_convrot_hadamard(group, device = x.device, dtype = x.dtype), group
         )
     q = quantize(x, kwargs)
+    shape, dtype = x.shape, x.dtype
+    del x
+    if share_with:
+        return tuple(
+            _int8_project_fp32(m, shape, dtype, q, scaled_matmul) for m in (self, *share_with)
+        )
+    return _int8_project_fp32(self, shape, dtype, q, scaled_matmul)
+
+
+def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul: Callable) -> Any:
     codes = q.qdata.reshape(-1, q.qdata.shape[-1])
+    weight = self.weight
     x_scale = q.scale.reshape(-1, 1).float()
+    # Only our quantizer builds this namespace; torchao results, even asymmetric, keep full correction.
+    if type(q) is types.SimpleNamespace:
+        project = getattr(q, "_h3_fp16_project", None)
+        if project is not None:
+            out = project(self, codes, x_scale, scaled_matmul)
+            if out is not None:
+                return out.reshape(*shape[:-1], out.shape[-1])
     y = scaled_matmul(codes, weight.qdata.contiguous().t(), x_scale)
     zero_point = getattr(q, "zero_point", None)
     if zero_point is not None:
@@ -5243,7 +5271,47 @@ def _int8_float32_epilogue_forward(self: Any, x: Any) -> Any:
     if self.bias is not None:
         y = y + self.bias.float()
     y = _int8_rescaled(self, y)
-    return y.reshape(*x.shape[:-1], y.shape[-1]).to(x.dtype)
+    return y.reshape(*shape[:-1], y.shape[-1]).to(dtype)
+
+
+def _shared_fp16_qkv(attn: Any, x: Any) -> Optional[tuple]:
+    """One row pad, rotation and torchao activation for three hosted H3-Image projections."""
+    import torch
+
+    if (
+        torch.is_grad_enabled()
+        or torch.nn.modules.module._global_forward_hooks
+        or torch.nn.modules.module._global_forward_pre_hooks
+        or not x.numel()
+    ):
+        return None
+    pads = (attn.to_q, attn.to_k, attn.to_v)
+    if not all(type(p) is _ROW_PAD_CLASS and "forward" not in p.__dict__ for p in pads):
+        return None
+    layers = tuple(p.inner for p in pads)
+    from .diffusion_convrot import is_rotated_linear
+    from .diffusion_int8_fused import _plain_int8_weight
+
+    if any(m._forward_hooks or m._forward_pre_hooks for m in (*pads, *layers)):
+        return None
+    if not all(
+        getattr(m.forward, "__func__", None) is _int8_float32_epilogue_forward
+        and is_rotated_linear(m)
+        and m.convrot_groupsize == layers[0].convrot_groupsize
+        and _plain_int8_weight(m.weight)
+        and m.weight.act_quant_kwargs == layers[0].weight.act_quant_kwargs
+        for m in layers
+    ):
+        return None
+    flat = x.reshape(-1, x.shape[-1])
+    rows = flat.shape[0]
+    pad = (-rows) % ROW_MULTIPLE
+    if pad:
+        flat = torch.cat([flat, flat[:1].expand(pad, -1)], dim = 0)
+    projected = layers[0](flat, share_with = layers[1:])
+    if projected is None:
+        return None
+    return tuple(y[:rows].reshape(*x.shape[:-1], -1) for y in projected)
 
 
 def int8_blocks_rescale_in_float32(transformer: Any) -> int:

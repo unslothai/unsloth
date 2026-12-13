@@ -34,9 +34,12 @@ def test_cpu_keeps_the_torch_expression():
 
 
 requires_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
+requires_nvidia = pytest.mark.skipif(
+    not has_real_cuda() or K._is_rocm_torch(torch), reason = "the one-pass route is NVIDIA only"
+)
 
 
-@requires_cuda
+@requires_nvidia
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("scale_dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("m, n", [(4096, 1032), (2049, 3000), (14336, 4096)])

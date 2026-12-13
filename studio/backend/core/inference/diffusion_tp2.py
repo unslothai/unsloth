@@ -589,6 +589,9 @@ class HostSwap:
         self._read_done: list = [None, None]
         # the add that last read tmp[c], recorded on the stream that ran it (the caller's stream can change)
         self._add_done: list = [None, None]
+        from .host_pinning import host_pinning_allowed
+
+        self.pin = all(host_pinning_allowed(d) for d in self.devices)
 
     def _bufs(self, n: int, dtype: Any) -> tuple:
         import torch
@@ -600,7 +603,7 @@ class HostSwap:
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
             # publish only after all four allocate: a scratch OOM must not leave a host-only key (KeyError on retry)
-            host = [torch.empty(n, dtype = dtype, pin_memory = True) for _ in self.devices]
+            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]
@@ -1610,6 +1613,9 @@ def engage_for_plan(
         return keep("one card selected")
     if any(w for (_i, w) in _lora_pairs(loras)) and not lora_enabled():
         return keep(f"the load names LoRA adapters ({TP_LORA_ENV}=0)")
+    if getattr(pipe, "_unsloth_loras_baked", False):
+        # merged into the weights the shards would copy, while the request path runs TP adapters as side branches
+        return keep("the load baked its LoRA adapters into the weights")
     if (
         getattr(plan, "secondary_components", None)
         and getattr(plan, "offload_policy", None) == "none"
@@ -1821,7 +1827,9 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
     return None
 
 
-def adapter_file_refusal(path: Any) -> Optional[str]:
+def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str]:
+    """Why the shards cannot run the adapter file at ``path``, from its safetensors header (None when they can).
+    ``unreadable_ok``: a header that does not parse is left to the loader instead of refused."""
     import json
     import struct
 
@@ -1830,7 +1838,7 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
             (n,) = struct.unpack("<Q", f.read(8))
             keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
     except Exception:  # noqa: BLE001
-        return "its file header could not be read"
+        return None if unreadable_ok else "its file header could not be read"
     for key in keys:
         if ".lokr_" in key:
             return "it is a LoKR adapter"
@@ -1842,6 +1850,8 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
 
 
 def check_loras(transformer: Any) -> None:
+    from .diffusion_lora import LoraSelectionError
+
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1850,7 +1860,7 @@ def check_loras(transformer: Any) -> None:
         for name, m in blk.named_modules():
             if type(m).__name__ == "KronLinear":
                 # sync_loras only slices PEFT LoRA layers: LoKR would silently not run
-                raise ValueError(
+                raise LoraSelectionError(
                     "tensor parallelism cannot run this adapter: "
                     f"transformer_blocks.{i}.{name} is a LoKR adapter (plain LoRA on a Linear only)"
                 )
@@ -1858,7 +1868,7 @@ def check_loras(transformer: Any) -> None:
     for i, name, layer in layers:
         why = _layer_refusal(layer, f"transformer_blocks.{i}.{name}")
         if why is not None:
-            raise ValueError(f"tensor parallelism cannot run this adapter: {why}")
+            raise LoraSelectionError(f"tensor parallelism cannot run this adapter: {why}")
     if layers:
         for card in stack.shards():
             for blk in card:
@@ -1871,7 +1881,7 @@ def check_loras(transformer: Any) -> None:
                         k in sub.__dict__ for k in _FUSED_ATTRS + ("forward",)
                     ):
                         # a fused projection reads the weights itself: the per-Linear side branch would not run
-                        raise ValueError(
+                        raise LoraSelectionError(
                             "tensor parallelism cannot run adapters on fused per-card projections"
                         )
 
@@ -1883,6 +1893,21 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
     def hook(module: Any, args: tuple, kwargs: dict, out: Any) -> Any:
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         acc = out
+        if out.dtype == torch.float32 and (
+            x.dtype in (torch.float16, torch.bfloat16) or _autocast_fp16(x)
+        ):
+            # a float32 row-parallel partial (RowParallelOut on fp16): the adapter partial stays float32 too, else
+            # two shard-local +-Inf rank activations reduce to NaN where the unsplit product is finite
+            with torch.autocast(device_type = x.device.type, enabled = False):
+                for a, b, scale in adapters:
+                    xa = x.to(a.dtype)
+                    x2 = xa.reshape(-1, xa.shape[-1])
+                    h = _mm_fp32(x2, a) if xa.dtype != torch.float32 else F.linear(x2, a)
+                    h = F.linear(h, b.float()) * scale
+                    acc = acc + h.reshape(*x.shape[:-1], h.shape[-1])
+            if not _thread_compiling():
+                stack.lora_calls = int(getattr(stack, "lora_calls", 0)) + 1
+            return acc
         for a, b, scale in adapters:
             acc = acc + F.linear(F.linear(x.to(a.dtype), a), b) * scale
         if not _thread_compiling():

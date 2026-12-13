@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: [windows-latest, windows-2025, windows-2025-vs2026, windows-11-arm, windows-11-vs2026-arm]
         unavailable: ['']
         include:
           # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
@@ -178,6 +178,17 @@ jobs:
       - name: Install the sandbox test dependencies
         shell: bash
         run: eval python -m pip install "$SANDBOX_TEST_DEPS"
+
+      - name: Preinstall MXC as setup.ps1 does, below MXC's minimum build
+        if: matrix.unavailable != ''
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'studio-home\mxc-runtime\windows-x86_64'
+          $out = python studio/install_mxc_prebuilt.py --install-dir $dir 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          # setup.ps1 treats 0 and 1 as installed / unavailable; a crash would break Studio setup.
+          if ($code -notin 0, 1 -or $out -match 'Traceback') { Write-Host "::error::MXC installer crashed ($code)"; exit 1 }
 
       - name: Install the pinned Microsoft MXC runtime
         if: matrix.unavailable == ''
@@ -210,7 +221,7 @@ jobs:
         run: |
           shopt -s nullglob
           files=(tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
-            tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
+            tests/test_mxc_ffi_backend.py tests/test_mxc_native_escape.py tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
           # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
           # "did not complete cleanly" instead of their expected reasons; every other native test runs.
           # Node ids are relative to the repository root (pytest's rootdir), not this working directory.
@@ -227,7 +238,7 @@ jobs:
           UNAVAILABLE: ${{ matrix.unavailable }}
         run: |
           python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
-            --live '(test_mxc_native_windows|test_mxc_approved_paths)::test_native_' \
+            --live '(test_mxc_native_windows|test_mxc_approved_paths|test_mxc_native_escape)::test_native_' \
             --forbid-skip 'managed MXC runtime is not installed|managed wxc-exec|MXC needs Windows 11 build|build 26100 or newer is required|native MXC qualification is Windows-only' \
             --unavailable "$UNAVAILABLE"
 

@@ -83,6 +83,7 @@ class McpServerResponse(BaseModel):
     connector_id: Optional[str] = None
     oauth_flow: OAuthFlow = None
     disabled_tools: list[str] = Field(default_factory = list)
+    probe_error: Optional[str] = None
     created_at: str
     updated_at: str
 

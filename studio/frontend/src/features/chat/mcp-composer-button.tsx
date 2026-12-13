@@ -98,6 +98,9 @@ const MCP_PRESETS: readonly McpPreset[] = [
   },
 ] as const;
 
+// One toast per refusal, not one per reply or per composer.
+const warnedRefusals = new Map<string, string>();
+
 export function McpComposerButton({
   side = "bottom",
 }: {
@@ -174,6 +177,7 @@ export function McpComposerButton({
             () => undefined,
           );
         }
+        return rows;
       } catch {
         if (
           listRefreshGenerationRef.current === generation &&
@@ -217,6 +221,32 @@ export function McpComposerButton({
       listRefreshGenerationRef.current += 1;
     };
   }, [refresh]);
+
+  const replying = useChatRuntimeStore((s) =>
+    Object.values(s.runningByThreadId).some(Boolean),
+  );
+  const repliedRef = useRef(false);
+  useEffect(() => {
+    if (replying) {
+      repliedRef.current = true;
+      return;
+    }
+    if (!repliedRef.current) return;
+    repliedRef.current = false;
+    void refresh().then((rows) => {
+      for (const server of rows ?? []) {
+        const refusal = server.is_enabled ? server.probe_error : null;
+        if (!refusal) {
+          warnedRefusals.delete(server.id);
+        } else if (warnedRefusals.get(server.id) !== refusal) {
+          warnedRefusals.set(server.id, refusal);
+          toast.warning(`"${server.display_name}" tools are not available`, {
+            description: refusal,
+          });
+        }
+      }
+    });
+  }, [replying, refresh]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
   // chord as well as from this menu.
@@ -381,7 +411,12 @@ export function McpComposerButton({
         <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
       ) : null}
       {opts.hint ? (
-        <Tooltip open={hintKey === opts.key}>
+        <Tooltip
+          open={hintKey === opts.key}
+          onOpenChange={(open) => {
+            if (!open) setHintKey(null);
+          }}
+        >
           <TooltipTrigger asChild={true}>
             <span
               aria-hidden={true}
@@ -502,6 +537,7 @@ export function McpComposerButton({
               displayName: server.display_name,
               enabled: server.is_enabled,
               existing: server,
+              hint: server.probe_error ?? undefined,
             }),
           )}
           <DropdownMenuSeparator />
