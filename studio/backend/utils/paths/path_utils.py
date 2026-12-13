@@ -205,6 +205,9 @@ def is_local_path(path: str) -> bool:
     if not path:
         return False
 
+    if is_unfinished_hf_local_dir(path):
+        return False
+
     # Exists on disk → local (covers relative paths like "outputs/foo").
     try:
         if Path(normalize_path(path)).expanduser().exists():
