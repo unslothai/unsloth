@@ -5996,10 +5996,7 @@ def _per_shard_load_targets(optimizer, state, directory):
 
 
 def _dcp_embedding_group_targets(optimizer, state, directory):
-    """dcp.load reads only the param groups its target lists, and the target comes from this
-    optimizer. AdamW4bit keeps the embedding and lm_head in their own group only at
-    embedding_bits = 32, so after a change between 32 and 8 / 4 request the saved groups from the
-    checkpoint metadata instead; _embedding_load_state then regroups them by parameter name."""
+    """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
     if not getattr(optimizer, "_embedding_numels", ()):
         return
     from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
@@ -6012,7 +6009,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
             continue
         _, index, field = key.split(".", 2)
         if not index.isdigit() or "." in field or hasattr(entry, "size"):
-            return  # only the Trainer's flat, non-tensor group options
+            return
         saved.setdefault(int(index), {})[field] = None
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
         return
@@ -6052,7 +6049,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
     except Exception as exc:
         error = exc
-    # Vote before dcp.load (its planning is collective): a rank that failed would otherwise stall its peers.
+    # Vote before dcp.load (collective planning): a failed rank would otherwise stall its peers.
     if not _all_ranks_agree(error is None, group):
         _raise_agreed_failure(
             error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
