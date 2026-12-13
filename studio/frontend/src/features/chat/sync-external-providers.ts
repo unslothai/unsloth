@@ -689,7 +689,10 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
+      // A successful refresh is authoritative even when the gateway now publishes
+      // no reasoning models: caching the empty result replaces a stale ladder
+      // instead of letting it survive past the TTL. Failures keep stale data.
+      setProviderModelCatalog(catalogKey, models);
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }

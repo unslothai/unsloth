@@ -112,3 +112,38 @@ test("editing a connection refreshes the catalog with the saved base URL, not th
     catalog.clearProviderModelCatalog("openrouter");
   }
 });
+
+test("a successful empty refresh replaces stale Custom capabilities", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const custom = {
+    id: "custom-gateway",
+    providerType: "custom",
+    baseUrl: "https://gateway.example/v1",
+  };
+  const catalogKey = catalog.providerLiveCatalogKey("custom", custom);
+  // A previous fetch published an xhigh ladder; it is now past the 24h TTL.
+  catalog.setProviderModelCatalog(
+    catalogKey,
+    [{ id: "acme/model", reasoning: { supported_efforts: ["low", "xhigh"], default_effort: "xhigh" } }],
+    Date.now() - 25 * 60 * 60 * 1000,
+  );
+  assert.deepEqual(
+    catalog.resolveModelCatalogEntry("custom", "acme/model", custom)?.efforts,
+    ["low", "xhigh"],
+  );
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json([])) as typeof fetch;
+  try {
+    await refreshProviderModelCatalogs([custom]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  // The gateway published nothing this time: the stale ladder must not survive.
+  assert.equal(catalog.resolveModelCatalogEntry("custom", "acme/model", custom), null);
+  assert.ok(catalog.providerModelCatalogFetchedAt(catalogKey) != null);
+  catalog.clearProviderModelCatalog(catalogKey);
+});
