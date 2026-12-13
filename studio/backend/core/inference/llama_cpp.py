@@ -6533,6 +6533,11 @@ def _distinct_device_count(devices) -> int:
 
 def _fit_measures_borrowed_drafts(bin_path: Optional[str]) -> bool:
     """Whether ``bin_path``'s fitter sizes a borrowed-tensor draft itself; fails closed."""
+    return _fitter_has_marker(bin_path, _FIT_MEASURES_BORROWED_DRAFT_MARKERS)
+
+
+def _fitter_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> bool:
+    """Probe the chosen server and its linked fitter, including shared-library builds."""
     if not bin_path:
         return False
     candidates = [Path(bin_path)]
@@ -6556,9 +6561,7 @@ def _fit_measures_borrowed_drafts(bin_path: Optional[str]) -> bool:
             st = candidate.stat()
         except OSError:
             continue
-        if _binary_has_any_marker(
-            str(candidate), st.st_mtime_ns, st.st_size, _FIT_MEASURES_BORROWED_DRAFT_MARKERS
-        ):
+        if _binary_has_any_marker(str(candidate), st.st_mtime_ns, st.st_size, markers):
             return True
     return False
 
@@ -9914,6 +9917,74 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
+# Opt-in CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
+# #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
+# sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
+# MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
+# decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
+_GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
+_CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
+# #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
+# CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
+_MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
+_CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+# unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
+_GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
+_MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
+
+
+def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
+    """Whether the last --moe-cache-mib in cmd is ``auto``."""
+    args = [str(a) for a in cmd]
+    value = None
+    for i, raw in enumerate(args):
+        name, eq, inline = raw.partition("=")
+        if name == "--moe-cache-mib":
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    return str(value or "").strip().lower() == "auto"
+
+
+def _cuda_pin_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    single_gpu: bool,
+    gemma4: bool,
+    qwen4: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
+    already set (inherited) is left alone, and for the Gemma pair so is its partner."""
+    if gpu_backend != "cuda" or not single_gpu:
+        return None
+    added: dict = {}
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
+        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+    ):
+        added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        qwen4
+        and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
+        and _CUDA_MOE_DOWN_OVERLAP_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_DOWN_DMA_ENV, switch_env) != "off"
+        and _MOE_CACHE_GEMMA_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
+    return {**env, **added} if added else None
+
+
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
 # n_min = n_max: require a full proposal before the server trims it to the remaining budget.
 _INKLING_CPU_NGRAM_N = 30
@@ -10188,6 +10259,12 @@ _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
 # Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
 _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
+# Inkling-2-Mini UD-Q4_K_XL about half resident behind a PCIe 3 x8 link (RTX 5060 Ti 16 GB, 15 decode
+# threads, 54% projected): with no expert cache a fitter that keeps the twelve three-visit loop banks on the
+# GPU first (unslothai/llama.cpp#637) beat Auto's cache: 8K prompt 1.24x, decode 1.10-1.11x, chat 1.09x.
+# Only a server whose linked fitter carries the #637 marker qualifies; "0" keeps the expert cache.
+_INKLING_LOOP_FIT_ENV = "UNSLOTH_INKLING_LOOP_FIT"
+_INKLING_LOOP_FIT_MARKERS = (b"Inkling loop experts first, first overflow block",)
 # A 6 GiB card on the same weak link with fewer decode threads: Qwen4 keeps under 8% of its experts on the GPU, so most
 # cache lookups cross the link (RTX 2060, PCIe 3 x8, EPYC 7402P 24 cores; UD-Q4_K_XL 3.4% projected, 56.75% hits, 217 GiB
 # uploaded per run; UD-IQ3_XXS 6.4%, 73.2% hits). CPU experts at the same context and KV decoded 2.2-2.3x (Q4_K_XL) and
@@ -23364,6 +23441,40 @@ class LlamaCppBackend:
             max(1, n_parallel),
         )
         return bounded
+
+    def _inkling_loop_prefers_fit(
+        self,
+        binary: str,
+        model_path: Optional[str],
+        share: Optional[float],
+        n_threads: Optional[int],
+    ) -> bool:
+        """Whether the linked #637 fitter should place this Inkling-2 spill instead of the expert cache."""
+        # On a 16 GiB Gen3 x8 host Studio projected 54.5% and the fitter kept 50.8% of expert weights.
+        # The loop needs 43.5% of expert bytes. Leave room for estimator error and
+        # keep lighter spills on the cache until those are measured.
+        if not (
+            getattr(self, "_architecture", None) == "inkling2_loop"
+            and (self._n_layers, self._loop_start, self._loop_end, self._loop_count)
+            == (48, 6, 18, 3)
+            and self._n_experts == 128
+            and self._expert_used_count == 8
+            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+            and share is not None
+            and 0.52 <= share <= 0.60
+            and os.environ.get("LLAMA_FIT_LOOP_EXPERTS") != "0"
+            and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+            and not os.environ.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
+            and not os.environ.get("LLAMA_ARG_N_GPU_LAYERS")
+            and not any(
+                os.environ.get(k) for k in (*_MOE_CACHE_USER_OWNED_ENV, *_VRAM_FIT_VOIDING_ENV_VARS)
+            )
+            and (_spilled_decode_threads(n_threads) or 0) >= 15
+            and _fitter_has_marker(binary, _INKLING_LOOP_FIT_MARKERS)
+        ):
+            return False
+        link = self._nvidia_host_link()
+        return link is not None and 0 < link[0] <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
 
     def _moe_cache_weak_link_max_share(
         self, model_path: Optional[str], *, drafter: bool
@@ -39086,6 +39197,8 @@ class LlamaCppBackend:
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
+                    # Unset when the throw came before the planner priced devices; the spawn reads it.
+                    _fit_devices = max(1, len(_detected_gpus or ()))
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
@@ -40909,6 +41022,37 @@ class LlamaCppBackend:
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
+                if (
+                    _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                    and _placed_by_fitter
+                    and _moe_cache_switch == "auto"
+                    and not _moe_cache_lazy_table
+                    and not extra_args
+                    and not explicit_ctx
+                    and not _user_named_batch
+                    and n_batch is None
+                    and n_ubatch == 2048
+                    and n_parallel == 2
+                    and _scratch_cache_type_kv == "q8_0"
+                    and _spec_canon_requested == "auto"
+                    and spec_flags[:2] == ["--spec-type", "ngram-mod"]
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and sys.platform.startswith("linux")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and self._inkling_loop_prefers_fit(binary, model_path, _moe_share, n_threads)
+                ):
+                    _moe_cache_candidate = False
+                    # Preserve the measured prompt width. The fitter places whole loop
+                    # banks within the same memory budget at this width.
+                    _raise_rides_cache = False
+                    logger.info(
+                        "Inkling 2: preferring loop experts on the GPU over an expert cache "
+                        "on a weak link (UNSLOTH_INKLING_LOOP_FIT=0 restores the cache)."
+                    )
                 # Decided after Auto has fixed the capped context, batch and spec flags: pricing "cache off"
                 # earlier would also change the KV type and the context.
                 if (
@@ -42506,6 +42650,28 @@ class LlamaCppBackend:
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        _pin_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_pin_env(
+                                run_cmd,
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1,
+                                gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
+                                qwen4 = self._is_qwen4_model(model_path),
+                            )
+                        )
+                        if _pin_env is not None:
+                            _attempt_env = _pin_env
+                            logger.info(
+                                "CUDA pins: %s.",
+                                ", ".join(
+                                    f"{k}=1"
+                                    for k in sorted(set(_pin_env) - set(env))
+                                    if k.startswith(("GGML_CUDA_", _MOE_CACHE_GEMMA_DMA_ENV))
+                                ),
+                            )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )

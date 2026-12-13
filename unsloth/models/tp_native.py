@@ -9298,7 +9298,8 @@ def _load_optimizer_local_state(optimizer, saved):
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
-    if converted_any:
+    # AdamW4bit groups (dense DTensor moments convert nothing) lack torch Adam's own keys (amsgrad, fused, ...).
+    if converted_any or (to_torch_adam and any("amsgrad" not in g for g in param_groups)):
         from .fsdp2_bnb_optim import _align_param_group_keys
 
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
@@ -9559,12 +9560,22 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
 
         saved = payload["optimizer"]
         inner = _inner_optimizer(self.optimizer)
+        groups = saved.get("param_groups", ())
+        # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
+        if type(inner) in (torch.optim.Adam, torch.optim.AdamW) and (
+            any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
+        ):
+            from .portable_resume import _adamw_4bit, _remap_embedding_bits
+            numels = _adamw_4bit().embedding_numels(self.model)
+            saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
         if getattr(inner, "_embedding_numels", ()):
             from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
             from .portable_resume import _remap_embedding_bits
             if isinstance(inner, AdamW4bitFromTrainer):
                 saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
-        _load_optimizer_local_state(self.optimizer, saved)
+        from .portable_resume import _prepare_packed_adam
+
+        _load_optimizer_local_state(self.optimizer, _prepare_packed_adam(self, inner, saved))
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)

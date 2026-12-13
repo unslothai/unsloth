@@ -842,9 +842,14 @@ def _restorable(p):
     return type(p).__name__ != "Params4bit" and _local(p).is_floating_point()
 
 
-def portable_load_weights(model, checkpoint):
+def portable_load_weights(
+    model,
+    checkpoint,
+    before_copy = None,
+):
     """Collective: every parameter the checkpoint's 1-GPU adapter holds (the trainable ones, and frozen ones PEFT
-    saved such as resized embeddings or an inactive adapter), each rank keeping its slice."""
+    saved such as resized embeddings or an inactive adapter), each rank keeping its slice. `before_copy(mapped)`:
+    called with the saved tensors keyed by parameter name before any copy."""
     from .fsdp2_native import checkpoint_state_by_name
 
     mapped, legacy, _ = checkpoint_state_by_name(model, checkpoint)
@@ -853,6 +858,8 @@ def portable_load_weights(model, checkpoint):
             f"Unsloth: {checkpoint} holds fused MoE expert lora_B saved grouped_by_expert (an older layout); "
             "resume it on the layout it was saved on, or set UNSLOTH_MOE_LORA_B_LAYOUT to that layout."
         )
+    if before_copy is not None:
+        before_copy(mapped)
     # The same names in the same order on every rank of a shard group (one file, one model): slice maps
     # are collectives over that group.
     targets = [(n, p) for n, p in model.named_parameters() if n in mapped and _restorable(p)]
@@ -1154,15 +1161,32 @@ def _adapt_torchao_adam(inner, saved):
     return dict(saved, state = state, param_groups = groups)
 
 
-def _check_merged_groups(group_names, group_of, first):
+def _check_merged_groups(
+    group_names,
+    group_of,
+    first,
+    merge_fp32_embeddings = False,
+):
     if first is None:
         return
     for n in group_names:
         other = group_of.get(n)
         if other is None or other is first:
             continue
-        for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
+        keys = (set(first) | set(other)) - _GROUP_BOOKKEEPING
+        if merge_fp32_embeddings:
+            # Equal decayed lrs can hide different base lrs; the origin's scheduler entry serves the whole group.
+            keys |= {"initial_lr"} & (set(first) | set(other))
+        for key in keys:
             if key in first and key in other and _same_value(first[key], other[key]):
+                continue
+            if (
+                merge_fp32_embeddings
+                and key == "optim_bits"
+                and {first.get(key), other.get(key)} == {None, 32}
+                and _same_value(first.get("initial_lr"), other.get("initial_lr"))
+            ):
+                # AdamW4bit (embedding_bits = 32) split embeddings off an equal group: keep the receiver's precision.
                 continue
             raise RuntimeError(
                 f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
@@ -1190,6 +1214,9 @@ def _load_named(
         ],
     }
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
+    merge_fp32 = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or isinstance(
+        inner, _adamw_4bit().AdamW4bitFromTrainer
+    )
     bnb = _is_bnb(inner)
     if bnb and not _is_bnb_adam(inner):
         raise RuntimeError(
@@ -1225,7 +1252,7 @@ def _load_named(
     for group in inner.param_groups:
         group_names = [names.get(id(p)) for p in group["params"]]
         saved = next((group_of[n] for n in group_names if n in group_of), None)
-        _check_merged_groups(group_names, group_of, saved)
+        _check_merged_groups(group_names, group_of, saved, merge_fp32_embeddings = merge_fp32)
         if saved is None and not group_names and empty:
             saved = named["param_groups"][empty.pop(0)]
         origin.append(
@@ -1270,6 +1297,14 @@ def _load_named(
                                 stride = p.stride(),
                             )
                     out[key] = value
+                if (
+                    merge_fp32
+                    and group.get("amsgrad")
+                    and "exp_avg_sq" in out
+                    and "max_exp_avg_sq" not in out
+                ):
+                    # An amsgrad receiver skips its state init for a non-empty entry: seed the running max.
+                    out["max_exp_avg_sq"] = out["exp_avg_sq"].clone()
                 state[index] = out
             ids.append(index)
             index += 1
@@ -1404,14 +1439,17 @@ def _remap_embedding_bits(
     inner,
     state_dict,
     split_groups = None,
+    numels = None,
 ):
+    if numels is None:
+        numels = inner._embedding_numels
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
     def signature(groups):
         return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
 
-    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+    if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
     if any(
         "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
@@ -1437,7 +1475,7 @@ def _remap_embedding_bits(
     parts = []
     for emb in (False, True):
         for group in plain:
-            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            part = [p for p in group if (p.numel() in numels) == emb]
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
@@ -1451,7 +1489,9 @@ def _remap_embedding_bits(
             ]
 
         plain, parts = split(plain), split(parts)
-    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    before, after = (
+        (plain, parts) if getattr(inner, "embedding_bits", None) == 32 else (parts, plain)
+    )
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
             return state_dict
@@ -1490,6 +1530,62 @@ def _remap_embedding_bits(
         origin.append(index)
     inner._unsloth_portable_groups = (origin, len(saved))
     return dict(state_dict, param_groups = groups)
+
+
+def _written_by_adamw_4bit(saved):
+    # Any one signal marks AdamW4bit, even with no packed slot (small or unstepped weights stay dense).
+    # Inline, not via unsloth.optimizers: importing it probes the device, which a plain resume must not do.
+    entries = [
+        dict(v, **v[_BNB_WRAPPED]) if isinstance(v.get(_BNB_WRAPPED), dict) else v
+        for v in (saved.get("state") or {}).values()
+        if isinstance(v, dict) and v
+    ]
+    if any("m_codes" in v and "v_codes" in v for v in entries):
+        return True
+    codes = [torch.is_tensor(v.get("state1")) and v["state1"].dtype == torch.uint8 for v in entries]
+    if any(torch.is_tensor(v.get("state1")) and not c for v, c in zip(entries, codes)):
+        return False
+    if any(codes) and any("exp_avg" in v for v in entries):
+        return True
+    bits = [g.get("optim_bits") == 32 for g in saved.get("param_groups") or []]
+    return any(bits) and not all(bits)
+
+
+def _prepare_packed_adam(trainer, inner, saved):
+    if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
+        return saved
+    torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    if not torch_adam and not _is_bnb_adam(inner):
+        return saved
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
+    if trainer is not None:
+        saved = _remap_embedding_bits(
+            trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
+        )
+    from ..optimizers.cpu_offload_step import float_moments_of
+
+    state = float_moments_of(inner, saved, dense_8bit = True)
+    if not torch_adam:
+        return dict(saved, state = state)
+    from .fsdp2_bnb_optim import _align_param_group_keys
+
+    # torch load overwrites live groups: keep this run's amsgrad / fused / foreach.
+    groups = [dict(g) for g in saved["param_groups"]]
+    _align_param_group_keys(inner, {"param_groups": groups})
+    if len(groups) == len(inner.param_groups):
+        for group, live in zip(groups, inner.param_groups):
+            for key in ("amsgrad", "fused", "foreach", "maximize", "capturable", "differentiable"):
+                if key in live:
+                    group[key] = live[key]
+    for group in groups:
+        if group.get("amsgrad"):
+            # A non-empty entry skips torch's amsgrad init: seed max_exp_avg_sq from exp_avg_sq.
+            for i in group["params"]:
+                entry = state.get(i)
+                if isinstance(entry, dict) and "exp_avg_sq" in entry:
+                    state[i] = dict(entry)
+                    state[i].setdefault("max_exp_avg_sq", entry["exp_avg_sq"].clone())
+    return dict(saved, state = state, param_groups = groups)
 
 
 def _adam_backend_switch(inner, state_dict):
@@ -1563,6 +1659,13 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                prepared = _prepare_packed_adam(trainer, inner, state_dict)
+                remap = (
+                    inner.__dict__.get("_unsloth_portable_groups")
+                    if prepared is not state_dict
+                    else None
+                )
+                state_dict = prepared
                 if _adam_backend_switch(inner, state_dict):
                     migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
                     if migrate is not None:
@@ -1571,11 +1674,15 @@ def install_portable_resume(trainer):
                         state_dict,
                         state = {k: v for k, v in state_dict["state"].items() if v},
                     )
-                    return _load_named(
+                    result = _load_named(
                         trainer.model,
                         inner,
                         _named_from_positional(trainer.model, inner, state_dict),
                     )
+                    if remap is not None:
+                        # The named load saw regrouped state; the scheduler did not.
+                        inner._unsloth_portable_groups = remap
+                    return result
                 from ..optimizers.cpu_offload_step import float_moments_of
 
                 state = float_moments_of(

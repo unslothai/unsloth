@@ -460,3 +460,161 @@ def test_compiled_int8_lora_gemms_are_counted():
         counts
     )
     IL.clear_int8_lora_cache()
+
+
+def _lora_inputs(
+    M,
+    N,
+    K,
+    r,
+    dtype,
+    seed = 0,
+):
+    x, w, _ = _inputs(M, N, K, dtype, seed = seed)
+    g = torch.Generator(device = "cuda").manual_seed(seed + 1)
+    A = torch.randn((r, K), device = "cuda", generator = g) * 0.02
+    B = torch.randn((N, r), device = "cuda", generator = g) * 0.05
+    XA = x @ A.t().to(dtype)
+    Bt = B.t().to(dtype)  # strided [r, N], as matmul_lora passes it
+    return x, w, XA, Bt
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("r, alpha", [(8, 2.0), (16, 1.0), (48, 0.75), (64, 2.0), (128, 0.5)])
+def test_fused_lora_epilogue_matches_fp64(monkeypatch, dtype, r, alpha):
+    M, N, K = 2048, 1152, 1024
+    x, w, XA, Bt = _lora_inputs(M, N, K, r, dtype)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = dtype).requires_grad_(False)
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    IL.clear_int8_lora_cache()
+    xq, xs = IL.quantize_x(x)
+    base = (xq.double() @ state.wq.double().t()) * xs.double()[:, None] * state.ws.double()[None, :]
+    ref = base + alpha * (XA.double() @ Bt.double())
+    IL.reset_int8_lora_stats()
+    fused = state.lora_first(x, lin.weight, XA, Bt, alpha)
+    assert IL.INT8_LORA_STATS["fwd_fused_lora"] == 1
+    monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 0)
+    split = state.lora_first(x, lin.weight, XA, Bt, alpha)
+    assert IL.INT8_LORA_STATS["fwd_fused_lora"] == 1 and IL.INT8_LORA_STATS["fwd"] == 2
+    assert fused.dtype == split.dtype == dtype and fused.shape == split.shape == (M, N)
+    err_fused = (fused.double() - ref).abs()
+    err_split = (split.double() - ref).abs()
+    ulp = torch.finfo(dtype).eps * ref.abs().clamp_min(torch.finfo(dtype).tiny)
+    assert bool((err_fused <= ulp * 0.5 + 1e-6).all()), (err_fused / ulp).max()
+    assert err_fused.mean() <= err_split.mean() * 1.001
+    IL.clear_int8_lora_cache()
+
+
+def test_fused_lora_epilogue_gates(monkeypatch):
+    M, N, K = 2048, 256, 512
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    IL.reset_int8_lora_stats()
+    monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 8)
+    state.lora_first(x, lin.weight, XA, Bt, 2.0)
+    assert IL.INT8_LORA_STATS["fwd"] == 1 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
+    monkeypatch.setattr(IL, "_FUSED_LORA_MAX_RANK", 128)
+    out0 = state.lora_first(x, lin.weight, XA, Bt, 0.0)
+    assert IL.INT8_LORA_STATS["fwd"] == 2 and IL.INT8_LORA_STATS["fwd_fused_lora"] == 0
+    assert torch.isfinite(out0).all()
+    assert not IL._fused_lora_alpha_ok(float("inf")) and not IL._fused_lora_alpha_ok(float("nan"))
+    assert IL._fused_lora_alpha_ok(-2.0) and IL._fused_lora_alpha_ok(1)
+    assert IL._fused_lora_ok(x, XA, Bt)
+    assert not IL._fused_lora_ok(x, XA.float(), Bt.float())
+    assert not IL._fused_lora_ok(x, XA, Bt.half())
+    assert not IL._fused_lora_ok(x, XA.t().contiguous().t(), Bt)
+    assert not IL._fused_lora_ok(x[:1024], XA, Bt)
+    monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for((7, 5)))
+    assert not IL._fused_lora_ok(x, XA, Bt)
+    IL.clear_int8_lora_cache()
+
+
+def test_compiled_fused_lora_first_is_one_opaque_gemm():
+    from torch._dynamo.utils import counters
+    from unsloth import precision as P
+
+    torch._dynamo.reset()
+    M, N, K = 4096, 1024, 2048
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    W = lin.weight
+
+    def run(x, XA, Bt):
+        return state.lora_first(x, W, XA, Bt, 2.0)
+
+    IL.clear_int8_lora_cache()
+    eager = run(x, XA, Bt)
+    counters.clear()
+    compiled = torch.compile(run, fullgraph = True)
+    out = compiled(x, XA, Bt)
+    assert sum(counters["graph_break"].values()) == 0
+    assert torch.equal(out, eager)
+    with P.count_lowp_gemms() as counts:
+        compiled(x, XA, Bt)
+    assert counts["unsloth::int8_lora_mm_lora"] == 1 and counts["unsloth::int8_lora_mm"] == 0, dict(
+        counts
+    )
+    IL.clear_int8_lora_cache()
+
+
+def test_fused_lora_negative_view_and_one_binary_per_scale():
+    M, N, K = 2048, 256, 512
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    IL.clear_int8_lora_cache()
+    # A negative-bit view reads +storage through a raw pointer: the fused path must see the logical values.
+    neg = torch._neg_view(Bt.t().contiguous().neg()).t()
+    assert neg.is_neg() and torch.equal(neg.resolve_neg(), Bt)
+    IL.reset_int8_lora_stats()
+    out_neg = state.lora_first(x, lin.weight, XA, neg, 2.0)
+    out_pos = state.lora_first(x, lin.weight, XA, Bt, 2.0)
+    assert IL.INT8_LORA_STATS["fwd_fused_lora"] == 2
+    assert torch.equal(out_neg, out_pos)
+    # The LoRA scale is a runtime argument: new scales reuse the compiled kernel.
+    kernel = IL._int8_mm_lora_kernel
+    before = sum(len(c[0]) for c in kernel.device_caches.values())
+    for alpha in (0.5, -1.0, 0.25, 3.0):
+        state.lora_first(x, lin.weight, XA, Bt, alpha)
+    after = sum(len(c[0]) for c in kernel.device_caches.values())
+    assert after == before, (before, after)
+
+
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_compiled_fused_lora_runtime_scale(fullgraph):
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    M, N, K = 2048, 512, 1024
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    W = lin.weight
+
+    def run(x, XA, Bt, alpha):
+        return state.lora_first(x, W, XA, Bt, alpha)
+
+    compiled = torch.compile(run, fullgraph = fullgraph, dynamic = True)
+    counters.clear()
+    for alpha in (2.0, 1.0, 0.5):
+        IL.clear_int8_lora_cache()
+        eager = run(x, XA, Bt, alpha)
+        out = compiled(x, XA, Bt, alpha)
+        assert torch.equal(out, eager), alpha
+    assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+    IL.clear_int8_lora_cache()
