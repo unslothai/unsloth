@@ -4635,11 +4635,12 @@ def vocab_parallel_cross_entropy(
     logit_scale_divide = 0,
     shift = True,
     chunk_tokens = None,
+    recompute = True,
 ):
     """Vocab-parallel CE, no full logits: max, log-sum-exp, target logit all-reduced over tp; chunks
     recomputed in backward (one 1/tp chunk per rank); returns sum over valid tokens / n_items
-    (mean if None), same on all tp ranks; hidden_states [..., hidden], labels [...]; shift=True
-    shifts labels here."""
+    (mean if None), same on all tp ranks; hidden_states [..., hidden], labels [...]; shift=True shifts
+    labels here. recompute=False keeps local logits: one fp32 tile per chunk, two with softcapping."""
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
@@ -4677,19 +4678,24 @@ def vocab_parallel_cross_entropy(
     total = None
     for start in range(0, x.shape[0], chunk_tokens):
         xs, ls = x[start : start + chunk_tokens], labels[start : start + chunk_tokens]
-        m, mass, picked, valid = checkpoint(
-            _vocab_ce_chunk,
-            head,
-            xs,
-            ls,
-            logit_softcapping or 0,
-            scale,
-            group,
-            lo,
-            width,
-            None if torch.compiler.is_compiling() else [],
-            use_reentrant = False,
-        )
+        if recompute:
+            m, mass, picked, valid = checkpoint(
+                _vocab_ce_chunk,
+                head,
+                xs,
+                ls,
+                logit_softcapping or 0,
+                scale,
+                group,
+                lo,
+                width,
+                None if torch.compiler.is_compiling() else [],
+                use_reentrant = False,
+            )
+        else:
+            m, mass, picked, valid = _vocab_ce_chunk(
+                head, xs, ls, logit_softcapping or 0, scale, group, lo, width, None
+            )
         # Keep the small SUM reductions outside checkpoint replay. Only local logits need recomputing.
         if _vocab_ce_compact():
             sum_exp, target = reduce_from_tp(torch.stack((mass, picked)), group).unbind(0)
@@ -5162,6 +5168,37 @@ def vocab_parallel_masked_logprobs(
         )
         if on
     )
+    rows = None
+    if (
+        hidden.device.type == "cpu"
+        and not torch.compiler.is_compiling()
+        and _vocab_ce_compact()
+        and hidden.shape[:-1] == keep.shape
+    ):
+        # TP ranks share the mask, so they drop the same rows; never compact to zero rows (collectives need them).
+        flat = keep.reshape(-1)
+        kept = int(flat.sum())
+        if 0 < kept < flat.numel():
+            rows = flat.nonzero().squeeze(-1)
+    if rows is not None:
+        out = vocab_parallel_log_probs_and_entropy(
+            head,
+            hidden.reshape(-1, hidden.shape[-1]).index_select(0, rows),
+            targets.reshape(-1).index_select(0, rows),
+            temperature = temperature,
+            logit_scale_multiply = logit_scale_multiply,
+            logit_scale_divide = logit_scale_divide,
+            logit_softcapping = logit_softcapping,
+            entropy_requires_grad = entropy_requires_grad is not False,
+            dtype = _vocab_scorer_dtype(head, weight),
+            return_stats = stats or ("logps",),
+            top1_dtype = top1_dtype,
+        )
+        result = [
+            out[name].reshape(-1).new_zeros(keep.shape).masked_scatter(keep, out[name].reshape(-1))
+            for name in ("logps",) + stats
+        ]
+        return result[0] if len(result) == 1 else tuple(result)
     out = vocab_parallel_log_probs_and_entropy(
         head,
         hidden,
@@ -5473,6 +5510,12 @@ def install_vocab_parallel_rl_scorers():
     _VOCAB_RL_INSTALLED.append(True)
 
 
+def _unsloth_imported():
+    """Whether `import unsloth` ran; importing _utils without it would run the device detection the package sets up."""
+    import sys
+    return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5514,6 +5557,12 @@ def apply_tensor_parallel(
 
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
+    if tp > 1 and tp_mesh.device_type == "cpu" and _unsloth_imported():
+        # CPU loads and explicit meshes get no import-time Trainer patch; otherwise Accelerate wraps tp ranks in DDP.
+        from transformers import Trainer
+        if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
+            from ._utils import patch_gradient_accumulation_fix
+            patch_gradient_accumulation_fix(Trainer)
     head = None
     if tp > 1 and _vocab_parallel_requested(config):
         head = _vocab_head_check(model, tp, _tp_chain(model))
@@ -8569,6 +8618,76 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     return sampler
 
 
+def _tp_grpo_eval_batch(trainer, dp_size):
+    """TRL checks eval batches against world size, but tp peers share rows: each rank's batch must hold whole groups."""
+    args = trainer.args
+    if (
+        getattr(trainer, "_get_eval_sampler", None) is None
+        or not any(
+            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
+        )
+        or getattr(trainer, "use_vllm", False)
+        or getattr(trainer, "rollout_func", None) is not None
+        or _env_data_layout() is not None
+    ):
+        return
+    generations = getattr(args, "num_generations_eval", None) or getattr(
+        args, "num_generations", None
+    )
+    if not generations:
+        return
+    # split_batches deals each eval batch over the dp replicas.
+    split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
+    group = generations * dp_size if split else generations
+    # transformers 4.x loads the deprecated per_gpu_eval_batch_size over per_device_eval_batch_size.
+    field = (
+        "per_gpu_eval_batch_size"
+        if getattr(args, "per_gpu_eval_batch_size", None)
+        else "per_device_eval_batch_size"
+    )
+    if getattr(args, field) % group == 0:
+        return
+    # Trainer shrank a requested eval batch to the train batch; round up to whole groups if within the request.
+    requested = (
+        trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
+        if field == "per_device_eval_batch_size"
+        else None
+    )
+    whole = -(-getattr(args, field) // group) * group
+    if requested and whole <= requested:
+        setattr(args, field, whole)
+        return
+
+    def message():
+        size = getattr(args, field)
+        shrunk = f", shrunk from the requested {requested}" if requested else ""
+        return (
+            f"Unsloth: tensor parallel ranks share their completions, so {field} ({size}{shrunk}) "
+            f"must be a multiple of {group} (num_generations_eval or num_generations"
+            f"{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
+        )
+
+    strategy = getattr(args, "eval_strategy", "no")
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and getattr(strategy, "value", strategy) != "no"
+    ):
+        raise ValueError(message())
+    get_sampler = trainer._get_eval_sampler
+
+    @functools.wraps(get_sampler)
+    def _get_eval_sampler(*args_, **kwargs):
+        sampler = get_sampler(*args_, **kwargs)
+        if getattr(args, field) % group and any(
+            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
+            for c in type(sampler).__mro__
+        ):
+            raise ValueError(message())
+        return sampler
+
+    trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
+
+
 def _tp_train_sampler(trainer, dp_size, dp_rank):
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
@@ -8628,6 +8747,7 @@ def tp_trainer_setup(
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
     _tp_train_sampler(trainer, data_size, data_rank)
+    _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
         True  # the generated TRL trainers skip for_inference()
     )
@@ -8977,13 +9097,22 @@ def _load_optimizer_local_state(optimizer, saved):
     # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
     # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
         p = param_of[index]
         origin = {}
         from .portable_resume import _BNB_WRAPPED, _TORCH_ADAM_KEYS, _normalize_entry
 
-        if to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
+        if to_torch_adam and "m_codes" in entry and "v_codes" in entry:
+            # AdamW4bit keeps a plain param's packed 4-bit codes (DTensor params export dense moments): decode
+            # with the saved eps, which the 4-bit first moment depends on.
+            from ..optimizers.cpu_offload_step import float_moments
+
+            local = p._local_tensor if _is_dtensor(p) else p
+            origin = {"exp_avg": "m_codes", "exp_avg_sq": "v_codes"}
+            entry = float_moments(entry, local.shape, saved_eps[index])
+        elif to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
             converted = _normalize_entry(entry)
             if converted is None:
                 raise RuntimeError(
@@ -9017,6 +9146,14 @@ def _load_optimizer_local_state(optimizer, saved):
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
         param_groups = [dict(group) for group in param_groups]
         _align_param_group_keys(inner, {"param_groups": param_groups})
+        # An amsgrad receiver skips its state init for a non-empty entry: seed the running max with the decoded
+        # second moment (the saved optimizer kept no history of it).
+        for group in param_groups:
+            if group.get("amsgrad"):
+                for i in group["params"]:
+                    entry = state.get(i, {})
+                    if "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                        entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
     loaded = {"state": state, "param_groups": param_groups}
     if host:
         # The class method: the instance's load_state_dict is the offloader's override.

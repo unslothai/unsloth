@@ -5087,21 +5087,17 @@ def refine_plan_from_loaded_weights(
             on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
             if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
                 off_labels = {**labels, "graphs": "off"}
-                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
-                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
-                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
-                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
-                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
-                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
-                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                pipe.__dict__.pop(_STARVED_HEADROOM_ATTR, None)
+                try:
+                    off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                finally:
+                    starved = pipe.__dict__.pop(_STARVED_HEADROOM_ATTR, None)
                 if (
                     _headroom_mib(off) > 0
                     and _denoiser_partly_streamed(off)
+                    and not (_cfg_off_only(off) and not _cfg_off_only(on))
                     and (
-                        (
-                            _resident_dit_mib(off) > _resident_dit_mib(on)
-                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
-                        )
+                        _resident_dit_mib(off) > _resident_dit_mib(on)
                         # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
                         or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
                         or (
@@ -5109,6 +5105,13 @@ def refine_plan_from_loaded_weights(
                             and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
                         )
                     )
+                ) or (
+                    # graph-free peak leaves no room for a group, yet the envelope sized groups from a smaller reserve
+                    starved is not None
+                    and _headroom_mib(off) == 0
+                    and _denoiser_partly_streamed(off)
+                    and not (starved[1] and not _cfg_off_only(on))
+                    and 0 < _headroom_mib(on) < starved[0]
                 ):
                     # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
                     setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
@@ -5122,11 +5125,16 @@ def refine_plan_from_loaded_weights(
             if logger is not None:
                 logger.debug("diffusion.memory: graph-free placement skipped (%s)", exc)
     chosen = _refine_chain(pipe, plan, family, speed_mode, logger, labels)
+    try:
+        pipe.__dict__.pop(_STARVED_HEADROOM_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
     return chosen
 
 
 # Set on a pipe placed from the graph-free learned peak: arm_graphs_after_placement then keeps graphs off.
 PLANNED_GRAPHS_OFF_ATTR = "_unsloth_planned_graphs_off"
+_STARVED_HEADROOM_ATTR = "_unsloth_starved_headroom"
 # 0 = always size a graphs-on load from the envelope of both graph modes (the pre-fix behaviour).
 GRAPHS_OFF_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_GRAPHS_OFF_PLACEMENT"
 
@@ -6107,6 +6115,12 @@ def _refine_plan_from_loaded_weights(
         if te_yields and te_room > 0:
             estimates["te_yields_to_edit"] = True
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
+            if learned:
+                # no room for any group at a learned peak: refine_plan_from_loaded_weights must not read as no reserve
+                try:
+                    pipe.__dict__[_STARVED_HEADROOM_ATTR] = (int(headroom), bool(cfg_off_only))
+                except Exception:  # noqa: BLE001
+                    pass
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)

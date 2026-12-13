@@ -448,3 +448,42 @@ def test_dspark_gguf_name_drops_the_quant():
     assert dspark_gguf_name(["/x/model.Q4_K_M.gguf"]) == "dspark-model-F16.gguf"
     assert dspark_gguf_name(["/x/my-run-Q8_0.gguf"]) == "dspark-my-run-F16.gguf"
     assert dspark_gguf_name([]) == "dspark-model-F16.gguf"
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_dspark_gguf_converter_non_ascii_output_under_ascii_locale(tmp_path, monkeypatch, ok):
+    from core.export import drafter_export
+
+    script = tmp_path / "convert.py"
+    script.write_text(
+        "import sys\n"
+        "out = sys.argv[sys.argv.index('--outfile') + 1]\n"
+        f"if {ok!r}:\n"
+        "    open(out, 'wb').write(b'GGUF')\n"
+        "print('tensor blk.0.\\u6ce8\\u610f.weight')\n"
+        "sys.stdout.flush()\n"
+        "sys.stdout.buffer.write(b'stray \\xfc byte\\n')\n"
+        "print('tokenizer \\u00e9 missing', file = sys.stderr)\n"
+        f"sys.exit(0 if {ok!r} else 1)\n",
+        encoding = "utf-8",
+    )
+    zoo = types.ModuleType("unsloth_zoo.speculative.eagle3")
+    zoo._converter_path = lambda: str(script)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.speculative.eagle3", zoo)
+    for key, value in {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("PYTHONIOENCODING", raising = False)
+    out = tmp_path / "out.gguf"
+    if ok:
+        assert drafter_export.convert_dspark_to_gguf("d", "t", str(out)) == str(out)
+        return
+    with pytest.raises(RuntimeError) as err:
+        drafter_export.convert_dspark_to_gguf("d", "t", str(out))
+    msg = str(err.value)
+    assert "blk.0.\u6ce8\u610f.weight" in msg and "stray \ufffd byte" in msg
+    assert "tokenizer \u00e9 missing" in msg

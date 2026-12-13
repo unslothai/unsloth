@@ -395,6 +395,15 @@ def _attach_inkling2_lora_targets(model):
         type(model).unsloth_lora_target_modules = inkling2._unsloth_lora_target_modules
 
 
+def _cpu_requested_float32(args, kwargs):
+    dtype = args[2] if len(args) > 2 else kwargs.get("dtype")
+    if dtype is None:
+        dtype = kwargs.get("torch_dtype")
+    if isinstance(dtype, str):
+        dtype = getattr(torch, dtype.removeprefix("torch."), None)
+    return dtype is torch.float32
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -428,6 +437,9 @@ def _cpu_from_pretrained(
         )._architecture_skip_modules
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if _cpu_requested_float32(args, kwargs):
+        # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
+        model._unsloth_user_float32 = True
     if packed_load is not None:
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
@@ -848,6 +860,23 @@ def _install_cpu_parallel_resume_guard():
                 "count, or save there with UNSLOTH_PORTABLE_RESUME=1. To start a new run from these "
                 "weights, load the checkpoint with from_pretrained and train without resume_from_checkpoint."
             )
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not self.__dict__.get("_unsloth_portable_resume")
+            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
+        ):
+            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
+            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            try:
+                installed = _import_without_triton(
+                    "models.portable_resume"
+                ).install_portable_resume(self)
+            except Exception as e:
+                print(f"Unsloth: layout-portable resume not installed ({e}).")
+                installed = False
+            if installed:
+                return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
         return original(self, checkpoint, *args, **kwargs)
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True

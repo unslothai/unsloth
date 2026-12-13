@@ -650,6 +650,12 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
 _LABEL = {"mtp": "MTP head", "eagle3": "EAGLE-3", "dspark": "DSpark"}
 
 
+def drafter_saved_note(strategy: str) -> str:
+    """The line the run's completion message adds once a drafter is saved."""
+    label = "MTP head" if strategy == "mtp" else f"{_LABEL.get(strategy, strategy)} drafter"
+    return f"\nTrained {label} saved with the model."
+
+
 def _training_args(cls, output_dir: str, cfg: dict, strategy: str, seed: int, extra: dict):
     import torch
     bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
