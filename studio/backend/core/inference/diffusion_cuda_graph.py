@@ -2038,6 +2038,13 @@ class GraphedForward:
         self._open_warmups.clear()
         self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
         self._real_warm_closed.clear()
+        identity = self.__dict__.get("_cv_identity")
+        if identity is not None:
+            # New weights in a new layout (adapter loaded, layers re-quantised): verdicts timed on the old one are stale.
+            fresh = (identity[0], _cverdict.module_signature(self.module))
+            if fresh != identity:
+                self._cv_identity = fresh
+                getattr(self, "_cverdict", {}).clear()
         for state in getattr(self, "_cverdict", {}).values():
             state["graph_keys"].clear()
             if state["verdict"] is None:

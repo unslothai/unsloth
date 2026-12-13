@@ -370,3 +370,69 @@ def test_an_undecided_shape_times_the_real_compiled_step(stub):
     dict_steps(1)
     verdicts = sorted((s["verdict"], s["compiled_ms"]) for s in handle._cverdict.values())
     assert verdicts == [("eager", 337.0), ("eager", 337.0)]
+
+
+def test_signature_tells_quantised_weight_layouts_apart():
+    """Real bug: dense, torchao and native INT8 / FP8 loads of one DiT shared a persisted verdict."""
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_native_quant as nq
+
+    class _Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Linear(64, 64, bias = False)
+            self.b = torch.nn.Linear(64, 64, bias = False)
+
+    def make():
+        torch.manual_seed(0)
+        return _Net().to(torch.bfloat16)
+
+    sigs = {"dense": cv.module_signature(make())}
+    assert sigs["dense"] == cv.module_signature(make())
+    for scheme, act in ((nq.NATIVE_INT8, False), (nq.NATIVE_INT8, True), (nq.NATIVE_FP8, False)):
+        net = make()
+        assert (
+            nq.apply_native_weight_quant(
+                net, scheme, filter_fn = lambda m, n: isinstance(m, torch.nn.Linear), act_int8 = act
+            )
+            == 2
+        )
+        sigs[f"native-{scheme}-{act}"] = cv.module_signature(net)
+    try:
+        from torchao.quantization import Float8WeightOnlyConfig, Int8WeightOnlyConfig, quantize_
+    except Exception:  # noqa: BLE001
+        pass
+    else:
+        for name, config in (
+            ("ao-int8", Int8WeightOnlyConfig()),
+            ("ao-fp8", Float8WeightOnlyConfig()),
+        ):
+            net = make()
+            try:
+                quantize_(net, config)
+            except Exception:  # noqa: BLE001 - this torchao cannot quantise on CPU
+                continue
+            sigs[name] = cv.module_signature(net)
+    assert None not in sigs.values()
+    assert len(set(sigs.values())) == len(sigs), sigs
+
+
+def test_a_reset_onto_a_new_weight_layout_measures_again(stub, monkeypatch):
+    """Real bug: a reset onto new weights (an adapter load) kept the verdict timed on the old layout."""
+    sig = {"v": "dense"}
+    monkeypatch.setattr(cv, "module_signature", lambda module: sig["v"])
+    monkeypatch.setattr(cv, "card_of", lambda module: "cuda:0")
+    monkeypatch.setattr(cv, "lookup", lambda *a, **k: None)
+    module, handle = _load(stub, 294.0, 337.0)
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
+    handle.reset()  # same layout (a scale-only change): the verdict stands
+    assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
+    sig["v"] = "with-adapter"
+    module.compiled_ms = 200.0
+    handle.reset()
+    assert handle._cverdict == {}
+    module.paths.clear()
+    _render(handle, 9)
+    assert "compiled" in module.paths
