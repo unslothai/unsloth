@@ -62,6 +62,7 @@ export function ConnectedModelInfoDialog({
   baseUrl,
   isReasoningProvider,
   reasoningConfig,
+  providerId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -74,6 +75,8 @@ export function ConnectedModelInfoDialog({
   /** A vLLM connection flagged as serving a reasoning model: the only signal a self-host gives. */
   isReasoningProvider?: boolean;
   reasoningConfig?: CustomReasoningConfig;
+  /** Saved connection id: scopes a Custom connection's live reasoning catalog. */
+  providerId?: string | null;
 }) {
   // The catalogue can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
@@ -87,6 +90,7 @@ export function ConnectedModelInfoDialog({
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
     isReasoningProvider,
     reasoningConfig,
+    providerId: providerId ?? null,
     baseUrl,
     apiType,
   });
