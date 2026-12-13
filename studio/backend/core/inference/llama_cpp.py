@@ -1761,7 +1761,7 @@ def _live_test(conversation: list[dict]) -> Callable[[dict], bool]:
     opener, closer = _RECALL_BLOCK.split("{text}")
     live = {id(message) for message in conversation}
     recalled = [
-        text
+        (message, text)
         for message in conversation
         if message.get("role") == "user" and (text := _user_text(message)).startswith(opener)
     ]
@@ -1771,8 +1771,13 @@ def _live_test(conversation: list[dict]) -> Callable[[dict], bool]:
             return True
         if not recalled or message.get("role") != "user":
             return False
-        tail = closer + _user_text(message)
-        return any(text.endswith(tail) for text in recalled)
+        own = _user_text(message)
+        return any(
+            text.endswith(closer + own)
+            and _prefix_user_text(message, text[: len(text) - len(own)])["content"]
+            == copy.get("content")
+            for copy, text in recalled
+        )
 
     return is_live
 
@@ -2431,63 +2436,77 @@ def _archive_and_recall(
 
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
-        room = max(0, int(recall_budget_tokens or 0))
-        earlier = [
-            index
-            for index in sorted(keys)
-            if index != newest and index not in attached and keys[index] in blocks
-        ]
-        # Dropping any block but the previous turn's moves the cache break back: keep those first.
-        held = sum(blocks[keys[index]]["cost"] for index in earlier[:-1])
+        budget = max(0, int(recall_budget_tokens or 0))
 
-        def lookup(budget: int):
+        def lookup(room: int):
             return _search_recall(
                 conversation,
                 thread_id,
                 style = style,
-                budget_tokens = budget,
+                budget_tokens = room,
                 count_tokens = count_tokens,
                 branch_messages = branch_messages,
                 query_messages = query_messages,
             )
 
-        found = None
-        if newest is not None and newest not in attached:
-            reused = blocks.get(keys[newest])
-            if reused is not None and reused["cost"] <= room:
-                found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
-            elif force_recall:
-                # Checkpoint mode past the first turn skips this: auto lookup only on the reset turn.
-                found = lookup(room)
-                if found is not None and held and room > held and (found[2] or 0) + held > room:
-                    found = lookup(room - held) or found
+        def assemble(blocks: dict[str, dict]):
+            room = budget
+            pinned = {index for index in attached if keys[index] in blocks}
+            earlier = [
+                index
+                for index in sorted(keys)
+                if index != newest and index not in pinned and keys[index] in blocks
+            ]
+            # Dropping any block but the previous turn's moves the cache break back: keep those first.
+            held = sum(blocks[keys[index]]["cost"] for index in earlier[:-1])
+            found = None
+            if newest is not None and newest not in pinned:
+                reused = blocks.get(keys[newest])
+                if reused is not None and reused["cost"] <= room:
+                    found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
+                elif force_recall:
+                    # Checkpoint mode past the first turn skips this: auto lookup only on the reset turn.
+                    found = lookup(room)
+                    if found is not None and held and room > held and (found[2] or 0) + held > room:
+                        found = lookup(room - held) or found
+            kept = {}
+            updated = conversation
+            if found is not None:
+                candidate, recall, cost = found
+                updated = candidate["conversation"]
+                room -= cost or 0
+                if recall.get("prefix") and cost is not None:
+                    kept[keys[newest]] = {
+                        "prefix": recall["prefix"],
+                        "cost": cost,
+                        "sources": int(recall.get("sources") or 0),
+                    }
+            for index in sorted(pinned):
+                kept[keys[index]] = blocks[keys[index]]
+            for index in earlier:
+                block = blocks[keys[index]]
+                if block["cost"] > room:
+                    continue
+                room -= block["cost"]
+                if updated is conversation:
+                    updated = list(conversation)
+                updated[index] = _prefix_user_text(updated[index], block["prefix"])
+                kept[keys[index]] = block
+            return found, kept, updated
 
-        kept = {}
-        updated = conversation
-        if found is not None:
-            candidate, recall, cost = found
-            updated = candidate["conversation"]
-            room -= cost or 0
-            if recall.get("prefix") and cost is not None:
-                kept[keys[newest]] = {
-                    "prefix": recall["prefix"],
-                    "cost": cost,
-                    "sources": int(recall.get("sources") or 0),
-                }
-        for index in sorted(attached):
-            kept[keys[index]] = blocks[keys[index]]
-        for index in earlier:
-            block = blocks[keys[index]]
-            if block["cost"] > room:
-                continue
-            room -= block["cost"]
-            if updated is conversation:
-                updated = list(conversation)
-            updated[index] = _prefix_user_text(updated[index], block["prefix"])
-            kept[keys[index]] = block
+        found, kept, updated = assemble(blocks)
+        if blocks and updated is not conversation and count_tokens is not None and budget > 0:
+            # Kept costs come from the counter they were sent under; another model's may disagree.
+            try:
+                over = count_tokens(updated) - count_tokens(conversation) > budget
+            except Exception:
+                over = False
+            if over:
+                found, kept, updated = assemble({})
         _remember_recall(thread_id, head, kept)
         result["conversation"] = updated
         if found is not None:
+            candidate, recall, _ = found
             result["events"] = candidate["events"]
             result["anchored"] = candidate["anchored"]
             result["recalled"] = True
@@ -2623,11 +2642,13 @@ def _sticky_recall_state(
         len(plain),
     )
     head = _message_digest(digests[: first + 1])
-    keys = {
-        index: _message_digest([digests[index - 1] if index else None, digests[index]])
-        for index, message in enumerate(plain)
-        if message.get("role") == "user"
-    }
+    # Chained over the whole prefix: a repeated exchange later on is a different turn.
+    keys = {}
+    chain = head
+    for index, digest in enumerate(digests):
+        chain = _message_digest([chain, digest])
+        if plain[index].get("role") == "user":
+            keys[index] = chain
     blocks = stored if state.get("head") == head else {}
     attached = {
         index for index in keys if plain[index] is not conversation[index] and keys[index] in blocks

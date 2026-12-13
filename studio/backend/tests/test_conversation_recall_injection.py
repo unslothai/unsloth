@@ -1849,3 +1849,69 @@ def test_a_full_recall_room_drops_only_the_previous_turns_block(sticky, monkeypa
     assert fourth[:7] == sent[:7]
     assert fourth[7] == {"role": "user", "content": "third question"}
     assert "passage 0 about fourth question" in _text(fourth[-1])
+
+
+def test_a_repeated_exchange_later_on_gets_its_own_lookup(sticky, monkeypatch):
+    queries = []
+
+    def recall(thread_id, query, **_kwargs):
+        queries.append(query)
+        return f"passage {len(queries)}", [{"id": str(len(queries))}]
+
+    monkeypatch.setattr(conversation_archive, "recall", recall)
+    turns = [("user", "write a scene"), ("assistant", "OK"), ("user", "continue")]
+    sticky(_summarised(*turns))
+    turns += [("assistant", "OK"), ("user", "continue")]
+    asked = len(queries)
+
+    sent = sticky(_summarised(*turns))["conversation"]
+
+    assert len(queries) > asked
+    assert _text(sent[-1]) != _text(sent[5])
+
+
+def test_kept_blocks_are_recounted_with_the_current_counter(sticky, monkeypatch):
+    first = sticky(_summarised(("user", "what rhymed with pelican")))["conversation"]
+    plain = _summarised(
+        ("user", "what rhymed with pelican"),
+        ("assistant", "belly can"),
+        ("user", "and who wrote it"),
+    )
+    block = _chars(first) - _chars(_summarised(("user", "what rhymed with pelican")))
+    budget = 3 * block
+
+    sent = llama_cpp._archive_and_recall(
+        plain,
+        plain,
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = False,
+        recall_budget_tokens = budget,
+        count_tokens = lambda messages: 4 * _chars(messages),
+    )["conversation"]
+
+    assert 4 * (_chars(sent) - _chars(plain)) <= budget
+    assert sent[3] == plain[3]
+
+
+def test_an_evicted_turn_sharing_only_its_first_text_part_is_not_kept():
+    def ask(attachment):
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "look at this"},
+                {"type": "text", "text": attachment},
+            ],
+        }
+
+    branch = [
+        ask("file A"),
+        {"role": "assistant", "content": "seen A"},
+        ask("file B"),
+        {"role": "assistant", "content": "seen B"},
+        {"role": "user", "content": "newest"},
+    ]
+    block = tools_mod._RECALL_BLOCK.format(text = "earlier")
+    fitted = [llama_cpp._prefix_user_text(branch[2], block), *branch[3:]]
+
+    assert llama_cpp._branch_boundary(fitted, branch) == 2
