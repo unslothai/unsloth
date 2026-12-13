@@ -1839,10 +1839,24 @@ async def list_provider_models(
                 )
             models.sort(key = lambda m: (m.get("id", "") not in saved, m.get("id", "") not in newest))
             models = models[:limit]
+        # Splash may announce an alias in replies. Do not expose a name filtered out above.
+        splash_ids = {
+            m.get("id")
+            for m in models
+            if payload.provider_type == "custom" and m.get("owned_by") == "splash"
+        }
         return [
             ProviderModelInfo(
                 id = m.get("id", ""),
                 display_name = _listed_display_name(m),
+                root = (
+                    m.get("root")
+                    if m.get("owned_by") == "splash"
+                    and isinstance(m.get("root"), str)
+                    and m["root"] in splash_ids
+                    and m["root"] != m.get("id")
+                    else None
+                ),
                 context_length = reported_listing_window(m, models)
                 or m.get("context_length")
                 or m.get("context_window"),

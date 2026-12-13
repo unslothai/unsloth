@@ -446,6 +446,7 @@ class ProviderModelInfo(BaseModel):
     id: str = Field(..., description = "Model ID as expected by the provider API")
     display_name: str = Field("", description = "Human-readable model name")
     context_length: Optional[int] = Field(None, description = "Maximum context length in tokens")
+    root: Optional[str] = Field(None, description = "Visible model ID reported in Splash replies")
     owned_by: Optional[str] = Field(None, description = "Model owner/organization")
     capabilities: Optional[list[str]] = Field(
         None,
