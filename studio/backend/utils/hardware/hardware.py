@@ -4046,7 +4046,10 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
 def _rocm_windows_pdh_prune(live: set[int]) -> None:
     # A driver restart moves every LUID.
     with _rocm_win_pdh_lock:
-        for luid in [luid for luid in _rocm_win_pdh_queries if luid not in live]:
+        # The GPU inventory does not include a separately monitored NPU.
+        for luid in [
+            luid for luid in _rocm_win_pdh_queries if luid not in live and luid != _npu_luid
+        ]:
             entry = _rocm_win_pdh_queries.pop(luid)
             try:
                 _rocm_windows_pdh().PdhCloseQuery(entry[0])
@@ -4160,7 +4163,7 @@ _npu_luid_at = 0.0
 _npu_load_cache: Optional[tuple[float, float, Optional[float]]] = None
 
 
-def _npu_engine_load(luid: int) -> Optional[float]:
+def _npu_powershell_samples(luid: int) -> list[tuple[str, float]]:
     ps = (
         f"$s=(Get-Counter '\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)"
         "\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples;"
@@ -4169,19 +4172,30 @@ def _npu_engine_load(luid: int) -> Optional[float]:
     stdout = _rocm_windows_counter_stdout_uncached(ps)
     if stdout is None:
         raise RuntimeError("GPU Engine counters unreadable")
-    by_engine: dict[str, float] = {}
+    samples = []
     for line in stdout.splitlines():
         instance, sep, raw = line.strip().rpartition("|")
-        if not sep or _engine_instance_luid(instance) != luid:
+        if sep:
+            try:
+                samples.append((instance, float(raw)))
+            except ValueError:
+                continue
+    return samples
+
+
+def _npu_engine_load(luid: int) -> Optional[float]:
+    # None indicates a query failure. An empty successful sample needs no second probe.
+    samples = _rocm_windows_adapter_engine_samples(luid)
+    if samples is None:
+        samples = _npu_powershell_samples(luid)
+    by_engine: dict[str, float] = {}
+    for instance, value in samples:
+        if _engine_instance_luid(instance) != luid:
             continue
-        engine = re.search(r"_eng_(\d+)", instance)
-        try:
-            value = float(raw)
-        except ValueError:
-            continue
+        engine = re.search(r"_phys_\d+_eng_\d+_", instance)
         if engine is None or value != value or value == float("inf") or value < 0:
             continue
-        by_engine[engine.group(1)] = by_engine.get(engine.group(1), 0.0) + value
+        by_engine[engine.group(0)] = by_engine.get(engine.group(0), 0.0) + value
     # Per engine, processes add up; the adapter is as busy as its busiest engine, as in Task Manager.
     return round(min(max(by_engine.values()), 100.0), 1) if by_engine else None
 
