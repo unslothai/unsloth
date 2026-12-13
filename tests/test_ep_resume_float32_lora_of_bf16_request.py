@@ -108,3 +108,15 @@ def test_resharded_float32_checkpoint_loads_exactly(tmp_path, adapter_name, safe
     for n, value in saved.items():
         assert after[n].dtype == torch.float32
         assert torch.equal(after[n].detach(), value), n
+
+
+def test_frozen_float32_adapter_alone_does_not_upcast_the_trainable_ones():
+    model = torch.nn.Module()
+    model.layer = _Adapter()
+    model.layer.lora_A["frozen"] = torch.nn.Parameter(torch.zeros(4, 8), requires_grad = False)
+    model._unsloth_cpu_lora_dtype = torch.bfloat16
+    weights = {n: v.to(torch.bfloat16) for n, v in _saved(model).items()}
+    weights["layer.lora_A.frozen"] = torch.ones(4, 8)  # float32, but no trainable adapter holds it
+    epn._float32_lora_for(model, weights)
+    assert model.layer.lora_A["default"].dtype == torch.bfloat16
+    assert model.layer.experts.lora_B["default"].dtype == torch.bfloat16

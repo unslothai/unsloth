@@ -931,6 +931,7 @@ def gather_list_state(
     names = {id(m): n for n, m in model.named_modules()}
     receives = dst is None or dist.get_rank() == dst
     merged = {} if receives else None
+    _sync_template_dtypes(model, group)
     for block, shard, lst in _containers(model):
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
@@ -991,6 +992,34 @@ def gather_list_state(
                         )
                     offset += n
     return merged
+
+
+def _sync_template_dtypes(model, group):
+    """The live experts' parameter dtypes onto each template, which the gather groups, pads and slices by: an in
+    place cast after sharding (the CPU trainer's float32 LoRA upcast, a resume's) leaves the template behind, and
+    a stale dtype reinterprets the gathered bytes. Collective: a rank holding none of a block's experts takes
+    another rank's dtypes."""
+    import torch.distributed as dist
+
+    containers = list(_containers(model))
+    live = []
+    for _, shard, lst in containers:
+        template = lst.__dict__["_template"]
+        expert = lst._modules.get(str(shard.lo)) if shard.lo < shard.hi else None
+        live.append(
+            None
+            if expert is None
+            else {n: _tensor(expert, n).dtype for n, _ in template.named_parameters()}
+        )
+    views = [None] * dist.get_world_size(group)
+    dist.all_gather_object(views, live, group = group)
+    for i, (_, _, lst) in enumerate(containers):
+        dtypes = next((v[i] for v in views if v[i] is not None), None)
+        if dtypes is None:
+            continue
+        for n, meta in lst.__dict__["_template"].named_parameters():
+            if dtypes[n] != meta.dtype:
+                meta.data = torch.empty(meta.shape, dtype = dtypes[n], device = "meta")
 
 
 def _persistent_buffer_layout(module):

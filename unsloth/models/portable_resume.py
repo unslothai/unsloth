@@ -848,13 +848,13 @@ def portable_load_weights(
     from .fsdp2_native import checkpoint_state_by_name
 
     mapped, legacy, _ = checkpoint_state_by_name(model, checkpoint)
-    if before_copy is not None:
-        before_copy(mapped)
     if not _agree(not _grouped_lora_b(legacy)):
         raise RuntimeError(
             f"Unsloth: {checkpoint} holds fused MoE expert lora_B saved grouped_by_expert (an older layout); "
             "resume it on the layout it was saved on, or set UNSLOTH_MOE_LORA_B_LAYOUT to that layout."
         )
+    if before_copy is not None:
+        before_copy(mapped)
     # The same names in the same order on every rank of a shard group (one file, one model): slice maps
     # are collectives over that group.
     targets = [(n, p) for n, p in model.named_parameters() if n in mapped and _restorable(p)]

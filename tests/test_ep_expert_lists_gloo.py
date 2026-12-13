@@ -1192,3 +1192,41 @@ def test_ep_grouped_expert_mlps_have_the_grouped_forward():
         importlib.import_module("transformers.models.mixtral.modeling_mixtral"),
         "MixtralBlockSparseTop2MLP",
     ), checked
+
+
+def _case_cast_after_shard(rank, world, tmp):
+    # The CPU trainer (and a resume) upcast bf16 LoRA in place after sharding: the gather must follow the live
+    # dtype, also on a rank holding none of the experts, not reinterpret float32 bytes as bf16.
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, _, epn = _modules()
+    lists = epn._lists()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(_FixedRouterMoE([], E = 4)).to(torch.bfloat16)
+    epn.apply_expert_parallel(model, mesh)
+    shard = model[0].__dict__[lists._SHARD]
+    live = {}
+    g = torch.Generator().manual_seed(rank)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            p.data = p.data.float()
+            p.copy_(
+                torch.randn(p.shape, generator = g) * 1e-3 + 0.1
+            )  # low bits a bf16 copy would lose
+            if ".experts." in n:
+                live[n] = p.detach().clone()
+    merged = lists.gather_list_state(model, mesh.get_group(), dst = 0)
+    return {"range": (shard.lo, shard.hi), "live": live, "merged": merged}
+
+
+def test_ep_expert_lists_gather_follows_a_cast_after_sharding():
+    results = _spawn("_case_cast_after_shard", world = 3)
+    assert all(r is not None and "error" not in r for r in results), results
+    assert results[2]["range"][0] == results[2]["range"][1]  # a rank without experts
+    merged = results[0]["merged"]
+    live = {k: v for r in results for k, v in r["live"].items()}
+    assert len(merged) == len(live) == 4 * 4, (sorted(merged), sorted(live))
+    for k, v in live.items():
+        assert merged[k].dtype == torch.float32, k
+        assert torch.equal(merged[k], v), k

@@ -2147,8 +2147,15 @@ def _float32_lora_for(model, weights):
         for c in (model, getattr(model, "base_model", None))
         if c is not None and hasattr(c, "__dict__")
     )
-    if not marked or not any(
-        ".lora_" in name and torch.is_tensor(value) and value.dtype == torch.float32
+    if not marked:
+        return
+    # Only tensors loaded into trainable adapters decide: the cast leaves frozen (inactive) adapters as they are.
+    trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+    if not any(
+        ".lora_" in name
+        and name in trainable
+        and torch.is_tensor(value)
+        and value.dtype == torch.float32
         for name, value in weights.items()
     ):
         return
