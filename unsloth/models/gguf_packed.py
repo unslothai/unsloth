@@ -1726,7 +1726,9 @@ def _mark_int8_layer_dims(model):
             tuple(tuple(m._parameters["weight_packed"].shape) for m in linears)
             for _, linears in group
         }
-        if len(widths) < 2:
+        # Only the ggml type may differ: layers of other real shapes (head dims, widths) keep their static graphs,
+        # which the relaxed parameter guards would otherwise turn dynamic.
+        if len(widths) < 2 or len({tuple(m.shape for m in linears) for _, linears in group}) > 1:
             continue
         for layer, linears in group:
             if not all(

@@ -110,6 +110,16 @@ def test_one_width_and_partial_int8_are_left_alone():
     assert isinstance(bc._gguf_dynamic_params(mixed[1]), contextlib.nullcontext)
 
 
+def test_layers_of_other_real_shapes_are_left_alone():
+    # One class whose layers differ in real dimensions too (not only in ggml type): today's static graphs stay.
+    layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
+    layers[1].mlp.down = _linear("Q6_K", 128, 512)
+    layers[1].mlp.down.__dict__["_unsloth_gguf_int8_ok"] = True
+    gp._mark_int8_layer_dims(layers)
+    assert not any(gp.int8_layer_dynamic(layer) for layer in layers)
+    assert _frames(layers) == 2
+
+
 def test_shared_graph_layers_are_not_marked():
     layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
     for layer in layers:
