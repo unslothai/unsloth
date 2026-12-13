@@ -4780,6 +4780,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
 
+    if trainer_file == "rloo_trainer":
+        # Generation exits through for_training(); RLOO's _prepare_inputs picks its buffering branch from
+        # model.training, so without restoring eval mode an eval batch fills the training buffer and _step.
+        try:
+            _wrap_grpo_generate_and_score(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not wrap _generate_and_score_completions for {RLTrainer_name}: {e}"
+            )
+
     if trainer_file == "grpo_trainer":
         # Inside the optimizer-parking wrapper below, so a parked optimizer also covers the partial rollout.
         try:

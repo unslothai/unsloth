@@ -115,6 +115,7 @@ for algo in algos:
             kwargs["max_prompt_length"] = 16
         error = None
         trainer = None
+        prepared, steps = [], []
         try:
             trainer = Trainer(
                 model = model,
@@ -125,22 +126,37 @@ for algo in algos:
                 eval_dataset = data.select([0, 1]),
             )
             evaluate = trainer.evaluate
+            prepare = trainer._prepare_inputs
+            prepared = []
+            steps = []
 
             def tagged(*args, **kwargs):
-                # Legacy RLOO scores eval batches in train mode, so tag the phase here.
                 phase.append(1)
+                before = getattr(trainer, "_step", None)
                 try:
                     return evaluate(*args, **kwargs)
                 finally:
                     phase.clear()
+                    steps.append([before, getattr(trainer, "_step", None)])
+
+            def tracked(*args, **kwargs):
+                # An eval batch must reach scoring in eval mode, whole, and outside the training buffer.
+                training = bool(trainer.model.training)
+                out_ = prepare(*args, **kwargs)
+                if phase:
+                    prepared.append([training, int(out_["completion_ids"].shape[0])])
+                return out_
 
             trainer.evaluate = tagged
+            trainer._prepare_inputs = tracked
             trainer.train()
         except ValueError as e:
             error = str(e)
         logs = [h for h in trainer.state.log_history if "eval_reward_std" in h] if trainer else []
         result[name] = dict(
             error = error,
+            eval_prepared = prepared if trainer else [],
+            eval_steps = steps if trainer else [],
             eval_bs = trainer.args.per_device_eval_batch_size if trainer else None,
             eval_draws = [d for d in draws if not d["train"]],
             eval_logs = [

@@ -76,6 +76,9 @@ def test_grpo_rloo_tensor_parallel_eval_keeps_whole_groups(tmp_path):
         for draw in ok["eval_draws"]:
             assert len(draw["pid"]) == 2 and draw["pid"][0] == draw["pid"][1], draw
             assert draw["ids"][0] != draw["ids"][1], draw
+        assert sorted({draw["pid"][0] for draw in ok["eval_draws"]}) == [0, 1], ok
+        assert ok["eval_prepared"] and all(p == [False, 2] for p in ok["eval_prepared"]), ok
+        assert ok["eval_steps"] and all(a == b for a, b in ok["eval_steps"]), ok
         if algo == "grpo":
             assert ok["eval_logs"] and ok["eval_logs"][-1]["eval_frac_reward_zero_std"] == 0.0, ok
         bad = res[f"{algo}_1"]
