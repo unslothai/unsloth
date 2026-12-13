@@ -4,6 +4,7 @@
 import { ShieldBanIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import {
   DropdownMenuSub,
@@ -27,7 +28,7 @@ export function BypassPermissionsMenuItem() {
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
         <HugeiconsIcon icon={ShieldBanIcon} strokeWidth={2} />
-        Tool permissions
+        <PlusItemText label="Tool permissions" description={PLUS_ITEM_DESCRIPTIONS.permissions} />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(330px*var(--ui-space-scale,1))]">
         <PermissionMenuLabel sandboxControls />

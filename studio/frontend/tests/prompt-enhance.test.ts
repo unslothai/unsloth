@@ -108,6 +108,6 @@ test("Shorten is a built-in option with its own icon and progress label", () => 
 test("Enhance prompt carries a New tag in the + menu", () => {
   assert.match(
     MENU,
-    /Enhance prompt\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
+    /label="Enhance prompt"[^\n]*\/>\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
   );
 });

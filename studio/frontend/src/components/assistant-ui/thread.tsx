@@ -14,7 +14,7 @@ import {
   useInCharacterReply,
 } from "@/features/characters";
 import { addressName } from "@/features/profile";
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -339,6 +339,7 @@ import {
   useKeyboardShortcutsStore,
   useShortcut,
   useShortcutAvailable,
+  useShortcutLabel,
   useSettingsDialogStore,
   isMacPlatform,
   resolveBindings,
@@ -534,6 +535,16 @@ import {
   MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
+import {
+  PLUS_ITEM_DESCRIPTIONS,
+  PLUS_ITEM_LABELS,
+  PlusItemText,
+  PlusMenuFooter,
+  PlusMenuSection,
+  plusMoreDescription,
+  usePlusMenuPlacement,
+} from "@/components/assistant-ui/plus-menu-parts";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -7241,6 +7252,8 @@ const LazyLibraryAttachmentPicker = lazy(() =>
   })),
 );
 
+const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
+
 const ComposerToolsMenu: FC<{
   inputRef: RefObject<HTMLTextAreaElement | null>;
   side?: "top" | "bottom";
@@ -7512,7 +7525,16 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setDeepResearchEnabled(!deepResearchEnabled)}
       >
         <HugeiconsIcon icon={Telescope02Icon} strokeWidth={2} />
-        Deep research
+        <PlusItemText
+          label="Deep research"
+          description={
+            researchDisabled && incognito
+              ? "Off in temporary chats"
+              : researchDisabled
+                ? NEEDS_TOOL_MODEL
+                : PLUS_ITEM_DESCRIPTIONS.deepResearch
+          }
+        />
         {deepResearchEnabled && !researchDisabled ? (
           <HugeiconsIcon
             icon={Tick02Icon}
@@ -7541,7 +7563,7 @@ const ComposerToolsMenu: FC<{
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
-        Chat with files
+        <PlusItemText label="Chat with files" description={PLUS_ITEM_DESCRIPTIONS.chatWithFiles} />
         {ragEnabled && !ragDisabled ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7558,7 +7580,10 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
       >
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        MCP
+        <PlusItemText
+          label="MCP"
+          description={mcpDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.mcp}
+        />
         {mcpEnabledForChat && !mcpDisabled ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7570,7 +7595,7 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setSkillsOn(!skillsOn)}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        Skills
+        <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
         {skillsOn ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7581,7 +7606,7 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={BookmarkIcon} strokeWidth={2} />
-          Saved prompts
+          <PlusItemText label="Saved prompts" description={PLUS_ITEM_DESCRIPTIONS.savedPrompts} />
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
@@ -7613,14 +7638,23 @@ const ComposerToolsMenu: FC<{
     compareChat: (
       <DropdownMenuItem onSelect={() => startCompare()}>
         <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={2} />
-        Compare chat
+        <PlusItemText label="Compare chat" description={PLUS_ITEM_DESCRIPTIONS.compareChat} />
       </DropdownMenuItem>
     ),
     exportChat: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger disabled={exportDisabled}>
           <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
-          Export chat
+          <PlusItemText
+            label="Export chat"
+            description={
+              incognito
+                ? "Temporary chats are not saved"
+                : exportDisabled
+                  ? "Send a message first"
+                  : PLUS_ITEM_DESCRIPTIONS.exportChat
+            }
+          />
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
@@ -7660,7 +7694,7 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
-          Projects
+          <PlusItemText label="Projects" description={PLUS_ITEM_DESCRIPTIONS.projects} />
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
           <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
@@ -7689,13 +7723,18 @@ const ComposerToolsMenu: FC<{
     characters: (
       <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
         <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} />
-        {t("characters.plusMenu")}
+        <PlusItemText
+          label={t("characters.plusMenu")}
+          description={PLUS_ITEM_DESCRIPTIONS.characters}
+        />
       </DropdownMenuItem>
     ),
   };
   const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
     splitPlusMenuItems(plusOrder, plusPins);
   const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
+  const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
+  const attachShortcut = useShortcutLabel("attachFiles");
 
   return (
     <>
@@ -7734,9 +7773,12 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuContent
         side={side}
         align="start"
-        sideOffset={0}
-        avoidCollisions={true}
-        className="unsloth-plus-menu composer-plus-menu w-[calc(244px*var(--ui-space-scale,1))]"
+        sideOffset={placement?.sideOffset ?? 0}
+        alignOffset={placement?.alignOffset ?? 0}
+        // Pinned over the composer like ChatGPT's: a flip would land it on the composer, so it scrolls instead.
+        avoidCollisions={!placement}
+        style={placement ? { width: placement.width } : undefined}
+        className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         // Don't refocus the + on close; restored focus showed a stray ring.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -7746,13 +7788,23 @@ const ComposerToolsMenu: FC<{
           }
         }}
       >
+        <PlusMenuSection>Add</PlusMenuSection>
         <DropdownMenuItem
           disabled={!composerCanAddAttachments}
           onSelect={() => pickAttachment()}
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-          Add photos &amp; files
+          <PlusItemText label="Add photos & files" description={PLUS_ITEM_DESCRIPTIONS.addFiles} />
+          {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
         </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!composerCanAddAttachments}
+          onSelect={() => { libraryPickerRequested.current = true; }}
+        >
+          <HugeiconsIcon icon={FolderAttachmentIcon} strokeWidth={2} />
+          <PlusItemText label="Attach from Library" description={PLUS_ITEM_DESCRIPTIONS.library} />
+        </DropdownMenuItem>
+        <PlusMenuSection>Tools</PlusMenuSection>
         <DropdownMenuItem
           disabled={searchDisabled}
           className={
@@ -7771,7 +7823,10 @@ const ComposerToolsMenu: FC<{
           }}
         >
           <InternetGlyph />
-          Web search
+          <PlusItemText
+            label="Web search"
+            description={searchDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.webSearch}
+          />
           {toolsEnabled && !searchDisabled ? (
             <HugeiconsIcon
               icon={Tick02Icon}
@@ -7795,7 +7850,10 @@ const ComposerToolsMenu: FC<{
             strokeWidth={2}
             className="scale-[1.12]"
           />
-          Tools
+          <PlusItemText
+            label="Tools"
+            description={codeDisabled ? NEEDS_TOOL_MODEL : PLUS_ITEM_DESCRIPTIONS.tools}
+          />
           {codeToolsEnabled && !codeDisabled ? (
             <HugeiconsIcon
               icon={Tick02Icon}
@@ -7816,7 +7874,10 @@ const ComposerToolsMenu: FC<{
             onSelect={() => setImageToolsEnabled(!imageToolsEnabled)}
           >
             <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-            Images
+            <PlusItemText
+              label="Images"
+              description={imageDisabled ? "Load a model first" : PLUS_ITEM_DESCRIPTIONS.images}
+            />
             {imageToolsEnabled && !imageDisabled ? (
               <HugeiconsIcon
                 icon={Tick02Icon}
@@ -7826,41 +7887,36 @@ const ComposerToolsMenu: FC<{
             ) : null}
           </DropdownMenuItem>
         )}
-        <DropdownMenuSeparator />
         {isDictating ? <BypassPermissionsMenuItem /> : null}
         {pinnedPlusItems
           .filter((id) => id !== "deepResearch")
           .map((id) => (
             <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
           ))}
+        {overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
-            <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
-            More
+            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+            <PlusItemText
+              label="More"
+              description={plusMoreDescription(
+                overflowPlusItems
+                  .filter((id) => plusMenuNodes[id] != null)
+                  .map((id) => (id === "characters" ? t("characters.plusMenu") : PLUS_ITEM_LABELS[id])),
+              )}
+            />
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(248px*var(--ui-space-scale,1))]">
-            <DropdownMenuItem
-              disabled={!composerCanAddAttachments}
-              onSelect={() => { libraryPickerRequested.current = true; }}
-            >
-              <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-              Attach from Library
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+          <DropdownMenuSubContent
+            collisionPadding={16}
+            className="unsloth-plus-menu composer-plus-menu composer-plus-sub w-[calc(420px*var(--ui-space-scale,1))]"
+          >
             {overflowPlusItems.map((id) => (
               <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
             ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
-                scrollTarget: "chat-menu",
-              })}
-            >
-              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
-              {t("composerSettings.settings")}
-            </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        ) : null}
+        <PlusMenuFooter />
       </DropdownMenuContent>
     </DropdownMenu>
       <NewProjectDialog

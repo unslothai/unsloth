@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   type LearnedMemory,
@@ -61,7 +62,10 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
       }}
     >
       <HugeiconsIcon icon={Brain03Icon} strokeWidth={2} />
-      Memory
+      <PlusItemText
+        label="Memory"
+        description={incognito ? "Off in temporary chats" : PLUS_ITEM_DESCRIPTIONS.memory}
+      />
       {on ? (
         <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
       ) : null}

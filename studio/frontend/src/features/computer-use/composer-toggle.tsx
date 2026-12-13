@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { parseExternalModelId } from "@/features/chat/external-providers";
@@ -52,7 +53,10 @@ export function ComputerUseMenuItem() {
       }}
     >
       <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} />
-      {t("computerUse.label")}
+      <PlusItemText
+        label={t("computerUse.label")}
+        description={ready ? PLUS_ITEM_DESCRIPTIONS.computerUse : "Set it up in Settings"}
+      />
       {on ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
   );

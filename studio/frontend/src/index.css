@@ -4039,6 +4039,109 @@ html[data-chat-font] .aui-root {
 		box-shadow: 0 4px 14px var(--background);
 	}
 
+	/* Composer "+" panel, ChatGPT style: composer-wide, sectioned, label + muted description per row. */
+	.unsloth-plus-menu.composer-plus-menu[data-slot] {
+		border-radius: calc(var(--radius-xl) + 4px) !important;
+		padding: calc(6px * var(--ui-space-scale, 1));
+		padding-bottom: 0;
+		/* Edge-aligned with the composer, so no start-aligned nudge. */
+		margin-inline: 0 !important;
+		/* Collisions are off once placed, so the viewport gap is kept here. */
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(34rem * var(--ui-space-scale, 1)));
+		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18), 0 0 0 1px rgb(0 0 0 / 0.05);
+	}
+	.unsloth-plus-menu.composer-plus-menu.composer-plus-sub[data-slot] {
+		padding-bottom: calc(6px * var(--ui-space-scale, 1));
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
+		box-shadow: 0 8px 28px -6px var(--background), 0 0 0 1px rgb(255 255 255 / 0.06);
+	}
+	.composer-plus-menu [data-slot="dropdown-menu-viewport"] {
+		background-color: inherit;
+		scroll-padding-bottom: calc(3rem * var(--ui-space-scale, 1));
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
+		@apply gap-3 py-2.5 text-ui-15;
+		border-radius: var(--radius-lg);
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-section {
+		@apply px-3 pt-2.5 pb-1 text-ui-13;
+		font-weight: 500;
+		color: var(--muted-foreground);
+	}
+	.plus-item-text {
+		display: flex;
+		flex: 1 1 auto;
+		align-items: baseline;
+		gap: calc(0.625rem * var(--ui-space-scale, 1));
+		min-width: 0;
+	}
+	.plus-item-label {
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted like ChatGPT's. */
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: 400;
+		color: var(--muted-foreground) !important;
+	}
+	.plus-item-kbd {
+		@apply text-ui-12;
+		flex-shrink: 0;
+		color: var(--muted-foreground);
+	}
+	/* Cherry Studio's quick panel footer: settings left, key hints right, pinned to the bottom. */
+	.plus-menu-footer {
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		gap: calc(0.5rem * var(--ui-space-scale, 1));
+		margin-top: calc(4px * var(--ui-space-scale, 1));
+		margin-inline: calc(-6px * var(--ui-space-scale, 1));
+		padding: calc(4px * var(--ui-space-scale, 1)) calc(6px * var(--ui-space-scale, 1));
+		border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+		background-color: inherit;
+		container-type: inline-size;
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-footer :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-menu-footer-item {
+		@apply gap-2 py-1.5 text-ui-13;
+		flex-shrink: 0;
+		color: var(--muted-foreground);
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-footer-item svg {
+		width: calc(1rem * var(--ui-font-scale, 1)) !important;
+		height: calc(1rem * var(--ui-font-scale, 1)) !important;
+	}
+	.plus-menu-hints {
+		@apply text-ui-12;
+		display: flex;
+		align-items: center;
+		gap: calc(0.875rem * var(--ui-space-scale, 1));
+		margin-left: auto;
+		padding-right: calc(8px * var(--ui-space-scale, 1));
+		white-space: nowrap;
+		color: var(--muted-foreground);
+	}
+	.plus-menu-hints .shortcut-kbd {
+		margin-right: 0.3em;
+	}
+	@container (width < 30rem) {
+		.plus-menu-hints {
+			display: none;
+		}
+	}
+	@media (pointer: coarse) {
+		.plus-menu-hints {
+			display: none;
+		}
+	}
+
 
 	:is(.unsloth-plus-menu, .app-user-menu).sidebar-menu[data-slot] {
 		font-family: ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, "Apple Color Emoji", Arial, sans-serif;

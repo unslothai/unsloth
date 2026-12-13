@@ -105,10 +105,10 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
 
 test("a pinned Deep research sits right under Tools, not with the other pinned items", () => {
   const src = readSrc("components/assistant-ui/thread.tsx");
-  const tools = src.indexOf("          Tools\n");
+  const tools = src.indexOf('label="Tools"');
   const research = src.indexOf("{deepResearchWithTools ? plusMenuNodes.deepResearch : null}");
-  const separator = src.indexOf("<DropdownMenuSeparator />", tools);
-  assert.ok(tools > 0 && research > tools && research < separator, "Deep research is not between Tools and the separator");
+  const images = src.indexOf("{imageToolShown && (", tools);
+  assert.ok(tools > 0 && research > tools && research < images, "Deep research is not between Tools and Images");
   assert.match(src, /pinnedPlusItems\s*\.filter\(\(id\) => id !== "deepResearch"\)/);
 });
 
@@ -167,8 +167,28 @@ test("Enhance prompt is a Chat menu item under More, after Memory, with an empty
 });
 
 test("Composer settings in the + menu opens Settings at the Chat menu section", () => {
+  // Both composers share the panel footer that carries it.
+  assert.match(
+    readSrc("components/assistant-ui/plus-menu-parts.tsx"),
+    /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/,
+  );
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
-    assert.match(readSrc(file), /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/);
+    assert.match(readSrc(file), /<PlusMenuFooter \/>/);
   }
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
+});
+
+test("both + menus are the composer-wide panel with Add and Tools sections", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /usePlusMenuPlacement\(plusRef, /);
+    // A flip would put the panel over the composer, so it never collides once placed.
+    assert.match(src, /avoidCollisions=\{!placement\}/);
+    assert.match(src, /style=\{placement \? \{ width: placement\.width \} : undefined\}/);
+    const add = src.indexOf("<PlusMenuSection>Add</PlusMenuSection>");
+    const tools = src.indexOf("<PlusMenuSection>Tools</PlusMenuSection>");
+    assert.ok(add > 0 && tools > add, `${file}: Add must lead, then Tools`);
+  }
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /closest<HTMLElement>\(COMPOSER_SURFACE\)/);
 });
