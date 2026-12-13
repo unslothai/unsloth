@@ -363,7 +363,6 @@ def manifest_matches_download(
 def manifest_names_other_hashes(
     manifest: Optional[download_manifest.Manifest], expected_hashes: "frozenset[str]"
 ) -> bool:
-    """Whether ``manifest`` records a file content other than the ``expected_hashes`` this download resolves to, i.e. it was written for another revision. Unknown on either side is no evidence."""
     if manifest is None or not expected_hashes:
         return False
     recorded = [file.sha256 for file in manifest.expected_files or () if file.sha256]
@@ -527,7 +526,7 @@ def compute_snapshot_progress(
         entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
             lambda raw_manifest = raw_manifest: raw_manifest.get()
             if manifest_matches_download(raw_manifest.get(), metadata)
-            # Until an update's worker writes its manifest, the previous download's names the old revision and read as this download, finished. One written after the claim is this job's, even if the Hub head has since moved.
+            # Skip a manifest that names other hashes and predates the claim: it is the previous download's. One written after the claim is this job's even if the Hub head has moved.
             and not (
                 force_active
                 and variant is not None

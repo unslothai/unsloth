@@ -1106,7 +1106,6 @@ class DownloadMetadata:
     # GGUF variant jobs: the standalone Engram table fetched in place of the quant's own, so a
     # retry, a transport fallback and an adopting client fetch the same files.
     engram_precision: Optional[str] = None
-    # Wall clock of the claim; 0 = unknown.
     claimed_at: float = 0.0
 
 

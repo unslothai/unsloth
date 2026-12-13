@@ -7928,7 +7928,6 @@ def _copy_layout_update_progress(
     state,
     claimed_at = 0.0,
 ):
-    """Progress of an update whose old quant sits in a Windows copy-layout snapshot (no blobs, no symlink) that an earlier Studio download recorded a manifest for."""
     old_commit = "a" * 40
     entry = tmp_path / "models--Org--Model-GGUF"
     (entry / "snapshots" / old_commit).mkdir(parents = True)
@@ -7970,7 +7969,7 @@ def _copy_layout_update_progress(
 
 
 def test_update_ignores_the_previous_downloads_manifest(monkeypatch, tmp_path):
-    """Until the update's worker writes its own manifest, the one an earlier Studio download left names the old revision, and read as that revision being this download, finished (#23195)."""
+    """Guards #23195: the previous download's manifest, naming the old revision, must not read as this download finished."""
     result = _copy_layout_update_progress(
         monkeypatch,
         tmp_path,
@@ -7987,7 +7986,6 @@ def test_update_ignores_the_previous_downloads_manifest(monkeypatch, tmp_path):
 
 
 def test_running_download_keeps_its_own_manifest(monkeypatch, tmp_path):
-    """A manifest naming the hashes this download fetches is this download's: the finished copy still reads complete."""
     result = _copy_layout_update_progress(
         monkeypatch, tmp_path, manifest_hash = "new" * 8, new_hash = "new" * 8, state = "running"
     )
@@ -7998,7 +7996,6 @@ def test_running_download_keeps_its_own_manifest(monkeypatch, tmp_path):
 
 
 def test_running_download_keeps_its_manifest_after_the_hub_head_moves(monkeypatch, tmp_path):
-    """The worker pins its commit, so a manifest it wrote after the claim stays this download's even once the Hub head names other hashes."""
     result = _copy_layout_update_progress(
         monkeypatch,
         tmp_path,
@@ -8025,7 +8022,6 @@ def test_manifest_names_other_hashes():
 
     assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset({"new"})) is True
     assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset({"old", "x"})) is False
-    # Nothing to compare against is no evidence of another revision.
     assert snapshot_progress.manifest_names_other_hashes(manifest, frozenset()) is False
     assert snapshot_progress.manifest_names_other_hashes(None, frozenset({"new"})) is False
 
