@@ -1472,3 +1472,29 @@ def test_header_reader_matches_the_gguf_writer(tmp_path):
     writer.close()
     with open(path, "rb") as file:
         assert gp._read_gguf_arch(file) == "inkling2_loop"
+
+
+def test_repeated_default_packed_loads_keep_a_registered_attention_without_kernels(tmp_path):
+    # transformers caches the ggml-attn name before its kernels import fails, so a second default load selected
+    # that unregistered backend and the first forward raised a KeyError from the attention registry.
+    _new_gguf_path()
+    import transformers.quantizers.quantizer_gguf as quantizer_module
+    from transformers import AutoModelForCausalLM
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    available = getattr(quantizer_module, "is_kernels_available", None)
+    if available is not None and available():
+        pytest.skip("kernels is installed: the ggml-attn backend can register")
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    for _ in range(2):
+        with gp.gguf_packed_load():
+            packed = AutoModelForCausalLM.from_pretrained(
+                tmp_path,
+                gguf_file = "tiny.gguf",
+                dtype = torch.float32,
+                quantization_config = gp.gguf_packed_quantization_config(),
+            )
+        impl = packed.config._attn_implementation
+        assert impl in ("eager", "sdpa") or impl in ALL_ATTENTION_FUNCTIONS, impl
+        with torch.no_grad():
+            packed(torch.tensor([[1, 2, 3, 4]]))

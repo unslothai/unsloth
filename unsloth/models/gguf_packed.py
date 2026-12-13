@@ -5356,7 +5356,21 @@ def _gguf_packed_patches():
             if hooks is not None and hooks[3] is not None:
                 hooks[3](model)
             _apply_weight_scales(self, model)
-            model = saved_after(self, model, **kwargs)
+            # Transformers can cache a failed ggml-attn import and select the unregistered
+            # backend on the next packed load. Keep the model's chosen attention in that case.
+            available = getattr(quantizer_module, "is_kernels_available", None)
+            keep_attention = (
+                getattr(self, "attn_requested", True) is False
+                and available is not None
+                and not available()
+            )
+            if keep_attention:
+                self.attn_requested = True
+            try:
+                model = saved_after(self, model, **kwargs)
+            finally:
+                if keep_attention:
+                    self.attn_requested = False
             convert_gguf_packed_model(model, self.dtype)
             _record_gguf_base(
                 model,
