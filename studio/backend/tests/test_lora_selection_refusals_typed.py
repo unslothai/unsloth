@@ -23,6 +23,7 @@ _REFUSERS = [
     ("diffusion.py", "_apply_loras"),
     ("diffusion.py", "_adjust_baked_loras"),
     ("diffusion.py", "_check_h3_image_loras"),
+    ("diffusion_tp2.py", "check_loras"),  # the post-load TP layer check inside _apply_loras's try
     ("sd_cpp_backend.py", "_generate_impl"),  # generate() routes to it or to the card replicas
 ]
 
