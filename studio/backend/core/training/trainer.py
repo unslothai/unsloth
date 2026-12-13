@@ -684,6 +684,7 @@ class UnslothTrainer:
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
         self.qat_scheme = None
+        self.qat_distill = None
         self.full_finetuning_precision = "default"
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
@@ -1117,7 +1118,14 @@ class UnslothTrainer:
         return kwargs
 
     def _qat_peft_kwargs(self) -> dict:
-        return {"qat_scheme": self.qat_scheme} if self.qat_scheme else {}
+        if not self.qat_scheme:
+            return {}
+        kwargs = {"qat_scheme": self.qat_scheme}
+        # Core's get_peft_model(qat_distill = coef): CE mixed with KD from the adapter-off, fake-quantizer-off base.
+        qat_distill = getattr(self, "qat_distill", None)
+        if qat_distill:
+            kwargs["qat_distill"] = float(qat_distill)
+        return kwargs
 
     def _report_low_precision(self) -> None:
         chosen = self._low_precision_requested()

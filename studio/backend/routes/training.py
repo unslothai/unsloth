@@ -1782,6 +1782,7 @@ def _prepare_resume_resource_provenance(
         setattr(request, field, list(value) if isinstance(value, list) else value)
     request.lora_base_precision = stored.get("lora_base_precision") or "default"
     request.qat_scheme = stored.get("qat_scheme") or None
+    request.qat_distill = stored.get("qat_distill") or None
     request.full_finetuning_precision = stored.get("full_finetuning_precision") or "default"
 
     stored_dataset = _normalized_optional_string(stored.get("hf_dataset"))
@@ -2692,6 +2693,7 @@ async def _admit_training_request(
         "gguf_int8_base": request.gguf_int8_base,
         "lora_base_precision": request.lora_base_precision,
         "qat_scheme": request.qat_scheme,
+        "qat_distill": request.qat_distill or None,
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
