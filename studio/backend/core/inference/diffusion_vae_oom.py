@@ -1120,7 +1120,8 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return _scoped(args, kwargs)
 
         def _rows(args: tuple, kwargs: dict, chunk: int) -> Any:
-            """One recovery scope for all chunks: a per-chunk restore only thrashes, so restore once after the last."""
+            """One recovery scope across every chunk: a chunk that frees the card keeps it freed for the next ones
+            (each chunk restoring the pipeline only to free it again thrashed), restored once after the last."""
             if oom_retry_disabled():
                 return vae_rows.decode_rows(inner, vae, args, kwargs, chunk)
             holder: dict = {"session": None}

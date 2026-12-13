@@ -87,6 +87,8 @@ def test_trim_after_pin_switches(monkeypatch):
 
 
 def test_trim_after_pin_reclaims_without_procfs(monkeypatch):
+    """Before: the switch test indexed the measured-reduction log, which a host without /proc/self/status (macOS,
+    Windows) never writes, so it failed there although the trim itself ran."""
     import core.inference.diffusion_memory as dm
 
     calls = []
@@ -190,6 +192,7 @@ def test_kill_switch_and_explicit_threads_keep_inductors_count(monkeypatch, env)
     "env", [(H.COMPILE_POOL_HOST_RAM_ENV, "0"), ("TORCHINDUCTOR_COMPILE_THREADS", "8")]
 )
 def test_kill_switch_lifts_a_cap_an_earlier_load_set(monkeypatch, env):
+    """Before: the switch returned before the earlier load's cap was restored, so it stayed in effect."""
     knobs = _patch(monkeypatch, available = 4_000, pending = 0)
     assert H.cap_compile_workers(object(), _Log()) == 2
     monkeypatch.setenv(*env)
@@ -248,6 +251,7 @@ def _packed_weight_cls():
 
 
 def test_mapped_host_mib_counts_a_quantized_subclass_by_its_packed_data(tmp_path):
+    """Before: the wrapper's own storage (none, or a null pointer) was read, so a mapped int8 / fp8 weight counted as 0 MiB."""
     import sys
 
     import torch
@@ -289,6 +293,8 @@ def test_the_stream_build_is_told_the_injected_components():
 
 
 class _FakeSubprocPool:
+    """Stands in for Inductor's SubprocPool (no worker processes): records the worker count it was built with."""
+
     built: list = []
 
     def __init__(self, nprocs, *args, **kwargs):
@@ -308,6 +314,8 @@ class _FakeSubprocPool:
 
 
 class _InductorKnobs(_Knobs):
+    """``set_knob`` that also reaches Inductor's config, as ``diffusion_compile_config`` does."""
+
     def set_knob(self, module, attr, value):
         import torch._inductor.config as inductor_config
 
@@ -318,6 +326,7 @@ class _InductorKnobs(_Knobs):
 
 @pytest.fixture
 def inductor_pool(monkeypatch):
+    """Inductor's real AsyncCompile pool cache, built from a fake subprocess pool at config.compile_threads."""
     import torch._inductor.config as inductor_config
     from torch._inductor import async_compile as ac
 
@@ -334,6 +343,7 @@ def inductor_pool(monkeypatch):
 
 
 def test_a_cap_restarts_a_pool_an_earlier_compile_started(monkeypatch, inductor_pool):
+    """Before: the cap only rewrote compile_threads; AsyncCompile's lru_cache kept the 8-worker pool alive."""
     old = inductor_pool.process_pool()
     assert old.nprocs == 8
     _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = _InductorKnobs(8))
@@ -400,6 +410,7 @@ def test_a_running_compile_keeps_its_pool(monkeypatch, inductor_pool):
 
 
 def test_unloading_the_video_model_lifts_its_cap(monkeypatch, inductor_pool):
+    """Before: a cap a tight video load set stayed for every later image compile in the process."""
     import core.inference.diffusion_bg_compile as bg
 
     knobs = _InductorKnobs(8)

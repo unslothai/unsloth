@@ -173,7 +173,8 @@ def test_float32_and_fp16_decoders_unchanged():
 
 
 def test_a_compiled_unhooked_guard_does_not_recompile_on_its_second_call(monkeypatch):
-    """Real bug: the first traced call filled the lazy hooks, failing the guard, so each module recompiled on its second call."""
+    """Before: the first traced call filled the wrapper's lazy hook list, failing the guard on it, so every guarded
+    module recompiled the enclosing graph on its second call."""
     monkeypatch.delenv("UNSLOTH_VAE_FUSED_STORAGE_CAST", raising = False)
     import torch._dynamo
 

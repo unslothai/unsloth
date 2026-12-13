@@ -1227,6 +1227,7 @@ _STANCE_RETRIES = 3
 
 
 def _stance_mark() -> tuple:
+    """(process_stance entries so far, whether one is held now)."""
     try:
         from .diffusion_batch_race import stance_mark
         return stance_mark()
@@ -1853,6 +1854,7 @@ class BackgroundCompile:
                 self._cv.notify_all()
 
     def _wait_out_stance(self) -> None:
+        """Parked (a render's pause returns at once) while a stance or a pause is held."""
         if not _stance_mark()[1]:
             return
         with self._cv:

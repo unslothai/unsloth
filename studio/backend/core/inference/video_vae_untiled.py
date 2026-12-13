@@ -543,7 +543,8 @@ def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional
 
 
 def _plan_policy(latching: bool) -> str:
-    """Tags for the switches that pick another plan for one shape on one card; a switched run never seeds the default's."""
+    """The switches that pick another plan for one shape on one card (tile latch, wide tiles, two frames per call):
+    each setting keeps its own plans, so a run with one switched never seeds the default's."""
     tags = ["latch" if latching else "free"]
     if not _wide_tiles_enabled():
         tags.append("nowide")

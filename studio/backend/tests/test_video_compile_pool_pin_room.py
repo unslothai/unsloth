@@ -157,6 +157,8 @@ def test_integrated_gpu_keeps_the_host_reserve_sizing(monkeypatch):
 
 
 def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
+    """Before: the pin gate's reserve asked host_pinning_allowed() with no device, i.e. the current CUDA device; on a
+    mixed integrated + discrete host that priced the target's pins with the other card's policy."""
     import core.inference.host_pinning as host_pinning
 
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
@@ -173,7 +175,8 @@ def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
 
 
 def test_video_load_passes_its_device_to_the_cap():
-    """Pass ``target.torch_device`` (``cuda:1``), not ``target.device``: a bare ``cuda`` is the current card, wrong on a mixed host."""
+    """The indexed placement device (``target.torch_device``, e.g. ``cuda:1``), not ``target.device``: that is the
+    bare ``cuda``, which host_pinning resolves to the current device, the other card on a mixed host."""
     import ast
     from pathlib import Path
 

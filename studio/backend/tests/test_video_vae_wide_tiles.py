@@ -443,7 +443,8 @@ def _fresh_decode(
 
 
 def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path):
-    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later process."""
+    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later
+    process, after the pressure was gone."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 11, 44, 80)
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]

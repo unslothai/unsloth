@@ -88,7 +88,8 @@ def mapped_host_mib(modules: Any) -> int:
 
 
 def _host_storages(tensor: Any, depth: int = 0) -> list:
-    """CPU storages behind ``tensor``; a traceable subclass has no storage of its own, its inner tensors hold the bytes."""
+    """CPU storages behind ``tensor``. A traceable subclass (torchao int8 / fp8 weights) has no storage of its own:
+    its packed inner tensors hold the mapped bytes."""
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
         try:
@@ -144,7 +145,8 @@ def pin_room_reserve_mib(
 
 
 def _pin_gate_reserve_mib(device: Any = None) -> Optional[int]:
-    """The auto pin gate's reserve; None when pins are off or forced, not allowed on ``device`` (integrated GPU), or unreadable."""
+    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on the load's
+    ``device`` (integrated GPU), or unreadable."""
     try:
         from . import diffusion_memory as dm
         from .host_pinning import host_pinning_allowed
@@ -182,7 +184,10 @@ def _compile_threads_knob() -> Any:
 
 
 def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
-    """Shut down the cached compile pool (built once, at the old count) so a new count applies; only while no compile runs."""
+    """Shut down Inductor's cached compile worker pool after its worker count changed: ``AsyncCompile`` builds its
+    pool once (``lru_cache``) at the count of that moment, so a new count only reaches a pool started after it. Only
+    while no compile runs (dynamo's compile lock free); the next compile, or the re-warm, starts the pool at the new
+    count. Never raises; True when a pool was shut down."""
     try:
         from torch._dynamo import convert_frame
         from torch._inductor import async_compile as ac
@@ -234,7 +239,9 @@ def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
 
 
 def lift_compile_worker_cap(logger: Any = None) -> bool:
-    """Restore Inductor's worker count once the capping video model is gone; an image load never re-judges the cap."""
+    """Inductor's own worker count again once the video model that set a cap is gone, so a later load (an image
+    model, which never re-judges it) does not compile with the cap; a pool at the capped count is shut down and not
+    re-warmed (nothing is loaded). Never raises; True when a cap was lifted."""
     global _capped_to
     try:
         if _capped_to is None:
@@ -259,7 +266,9 @@ def cap_compile_workers(
     device: Any = None,
 ) -> Optional[int]:
     """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
-    set, or None when Inductor's count fits. ``device``: the load's GPU, whose pin policy prices the pins still to come."""
+    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). A worker pool an earlier
+    compile started at another count is restarted at the new one. ``device``: the load's GPU, whose pin policy
+    prices the pins still to come. Never raises."""
     before = _compile_threads_knob()
     cap = _cap_compile_workers(pipe, logger, device)
     try:

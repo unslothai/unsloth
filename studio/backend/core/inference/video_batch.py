@@ -442,6 +442,7 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
 
 
 def _compiled_modules(pipe: Any) -> list:
+    """Every denoiser (sub)module serving calls from a ``Module.compile`` slot."""
     found = []
     for module in _denoisers(pipe):
         try:

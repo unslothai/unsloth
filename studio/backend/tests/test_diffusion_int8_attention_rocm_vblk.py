@@ -379,7 +379,8 @@ def test_block_layout_kernel_is_bit_identical_under_interpret(mode, tmp_path):
 
 @pytest.mark.parametrize("bad", ["inf", "nan", "zeros"])
 def test_a_long_kernel_wrong_only_at_a_full_key_tile_is_not_verified(monkeypatch, bad):
-    """Fails on main: the EVEN_K binary was compared only to its own block V^T layout, so a common-mode error passed and was stored."""
+    """Fails on main: the full-key-tile (EVEN_K) binary was compared only against its own block V^T layout, so a
+    common-mode error in both layouts passed and was stored."""
     from core.inference import diffusion_int8_attention_triton as T
 
     _fake_gfx1151(monkeypatch)
