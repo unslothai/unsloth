@@ -199,14 +199,16 @@ def test_text_only_render_caches_text_stream_by_default(monkeypatch):
 
 @pytest.mark.parametrize("why", ["switch", "offloaded"])
 def test_text_only_render_keeps_stock_when_off(why, monkeypatch):
-    """The kill switch, or an offloaded denoiser (its prefetch order stays as before), keeps the stock forward."""
+    """The text kill switch, or an offloaded denoiser with the offload cache switched off, keeps the stock forward."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
     if why == "switch":
         monkeypatch.setenv(cb.TEXT_COND_ENV, "0")
     else:
         monkeypatch.delenv(cb.TEXT_COND_ENV, raising = False)
+        monkeypatch.setenv(cb.OFFLOAD_COND_ENV, "0")
     model = _tiny(cls)
     kw = _inputs(False)
     with torch.no_grad():
@@ -315,6 +317,140 @@ def test_offloaded_conditioning_runs_once_inside_the_forward(monkeypatch):
     stats = cb.status(model)
     assert (stats["misses"], stats["hits"], stats["in_forward"]) == (2, 4, 2)
     assert not model.__dict__["_unsloth_cond_cache"]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_offloaded_text_only_render_caches_the_text_stream(compact, monkeypatch):
+    """Group offloaded text-to-image (FLUX.3 Base on a small card): the text blocks run once per branch inside the
+    forward, then every later step skips them (and their streamed groups), bitwise equal to the uncached forward."""
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
+    monkeypatch.delenv(cb.TEXT_COND_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "1" if compact else "0")
+    monkeypatch.setattr(
+        cb, "_offload_device_ok", lambda t: True
+    )  # the CUDA gate, opened for this CPU proxy
+    model = _group_offloaded(cls)
+    txt_calls = _count_calls(model.txt_mode_blocks)
+    cond = _inputs(False, seed = 1)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        assert cb.prepare(model)
+        want = _steps(model, [cond, uncond])
+        assert txt_calls[0] == 3 * 2
+        txt_calls[0] = 0
+        assert cb.begin_render(model)
+        assert model.__dict__[cb._OFFLOADED_ATTR]
+        try:
+            got = _steps(model, [cond, uncond])
+        finally:
+            cb.end_render(model)
+    assert all(torch.equal(a, b) for a, b in zip(want, got))
+    assert txt_calls[0] == 2
+    stats = cb.status(model)
+    assert (stats["misses"], stats["hits"], stats["in_forward"]) == (2, 4, 2)
+    assert not model.__dict__["_unsloth_cond_cache"]
+
+
+def _packed_offloaded(cls, flow_map = False):
+    """Block offload as Studio applies it: FLUX.3's per-mode block dicts become their own groups."""
+    from diffusers.hooks import apply_group_offloading
+
+    from core.inference import diffusion_memory as dm
+
+    model = _tiny(cls, flow_map = flow_map)
+    cb.prepare(model)
+    cpu = torch.device("cpu")
+    dm._apply_group_offloading_packed(
+        apply_group_offloading,
+        model,
+        dict(
+            onload_device = cpu,
+            offload_device = cpu,
+            offload_type = "block_level",
+            num_blocks_per_group = 1,
+        ),
+    )
+    return model, dm._offload_groups(model)
+
+
+def _owner(model, group):
+    names = {id(m): n for n, m in model.named_modules()}
+    return names.get(id(group.modules[0]), "") if getattr(group, "modules", None) else "<top>"
+
+
+def test_streamed_placement_keeps_the_conditioning_blocks_resident_last(monkeypatch):
+    """The cached text (and reference) blocks run once per render: a budget that fits only part of the denoiser keeps
+    the per-step joint blocks resident first and streams the conditioning blocks."""
+    from core.inference import diffusion_memory as dm
+
+    cls = _flux3()
+    for env in (
+        cb.COND_BLOCKS_ENV,
+        cb.TEXT_COND_ENV,
+        cb.OFFLOAD_COND_ENV,
+        cb.COND_RESIDENT_LAST_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: False)
+    model, groups = _packed_offloaded(cls)
+    owners = [_owner(model, g) for g in groups]
+    if not any(o.startswith("mode_blocks.image_cond") for o in owners):
+        pytest.skip("diffusers folds the per-mode blocks into the top-level group")
+    # one MiB per tensor, so each group's size is its tensor count
+    monkeypatch.setattr(dm, "_storage_nbytes", lambda t: [1 << 20])
+    test = dm._cond_blocks_last(model, torch.device("cuda"))
+    assert test is not None
+    cond_owners = sorted(o for g, o in zip(groups, owners) if test(g))
+    assert cond_owners and all(
+        o.startswith(("txt_mode_blocks", "mode_blocks.image_cond")) for o in cond_owners
+    )
+    assert {o.split(".")[0] for o in cond_owners} == {"txt_mode_blocks", "mode_blocks"}
+    per_step = [g for g in groups if not test(g)]
+    room = sum(len(dm._resident_tensors(g)) for g in per_step)
+    kept = dm._keep_groups_resident(model, room, "cpu", last = test)
+    assert kept == room
+    assert all(getattr(g, "_unsloth_resident", False) for g in per_step)
+    assert not any(getattr(g, "_unsloth_resident", False) for g in groups if test(g))
+    # a restore (no ``last`` passed) re-pins in the order the placement chose
+    assert model._unsloth_resident_last is test
+
+
+@pytest.mark.parametrize(
+    "why", ["switch", "text_switch", "offload_switch", "flow_map", "cpu", "rocm"]
+)
+def test_conditioning_blocks_keep_block_order_when_not_cached(why, monkeypatch):
+    cls = _flux3()
+    for env in (
+        cb.COND_BLOCKS_ENV,
+        cb.TEXT_COND_ENV,
+        cb.OFFLOAD_COND_ENV,
+        cb.COND_RESIDENT_LAST_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: why == "rocm")
+    env = {
+        "switch": cb.COND_RESIDENT_LAST_ENV,
+        "text_switch": cb.TEXT_COND_ENV,
+        "offload_switch": cb.OFFLOAD_COND_ENV,
+    }.get(why)
+    if env:
+        monkeypatch.setenv(env, "0")
+    model = _tiny(cls, flow_map = why == "flow_map")
+    device = torch.device("cpu" if why == "cpu" else "cuda")
+    assert cb.resident_last_test(model, device) is None
+    if why == "flow_map":
+        return
+    for env in (cb.COND_RESIDENT_LAST_ENV, cb.TEXT_COND_ENV, cb.OFFLOAD_COND_ENV):
+        monkeypatch.delenv(env, raising = False)
+    if why not in ("cpu", "rocm"):
+        assert cb.resident_last_test(model, device) is not None
+
+
+def test_other_denoisers_keep_block_order():
+    from core.inference import diffusion_memory as dm
+    assert dm._cond_blocks_last(torch.nn.Linear(2, 2), torch.device("cuda")) is None
 
 
 def test_offloaded_cache_is_cuda_only(monkeypatch):

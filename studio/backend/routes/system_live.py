@@ -171,6 +171,8 @@ def cpu_name() -> Optional[str]:
                 ["sysctl", "-n", "machdep.cpu.brand_string"],
                 capture_output = True,
                 text = True,
+                encoding = "utf-8",
+                errors = "replace",
                 timeout = 2,
             )
             name = result.stdout.strip()

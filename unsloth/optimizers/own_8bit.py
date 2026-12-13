@@ -72,6 +72,34 @@ def _stand_in():
 
 _PLAIN = (torch.Tensor, torch.nn.Parameter)
 _ROCM = [None]  # torch is a ROCm build: per process
+# ROCm archs whose Triton backend compiles the Adam kernels (gfx1030's fails, which would only print a fallback)
+_ROCM_ROUTE_ARCHS = ("gfx11", "gfx12", "gfx90a", "gfx94", "gfx95")
+_ROCM_ARCH_OK = {}
+
+
+def _rocm():
+    if _ROCM[0] is None:
+        _ROCM[0] = bool(_stand_in()._is_rocm_torch(torch))
+    return _ROCM[0]
+
+
+def _rocm_arch_ok(device):
+    """ROCm Adam route for this device: bitsandbytes' ROCm 8-bit Adam launches one slow kernel per weight
+    (0.3 s a step for 17M LoRA weights on a 7900 XTX), Unsloth's multi-tensor launch steps them in one."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    ok = _ROCM_ARCH_OK.get(index)
+    if ok is None:
+        try:
+            arch = (
+                str(torch.cuda.get_device_properties(index).gcnArchName)
+                .split(":", 1)[0]
+                .strip()
+                .lower()
+            )
+        except Exception:
+            arch = ""
+        ok = _ROCM_ARCH_OK[index] = arch.startswith(_ROCM_ROUTE_ARCHS)
+    return ok
 
 
 def _native_32bit():
@@ -228,10 +256,8 @@ def _kernels_for(
     if p.dtype not in (torch.float32, torch.float16, torch.bfloat16) or g.dtype != p.dtype:
         return None
     stand_in = _stand_in()
-    if _ROCM[0] is None:
-        _ROCM[0] = bool(stand_in._is_rocm_torch(torch))
-    if _ROCM[0]:
-        # ROCm steps with IEEE ops, not bitsandbytes' fast math: keep bitsandbytes' ROCm kernel
+    if _rocm() and (family != "adam" or not _rocm_arch_ok(device)):
+        # ROCm: Adam on the archs above only (Lion / AdEMAMix there are unmeasured)
         return None
     if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(device):
         return None
@@ -713,10 +739,8 @@ def _route_step(base2, base8):
     def step(self, closure = None):
         # Paged optimizers under torch.compile go straight to bitsandbytes, as before they were routed: the launch
         # declines while compiling anyway, and the device lookup below would add a graph break.
-        if (
-            not own_8bit_enabled()
-            or (getattr(self, "is_paged", False) and torch.compiler.is_compiling())
-            or _stand_in()._is_rocm_torch(torch)
+        if not own_8bit_enabled() or (
+            getattr(self, "is_paged", False) and torch.compiler.is_compiling()
         ):
             return base8.step(self, closure)
         loss = None
@@ -742,7 +766,8 @@ def _route_step(base2, base8):
                 None,
             )
             if (
-                device is None or match_installed_decay_order(device)
+                device is None
+                or ((not _rocm() or _rocm_arch_ok(device)) and match_installed_decay_order(device))
             ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
                 launched = self.__dict__.get("_unsloth_multi_tensor_device")

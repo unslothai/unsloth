@@ -9,7 +9,6 @@ import ast
 import datetime
 import multiprocessing
 import os
-import socket
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,9 +151,8 @@ def test_empty_completion_is_not_truncated(limit):
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 def _rank(rank, port, queue):

@@ -488,16 +488,35 @@ def test_paged_step_under_compile_goes_straight_to_bnb(env, monkeypatch):
     assert len(env.multi) == 1
 
 
-def test_step_stays_on_bnb_under_rocm(env, monkeypatch):
+def test_rocm_routes_the_adam_step(env, monkeypatch):
+    # bitsandbytes' ROCm 8-bit Adam is one slow launch per weight: ROCm takes the multi-tensor launch, paged or not
     w = torch.nn.Parameter(torch.zeros(4))
     two = env.opt.Optimizer2State([w], {"lr": 1e-3})
     two.initialized = True
     two.optimizer_name = "adam"
-    two.is_paged = False
     monkeypatch.setattr(env.own._stand_in(), "_is_rocm_torch", lambda torch: True)
-    two.step()
-    assert env.multi == [] and env.own.ROUTED["multi_tensor"] == 0
-    assert env.calls == [("bnb_step", "Optimizer2State")]
+    for paged in (False, True):
+        two.is_paged = paged
+        two.step()
+    assert len(env.multi) == 2 and env.own.ROUTED["multi_tensor"] == 2
+    assert env.calls == []
+
+
+@pytest.mark.parametrize(
+    "arch, routed",
+    [("gfx1100", True), ("gfx1151", True), ("gfx1201", True), ("gfx942:sramecc+:xnack-", True),
+     ("gfx90a:sramecc+:xnack-", True), ("gfx1030", False), ("gfx906:sramecc-:xnack-", False)],
+)  # fmt: skip
+def test_rocm_route_arch_gate(monkeypatch, arch, routed):
+    # gfx1030's Triton backend fails on the Adam kernels: those GPUs keep bitsandbytes' step without trying
+    spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_arch", PATH)
+    own = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(own)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index: types.SimpleNamespace(gcnArchName = arch)
+    )
+    assert own._rocm_arch_ok(torch.device("cuda", 3)) is routed
+    assert own._ROCM_ARCH_OK == {3: routed}
 
 
 def test_stand_in_is_never_patched(monkeypatch):

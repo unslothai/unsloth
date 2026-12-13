@@ -422,3 +422,30 @@ def test_an_unrefined_graph_free_small_host_plan_never_wins(monkeypatch):
     )
     assert chosen is on
     assert not _planned(target)
+
+
+def test_an_unguided_graph_free_record_never_displaces_a_guided_split_peak(pipe, monkeypatch):
+    _prime(
+        "step",
+        2488,
+        {"pre_decode": 1200, "decode": 2488, "decode_unpadded": 2488, "unpadded": 2488},
+    )
+    assert mp.record(**BUCKET, quant = f"{LABEL}|graphs:off|{dm.CFG_OFF_PART}", peak_mib = 2200)
+    placed = _place(pipe)
+    assert not placed.estimates.get("measured_learned_cfg_off")
+    assert not _planned(pipe)
+    monkeypatch.setenv(GRAPHS_OFF_ENV, "0")
+    assert placed.resident_transformer_mib == _place(pipe).resident_transformer_mib
+
+
+def test_a_graph_free_peak_too_large_for_any_group_never_adds_residency(pipe):
+    _prime("step", 2488)
+    _prime("off", 4100)
+    below = _place(pipe)
+    assert _planned(pipe) and below.resident_transformer_mib
+    _prime("off", 4800)
+    starved = _place(pipe)
+    assert _planned(pipe)
+    assert not starved.resident_transformer_mib
+    assert pipe._unsloth_peak_identity[1].endswith("|graphs:off")
+    assert not hasattr(pipe, "_unsloth_starved_headroom")

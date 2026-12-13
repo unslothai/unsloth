@@ -98,6 +98,7 @@ def _loader_namespace(
                 "_single_device_index",
                 "_as_bytes",
                 "expert_lora_shortfall_note",
+                "expert_lora_rank_cap",
                 "_placement_report",
             ),
             (
