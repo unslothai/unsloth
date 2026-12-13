@@ -176,8 +176,9 @@ MEASURED_PEAKS = [
     ("moss_tts_v15", int(19.134 * GIB), 18.0, 20.58),
     ("omnivoice", int(1.258 * GIB), 4.44, 6.82),
     ("omnivoice", int(1.527 * GIB), 3.96, 4.92),
-    ("qwen3_tts", int(1.854 * GIB), 5.88, 9.18),
-    ("qwen3_tts", int(2.343 * GIB), 6.36, 9.66),
+    # 0.6B Q8_0 / BF16: CUDA on v0.9.6 (#22815), Vulkan from #16984.
+    ("qwen3_tts", int(1.854 * GIB), 6.07, 9.18),
+    ("qwen3_tts", int(2.343 * GIB), 6.55, 9.66),
     ("qwen3_tts", int(2.510 * GIB), 6.73, 9.5),
     ("qwen3_tts", int(2.624 * GIB), 7.47, 10.84),
     ("qwen3_tts", int(3.892 * GIB), 8.85, 12.2),
@@ -220,7 +221,7 @@ def test_each_runtime_profile_covers_its_measured_peak(
         # #16627's 10 GB card (about 9.4 GiB free) fits these two on CUDA.
         ("yue2", 4531978293, 9.23, 9.51),
         ("stable_audio", 5834365856, 9.32, 10.43),
-        ("qwen3_tts", int(1.854 * GIB), 6.78, 10.91),
+        ("qwen3_tts", int(1.854 * GIB), 6.98, 10.91),
         ("chatterbox", int(1.945 * GIB), 6.08, 5.74),
     ],
 )
@@ -254,8 +255,8 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     "size_gib, expected",
     [
         # 0.6B Q8_0 / BF16 (#22815): their own line, so an 8 GB card with ~0.9 GB in use fits Q8_0.
-        (1.854, 6.78),
-        (2.343, 7.27),
+        (1.854, 6.98),
+        (2.343, 7.46),
         # 1.7B packages keep the line they had.
         (2.51, 8.2),
         (2.624, 8.38),
@@ -268,6 +269,23 @@ def test_qwen3_tts_sizes_each_package_from_its_own_line(monkeypatch, size_gib, e
     monkeypatch.setattr(af, "_runtime_backend", lambda: "cuda")
     monkeypatch.setattr(af, "_may_have_pre_ampere_nvidia_card", lambda: False)
     assert af.estimate_resident_gb(int(size_gib * GIB), "qwen3_tts") == expected
+
+
+@pytest.mark.parametrize(
+    "size_gib, cuda_peak, cuda, vulkan",
+    [
+        # Fish Audio S2 Pro Q8_0 / BF16 (#22815), CUDA v0.9.6; Vulkan keeps the fallback.
+        (5.884, 9.4, 10.31, 15.39),
+        (9.527, 11.95, 12.86, 22.12),
+    ],
+)
+def test_fish_audio_is_sized_from_its_cuda_peaks(monkeypatch, size_gib, cuda_peak, cuda, vulkan):
+    monkeypatch.setattr(af, "_may_have_pre_ampere_nvidia_card", lambda: False)
+    size = int(size_gib * GIB)
+    for backend, expected in (("cuda", cuda), ("vulkan", vulkan), (None, vulkan)):
+        monkeypatch.setattr(af, "_runtime_backend", lambda b = backend: b)
+        assert af.estimate_resident_gb(size, "fish_audio") == expected, backend
+    assert cuda >= cuda_peak + 0.9
 
 
 def test_the_runtime_backend_is_the_installed_servers(monkeypatch):
