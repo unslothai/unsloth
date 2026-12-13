@@ -1112,23 +1112,34 @@ def _caller_padding_rows(
         return out.masked_fill(~real[:, :, None, None], 0)
     if window is not None:
         return out
+    # Split Q/K/V only when several rows reuse them; one correction would join unused rows in backward.
+    output_rows = out.unbind(0)
+    split_qkv = sum(0 < n < total for n in lengths) > 1
+    if split_qkv:
+        q_rows, k_rows, v_rows = (x.split(1, dim = 0) for x in (query, key, value))
     rows = []
     for row, length in enumerate(lengths):
         if length <= 0 or length >= total:
-            rows.append(out[row])
+            rows.append(output_rows[row])
             continue
         # Every real key precedes the padding queries: no mask and is_causal = False, so no
         # [pad, real] mask is materialised (sdpa and eager both honour the explicit flag).
+        if split_qkv:
+            q, k, v = q_rows[row], k_rows[row], v_rows[row]
+        elif len(lengths) == 1:
+            q, k, v = query, key, value
+        else:
+            q, k, v = (x[row : row + 1] for x in (query, key, value))
         pad, _ = attention_fn(
             shard,
-            query[row : row + 1, :, length:],
-            key[row : row + 1, :, :length],
-            value[row : row + 1, :, :length],
+            q[:, :, length:],
+            k[:, :, :length],
+            v[:, :, :length],
             None,
             **{**kwargs, "is_causal": False},
         )
         pad = pad.reshape(total - length, out.shape[2], -1)
-        rows.append(torch.cat([out[row, :length], pad.to(out.dtype)], dim = 0))
+        rows.append(torch.cat([output_rows[row][:length], pad.to(out.dtype)], dim = 0))
     return torch.stack(rows, dim = 0)
 
 
