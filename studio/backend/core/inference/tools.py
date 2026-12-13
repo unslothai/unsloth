@@ -14975,7 +14975,8 @@ def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
     if not isinstance(ctx, int) or ctx <= 0:
         return tuple(exchange["names"])
     box = _MCP_LISTING_MATCHES.get() or {}
-    order = list(dict.fromkeys([*(box.get("names") or []), *reversed(exchange["names"])]))
+    newest_searched = _mcp_searched_names(list(reversed(messages)))
+    order = list(dict.fromkeys([*(box.get("names") or []), *newest_searched, *exchange["names"]]))
     specs = mcp_tool_specs(order)
     left = ctx * _MCP_TOOL_LOAD_SHARE
     kept = []

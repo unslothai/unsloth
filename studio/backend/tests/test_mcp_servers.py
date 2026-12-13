@@ -3497,6 +3497,7 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
         {"role": "user", "content": "rows"},
         *searched(1, specs["query"]),
         *searched(2, specs["query2"]),
+        *searched(3, specs["query"]),
         {"role": "user", "content": "again"},
     ]
     tools = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
@@ -3508,7 +3509,7 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
     set_mcp_listing_context_tokens(both, "t1", messages)
     try:
         cached_mcp_tools()
-        assert mcp_restored_names(messages, tools, both) == (specs["query2"]["function"]["name"],)
+        assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
         assert len(mcp_restored_names(messages, tools, None)) == 2
     finally:
         set_mcp_listing_context_tokens(None)
