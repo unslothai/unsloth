@@ -1032,6 +1032,8 @@ def handoff_studio_tunnel(
             or _tunnel_state != "online"
             or _active_tunnel is None
             or _tunnels_pending_stop_snapshot()
+            # the previous old connector may still carry the tab issuing this Restart
+            or _detached_tunnels
             or admission != (_tunnel_lifecycle, _tunnel_generation)
         ):
             return None
