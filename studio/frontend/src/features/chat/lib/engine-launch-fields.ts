@@ -5,7 +5,6 @@ import type { LoadModelRequest } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 
-/** Managed engine launch options beyond precision and parallelism; unset means the engine default. */
 export type EngineLaunchFields = Required<
   Pick<
     LoadModelRequest,
