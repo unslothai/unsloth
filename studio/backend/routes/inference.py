@@ -91,7 +91,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -24959,7 +24959,18 @@ def _sampling_defaults_for(model: str) -> dict:
                 **_loaded_variant_kwargs(llama_backend),
                 "extra_sampling": _loaded_extra_args_sampling(model_id),
             }
-    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+    effective = resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+    # An out-of-schema launch value (--top-k 200) would make the copied example a 400; omitted, the
+    # request still gets it from the default fill.
+    return {f: v for f, v in effective.items() if _fits_chat_request(f, v)}
+
+
+def _fits_chat_request(field: str, value) -> bool:
+    try:
+        ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], **{field: value})
+    except ValidationError:
+        return False
+    return True
 
 
 @studio_router.delete("/monitor")

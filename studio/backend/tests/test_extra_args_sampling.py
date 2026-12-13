@@ -143,3 +143,13 @@ def test_anthropic_messages_fill(monkeypatch, args, expected):
     )
     assert response.status_code == 200
     assert (captured["temperature"], captured["top_k"], captured["frequency_penalty"]) == expected
+
+
+def test_sampling_defaults_omit_launch_values_the_request_schema_rejects(monkeypatch):
+    # Copying the API example must not 400: --top-k 200 stays out of it, --temp 0.3 stays in.
+    monkeypatch.setattr(
+        ic,
+        "resolve_effective_sampling",
+        lambda *a, **k: {"temperature": 0.3, "top_k": 200, "repetition_penalty": 0.5},
+    )
+    assert inference_routes._sampling_defaults_for("some/model") == {"temperature": 0.3}
