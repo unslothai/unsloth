@@ -5982,25 +5982,56 @@ def _dcp_export(optimizer):
 
 
 def _decode_dcp_adamw4bit(root, state):
-    entries = state.get("state", {})
-    if not any("m_codes" in entry for entry in entries.values()):
-        return
+    """Torch Adam reads dense moments: decode AdamW4bit's packed 4-bit and raw 8-bit entries with the saved eps."""
     from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
-    from ..optimizers.cpu_offload_step import float_moments
+    from ..optimizers.cpu_offload_step import (
+        _is_q4_entry,
+        _is_q8_blockwise_entry,
+        _q8_blockwise_dense,
+        float_moments,
+    )
 
+    entries = state.get("state", {})
+    if not any(_is_q4_entry(e) or _is_q8_blockwise_entry(e) for e in entries.values()):
+        return
     params = _model_tensors_by_fqn(root)
     codebook = _table()
     for group in state["param_groups"]:
+        eps = group["eps"]
         for name in group["params"]:
-            entry = entries.get(name, {})
-            if "m_codes" not in entry:
+            entry, p = entries.get(name), params.get(name)
+            if p is None:
                 continue
-            p = params[name]
-            if _is_dtensor(p):
-                raw = AdamW4bit._import_packed(p, entry, group["eps"], codebook)
-                entries[name] = AdamW4bit._export_shard(p, raw, group, codebook)
+            if _is_q4_entry(entry) and entry["m_codes"].dim() == 2:
+                # Saved from a sharded weight: each saved row span keeps its own column scales.
+                entry = AdamW4bit._import_packed(p, entry, eps, codebook)
+                if not _is_dtensor(p) and "m_codes" in entry:
+                    entry = float_moments(entry, p.shape, eps)
+            elif _is_q4_entry(entry):
+                entry = float_moments(entry, p.shape, eps)
+            elif _is_q8_blockwise_entry(entry):
+                # Saved from a replicated weight; a target shaped like the weight reads its codes sharded.
+                entry = {k: v.full_tensor() if _is_dtensor(v) else v for k, v in entry.items()}
+                entry = _q8_blockwise_dense(entry, p.shape)
             else:
-                entries[name] = float_moments(entry, p.shape, group["eps"])
+                continue
+            if _is_dtensor(p):
+                if "exp_avg" in entry and tuple(entry["exp_avg"].shape) == tuple(p.shape):
+                    from torch.distributed.tensor._utils import (
+                        compute_local_shape_and_global_offset,
+                    )
+
+                    size, offset = compute_local_shape_and_global_offset(
+                        p.shape, p.device_mesh, p.placements
+                    )
+                    rows = tuple(slice(o, o + n) for o, n in zip(offset, size))
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        entry[key] = entry[key][rows]
+                entry = AdamW4bit._export_shard(p, entry, group, codebook)
+            if group.get("amsgrad") and "max_exp_avg_sq" not in entry:
+                # AdamW4bit keeps no AMSGrad maximum; torch indexes it once the state is non-empty.
+                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
+            entries[name] = entry
 
 
 def _per_shard_load_targets(optimizer, state, directory):
