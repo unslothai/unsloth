@@ -2280,6 +2280,8 @@ class UnslothMuon(torch.optim.Optimizer):
         decay_value = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
         adjust_lr_fn = group["adjust_lr_fn"]
         rounding = sr is not None and any(id(p) in sr_steps for p, _, _ in items)
+        # CPU adds round by layout, so tall replies use the single-process strides; CUDA keeps contiguous rows.
+        columns = host.type == "cpu" and device.type == "cpu"
 
         def send_rows(owned):
             order = [i for o in range(world) for i in owned[o]]
@@ -2371,7 +2373,7 @@ class UnslothMuon(torch.optim.Optimizer):
                     lo, hi = spans[i][s]
                     k = (hi - lo) * shapes[i][1]
                     if k:
-                        dst.append(back[base : base + k].view(hi - lo, shapes[i][1]))
+                        dst.append(_reply_rows(back[base : base + k], hi - lo, *shapes[i], columns))
                         srcs.append(out_rows[i][lo:hi])
                     base += k
             if dst:
@@ -2399,7 +2401,9 @@ class UnslothMuon(torch.optim.Optimizer):
                     buckets_index[key] = []
                 buckets_index[key].append(i)
                 buckets[key][0].append(lp[i])
-                buckets[key][1].append(ret[offset : offset + k].view(lp[i].shape))
+                buckets[key][1].append(
+                    _reply_rows(ret[offset : offset + k], lp[i].size(0), *key, columns)
+                )
                 offset += k
             for (m, n), (targets, outs) in buckets.items():
                 alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
@@ -3467,6 +3471,11 @@ def _local_of(t):
     """A DTensor's local tensor itself (to_local() returns a new wrapper on each call; ids must stay stable)."""
     local = getattr(t, "_local_tensor", None)
     return t.to_local() if local is None else local
+
+
+def _reply_rows(flat, rows, m, n, columns):
+    """Reply rows of an m x n weight, column-major for tall weights when columns (the single-process update layout)."""
+    return flat.view(n, rows).mT if columns and m > n else flat.view(rows, n)
 
 
 def _row_spans(rows, world):
