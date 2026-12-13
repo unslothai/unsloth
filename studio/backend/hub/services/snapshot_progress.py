@@ -526,7 +526,7 @@ def compute_snapshot_progress(
         entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
             lambda raw_manifest = raw_manifest: raw_manifest.get()
             if manifest_matches_download(raw_manifest.get(), metadata)
-            # Skip a manifest that names other hashes and predates the claim: it is the previous download's. One written after the claim is this job's even if the Hub head has moved.
+            # A manifest written after the claim is this job's even if the Hub head has moved.
             and not (
                 force_active
                 and variant is not None

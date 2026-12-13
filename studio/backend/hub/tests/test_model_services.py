@@ -7969,7 +7969,7 @@ def _copy_layout_update_progress(
 
 
 def test_update_ignores_the_previous_downloads_manifest(monkeypatch, tmp_path):
-    """Guards #23195: the previous download's manifest, naming the old revision, must not read as this download finished."""
+    """Guards #23195."""
     result = _copy_layout_update_progress(
         monkeypatch,
         tmp_path,
