@@ -370,6 +370,10 @@ def test_models_list_presets_by_npu_name(host):
     row = rows["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
     assert row["downloaded"] and row["hf_repo"] == "unsloth/Qwen3-0.6B-GGUF"
     assert not rows["unsloth--Qwen3-4B-GGUF-Q4_0-NPU"]["downloaded"]
+    small = rows["unsloth--Qwen3.5-2B-GGUF-Q4_0-NPU"]
+    assert not small["downloaded"] and small["n_layers"] == 24
+    assert rows["unsloth--Qwen3.5-4B-GGUF-Q4_0-NPU"]["n_layers"] == 32
+    assert rows["google--gemma-4-E2B-it-qat-q4_0-gguf-Q4_0-NPU"]["size"] == 3.35
     assert all(r["hf_repo"] == r["checkpoint"].split(":")[0] for r in rows.values())
     downloaded = client.get("/v1/models").json()["data"]
     assert [r["id"] for r in downloaded] == ["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]

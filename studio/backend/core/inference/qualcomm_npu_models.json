@@ -93,7 +93,7 @@
     },
     {
       "checkpoint": "google/gemma-4-E2B-it-qat-q4_0-gguf:Q4_0",
-      "size_gb": 1.65,
+      "size_gb": 3.35,
       "n_layers": 35,
       "min_ram_gb": 8,
       "max_context_window": 32768,
@@ -115,7 +115,7 @@
     },
     {
       "checkpoint": "google/gemma-4-E4B-it-qat-q4_0-gguf:Q4_0",
-      "size_gb": 2.75,
+      "size_gb": 5.15,
       "n_layers": 42,
       "min_ram_gb": 8,
       "max_context_window": 32768,
@@ -125,9 +125,21 @@
       ]
     },
     {
+      "checkpoint": "unsloth/Qwen3.5-2B-GGUF:Q4_0",
+      "size_gb": 1.21,
+      "n_layers": 24,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
       "checkpoint": "unsloth/Qwen3.5-4B-GGUF:Q4_0",
-      "size_gb": 2.55,
-      "n_layers": 36,
+      "size_gb": 2.58,
+      "n_layers": 32,
       "min_ram_gb": 8,
       "max_context_window": 32768,
       "labels": [
@@ -149,8 +161,8 @@
     },
     {
       "checkpoint": "unsloth/Qwen3.5-9B-GGUF:Q4_0",
-      "size_gb": 5.35,
-      "n_layers": 36,
+      "size_gb": 5.38,
+      "n_layers": 32,
       "min_ram_gb": 16,
       "max_context_window": 32768,
       "labels": [
