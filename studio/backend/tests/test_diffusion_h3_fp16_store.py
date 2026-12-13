@@ -98,7 +98,7 @@ def test_store_rounds_only_once(left, right):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "requires sm75 CUDA")
 def test_turing_matches_installed_scaled_matmul(monkeypatch):
     if torch.cuda.get_device_capability() != (7, 5):
-        pytest.skip("requires sm75")
+        pytest.skip(reason = "the fast store is gated to sm75 (T4 / RTX 20) only")
     pytest.importorskip("triton")
     pytest.importorskip("torchao.kernel.intmm")
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
