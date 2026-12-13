@@ -9932,8 +9932,7 @@ _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
 _GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
 _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places its device copy of the shared flash-attention mask with the
-# split inputs (single CUDA GPU + CPU, Gemma-4 global attention, Q8_0 KV, ubatch 896, 128K-256K cells; it gates
-# itself). Spilled Gemma-4 26B-A4B UD-Q4_K_XL + MTP, RTX 5070 / 3060: MoE cache +118 MiB, decode +1.8% / +2.5%.
+# split inputs, freeing VRAM for the MoE cache; it gates itself (one CUDA GPU + CPU, Gemma-4, Q8_0 KV).
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
 
