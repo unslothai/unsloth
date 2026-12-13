@@ -82,6 +82,7 @@ class ClawService:
         self.config: dict = {}
         self.token: Optional[str] = None
         self.client = None
+        self._home_lock = None
         self.bot_username = ""
         self.bot_id: Optional[int] = None
         self.owner_subject = ""
@@ -254,6 +255,21 @@ class ClawService:
             self._lane_wake = asyncio.Event()
             self._jobs_wake = asyncio.Event()
             self._model_notice_sent = False
+            # One claw per Studio home, across processes: start-up recovery requeues work that
+            # was running, which is only right when no other process is still running it.
+            from filelock import FileLock, Timeout
+
+            claw_config.claw_home().mkdir(parents = True, exist_ok = True)
+            home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"))
+            try:
+                home_lock.acquire(timeout = 0)
+            except Timeout:
+                await client.close()
+                self.client = None
+                raise ClawConflict(
+                    "Another Unsloth Studio process is running the claw for this Studio home."
+                ) from None
+            self._home_lock = home_lock
             await asyncio.to_thread(self._prepare)
             self.running = True
             self._last_subscriber_at = time.monotonic()
@@ -318,6 +334,9 @@ class ClawService:
                 await self.client.close()
             self.client = None
             self.lease_id = None
+            if self._home_lock is not None:
+                self._home_lock.release()
+                self._home_lock = None
             self.emit("status", f"Claw {reason}.")
             return {"running": False}
 
@@ -402,14 +421,18 @@ class ClawService:
                 if outcome == "waiting":
                     self._outbox_tried = time.monotonic()
                     break
-                await asyncio.to_thread(store.settle_outbox, row["id"], outcome == "sent")
+                # Delivered when Telegram took any of it; refused parts are reported below.
+                delivered = outcome != "dropped" and bool(row["payload"].get("accepted"))
+                await asyncio.to_thread(store.settle_outbox, row["id"], delivered)
                 settled.append((row, outcome))
         for row, outcome in settled:
             if outcome == "refused":
-                again = " Send /retry to generate the reply again." if row["inboundIds"] else ""
+                refused = "; ".join(row["payload"].get("refused") or [])
+                whole = not row["payload"].get("accepted")
                 await self.notify(
-                    f"[claw] Telegram refused part of a {row['source']}: "
-                    f"{'; '.join(row['payload'].get('refused') or [])}.{again}"
+                    f"[claw] Telegram refused {'a' if whole else 'part of a'} {row['source']}: "
+                    f"{refused}."
+                    + (" Ask again if you still need it." if whole and row["inboundIds"] else "")
                 )
             elif outcome == "dropped":
                 logger.warning("claw: dropped a %s meant for an earlier pairing", row["source"])
@@ -448,6 +471,7 @@ class ClawService:
                         _, overflow = await client.upload_file(
                             chat, item["path"], item.get("caption") or None
                         )
+                        payload["accepted"] = True
                     except Exception as exc:
                         if not self._is_refusal(exc):
                             return self._waiting(row, f"{name}: {exc}")
@@ -471,6 +495,7 @@ class ClawService:
             index = holder.get(done_key, 0)
             try:
                 await client.send_html_chunk(chat, chunks[index])
+                payload["accepted"] = True
             except Exception as exc:
                 if not self._is_refusal(exc):
                     self.last_error = self._redact(exc)
@@ -1555,7 +1580,7 @@ class ClawService:
             run["id"],
             status,
             outcome = outcome,
-            message = message[:4000] if message else None,
+            message = message or None,
             error_code = error_code,
             error = error,
             thread_id = thread_id,
@@ -1662,6 +1687,7 @@ class ClawService:
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
+            await asyncio.to_thread(store.skip_failed, self.bot_id, self.owner_chat)
             await self.notify("Started a fresh conversation. The old one stays in Studio.")
             state = await self.model_state()
             if state.get("ready") and state.get("context"):
@@ -1851,8 +1877,12 @@ def _following_run(job: dict) -> Optional[int]:
 
 
 def _permanent(exc: Any) -> bool:
-    """Telegram refused the content itself (400 bad request, 413 too large): resending is useless."""
-    return getattr(exc, "code", 0) in (400, 403, 413)
+    """Telegram refused the content itself (a bad request, a file too large): resending it is
+    useless. A blocked bot (403) or a missing chat is about the recipient, not the content: that
+    waits like an outage and goes out once the owner can be reached again."""
+    code = getattr(exc, "code", 0)
+    description = str(getattr(exc, "description", "")).lower()
+    return code == 413 or (code == 400 and "chat not found" not in description)
 
 
 def _k(value: Optional[int]) -> str:

@@ -654,3 +654,18 @@ def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
         )
     assert len(store.list_runs(job["id"], 1000)) == store.RUN_HISTORY_LIMIT + 1
     assert store.last_delivered_message(job["id"]) == "price above 100"
+
+
+def test_run_history_keeps_a_run_whose_message_is_still_queued():
+    """During an outage the finding waits in the outbox while later runs repeat it; pruning
+    must not drop the run the repeat check compares against."""
+    job = store.create_job("o", "O", {"kind": "interval", "minutes": 60}, "UTC", "on_finding", None)
+    first = store.request_run(job["id"])
+    store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = _entry())
+    for _ in range(store.RUN_HISTORY_LIMIT + 5):
+        run = store.request_run(job["id"])
+        store.finish_run(
+            run["id"], "succeeded", outcome = "finding-repeat", message = "price above 100"
+        )
+    assert store.outbox_count() == 1
+    assert store.last_delivered_message(job["id"]) == "price above 100"

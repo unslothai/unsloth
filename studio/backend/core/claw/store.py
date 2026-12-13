@@ -204,6 +204,16 @@ def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
     return [_inbound_from_row(row) for row in rows]
 
 
+def skip_failed(bot_id: Optional[int], chat_id: int) -> int:
+    """/new: failures of the conversation being closed are not retried in the next one."""
+    with connect() as conn:
+        return conn.execute(
+            "UPDATE claw_inbound SET status = 'skipped' WHERE status = 'failed' AND bot_id IS ?"
+            " AND chat_id = ?",
+            (bot_id, chat_id),
+        ).rowcount
+
+
 def requeue_failed(
     bot_id: Optional[int],
     chat_id: int,
@@ -345,7 +355,9 @@ def save_outbox_progress(outbox_id: str, payload: dict) -> None:
 
 
 def settle_outbox(outbox_id: str, sent: bool) -> None:
-    """Delivery is over: drop the row and record the result on what it answered, together."""
+    """Delivery is over: drop the row and record the result on what it answered, together.
+    `sent` is False when the owner got none of it (refused whole, or meant for an earlier
+    pairing): its messages are skipped, not retried, and a job run does not count it."""
     with connect() as conn:
         row = conn.execute("SELECT * FROM claw_outbox WHERE id = ?", (outbox_id,)).fetchone()
         if row is None:
@@ -353,7 +365,7 @@ def settle_outbox(outbox_id: str, sent: bool) -> None:
         conn.execute("DELETE FROM claw_outbox WHERE id = ?", (outbox_id,))
         conn.executemany(
             "UPDATE claw_inbound SET status = ? WHERE id = ?",
-            [("done" if sent else "failed", i) for i in json.loads(row["inbound_ids_json"])],
+            [("done" if sent else "skipped", i) for i in json.loads(row["inbound_ids_json"])],
         )
         if sent and row["run_id"]:
             conn.execute("UPDATE claw_job_runs SET delivered = 1 WHERE id = ?", (row["run_id"],))
@@ -599,11 +611,13 @@ def finish_run(
         job = conn.execute("SELECT job_id FROM claw_job_runs WHERE id = ?", (run_id,)).fetchone()
         if job is not None:
             conn.execute(
-                # The latest delivered run stays too: the repeat check compares against it.
+                # The latest delivered run and any run whose message is still queued stay too: the
+                # repeat check compares against them.
                 "DELETE FROM claw_job_runs WHERE job_id = ? AND id NOT IN (SELECT id FROM"
                 " claw_job_runs WHERE job_id = ? ORDER BY created_at DESC LIMIT ?) AND id IS NOT"
                 " (SELECT id FROM claw_job_runs WHERE job_id = ? AND delivered = 1"
-                " ORDER BY created_at DESC LIMIT 1)",
+                " ORDER BY created_at DESC LIMIT 1) AND id NOT IN (SELECT run_id FROM claw_outbox"
+                " WHERE run_id IS NOT NULL)",
                 (job["job_id"], job["job_id"], RUN_HISTORY_LIMIT, job["job_id"]),
             )
 
