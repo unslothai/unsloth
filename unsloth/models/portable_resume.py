@@ -1109,11 +1109,9 @@ def _saved_hyper(live, saved):
 
 
 def _adapt_torchao_adam(inner, saved):
-    """Must run before TP wraps the local moments in DTensors."""
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
     groups = saved.get("param_groups", [])
-    # An all-dense torchao state (every moment too small to pack) still carries its tensor lr.
     if not quantized and not (
         isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
         and (
@@ -1308,8 +1306,6 @@ _SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")
 
 
 def _scheduler_lr_types(inner, state):
-    """torchao's tensor lrs as floats for a torch optimizer: the scheduler would write them back into its groups,
-    which torch Adam refuses under foreach=True and otherwise steps per parameter."""
     groups = getattr(inner, "param_groups", None) or []
     out = None
     for key in _SCHEDULER_LR_KEYS:
