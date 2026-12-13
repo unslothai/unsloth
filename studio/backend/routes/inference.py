@@ -32521,6 +32521,7 @@ def _fit_external_context(
     keep_ids: Optional[set[int]] = None,
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     unsummarised: Optional[list[dict]] = None,
+    summary_covered: int = 0,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """``branch`` is the client's request when ``messages`` is a tool loop's conversation: recall
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
@@ -32560,15 +32561,20 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    has_summary_branch = bool(summary_covered and unsummarised is not None)
+    sticky_branch = unsummarised if has_summary_branch else messages
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
         sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
             thread_id,
-            messages,
+            sticky_branch,
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
+            allow_summary_boundary = has_summary_branch,
         )
+        if has_summary_branch and sticky:
+            sticky = max(0, sticky - summary_covered)
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
         and not force_reset
@@ -32579,11 +32585,14 @@ def _fit_external_context(
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
         sticky, sticky_is_checkpoint, _ = _sticky_compaction_details(
             thread_id,
-            messages,
+            sticky_branch,
             context_policy = policy,
             can_reset = False,
             compaction_headroom_ratio = ratio,
+            allow_summary_boundary = has_summary_branch,
         )
+        if has_summary_branch and sticky:
+            sticky = max(0, sticky - summary_covered)
     anchors = (
         (_active_turn_anchors(messages, branch) or set()) if can_reset or replays_manual else set()
     ) | (keep_ids or set())
@@ -32905,6 +32914,7 @@ async def _finish_external_compaction(
                 update = {"compaction_threshold": half, "context_window": None}
             )
     if fit_payload is not None:
+        summary_covered = plan.covered if plan.covered and plan.summary is not None else 0
         fitted, evicted, max_tokens = await asyncio.to_thread(
             _fit_external_context,
             current,
@@ -32914,17 +32924,19 @@ async def _finish_external_compaction(
             tool_loop = tool_loop,
             keep_ids = cloud_compaction.summary_turn_ids(current) | turn_ids,
             unsummarised = plan.messages,
+            summary_covered = summary_covered,
         )
         current = fitted
         if evicted and not plan.summarise:
             truncation = evicted
         elif evicted and evicted.get("dropped_messages"):
             truncation = {**evicted, "summary_failed": bool(summary_failed)}
-            if plan.covered and plan.summary is not None:
+            if summary_covered:
                 # Counted on the summarised prompt: the boundary is past the summary's own.
-                truncation["boundary_messages"] = plan.covered + int(
+                truncation["boundary_messages"] = summary_covered + int(
                     evicted.get("boundary_messages") or evicted["dropped_messages"]
                 )
+                truncation["summary_covered"] = summary_covered
         elif evicted:
             # Nothing could be dropped: the prompt is still too long, and any summary still stands.
             refusal = evicted
