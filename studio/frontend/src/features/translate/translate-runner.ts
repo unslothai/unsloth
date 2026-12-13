@@ -97,7 +97,6 @@ export type TranslateRunOptions = {
   prompt: TranslatePromptOptions;
   modelId: TranslateModelId;
   custom: CustomTranslateModel | null;
-  /** The user's overrides, over the model's own sampling. */
   sampling?: { temperature?: number; top_p?: number };
   signal: AbortSignal;
   onPhase: (phase: TranslatePhase) => void;
@@ -454,7 +453,7 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
     translateModelSampling(modelId, custom),
     requestModel,
   );
-  // Only fields the request already sends: a provider that rejects temperature never gets one.
+  // Only fields already sent: some providers reject temperature.
   for (const [key, value] of Object.entries(options.sampling ?? {})) {
     if (key in base) Object.assign(base, { [key]: value });
   }

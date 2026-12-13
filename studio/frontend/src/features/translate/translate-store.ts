@@ -85,7 +85,7 @@ export type TranslatePrefs = {
   scrollSync: boolean;
   bidirectional: boolean;
   languagePair: LanguagePair;
-  /** null leaves the model's own default. */
+  /** null = model default. */
   temperature: number | null;
   topP: number | null;
 };
@@ -121,7 +121,6 @@ type TranslateState = {
   clipped: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
-  /** Bumped when Copy after translating wrote a result. */
   autoCopies: number;
   setSource: (
     source: string,
@@ -377,7 +376,6 @@ function savedSettings(
       TRANSLATE_TONES.includes(tone) &&
       typeof keepNames === "boolean"
     )
-      // No sampling entry: the run used the model's defaults.
       return {
         modelKey,
         mode,
@@ -415,7 +413,6 @@ function resultOf(
   };
 }
 
-/** Compared like the other settings: a result from other sampling is not the current one. */
 export function samplingKey(
   prefs: Pick<TranslatePrefs, "temperature" | "topP">,
 ): string {
@@ -455,7 +452,7 @@ export function translatePromptOptions(
   };
 }
 
-// No execCommand fallback: it moves focus, and a result can land while the user is typing.
+// No execCommand fallback: it steals focus mid-typing.
 async function copyWithoutFocus(text: string): Promise<boolean> {
   if (isTauri) return copyToClipboard(text);
   try {
@@ -778,7 +775,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         request.tone,
         request.keepNames,
         request.custom,
-        // Only when set, so a default run keeps the settings older entries were saved with.
+        // Omitted at defaults so settings match older entries.
         ...(request.sampling === "{}" ? [] : [JSON.parse(request.sampling)]),
       ]);
       await queueHistory(async () => {

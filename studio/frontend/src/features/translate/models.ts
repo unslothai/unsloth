@@ -215,10 +215,9 @@ export function dedicatedTranslateModel(
   return DEDICATED_TRANSLATE_MODELS.find((model) => model.id === id) ?? null;
 }
 
-// What buildTitleRequest (chat-title.ts) sends a local chat model; a provider may drop either.
+// Mirrors buildTitleRequest (chat-title.ts) for local chat models.
 export const CHAT_TRANSLATE_SAMPLING = { temperature: 0.2, top_p: 0.9 };
 
-/** The sampling a run sends before any override; null for a chat model, which uses the chat defaults. */
 export function translateModelSampling(
   id: TranslateModelId,
   custom: CustomTranslateModel | null,

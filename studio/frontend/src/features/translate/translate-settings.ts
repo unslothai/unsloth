@@ -13,7 +13,6 @@ export const SAMPLING_RANGE: Record<
   topP: { min: 0, max: 1, step: 0.05, digits: 2 },
 };
 
-/** null (the model's own default) for anything that is not a number in range. */
 export function parseSampling(
   value: unknown,
   setting: SamplingSetting,
@@ -27,8 +26,7 @@ export function parseSampling(
     : null;
 }
 
-/** The pair's other language when the text is in one of them, else null.
- * A pair the model cannot translate both ways does nothing, rather than landing on a fallback. */
+/** Null when either pair language is untranslatable, never a fallback target. */
 export function bidirectionalTarget(
   pair: LanguagePair,
   detected: string | null,
@@ -40,7 +38,6 @@ export function bidirectionalTarget(
   return null;
 }
 
-/** Picking the other side's language swaps the two, so the pair never holds one language twice. */
 export function withPairLanguage(
   pair: LanguagePair,
   index: 0 | 1,
@@ -57,7 +54,6 @@ type Scroller = Pick<
   "scrollTop" | "scrollHeight" | "clientHeight"
 >;
 
-/** The same fraction of the way down, so texts of different lengths stay level. */
 export function syncedScrollTop(from: Scroller, to: Scroller): number {
   const range = from.scrollHeight - from.clientHeight;
   const ratio = range > 0 ? from.scrollTop / range : 0;

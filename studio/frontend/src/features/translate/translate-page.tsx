@@ -1298,7 +1298,7 @@ export function TranslatePage() {
   const sourceScrollRef = useRef<HTMLDivElement>(null);
   useBottomFade(sourceScrollRef, source);
   useBottomFade(outputRef, output);
-  // Set while one pane follows the other, so its own scroll event is not echoed back.
+  // Stops the following pane's scroll event echoing back.
   const followingScroll = useRef(false);
   const syncScroll = (from: HTMLElement | null, to: HTMLElement | null) => {
     if (!prefs.scrollSync || phase || followingScroll.current || !from || !to)
@@ -1324,7 +1324,7 @@ export function TranslatePage() {
   const canSwap =
     prefs.from !== AUTO_SOURCE ||
     (detected !== null && detected !== prefs.target);
-  // Read from the store: a target picked by hand stays until the detected language changes.
+  // getState: a hand-picked target sticks until detection changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
     const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
@@ -1348,7 +1348,7 @@ export function TranslatePage() {
         : null,
     [result, stale, busy, clipped, output],
   );
-  // Plain while streaming, so a long result is not re-parsed every frame; subtitles stay as they are.
+  // Plain while streaming: no per-frame re-parse.
   const markdownOutput = useMemo(
     () =>
       prefs.markdown && !busy && output !== "" && parseSubtitles(output) === null,
@@ -1563,7 +1563,6 @@ export function TranslatePage() {
     }
   };
 
-  // A copied image or file opens like a dropped one; pasted text stays native.
   const openPastedFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const file = event.clipboardData.files[0];
     if (!file || event.clipboardData.getData("text")) return false;

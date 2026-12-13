@@ -120,16 +120,14 @@ function SamplingRow({
   );
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   const range = SAMPLING_RANGE[setting];
-  // Hy-MT's model-card values, else what the chat request sends.
   const preset =
     translateModelSampling(modelId, customModel) ?? CHAT_TRANSLATE_SAMPLING;
   const modelDefault =
     (setting === "temperature" ? preset.temperature : preset.top_p) ??
     range.max;
-  // Back on the default is no override, so a model switch moves it with the model.
+  // Default is stored as null so a model switch moves it.
   const save = (next: number) =>
     setPrefs({ [setting]: next === modelDefault ? null : next });
-  // Saved on release: every drag step would rewrite the stored settings.
   const [dragged, setDragged] = useState<number | null>(null);
   const shown = dragged ?? value ?? modelDefault;
   return (
@@ -187,7 +185,7 @@ function LanguagePairPicker() {
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   const languages = useMemo(
     () =>
-      // A pick Hy-MT cannot translate stays listed, so the picker still names it.
+      // Keeps a pair Hy-MT can't translate visible.
       TRANSLATE_LANGUAGES.filter(
         (language) =>
           translatesLanguage(language.code, dedicated) ||
@@ -242,7 +240,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 const OPEN_KEY = "unsloth_translate_settings_open";
 
-/** Open or closed as last left, like Run settings. */
 export function useTranslateSettingsOpen(): [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(() => {
     try {
@@ -383,7 +380,6 @@ function SettingsBody() {
   );
 }
 
-/** Docked beside the page like Run settings; a sheet on compact screens. */
 export function TranslateSettingsPanel({
   open,
   onOpenChange,
@@ -426,10 +422,8 @@ export function TranslateSettingsPanel({
           ? "w-(--translate-settings-width) border-l border-border/60"
           : "w-0 overflow-hidden",
       )}
-      // The page scrolls under it; the panel keeps the window's height.
       style={
         {
-          // Run settings' default width, scaled the same way.
           "--translate-settings-width": `${CHAT_SETTINGS_WIDTH_DEFAULT * scale}px`,
           height: "calc(100dvh - var(--studio-custom-titlebar-height, 0px))",
         } as CSSProperties
