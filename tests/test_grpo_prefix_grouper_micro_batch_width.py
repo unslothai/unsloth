@@ -73,9 +73,13 @@ SCRIPT = textwrap.dedent(
     gen = torch.Generator().manual_seed(1)
     prompt_a = torch.randint(10, 1000, (long_a,), generator = gen)
     prompt_b = torch.randint(10, 1000, (long_b,), generator = gen)
-    for r in order[:rows].tolist():
+    # NARROW_FIRST=1: the unpadded prompt A fills the first micro-batch (merged sized from a narrow part);
+    # else the second one (a narrow part written into a wide merge lands its completion in the wrong columns).
+    first, second = order[:rows], order[rows:]
+    rows_a, rows_b = (first, second) if os.environ["NARROW_FIRST"] == "1" else (second, first)
+    for r in rows_a.tolist():
         ids[r, :long_a] = prompt_a
-    for r in order[rows:].tolist():
+    for r in rows_b.tolist():
         ids[r, long_a - long_b : long_a] = prompt_b
     ids[:, long_a:] = torch.randint(10, 1000, (rows * steps, completion), generator = gen)
     trainer.model.train()
@@ -84,19 +88,26 @@ SCRIPT = textwrap.dedent(
             trainer.model, ids, (ids != pad).long(), completion, batch_size = rows
         )[0]
     assert getattr(trainer, "_unsloth_grpo_micro_batch_scored", 0) == 1, "micro-batch scoring did not run"
+    # Rows are left packed, so A's completion is the window's last 8 columns and B's (padded by 100) the first 8.
+    width = logps.shape[1]
+    assert (logps[rows_a, width - completion :] != 0).all(), logps[rows_a]
+    assert (logps[rows_a, : width - completion] == 0).all(), logps[rows_a]
+    assert (logps[rows_b, :completion] != 0).all(), logps[rows_b]
     print("OK", tuple(logps.shape))
     """
 )
 
 
+@pytest.mark.parametrize("narrow_first", ["1", "0"])
 @pytest.mark.parametrize("verify", ["0", "1"])
-def test_micro_batches_keep_the_batch_window_under_prefix_grouper(tmp_path, verify):
+def test_micro_batches_keep_the_batch_window_under_prefix_grouper(tmp_path, verify, narrow_first):
     env = dict(os.environ)
     env.update(
         PYTHONPATH = str(REPO),
         UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_FORCE_GPU_PATH = "1",
         UNSLOTH_GRPO_PREFIX_GROUPER_VERIFY = verify,
+        NARROW_FIRST = narrow_first,
     )
     # Verify on: the micro-batch holding the batch's widest pad verifies the signature, so the
     # narrower one is trusted from then on; mark it verified up front to hit that in one call.
@@ -116,7 +127,9 @@ def test_micro_batches_keep_the_batch_window_under_prefix_grouper(tmp_path, veri
     )
     output = done.stdout + done.stderr
     if done.returncode == SKIP:
-        pytest.skip(output.strip().splitlines()[-1])
+        pytest.skip(
+            reason = "tiny model or PrefixGrouper unavailable: " + output.strip().splitlines()[-1]
+        )
     assert done.returncode == 0, output[-3000:]
     # completion (8) + the batch's max left pad (100)
     assert "OK (8, 108)" in output, output[-3000:]
