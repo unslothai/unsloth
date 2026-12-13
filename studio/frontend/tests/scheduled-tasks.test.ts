@@ -43,9 +43,7 @@ import {
   scheduleFromForm,
   summarizeRepeats,
   summarizeSchedule,
-  timeChoices,
   titleFromPrompt,
-  zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
 import {
   isHubRepoId,
@@ -55,6 +53,10 @@ import {
   taskModelValue,
   taskPickRejection,
 } from "../src/features/scheduled-tasks/task-model-pick.ts";
+import {
+  timeChoices,
+  zoneLabel,
+} from "../src/lib/schedule-time.ts";
 
 registerBundlerResolver();
 

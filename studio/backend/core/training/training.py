@@ -15,6 +15,7 @@ from core.training.account_jobs import (
     job_pump,
     job_read,
     owned_job,
+    scheduled_training_account_inactive,
     validate_job_paths,
     worker_alive,
 )
@@ -1989,6 +1990,12 @@ class TrainingBackend:
                         start_request_id,
                     )
                     return False
+            if scheduled_training_account_inactive():
+                logger.info(
+                    "Account is inactive; not starting training worker for %s",
+                    start_request_id,
+                )
+                return False
             # Free VRAM after the handshake, so a lost race cannot tear down chat for a run that never spawns.
             if before_spawn is not None:
                 try:
@@ -2063,6 +2070,12 @@ class TrainingBackend:
                         if is_process_shutting_down():
                             logger.info(
                                 "Unsloth is shutting down; not starting training worker for %s",
+                                start_request_id,
+                            )
+                            return False
+                        if scheduled_training_account_inactive():
+                            logger.info(
+                                "Account is inactive; not starting training worker for %s",
                                 start_request_id,
                             )
                             return False
