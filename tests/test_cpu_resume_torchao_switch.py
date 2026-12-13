@@ -14,7 +14,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
-import json, os, sys, warnings
+import hashlib, json, os, sys, warnings
 import unsloth
 assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[2]))
@@ -41,7 +41,7 @@ def expected(inner, p, key, saved):
         return saved
     if type(buffer) is torch.Tensor:
         return dense(saved)
-    buffer.copy_(dense(saved))
+    buffer.copy_(dense(saved).float())
     return buffer
 
 
@@ -65,7 +65,7 @@ def run(src, dst):
         tie_word_embeddings = False,
     ))
     args = TrainingArguments(
-        output_dir = os.path.join(out, tag), per_device_train_batch_size = 2, max_steps = 3,
+        output_dir = os.path.join(out, tag), per_device_train_batch_size = 2, max_steps = 4,
         learning_rate = 1e-3, save_strategy = "steps" if ckpt is None else "no", save_steps = 2,
         report_to = "none", use_cpu = True, disable_tqdm = True, lr_scheduler_type = "linear",
         optim = "adamw_torch_4bit" if dst == "4" else "adamw_torch", dataloader_num_workers = 0,
@@ -108,7 +108,12 @@ def run(src, dst):
     inner = getattr(trainer.optimizer, "optimizer", trainer.optimizer)
     result["steps"] = trainer.state.global_step
     result["end_types"] = sorted({type(s["exp_avg"]).__name__ for s in inner.state.values()})
-    result["end_weights"] = float(sum(p.double().sum() for p in model.parameters()))
+    result["end_lr"] = sorted({type(g["lr"]).__name__ for g in inner.param_groups})
+    digest = hashlib.sha256()
+    for name, p in model.named_parameters():
+        digest.update(name.encode())
+        digest.update(p.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes())
+    result["end_weights"] = digest.hexdigest()
     return result
 
 
@@ -152,7 +157,7 @@ def test_torchao_adamw_switch_on_resume(tmp_path):
     print(json.dumps(res, indent = 1))
     for spec in specs:
         assert "error" not in res[spec], (spec, res[spec])
-        assert res[spec]["steps"] == 3, (spec, res[spec])
+        assert res[spec]["steps"] == 4, (spec, res[spec])
     for spec in (*_SWITCHES, *_SAME):
         r, dst = res[spec], spec[1]
         assert r["exact"] == r["moments"] and not r["wrong"], (spec, r)
@@ -160,5 +165,46 @@ def test_torchao_adamw_switch_on_resume(tmp_path):
         assert all(t == ("float" if dst == "t" else "Tensor") for t, _ in r["lr"]), (spec, r)
         assert [v for _, v in r["lr"]] == pytest.approx(r["saved_lr"], rel = 1e-6), (spec, r)
         assert r["end_types"] == res["0" + dst]["end_types"], (spec, r)
+        # the scheduler must not write torchao's tensor lr back into a torch AdamW group
+        assert r["end_lr"] == res["0" + dst]["end_lr"], (spec, r)
     for spec in _SAME:
         assert res[spec]["end_weights"] == res["0" + spec[0]]["end_weights"], (spec, res[spec])
+
+
+def test_requantize_packs_low_precision_moments_as_float32():
+    pytest.importorskip("torchao.optim")
+    import torch
+    import torchao.optim
+
+    from unsloth.models.portable_resume import _requantize
+
+    p = torch.nn.Parameter(torch.zeros(64, 128, dtype = torch.bfloat16))
+    for cls in (torchao.optim.AdamW4bit, torchao.optim.AdamW8bit):
+        opt = cls([p], lr = 1e-3)
+        moment = torch.randn(64, 128) * 1e-3
+        moment[:16] = 0  # zero blocks: a bf16 / fp16 scale would underflow
+        for dtype in (torch.bfloat16, torch.float16):
+            low = moment.to(dtype)
+            got = _requantize(opt, "exp_avg", low, p)
+            want = opt._new_buffer(p, True)
+            want.copy_(low.float())
+            assert torch.equal(got.codes, want.codes) and torch.equal(got.scale, want.scale), (
+                cls,
+                dtype,
+            )
+            assert torch.isfinite(got.dequantize()).all(), (cls, dtype)
+
+
+def test_scheduler_lrs_follow_the_receiving_optimizer():
+    import torch
+
+    from unsloth.models.portable_resume import remap_scheduler_state
+
+    p = torch.nn.Parameter(torch.zeros(4))
+    opt = torch.optim.AdamW([p], lr = 1e-3)
+    saved = {"base_lrs": [torch.tensor(1e-3)], "_last_lr": [torch.tensor(5e-4)], "last_epoch": 2}
+    out = remap_scheduler_state(opt, saved)
+    assert out["base_lrs"] == [pytest.approx(1e-3)] and type(out["base_lrs"][0]) is float
+    assert type(out["_last_lr"][0]) is float and out["last_epoch"] == 2
+    plain = {"base_lrs": [1e-3], "_last_lr": [5e-4], "last_epoch": 2}
+    assert remap_scheduler_state(opt, plain) is plain

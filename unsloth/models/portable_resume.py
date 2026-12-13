@@ -402,7 +402,8 @@ def _requantize(inner, key, value, local):
         return value
     if type(buffer) is torch.Tensor:
         return _dense(value)
-    buffer.copy_(_dense(value).contiguous())
+    # torchao packs float32 moments: a bf16 / fp16 one would scale (and underflow) in its own dtype.
+    buffer.copy_(_dense(value).float().contiguous())
     return buffer
 
 
@@ -1111,16 +1112,23 @@ def _adapt_torchao_adam(inner, saved):
     """Must run before TP wraps the local moments in DTensors."""
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
+    groups = saved.get("param_groups", [])
+    # An all-dense torchao state (every moment too small to pack) still carries its tensor lr.
     if not quantized and not (
         isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
-        and any(
-            isinstance(entry, dict)
-            and type(entry.get("exp_avg")).__module__.startswith("torchao.optim.")
-            for entry in state.values()
+        and (
+            any(
+                isinstance(entry, dict)
+                and type(entry.get("exp_avg")).__module__.startswith("torchao.optim.")
+                for entry in state.values()
+            )
+            or any(
+                isinstance(live.get("lr"), float) and torch.is_tensor(group.get("lr"))
+                for live, group in zip(inner.param_groups, groups)
+            )
         )
     ):
         return saved
-    groups = saved.get("param_groups", [])
     if len(groups) != len(inner.param_groups):
         return saved
     state = dict(state)
@@ -1288,13 +1296,36 @@ def remap_scheduler_state(optimizer, state):
     """An LR scheduler state saved over the checkpoint's optimizer groups, re-indexed to this optimizer's groups
     after a portable load (a group split in two by tensor parallel / native FSDP2 takes its origin's entries)."""
     inner = _inner(optimizer) if optimizer is not None else None
+    if not isinstance(state, dict):
+        return state
     mapping = getattr(inner, "__dict__", {}).get("_unsloth_portable_groups")
-    if mapping is None or not isinstance(state, dict):
-        return state
-    origin, saved = mapping
-    if origin == list(range(saved)):
-        return state
-    return _remap_scheduler(state, origin, saved)
+    if mapping is not None and mapping[0] != list(range(mapping[1])):
+        state = _remap_scheduler(state, *mapping)
+    return _scheduler_lr_types(inner, state)
+
+
+_SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")
+
+
+def _scheduler_lr_types(inner, state):
+    """torchao's tensor lrs as floats for a torch optimizer: the scheduler would write them back into its groups,
+    which torch Adam refuses under foreach=True and otherwise steps per parameter."""
+    groups = getattr(inner, "param_groups", None) or []
+    out = None
+    for key in _SCHEDULER_LR_KEYS:
+        values = state.get(key)
+        if not isinstance(values, list) or len(values) != len(groups):
+            continue
+        fixed = [
+            float(v)
+            if isinstance(g.get("lr"), float) and torch.is_tensor(v) and v.numel() == 1
+            else v
+            for g, v in zip(groups, values)
+        ]
+        if any(a is not b for a, b in zip(fixed, values)):
+            out = dict(state) if out is None else out
+            out[key] = fixed
+    return state if out is None else out
 
 
 # Allowlist, not list length: SequentialLR's `_milestones` can match the group count by chance.
