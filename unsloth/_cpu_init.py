@@ -887,6 +887,19 @@ _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
 
 
+def _cpu_router_collate(collator, examples):
+    # A real attention_mask would disable packed-document isolation.
+    batch = type(collator).torch_call(collator, examples)
+    if "attention_mask" not in batch:
+        lengths = [len(row["input_ids"]) for row in examples]
+        if collator.padding_free:
+            lengths = [sum(lengths)]
+        width = batch["input_ids"].shape[1]
+        # Every batch carries the key: Accelerate's dispatch_batches concatenates by the first batch's keys.
+        batch["_unsloth_router_mask"] = torch.arange(width) < torch.tensor(lengths)[:, None]
+    return batch
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -939,7 +952,18 @@ def _install_cpu_context_parallel():
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
-        if manager is not None and manager.backend == "ulysses":
+        ulysses = manager is not None and manager.backend == "ulysses"
+        model = getattr(self, "model", None)
+        model_config = getattr(model, "config", None)
+        aux = manager is None and (
+            getattr(self, "aux_loss_enabled", False)
+            or getattr(
+                getattr(model_config, "text_config", None) or model_config,
+                "output_router_logits",
+                False,
+            )
+        )
+        if ulysses or aux:
             collator = getattr(self, "data_collator", None)
             config = getattr(self, "args", None)
             bfd = getattr(config, "packing", False) and getattr(
@@ -955,9 +979,16 @@ def _install_cpu_context_parallel():
                     and type(collator) is DataCollatorForLanguageModeling
                     and "torch_call" not in vars(collator)
                 ):
-                    # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
-                    collator.padding_free = True
-                    collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
+                    if ulysses:
+                        # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
+                        collator.padding_free = True
+                        collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
+                    else:
+                        router = _load_by_file(
+                            "models._cpu_router_aux", "models", "moe_router_aux.py"
+                        )
+                        if router.install_packed_router_aux_mask(model, cpu = True):
+                            collator.torch_call = functools.partial(_cpu_router_collate, collator)
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
             try:
                 _cpu_run_report().install_memory_report(self, cpu = True)
