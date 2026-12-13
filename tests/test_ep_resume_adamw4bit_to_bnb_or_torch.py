@@ -241,3 +241,22 @@ def test_ep_adamw4bit_resume_keeps_torch_amsgrad(bits):
         p.grad = torch.randn_like(p)
     opt.step()
     assert all(torch.isfinite(p).all() for p in model.parameters())
+
+
+@pytest.mark.skipif(not _bnb_cpu_optim(), reason = "bitsandbytes without CPU optimizers")
+def test_bnb_mixed_precision_checkpoint_is_not_taken_for_adamw4bit():
+    from unsloth.models.portable_resume import _prepare_packed_adam, _written_by_adamw_4bit
+
+    model = _Model()
+    groups = _groups(model)
+    groups[1]["optim_bits"] = 32  # a group key bitsandbytes keeps in its state dict
+    bnb.optim.GlobalOptimManager.get_instance().initialize()
+    opt = bnb.optim.AdamW(groups, lr = 1e-3, eps = EPS, optim_bits = 8)
+    bnb.optim.GlobalOptimManager.get_instance().override_config(model.norm.weight, "optim_bits", 32)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    opt.step()
+    saved = opt.state_dict()
+    assert saved["state"]
+    assert not _written_by_adamw_4bit(saved)
+    assert _prepare_packed_adam(_Trainer(model), opt, saved) is saved

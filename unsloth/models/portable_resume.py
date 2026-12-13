@@ -1500,12 +1500,18 @@ def _remap_embedding_bits(
 def _written_by_adamw_4bit(saved):
     # Any one marks AdamW4bit, even with no packed slot (small / unstepped weights stay dense):
     # packed codes, blockwise 8-bit beside dense moments, or only some groups at optim_bits 32.
-    from ..optimizers.cpu_offload_step import _is_q8_blockwise_entry
-
-    entries = [v for v in (saved.get("state") or {}).values() if isinstance(v, dict) and v]
+    # Inline, no unsloth.optimizers import: importing it probes the device, which a plain resume never needed.
+    entries = [
+        dict(v, **v[_BNB_WRAPPED]) if isinstance(v.get(_BNB_WRAPPED), dict) else v
+        for v in (saved.get("state") or {}).values()
+        if isinstance(v, dict) and v
+    ]
     if any("m_codes" in v and "v_codes" in v for v in entries):
         return True
-    if any(_is_q8_blockwise_entry(v) for v in entries) and any("exp_avg" in v for v in entries):
+    codes = [torch.is_tensor(v.get("state1")) and v["state1"].dtype == torch.uint8 for v in entries]
+    if any(torch.is_tensor(v.get("state1")) and not c for v, c in zip(entries, codes)):
+        return False  # float32 state1: bitsandbytes' own 32-bit state, never AdamW4bit's
+    if any(codes) and any("exp_avg" in v for v in entries):
         return True
     bits = [g.get("optim_bits") == 32 for g in saved.get("param_groups") or []]
     return any(bits) and not all(bits)
