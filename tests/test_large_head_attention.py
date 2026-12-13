@@ -171,7 +171,9 @@ def _reference(q, k, v, allowed):
     return (scores.softmax(-1) @ v).transpose(1, 2)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _ENGAGES, reason = "the kernel runs where the router engages: sm80+ or allowlisted ROCm"
+)
 @pytest.mark.parametrize("S", [17, 64, 131])
 @pytest.mark.parametrize("heads", [(4, 4), (8, 2), (8, 1)])
 @pytest.mark.parametrize("kind", ["causal", "packed", "right_pad"])
@@ -476,7 +478,9 @@ def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
     assert LH._SELF_CHECK[key] is False
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _ENGAGES, reason = "the kernel runs where the router engages: sm80+ or allowlisted ROCm"
+)
 def test_autotune_of_a_new_shape_adds_no_flush_buffer():
     dtype = _cuda_dtype()
     # G = 3 is not used elsewhere in this file, so this call autotunes fwd and bwd from scratch.
@@ -793,7 +797,9 @@ def test_router_sends_a_wide_row_stride_query_to_sdpa():
     torch.cuda.empty_cache()
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _ENGAGES, reason = "the kernel runs where the router engages: sm80+ or allowlisted ROCm"
+)
 def test_backward_copies_a_wide_row_stride_grad():
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     S = 5
@@ -967,7 +973,9 @@ def test_compiled_right_padded_global_attention_matches_sdpa_gradients(monkeypat
             torch.testing.assert_close(result.float(), reference, rtol = 0.04, atol = 0.04)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _ENGAGES, reason = "the kernel runs where the router engages: sm80+ or allowlisted ROCm"
+)
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 def test_dkdv_head_split_matches_unsplit(monkeypatch, heads):
     # One kv head over a short sequence left most SMs idle in the dK / dV pass; the split sums
@@ -1140,14 +1148,16 @@ def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
     assert LH._tiles(torch.device("cuda", 0)) is None
 
 
+# ROCm reports gfx11 / gfx12 as major 11 / 12 and its Triton has TensorDescriptor, but the TMA tables are NVIDIA only.
 _TMA = (
     has_real_cuda()
+    and torch.version.hip is None
     and LH.TensorDescriptor is not None
     and torch.cuda.get_device_capability()[0] >= 9
 )
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need NVIDIA sm90+ and Triton >= 3.4")
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 @pytest.mark.parametrize("kind", ["causal", "packed"])
 @pytest.mark.parametrize("S", [131, 1100])
@@ -1180,7 +1190,7 @@ def test_tma_path_matches_reference_and_the_pointer_kernels(monkeypatch, heads, 
         torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need NVIDIA sm90+ and Triton >= 3.4")
 def test_tma_failure_falls_back_to_the_pointer_kernels(monkeypatch):
     index = torch.cuda.current_device()
     monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
