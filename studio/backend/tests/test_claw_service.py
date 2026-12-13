@@ -1243,11 +1243,10 @@ async def test_blocked_bot_gets_each_answer_once_after_unblocking(claw, monkeypa
     fake.inject_text("question B")
     assert await _wait_status(["answered", "answered"]) == ["answered", "answered"]
     monkeypatch.setattr(service.client, "send_html_chunk", real)
-    fake.inject_text("/retry")
-    out = await _sent(fake, 0, count = 3)
-    texts = _texts(out)
-    assert texts[:2] == ["answer to A", "answer to B"]
-    assert texts[2].startswith("Resent 2 undelivered message")
+    # Whichever send gets there first (this one, or B's own attempt), each goes out once.
+    await service.flush_outbox()
+    texts = [t for t in _texts(fake.sent) if t.startswith("answer to")]
+    assert texts == ["answer to A", "answer to B"]
     assert len(script.calls) == 2
     assert await _wait_status(["done", "done"]) == ["done", "done"]
 
@@ -1298,7 +1297,7 @@ async def test_new_conversation_does_not_retry_old_failures(claw):
     seq = len(fake.sent)
     fake.inject_text("/retry")
     out = await _sent(fake, seq)
-    assert out[0]["text"] == "Nothing to retry."
+    assert "belong to an earlier conversation" in out[0]["text"]
     assert await _wait_status(["skipped"]) == ["skipped"]
 
 
@@ -1346,3 +1345,45 @@ async def test_long_identical_finding_is_still_a_repeat(claw):
     _run_job(service, "papers")
     finished = await _job_finished(service, "papers", 2)
     assert finished[-1]["outcome"] == "finding-repeat"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_releases_the_home_lock(claw, monkeypatch):
+    service, script, fake = claw
+    await service.stop()
+    real_prepare = claw_service.ClawService._prepare
+
+    def broken(self):
+        raise OSError("out is not a directory")
+
+    monkeypatch.setattr(claw_service.ClawService, "_prepare", broken)
+    with pytest.raises(OSError):
+        await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    assert not service.running and service.client is None and service._home_lock is None
+    monkeypatch.setattr(claw_service.ClawService, "_prepare", real_prepare)
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    assert service.running
+
+
+@pytest.mark.asyncio
+async def test_retry_after_new_skips_a_turn_of_the_old_conversation(claw):
+    """/new while a turn runs, then that turn fails: its message belongs to the old
+    conversation, so /retry in the new one skips it instead of answering nothing."""
+    service, script, fake = claw
+    script.delay = 1.0
+    script.reply = lambda messages, context, thread: TurnFailed("failed", "template error")
+    fake.inject_text("question")
+    deadline = time.time() + 10
+    while time.time() < deadline and not service._turn_active:
+        await asyncio.sleep(0.05)
+    fake.inject_text("/new")
+    assert await _wait_status(["failed"]) == ["failed"]
+    calls = len(script.calls)
+    seq = len(fake.sent)
+    fake.inject_text("/retry")
+    out = await _sent(fake, seq)
+    assert "belong to an earlier conversation" in out[0]["text"]
+    await asyncio.sleep(0.5)
+    assert len(script.calls) == calls
+    assert not any("Nothing to answer" in t for t in _texts(fake.sent))
+    assert await _wait_status(["skipped"]) == ["skipped"]

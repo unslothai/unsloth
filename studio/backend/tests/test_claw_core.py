@@ -75,7 +75,7 @@ def test_inbound_is_scoped_to_the_pairing():
     assert [row["text"] for row in store.queued_inbound(7, 1)] == ["mine"]
     for row in (mine, other_chat, other_bot):
         store.mark_inbound([row["id"]], "failed", "turn-1")
-    assert store.requeue_failed(7, 2) == (1, 0)
+    assert store.requeue_failed(7, 2, "thread") == (1, 0)
     assert [row["text"] for row in store.queued_inbound(7, 2)] == ["other chat"]
     assert store.queued_inbound(7, 1) == [] and store.queued_inbound(8, 1) == []
 

@@ -270,7 +270,15 @@ class ClawService:
                     "Another Unsloth Studio process is running the claw for this Studio home."
                 ) from None
             self._home_lock = home_lock
-            await asyncio.to_thread(self._prepare)
+            try:
+                await asyncio.to_thread(self._prepare)
+            except BaseException:
+                # A failed start leaves nothing held: the next start must be able to try again.
+                home_lock.release()
+                self._home_lock = None
+                await client.close()
+                self.client = None
+                raise
             self.running = True
             self._last_subscriber_at = time.monotonic()
             self._tasks = [
@@ -735,7 +743,7 @@ class ClawService:
             ],
             return_rows = False,
         )
-        store.set_inbound_message(inbound["id"], message_id)
+        store.set_inbound_message(inbound["id"], message_id, thread_id)
 
     @staticmethod
     def _branch_leaf(thread_id: str, role: Optional[str] = None) -> Optional[str]:
@@ -1662,7 +1670,10 @@ class ClawService:
         elif command == "/retry":
             # Failed messages run again; undelivered replies are resent as generated.
             count, skipped = await asyncio.to_thread(
-                store.requeue_failed, self.bot_id, self.owner_chat
+                store.requeue_failed,
+                self.bot_id,
+                self.owner_chat,
+                await asyncio.to_thread(self._ensure_thread),
             )
             if count:
                 self._lane_wake.set()
@@ -1680,14 +1691,14 @@ class ClawService:
                 parts.append(f"Retrying {count} failed message(s).")
             if skipped:
                 parts.append(
-                    f"{skipped} older failed message(s) were followed by newer ones, so they were "
-                    "not answered out of order: send them again if they still need an answer."
+                    f"{skipped} older failed message(s) belong to an earlier conversation or were "
+                    "followed by newer ones, so they were not answered out of order: send them "
+                    "again if they still need an answer."
                 )
             await self.notify(" ".join(parts) if parts else "Nothing to retry.")
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
-            await asyncio.to_thread(store.skip_failed, self.bot_id, self.owner_chat)
             await self.notify("Started a fresh conversation. The old one stays in Studio.")
             state = await self.model_state()
             if state.get("ready") and state.get("context"):

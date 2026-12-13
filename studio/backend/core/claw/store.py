@@ -28,7 +28,8 @@ _SCHEMA = (
         created_at INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued',
         turn_id TEXT,
-        user_message_id TEXT)""",
+        user_message_id TEXT,
+        thread_id TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_inbound_status ON claw_inbound(status, created_at)""",
     """CREATE TABLE IF NOT EXISTS claw_jobs (
         id TEXT PRIMARY KEY,
@@ -84,8 +85,9 @@ def now_ms() -> int:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(claw_inbound)")}
-    if "bot_id" not in columns:
-        conn.execute("ALTER TABLE claw_inbound ADD COLUMN bot_id INTEGER")
+    for column, kind in (("bot_id", "INTEGER"), ("thread_id", "TEXT")):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE claw_inbound ADD COLUMN {column} {kind}")
 
 
 @contextmanager
@@ -204,31 +206,23 @@ def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
     return [_inbound_from_row(row) for row in rows]
 
 
-def skip_failed(bot_id: Optional[int], chat_id: int) -> int:
-    """/new: failures of the conversation being closed are not retried in the next one."""
-    with connect() as conn:
-        return conn.execute(
-            "UPDATE claw_inbound SET status = 'skipped' WHERE status = 'failed' AND bot_id IS ?"
-            " AND chat_id = ?",
-            (bot_id, chat_id),
-        ).rowcount
-
-
 def requeue_failed(
     bot_id: Optional[int],
     chat_id: int,
+    thread_id: str,
     limit: int = 5,
 ) -> tuple[int, int]:
-    """/retry: failed messages at the end of the conversation go back to the queue. One that
-    newer messages followed is not answered out of order: it is marked skipped and counted, so
-    the owner can send it again. Returns (requeued, skipped)."""
+    """/retry: failed messages at the end of the current conversation go back to the queue. One
+    saved in an earlier conversation, or that newer messages followed, is not answered out of
+    order: it is marked skipped and counted, so the owner can send it again.
+    Returns (requeued, skipped)."""
     with connect("BEGIN IMMEDIATE") as conn:
         failed = conn.execute(
-            "SELECT id, NOT EXISTS (SELECT 1 FROM claw_inbound n WHERE n.bot_id IS f.bot_id"
-            " AND n.chat_id = f.chat_id AND n.created_at > f.created_at AND n.status != 'failed')"
-            " AS at_end FROM claw_inbound f WHERE status = 'failed' AND bot_id IS ? AND chat_id = ?"
-            " ORDER BY created_at DESC",
-            (bot_id, chat_id),
+            "SELECT id, (user_message_id IS NULL OR thread_id = ?) AND NOT EXISTS (SELECT 1"
+            " FROM claw_inbound n WHERE n.bot_id IS f.bot_id AND n.chat_id = f.chat_id AND"
+            " n.created_at > f.created_at AND n.status != 'failed') AS at_end FROM claw_inbound f"
+            " WHERE status = 'failed' AND bot_id IS ? AND chat_id = ? ORDER BY created_at DESC",
+            (thread_id, bot_id, chat_id),
         ).fetchall()
         retry = [row["id"] for row in failed if row["at_end"]][:limit]
         skip = [row["id"] for row in failed if row["id"] not in retry]
@@ -265,11 +259,12 @@ def release_turn(ids: list[str], status: str) -> None:
         )
 
 
-def set_inbound_message(inbound_id: str, user_message_id: str) -> None:
+def set_inbound_message(inbound_id: str, user_message_id: str, thread_id: str) -> None:
+    """Where the message was saved: /retry only answers messages of the current conversation."""
     with connect() as conn:
         conn.execute(
-            "UPDATE claw_inbound SET user_message_id = ? WHERE id = ?",
-            (user_message_id, inbound_id),
+            "UPDATE claw_inbound SET user_message_id = ?, thread_id = ? WHERE id = ?",
+            (user_message_id, thread_id, inbound_id),
         )
 
 
