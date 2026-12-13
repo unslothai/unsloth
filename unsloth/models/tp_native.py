@@ -8528,7 +8528,7 @@ def _tp_forward_set_epoch(data_loader):
         # accelerate < 1.7 and leaves Transformers 5.x only the BatchSampler to call.
         hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
         if callable(hook):
-            shard.set_epoch = hook
+            _tp_install_batch_set_epoch(shard, hook)
         return
     from transformers import trainer_pt_utils
 
@@ -8548,7 +8548,27 @@ def _tp_forward_set_epoch(data_loader):
         for target in targets:
             target(epoch)
 
-    shard.set_epoch = set_epoch
+    _tp_install_batch_set_epoch(shard, set_epoch)
+
+
+def _tp_install_batch_set_epoch(batch_sampler, set_epoch):
+    batch_sampler.set_epoch = set_epoch
+    batch_sampler._unsloth_tp_set_epoch_forward = True
+    try:
+        from accelerate.data_loader import SkipBatchSampler
+    except Exception:
+        return
+    if hasattr(SkipBatchSampler, "set_epoch"):
+        return
+
+    # Transformers 5.0-5.16 resume with skip_first_batches, then call set_epoch only on the skipped loader, whose
+    # SkipBatchSampler accelerate cannot see through: forward to the batch samplers marked here, nothing else.
+    def _unsloth_skip_set_epoch(self, epoch):
+        inner = getattr(self, "batch_sampler", None)
+        if getattr(inner, "_unsloth_tp_set_epoch_forward", False):
+            inner.set_epoch(epoch)
+
+    SkipBatchSampler.set_epoch = _unsloth_skip_set_epoch
 
 
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):

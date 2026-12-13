@@ -143,10 +143,10 @@ class _EpochAwareRows(list):
 
 
 @pytest.mark.parametrize("dp", [1, 2], ids = ["tp", "dp_x_tp"])
-@pytest.mark.parametrize("order", ["transformers_4", "transformers_5"])
+@pytest.mark.parametrize("order", ["transformers_4", "transformers_5_0", "transformers_5_17"])
 def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
-    # Real accelerate loaders, both Trainer call orders: 4.x calls set_epoch before skip_first_batches, 5.x after
-    # it and then on the wrapped batch sampler.
+    # Real accelerate loaders, each Trainer call order: 4.x calls set_epoch before skip_first_batches, 5.0-5.16
+    # after it on the skipped loader only, 5.17+ also on the batch sampler the skip wraps.
     trl_utils = pytest.importorskip("trl.trainer.utils")
     data_loader = pytest.importorskip("accelerate.data_loader")
     import torch
@@ -178,7 +178,7 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
             loader = data_loader.skip_first_batches(loader, 2)
             loader.set_epoch(1)
             wrapped = getattr(loader.batch_sampler, "batch_sampler", None)
-            if hasattr(wrapped, "set_epoch"):
+            if order == "transformers_5_17" and hasattr(wrapped, "set_epoch"):
                 wrapped.set_epoch(1)
         got = [int(x) for batch in loader for x in batch]
         assert got == perms[1][rank::dp][2:], (rank, got, perms)
