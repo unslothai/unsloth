@@ -4765,6 +4765,17 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     except Exception as e:
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
+    if trainer_file in ("dpo_trainer", "kto_trainer"):
+        # TRL >= 0.29 (DPO) / 1.8 (KTO) key the precomputed reference cache with hash_module.
+        if callable(getattr(created_module, "hash_module", None)):
+            created_module.hash_module = functools.partial(
+                _sharded_reference_hash, created_module.hash_module
+            )
+        try:
+            _wrap_fsdp2_precompute_reshard(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reshard {RLTrainer_name}'s reference precompute: {e}")
+
     if trainer_file == "dpo_trainer":
         try:
             _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
@@ -5027,6 +5038,66 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
         return f"{indent}if not _unsloth_tp_skip_ref_adapter(model, {trainer!r}):\n{body}"
 
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+
+
+def _sharded_reference_hash(original, module):
+    """TRL's hash_module calls numpy(), which cannot read the DTensors of Unsloth tensor parallel and native FSDP2
+    models. Hash each rank's local shards with their layout instead and combine the per rank digests, so a change on
+    any rank invalidates the cache. Only 32 byte digests cross ranks, never a full weight. Other models keep TRL's hash."""
+    from ._utils import _is_unsloth_tensor_parallel
+    from .fsdp2_native import is_native_fsdp2
+
+    if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
+        return original(module)
+
+    import hashlib
+    import torch.distributed as dist
+    from .tp_native import _flag_device, _is_dtensor
+
+    digest = hashlib.sha256(b"unsloth-sharded-reference-v1")
+    for name, tensor in sorted(module.state_dict().items()):
+        layout = None
+        if _is_dtensor(tensor):
+            layout = (tensor.device_mesh.get_coordinate(), tensor.placements, tuple(tensor.shape))
+            tensor = tensor.to_local()
+        digest.update(repr((name, layout, tensor.dtype, tuple(tensor.shape))).encode())
+        # Raw storage bytes (bf16 included), one local shard at a time.
+        digest.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
+
+    # TRL broadcasts rank 0's key, so every rank's digest has to be folded in.
+    local = torch.tensor(list(digest.digest()), dtype = torch.uint8, device = _flag_device())
+    hashes = [torch.empty_like(local) for _ in range(dist.get_world_size())]
+    dist.all_gather(hashes, local)
+    return hashlib.sha256(torch.stack(hashes).cpu().numpy().tobytes()).hexdigest()
+
+
+def _wrap_fsdp2_precompute_reshard(trainer_class):
+    """With native FSDP2 and no separate ref_model, the reference precompute runs no-grad forwards with the adapters
+    disabled. PEFT flips requires_grad while FSDP2 holds gathered parameters, and no backward reshards afterwards,
+    so the optimizer would be built on gathered weights with the wrong trainable set. Reshard and restore the flags."""
+    original = getattr(trainer_class, "_precompute_ref_logps", None)
+    if not callable(original) or getattr(original, "_unsloth_fsdp2_reshard", False):
+        return
+
+    @functools.wraps(original)
+    def _precompute_ref_logps(self, *args, **kwargs):
+        model = getattr(self, "model", None)
+        from .fsdp2_native import is_native_fsdp2
+
+        if getattr(self, "ref_model", None) is not None or not is_native_fsdp2(model):
+            return original(self, *args, **kwargs)
+        saved = [(p, p.requires_grad) for p in model.parameters()]
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            from .fsdp2_save import _reshard_units, fsdp2_units
+            _reshard_units(fsdp2_units(model))
+            for p, enabled in saved:
+                if p.requires_grad != enabled:
+                    p.requires_grad_(enabled)
+
+    _precompute_ref_logps._unsloth_fsdp2_reshard = True
+    trainer_class._precompute_ref_logps = _precompute_ref_logps
 
 
 def _wrap_dpo_precompute_cache_key(trainer_class):
