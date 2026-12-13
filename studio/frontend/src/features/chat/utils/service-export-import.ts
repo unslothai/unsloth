@@ -11,6 +11,23 @@ export interface OpenAIStyleRecord {
   messages: Json[];
 }
 
+// Symbol-keyed so a time key in imported JSON cannot set it.
+export const SOURCE_TIME = Symbol("sourceTime");
+
+const MAX_EPOCH_MS = 8.64e15;
+
+function sentAt(time: unknown): { [SOURCE_TIME]?: number } {
+  const ms =
+    typeof time === "number"
+      ? time * 1000
+      : typeof time === "string"
+        ? Date.parse(time)
+        : Number.NaN;
+  return ms > 0 && ms <= MAX_EPOCH_MS
+    ? { [SOURCE_TIME]: Math.round(ms) }
+    : {};
+}
+
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -73,6 +90,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
     const metadata = isObject(message.metadata) ? message.metadata : {};
     const content = isObject(message.content) ? message.content : {};
     const kind = content.content_type;
+    const sent = sentAt(message.create_time);
     if (
       role === "system" ||
       metadata.is_visually_hidden_from_conversation === true ||
@@ -105,7 +123,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       .trim();
 
     if (role === "user") {
-      if (text) messages.push({ role: "user", content: text });
+      if (text) messages.push({ role: "user", content: text, ...sent });
       continue;
     }
     if (role === "assistant") {
@@ -132,6 +150,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
               function: { name: recipient, arguments: JSON.stringify(args) },
             },
           ],
+          ...sent,
         });
         reasoning = [];
         continue;
@@ -143,6 +162,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
           ...reasoningParts(),
           ...(text ? [{ type: "text", text }] : []),
         ],
+        ...sent,
       });
       reasoning = [];
       continue;
@@ -229,21 +249,29 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         ),
         ...files,
       ].join("\n\n");
-      if (text) messages.push({ role: "user", content: text });
+      if (text)
+        messages.push({
+          role: "user",
+          content: text,
+          ...sentAt(message.created_at),
+        });
       continue;
     }
     if (message.sender !== "assistant") continue;
     let parts: Json[] = [];
+    let sent = sentAt(message.created_at);
     const flush = (toolCalls?: Json[]) => {
       if (parts.length === 0 && !toolCalls) return;
       messages.push({
         role: "assistant",
         content: parts,
         ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        ...sent,
       });
       parts = [];
     };
     for (const block of blocks) {
+      sent = { ...sent, ...sentAt(block.stop_timestamp) };
       if (
         block.type === "text" &&
         typeof block.text === "string" &&
