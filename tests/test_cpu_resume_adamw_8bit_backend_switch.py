@@ -145,7 +145,9 @@ def _run(
 @pytest.mark.parametrize("writer,resumer", [("1", "0"), ("0", "1")])
 def test_adamw_8bit_resume_across_cpu_8bit_opt_in(tmp_path, writer, resumer):
     if not _bnb_cpu_8bit():
-        pytest.skip("needs bitsandbytes >= 0.50 with CPU 8-bit optimizers")
+        pytest.skip(
+            reason = "the CPU 8-bit backend needs bitsandbytes >= 0.50 with CPU 8-bit optimizers"
+        )
     saved = _run(tmp_path, "save", writer, tmp_path / "run")
     assert saved["optimizer"] == ("bitsandbytes.AdamW" if writer == "1" else "torch.AdamW"), saved
     got = _run(tmp_path, "resume", resumer, tmp_path / "resumed", tmp_path / "run" / "checkpoint-2")
