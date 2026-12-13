@@ -2057,6 +2057,9 @@ def make_ancestral_scheduler(base_scheduler: Any) -> Any:
             memo[id(self)] = new
             for key, value in self.__dict__.items():
                 setattr(new, key, value if key == "noise_generator" else copy.deepcopy(value, memo))
+            # keep_tokens is the video stream's first-frame constraint; step() matches it by token count alone, so an
+            # audio clone with an equal count (half-res stage one at 1-2 fps) would skip its ancestral noise.
+            new.keep_tokens = None
             return new
 
         def step(self, model_output, timestep, sample, *args: Any, **kwargs: Any):  # type: ignore[override]
