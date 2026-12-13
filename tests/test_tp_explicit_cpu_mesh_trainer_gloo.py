@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An explicit CPU tensor parallel mesh trains in the HF Trainer without UNSLOTH_TP_SIZE.
-
-The CPU loader does not install the Trainer integration the GPU loader does, and an explicit
-apply_tensor_parallel(model, init_device_mesh("cpu", ...)["tp"]) has no launch flag to install it at import.
-Accelerate then wrapped the tp ranks in DDP, whose state sync failed on the mixed Tensor / DTensor
-parameters before the first update. apply_tensor_parallel on a CPU mesh installs the wrapper itself; the
-losses equal one process under the same integration. The tp ranks never patch the Trainer by hand: that
-is what the fix must do."""
+"""The tp ranks must not patch the Trainer by hand: on a CPU mesh apply_tensor_parallel installs the integration."""
 
 import multiprocessing
 import os
@@ -16,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -66,7 +59,7 @@ def _case(rank, world, tmp, tp):
     out = {"wrapped_before": wrapped_before, "error": None, "losses": []}
     try:
         trainer.train()
-    except Exception as e:  # main: DDP state sync on mixed Tensor / DTensor parameters
+    except Exception as e:
         out["error"] = f"{type(e).__name__}: {e}"
         return out
     out["losses"] = [h["loss"] for h in trainer.state.log_history if "loss" in h]
