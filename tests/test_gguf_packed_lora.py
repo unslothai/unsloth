@@ -1486,7 +1486,6 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_without_kerne
     available = getattr(quantizer_module, "is_kernels_available", None)
     if available is not None and available():
         pytest.skip("kernels is installed: the ggml-attn backend can register")
-    # The loader's name cache is process-wide: start clean and undo afterwards.
     monkeypatch.setattr(flash_utils, "_loaded_implementation", None, raising = False)
     _write_llama_gguf(tmp_path / "tiny.gguf")
     for _ in range(2):
