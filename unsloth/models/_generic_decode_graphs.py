@@ -419,8 +419,6 @@ def _static_layer_types():
         return (), ()
     from ._kv_cache import GrowableLayer
 
-    # StaticCompressedLayer (Qwen4's QSA indexer, transformers 5.27+) is a StaticLayer plus fixed-address
-    # compressed streams updated in place on the device; _compressed_states() snapshots and keys them.
     full = tuple(
         t
         for t in (
@@ -442,7 +440,6 @@ def _static_layer_types():
 
 
 _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
-# Exact type: only it holds compressed streams, so other layers skip _compressed_states() per decode step.
 _COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
 
 
@@ -487,8 +484,7 @@ def _linear_states(layer):
 
 
 def _compressed_states(layer):
-    """Compressed streams + tails of a StaticCompressedLayer (empty for other layers): fixed addresses
-    written in place each step, the tail from the previous tail (not idempotent)."""
+    """Compressed streams + tails at fixed addresses; tails advance per step (not idempotent)."""
     out = []
     for name in ("compressed_states", "compression_tails"):
         streams = layer.__dict__.get(name)
@@ -827,9 +823,7 @@ class _State:
         self.cache_sig = None
         # Keys refused for the process (host sync in capture, host state, validation mismatch).
         self.refused = {}
-        # Keys whose capture raised (a host copy / sync inside the step, not out of memory): the same
-        # step raises again, so unlike `refused` these outlive invalidate() (weights / adapters change,
-        # every RL step); call_eager then sends the rest of the call eager without building the key.
+        # Non-OOM capture failures repeat per key: unlike `refused`, they outlive invalidate().
         self.capture_failed = {}
         self.call_eager = None
         self.validated = set()
@@ -1429,9 +1423,7 @@ def _linear_reason(layer):
     flags = getattr(layer, "has_previous_state", None)
     # Dict per state index (5.17+), else one bool plus is_*_initialized flags.
     if isinstance(flags, dict):
-        # Only the slots the model uses: Qwen4 sizes every layer for 3 states (GDN, PLE short conv,
-        # n-gram context) and most layers fill one, so the others stay False forever. A slot with a
-        # conv state must have taken its prefill (has_previous_state flips on the host there).
+        # Only slots in use (unused stay False forever); a conv slot must have had its prefill.
         conv = getattr(layer, "is_conv_states_initialized", None)
         rec = getattr(layer, "is_recurrent_states_initialized", None)
         if isinstance(conv, dict) and isinstance(rec, dict):

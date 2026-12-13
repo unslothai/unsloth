@@ -108,7 +108,6 @@ def _compressed(layer):
 def _states(cache):
     out = []
     for layer in cache.layers:
-        # The per-layer length too: Qwen4's get_seq_length() reads layer 0, a linear layer's device counter.
         out.append(torch.as_tensor(layer.get_seq_length()).clone().cpu())
         if type(layer) is cache_utils.LinearAttentionLayer:
             out.extend(GG._linear_states(layer))
