@@ -4053,7 +4053,7 @@ html[data-chat-font] .aui-root {
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
-		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(34rem * var(--plus-s)));
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(382px * var(--plus-s)));
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.1);
 	}
 	/* ChatGPT's panel sits a step darker than its composer: 70% of the way from the page to the
@@ -5624,13 +5624,13 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-/* ChatGPT's scrollbar: a 7px pill, 10px in from the panel's edge and 11px clear of its ends, always
-   shown. The bar is 17px wide with a transparent 10px right border, so the thumb sits off the edge. */
+/* ChatGPT's scrollbar: a 6px pill, 10px in from the panel's edge and 11px clear of its ends, always
+   shown. The bar is 16px wide with a transparent 10px right border, so the thumb sits off the edge. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: calc(17px * var(--ui-space-scale, 1));
+	width: calc(16px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	margin-block: calc(11px * var(--ui-space-scale, 1));
