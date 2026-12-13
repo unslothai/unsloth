@@ -123,5 +123,6 @@ def test_gate_matches_this_interpreter():
     out = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output = True, text = True, timeout = 60
     )
+    assert out.returncode == 0 and out.stdout.strip() in ("ok", "lost"), out
     lost = out.stdout.strip() == "lost"
     assert lost is python_has_pool_refork_hang(sys.version_info[:3], sys.platform), out
