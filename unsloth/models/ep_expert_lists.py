@@ -1013,7 +1013,12 @@ def _live_dtypes(model, group, adapter):
     local = []
     for _, shard, lst in containers:
         template = lst.__dict__["_template"]
-        names = [n for n, _ in template.named_parameters()]
+        # Only what the gather sends (gather_list_state's entries): an adapter save skips frozen base weights.
+        names = [
+            n
+            for n, meta in template.named_parameters()
+            if not adapter or meta.requires_grad or "lora_" in n
+        ]
         if not adapter and getattr(
             shard, "uniform_buffers", True
         ):  # else not gathered (or refused below)
@@ -1035,7 +1040,17 @@ def _live_dtypes(model, group, adapter):
         slots = {}
         for (e, n), dtype in actual.items():
             key = (e % shard.per_rank, n)
-            slots[key] = dtype if key not in slots else torch.promote_types(slots[key], dtype)
+            if key in slots and slots[key] != dtype:
+                try:
+                    dtype = torch.promote_types(slots[key], dtype)
+                except (
+                    RuntimeError
+                ):  # float8 promotes to nothing; every rank sees the same map, so all raise
+                    raise NotImplementedError(
+                        f"Unsloth: save_pretrained under expert parallel cannot gather the expert tensor {n} "
+                        f"stored as both {slots[key]} and {dtype} across experts; save the adapter instead."
+                    ) from None
+            slots[key] = dtype
         out.append((actual, slots))
     return out
 

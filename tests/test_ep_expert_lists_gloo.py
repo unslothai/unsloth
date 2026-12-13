@@ -1219,7 +1219,9 @@ def _case_cast_after_shard(
     with torch.no_grad():
         for n, t in list(model.named_parameters()) + list(model.named_buffers()):
             e = int(n.split(".experts.")[1].split(".")[0]) if ".experts." in n else 0
-            if not mixed or e % 2 == 0:
+            if (
+                not mixed or e < 2
+            ):  # mixed: experts 0, 1 (rank 0) float32, 2, 3 (rank 1) bf16, one slot each
                 t.data = t.data.float()
             t.copy_(
                 torch.randn(t.shape, generator = g) * 1e-3 + 0.1
@@ -1247,7 +1249,15 @@ def _case_agree_upcast(rank, world, tmp):
     model._unsloth_cpu_lora_dtype = torch.bfloat16
     dtype = torch.bfloat16 if rank == world - 1 else torch.float32
     epn._float32_lora_for(model, {"q.lora_A.default": torch.ones(4, 8, dtype = dtype)})
-    return {"dtype": model.q.lora_A["default"].dtype}
+    first = model.q.lora_A["default"].dtype
+    # The CPU trainer clears the marker on a rank with no bf16 adapter (no experts of an expert-only LoRA): it
+    # still joins the vote instead of leaving the others waiting.
+    model.q.lora_A["default"].data = model.q.lora_A["default"].data.to(torch.bfloat16)
+    if rank == world - 1:
+        model._unsloth_cpu_lora_dtype = None
+        model.q.lora_A["default"].requires_grad_(False)
+    epn._float32_lora_for(model, {"q.lora_A.default": torch.ones(4, 8, dtype = dtype)})
+    return {"dtype": first, "unmarked_vote": model.q.lora_A["default"].dtype}
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -1274,3 +1284,44 @@ def test_ep_resume_upcast_is_agreed_across_ranks():
     results = _spawn("_case_agree_upcast", world = 3)
     assert all(r is not None and "error" not in r for r in results), results
     assert [r["dtype"] for r in results] == [torch.float32] * 3
+    assert [r["unmarked_vote"] for r in results] == [torch.float32] * 2 + [torch.bfloat16]
+
+
+def _case_frozen_float8_experts(rank, world, tmp):
+    # Frozen base weights stored as float8 on some experts, bf16 on others: the adapter save sends only the
+    # trainable tensors; a whole-model save refuses on every rank (float8 promotes to nothing) instead of hanging.
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, _, epn = _modules()
+    lists = epn._lists()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(_FixedRouterMoE([], E = 4)).to(torch.bfloat16)
+    for e, expert in enumerate(model[0].experts):
+        for linear in (expert[0], expert[2]):
+            linear.weight.requires_grad_(False)
+            if e < 2:
+                linear.weight.data = linear.weight.data.to(torch.float8_e4m3fn)
+    epn.apply_expert_parallel(model, mesh)
+    live = {
+        n: p.detach().clone()
+        for n, p in model.named_parameters()
+        if ".experts." in n and p.requires_grad
+    }
+    adapter = lists.gather_list_state(model, mesh.get_group(), dst = 0, adapter = True)
+    try:
+        lists.gather_list_state(model, mesh.get_group(), dst = 0)
+        whole = "gathered"
+    except NotImplementedError as exc:
+        whole = str(exc)
+    return {"live": live, "adapter": adapter, "whole": whole}
+
+
+def test_ep_expert_lists_frozen_float8_experts_save_the_adapter():
+    results = _spawn("_case_frozen_float8_experts")
+    assert all(r is not None and "error" not in r for r in results), results
+    live = {k: v for r in results for k, v in r["live"].items()}
+    assert set(results[0]["adapter"]) == set(live)
+    for k, v in live.items():
+        assert torch.equal(results[0]["adapter"][k], v), k
+    assert all("stored as both" in r["whole"] for r in results), [r["whole"] for r in results]

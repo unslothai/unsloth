@@ -2147,11 +2147,9 @@ def _float32_lora_for(model, weights):
         for c in (model, getattr(model, "base_model", None))
         if c is not None and hasattr(c, "__dict__")
     )
-    if not marked:
-        return
     # Only tensors loaded into trainable adapters decide: the cast leaves frozen (inactive) adapters as they are.
     trainable = {n for n, p in model.named_parameters() if p.requires_grad}
-    saved_float32 = any(
+    upcast = marked and any(
         ".lora_" in name
         and name in trainable
         and torch.is_tensor(value)
@@ -2160,14 +2158,14 @@ def _float32_lora_for(model, weights):
     )
     import torch.distributed as dist
 
-    # Collective (every caller runs on every rank; the marker is the same on all): a rank loading no float32
-    # tensor (one holding no experts) still upcasts its replicated adapters with the others, or data parallel
-    # sees mismatched dtypes.
+    # Collective on every rank whatever its marker (the CPU trainer clears it on a rank with no bf16 adapter, such
+    # as one holding no experts of an expert-only LoRA): a rank loading no float32 tensor still upcasts its
+    # replicated adapters with the others, or data parallel sees mismatched dtypes.
     if dist.is_available() and dist.is_initialized():
-        flag = torch.tensor([int(saved_float32)], device = _group_device(None))
+        flag = torch.tensor([int(upcast)], device = _group_device(None))
         dist.all_reduce(flag, op = dist.ReduceOp.MAX)
-        saved_float32 = bool(flag.item())
-    if not saved_float32:
+        upcast = bool(flag.item())
+    if not upcast:
         return
     from unsloth_zoo.cpu.loader import _cast_lora_adapters
 
