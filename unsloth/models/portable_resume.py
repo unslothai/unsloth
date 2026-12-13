@@ -1327,7 +1327,12 @@ def _sharded_trainer(trainer):
     return False
 
 
-def _remap_embedding_bits(trainer, inner, state_dict):
+def _remap_embedding_bits(
+    trainer,
+    inner,
+    state_dict,
+    split_groups = None,
+):
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
@@ -1345,6 +1350,19 @@ def _remap_embedding_bits(trainer, inner, state_dict):
     for name, p in trainer.model.named_parameters():
         if p.requires_grad:
             plain[int(name not in decay)].append(p)
+    if split_groups is not None:
+        # Recent Trainer splits by mesh in first-seen order *before* AdamW4bit
+        # moves embeddings. Older Trainer leaves the split to TP afterwards.
+        import transformers.trainer as trainer_module
+        mixed = getattr(trainer_module, "has_mixed_dtensor", None)
+        if mixed is not None and mixed(p for group in plain for p in group):
+            meshes = []
+            for group in plain:
+                by_mesh = {}
+                for p in group:
+                    by_mesh.setdefault(getattr(p, "device_mesh", None), []).append(p)
+                meshes.extend(by_mesh.values())
+            plain = meshes
     parts = []
     for emb in (False, True):
         for group in plain:
@@ -1352,6 +1370,16 @@ def _remap_embedding_bits(trainer, inner, state_dict):
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
+    if split_groups is not None:
+        # TP splits each Trainer group by DTensor vs plain before the scheduler is built.
+        def split(layout):
+            return [
+                (group["params"], emb)
+                for ps, emb in layout
+                for group in split_groups([{"params": ps}])
+            ]
+
+        plain, parts = split(plain), split(parts)
     before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
@@ -1365,6 +1393,16 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         for i, ((ps, _), g) in enumerate(zip(before, saved))
         for p, k in zip(ps, g["params"])
     }
+    if split_groups is not None:
+        # Reject an ambiguous ordering (e.g. equal group sizes across Trainer versions).
+        sharded = {i for i, key in state_dict["dtensor"]}
+        for ps, _ in before:
+            for p in ps:
+                i = slots[id(p)][1]
+                if i in state_dict["state"] and (i in sharded) != hasattr(p, "_local_tensor"):
+                    raise RuntimeError(
+                        "Unsloth: TP optimizer shard order differs from the checkpoint."
+                    )
     source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
     for live in inner.param_groups:
         # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.

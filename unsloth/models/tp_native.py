@@ -9522,7 +9522,16 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     if payload is _PORTABLE:
         _load_portable_optimizer(self.model, self.optimizer, checkpoint)
     elif payload.get("optimizer") is not None:
-        _load_optimizer_local_state(self.optimizer, payload["optimizer"])
+        from .fsdp2_native import _inner_optimizer, split_param_groups
+
+        saved = payload["optimizer"]
+        inner = _inner_optimizer(self.optimizer)
+        if getattr(inner, "_embedding_numels", ()):
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            from .portable_resume import _remap_embedding_bits
+            if isinstance(inner, AdamW4bitFromTrainer):
+                saved = _remap_embedding_bits(self, inner, saved, split_param_groups)
+        _load_optimizer_local_state(self.optimizer, saved)
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
