@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: get_peft_model(lora_dtype = torch.bfloat16) with an optimizer that cannot round bfloat16 updates
-stochastically (AdamW4bit) trains float32 adapters and saves them as float32. A Trainer resume reloads that
-checkpoint before it builds the optimizer, so it used to copy the float32 values into the still bfloat16
-adapters and round most small updates away. The resumed run now starts from the saved values exactly and
-matches the uninterrupted run."""
+"""CPU backend: resuming a bfloat16 lora_dtype run whose checkpoint holds float32 adapters (AdamW4bit) must
+restore the saved values exactly and match the uninterrupted run."""
 
 from __future__ import annotations
 

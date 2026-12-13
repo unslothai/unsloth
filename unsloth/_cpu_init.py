@@ -908,11 +908,8 @@ def _checkpoint_lora_is_float32(checkpoint):
 
 
 def _install_cpu_float32_lora_resume():
-    # lora_dtype = torch.bfloat16 adapters train in float32 when the optimizer cannot round bfloat16 updates
-    # stochastically (AdamW4bit, Adafactor, SGD, ...: unsloth_zoo's _float32_lora_without_sr), so their
-    # checkpoints hold float32 LoRA weights. Trainer reloads them before it builds that optimizer: copied into
-    # the still bfloat16 adapters they round to nearest, which loses most of the saved updates at small learning
-    # rates. Upcast in place (same Parameters) first, so the saved float32 values load exactly.
+    # bfloat16 lora_dtype runs without stochastic rounding train and save float32 adapters (unsloth_zoo's
+    # _float32_lora_without_sr), but Trainer reloads before that upcast: loading into bfloat16 rounds updates away.
     try:
         from transformers import Trainer
     except ImportError:
