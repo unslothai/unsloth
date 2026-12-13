@@ -1051,6 +1051,18 @@ def _unsloth_dpo_copy_policy_into_reference(
                 layouts = _param_layouts(policy)
                 params = dict(policy.named_parameters(remove_duplicate = False))
             param = params[key]
+            local = value.to_local()
+            mesh_type = value.device_mesh.device_type
+            if local.device.type == "cpu" and mesh_type != "cpu":
+                # FSDP2 CPUOffloadPolicy keeps shards on the host; NCCL can only gather device tensors.
+                device = torch.device(mesh_type, getattr(torch, mesh_type).current_device())
+                value = type(value).from_local(
+                    local.to(device),
+                    value.device_mesh,
+                    value.placements,
+                    shape = value.shape,
+                    stride = value.stride(),
+                )
             tensor.detach().copy_(_full(value, param, layouts.get(id(param))))
             # Alias the reference's storage: this temporary state dict keeps no gathered weights.
             policy_sd[key] = tensor.detach()
