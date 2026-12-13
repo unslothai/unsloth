@@ -5983,6 +5983,11 @@ def _dcp_export(optimizer):
 
 def _decode_dcp_adamw4bit(root, state):
     """Torch Adam reads dense moments: decode AdamW4bit's packed 4-bit and raw 8-bit entries with the saved eps."""
+    entries = state.get("state", {})
+    if not any(
+        isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
+    ):
+        return
     from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
     from ..optimizers.cpu_offload_step import (
         _is_q4_entry,
@@ -5991,9 +5996,6 @@ def _decode_dcp_adamw4bit(root, state):
         float_moments,
     )
 
-    entries = state.get("state", {})
-    if not any(_is_q4_entry(e) or _is_q8_blockwise_entry(e) for e in entries.values()):
-        return
     params = _model_tensors_by_fqn(root)
     codebook = _table()
     for group in state["param_groups"]:
