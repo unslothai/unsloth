@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer resume reloads the adapter with PeftModel.load_adapter, whose default dtype upcast swaps bfloat16
-LoRA parameters (get_peft_model(lora_dtype = torch.bfloat16)) for new float32 ones: an optimizer passed to the
-Trainer kept stepping the old objects, and a Trainer-built one trained float32 adapters."""
-
 import importlib.util
 import pathlib
 
@@ -53,7 +49,7 @@ def _peft_model(dtype, seed = 0):
     )
     for name, p in model.named_parameters():
         if ".lora_" in name:
-            p.data = p.data.to(dtype)  # in place, as get_peft_model(lora_dtype = ...) does
+            p.data = p.data.to(dtype)
     return model
 
 
@@ -77,7 +73,7 @@ def test_resume_keeps_lora_parameters_and_dtype(tmp_path, dtype):
     after = _trainable(model)
     assert after.keys() == params.keys() == expected.keys()
     for name, p in after.items():
-        assert p is params[name], name  # the optimizer still owns the live parameter
+        assert p is params[name], name
         assert p.dtype == dtype, name
         assert torch.equal(p.detach(), expected[name]), name
     assert "load_adapter" not in vars(model)
@@ -99,4 +95,4 @@ def test_existing_load_adapter_wrapper_gets_the_default_and_is_restored(tmp_path
     trainer = Trainer(model = model, args = args)
     trainer._load_from_checkpoint(str(tmp_path / "checkpoint-2"))
     assert seen == [False]
-    assert vars(model)["load_adapter"] is load_adapter  # a wrapper already on the model is put back
+    assert vars(model)["load_adapter"] is load_adapter

@@ -6552,7 +6552,7 @@ def patch_trainer_resume_converted_weights():
     try:
         from transformers import core_model_loading
     except ImportError:
-        core_model_loading = None  # Transformers 4.x also reloads PEFT adapters.
+        core_model_loading = None
     can_convert = hasattr(core_model_loading, "revert_weight_conversion")
     load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
     load_best_model = getattr(Trainer, "_load_best_model", None)
@@ -6574,8 +6574,7 @@ def patch_trainer_resume_converted_weights():
         return model
 
     def _run(trainer, original, checkpoint_dir, model, call):
-        # Trainer reloads weights into an existing adapter. PEFT's default upcast
-        # replaces BF16 parameters, leaving a caller-supplied optimizer with stale references.
+        # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
         if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and (
             hasattr(peft, "_unsloth_cpu_lora_dtype") or hasattr(peft, "_unsloth_full_finetuning")
