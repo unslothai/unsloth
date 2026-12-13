@@ -10474,7 +10474,7 @@ def patch_datasets_audio_decoding_without_torchcodec():
 
 
 def _torchaudio_build_matches_torch():
-    """torch and torchaudio report the same version, local tag included (2.14.1+cu126), so torchaudio's CUDA check cannot fail."""
+    """Equal version strings, local tag included (+cu126), mean torchaudio's CUDA check cannot fail."""
     try:
         torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
             "torch"
@@ -10487,12 +10487,9 @@ def _torchaudio_build_matches_torch():
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    torchaudio's `_check_cuda_version` raises at import when it was built against another CUDA than torch,
-    failing every import that merely reaches it (a text-only Kaggle GRPO notebook died on it). Its CUDA ops
-    really are unusable then, so the package is made absent rather than the check patched out.
+    Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-    A matched pair is not imported: loading libtorchaudio on every `import unsloth` is what Windows Smart App
-    Control blocks with a modal dialog (unslothai/unsloth#22805).
+    A matched pair is never imported: Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util

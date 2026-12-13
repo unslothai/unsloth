@@ -153,7 +153,6 @@ def test_only_an_identical_version_pair_counts_as_matched(
 
 
 def test_a_matched_pair_is_never_loaded(monkeypatch, fresh):
-    """Loading libtorchaudio is what Windows Smart App Control blocks with a dialog (#22805)."""
     real_check = fresh._torchaudio_build_matches_torch
     _stage(monkeypatch, fresh, AssertionError("torchaudio was imported"))
     _versions(monkeypatch, fresh, "2.14.1+cu126", "2.14.1+cu126")
