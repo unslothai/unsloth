@@ -5325,16 +5325,14 @@ _WHOLE_MODULE_PAGEABLE_REASON = (
     "pinned copies of it and the {te} MiB text encoder ({reserve} MiB reserve), and on ROCm a whole-module upload "
     "from pageable memory left hipBLASLt unable to load its kernels (RX 9060 XT, 15 GB host: every denoise step hung)"
 )
-# ``0`` turns the ROCm pageable-upload refusal off (whole-module offload is then priced as before).
+# ``0`` turns the ROCm pageable-upload refusal off.
 WHOLE_MODULE_ROCM_PAGEABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_WHOLE_PAGEABLE_GUARD"
-# Pinned slabs round each weight up: FLUX.2 klein 4B took 7.78 GB of slabs for 7.36 GB of weights.
-_PIN_SLAB_OVERHEAD = 1.06
+_PIN_SLAB_OVERHEAD = 1.06  # pinned slabs round each weight up
 
 
 def _rocm_whole_upload_pageable(dit_mib: int, te_mib: int) -> Optional[dict]:
-    """ROCm only: the numbers when host RAM cannot pin both the text encoder and the denoiser that whole-module offload
-    uploads every call (the auto pin gate then leaves the denoiser pageable), else None. The same available / reserve
-    reading the pin gate uses, so the decision matches what the load would do."""
+    """ROCm only: reason fields when the auto pin gate (same available / reserve reading) would leave the
+    whole-module denoiser pageable, else None."""
     if _env_off(WHOLE_MODULE_ROCM_PAGEABLE_ENV):
         return None
     try:
@@ -5344,7 +5342,7 @@ def _rocm_whole_upload_pageable(dit_mib: int, te_mib: int) -> Optional[dict]:
     except Exception:  # noqa: BLE001 - no torch: nothing uploads
         return None
     if _pin_mode() == "on":
-        return None  # the user forces pins: their call
+        return None
     available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
     if available is None or total is None:
         return None

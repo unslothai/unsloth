@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm whole-module offload refused when host RAM cannot pin the denoiser it would upload every call.
-
-RX 9060 XT (16 GB, 15 GB host), FLUX.2 klein 4B: whole-module offload pinned the text encoder, left the 7.4 GB
-denoiser pageable, and every denoise GEMM then failed to load its hipBLASLt kernels (HSA out of resources) and
-retried forever. The streamed plan renders. Cards whose host RAM pins both keep whole-module offload."""
+"""ROCm whole-module offload refused when host RAM cannot pin the denoiser: a pageable upload on a 15 GB host left
+hipBLASLt unable to load its kernels and every denoise step hung."""
 
 from __future__ import annotations
 
@@ -61,7 +58,6 @@ def test_a_15gb_rocm_host_streams_instead_of_uploading_a_pageable_denoiser(monke
 
 @pytest.mark.parametrize("available_mib, total_mib", [(28000, 30720), (120000, 131072)])
 def test_rocm_hosts_that_pin_both_keep_whole_module_offload(monkeypatch, available_mib, total_mib):
-    # R9700 pod (30 GB) and a Strix Halo class host
     _host(monkeypatch, rocm = True, available_mib = available_mib, total_mib = total_mib)
     _, plan = _plan(monkeypatch)
     assert plan.offload_policy == dm.OFFLOAD_MODEL
