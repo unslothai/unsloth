@@ -5290,6 +5290,48 @@ def _agree_on_optimizer_format(model, path, sharded):
         )
 
 
+def _embedding_load_state(root, optimizer, state):
+    """Match the live AdamW4bit embedding split before torch distributes the named state.
+    Keep the original groups for the saved scheduler's indices."""
+    if not getattr(optimizer, "_embedding_numels", ()):
+        return state
+    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+
+    if not isinstance(optimizer, AdamW4bitFromTrainer):
+        return state
+    saved = state.get("param_groups", [])
+    live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
+    if any(g.get("optim_bits") == 32 for g in saved) == live_split:
+        return state
+    from .portable_resume import _check_merged_groups
+
+    params = _model_tensors_by_fqn(root)
+    names, source = {}, {}
+    for group in saved:
+        options = {k: v for k, v in group.items() if k != "optim_bits"}
+        for name in group["params"]:
+            if name not in params:
+                return state
+            names[id(params[name])] = name
+            source[name] = options
+    groups = []
+    for live in optimizer.param_groups:
+        if any(id(p) not in names for p in live["params"]):
+            return state
+        keys = [names[id(p)] for p in live["params"]]
+        first = source[keys[0]] if keys else live
+        if any(source[k].get("initial_lr") != first.get("initial_lr") for k in keys):
+            raise RuntimeError(
+                "Unsloth: cannot merge embedding groups with different initial learning rates."
+            )
+        _check_merged_groups(keys, source, first)
+        group = dict(first, params = keys)
+        if "optim_bits" in live:
+            group["optim_bits"] = live["optim_bits"]
+        groups.append(group)
+    return dict(state, param_groups = groups)
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5366,7 +5408,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         set_optimizer_state_dict(
             root,
             inner,
-            state,
+            _embedding_load_state(root, inner, state),
             options = StateDictOptions(full_state_dict = full),
         )
     finally:
