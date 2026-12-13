@@ -46,6 +46,7 @@ CELLS = {
     "10gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32",
     "off": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32_mtp_cache_off",
     "mmap": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32_mmap",
+    "ram16": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r16|txt32",
     "12gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|txt32",
     "8gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|auto",
     "win": "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32",
@@ -92,6 +93,7 @@ def test_10gb_drops_the_sidecar_for_the_cache(plans):
     # Auto stays the recorded ask (else the same Auto /load relaunches), with the UI's reason.
     assert plans["10gb"]["requested_spec_mode"] == "auto"
     assert plans["10gb"]["spec_fallback_reason"] == "drafter_moe_spill"
+    assert plans["10gb"]["spec_mtp_dropped_for_cache"] is True
 
 
 def test_kill_switch_keeps_the_sidecar(plans):
@@ -102,7 +104,7 @@ def test_kill_switch_keeps_the_sidecar(plans):
     assert H.flag(argv, "-c", "--ctx-size") == H.flag(plans["10gb"]["argv"], "-c", "--ctx-size")
 
 
-# "mmap": an explicit mmap load never gets the cache, so the drafter is kept.
-@pytest.mark.parametrize("cell", ["12gb", "8gb", "win", "mmap"])
+# "mmap" (explicit mmap load) and "ram16" (RAM under the GGUF) never get the cache, so the drafter is kept.
+@pytest.mark.parametrize("cell", ["12gb", "8gb", "win", "mmap", "ram16"])
 def test_other_gemma_launches_keep_the_sidecar(plans, cell):
     assert _spec(plans[cell]["argv"]) == "draft-mtp"

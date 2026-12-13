@@ -147,6 +147,7 @@ def cells(full = None):
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -745,6 +746,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
         spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
+        spec_mtp_dropped_for_cache = getattr(backend, "_spec_mtp_dropped_for_cache", None),
     )
 
 

@@ -11486,6 +11486,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_reason: Optional[str] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
+        # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
+        self._spec_mtp_dropped_for_cache = False
 
         # Projector recovery at startup: cpu_offload keeps vision; others are a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
@@ -13187,6 +13189,7 @@ class LlamaCppBackend:
             # Auto's Hybrid Mamba partial-offload stand-down engaged nothing, so the types above
             # miss it; the depth priced the rollback copies, so changing it can re-enable MTP.
             or self._spec_fallback_reason in ("runtime_error", "mtp_partial_offload")
+            or getattr(self, "_spec_mtp_dropped_for_cache", False)
         )
         if draft_depth_matters:
             requested_draft_n_max = intent.spec_draft_n_max
@@ -31642,6 +31645,7 @@ class LlamaCppBackend:
                 # Clear the no-drafter verdict here too, as _build_speculative_flags does; a stale
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
+                self._spec_mtp_dropped_for_cache = False
                 self._spec_drafter_kind = None
                 # Discovery runs before the metadata read that says diffusion, so a
                 # transient sidecar failure can set this for a drafterless server.
@@ -36604,6 +36608,8 @@ class LlamaCppBackend:
                         and _moe_switch(_MOE_CACHE_ENV) == "auto"
                         # An mmap / mlock / dio load never gets the cache, so the drafter would buy nothing.
                         and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
+                        # Nor a host whose RAM cannot hold the GGUF: the cache's pin is refused there.
+                        and (self._available_system_memory_mib() or 0) * 1024 * 1024 >= model_size
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and sys.platform.startswith("linux")
                         and self._moe_cache_auto_eligible(
@@ -39896,6 +39902,11 @@ class LlamaCppBackend:
                     # The "off" above is Auto's choice: keep the ask, or every Auto /load relaunches.
                     self._requested_spec_mode = "auto"
                     self._spec_fallback_reason = "drafter_moe_spill"
+                    self._spec_mtp_dropped_for_cache = True
+                    # The depth priced the drafter's reserve, so changing it must replan.
+                    self._spec_draft_n_max = (
+                        int(spec_draft_n_max) if spec_draft_n_max is not None else None
+                    )
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
                 if (
                     spec_draft_cache_type
