@@ -639,10 +639,22 @@ def _dgrad_lora_inputs(
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize(
-    "R, alpha", [(8, 2.0), (16, 1.0), (32, 2.0), (48, 0.75), (64, 2.0), (128, 0.5), (384, 2.0)]
+    "R, alpha, M",
+    [
+        (8, 2.0, 2048),
+        (16, 1.0, 2048),
+        (32, 2.0, 2048),
+        (48, 0.75, 2048),
+        (64, 2.0, 2048),
+        (128, 0.5, 2048),
+        (384, 2.0, 2048),
+        # a partial last row tile, and rank 1
+        (16, 1.0, 2177),
+        (1, 2.0, 2050),
+    ],
 )
-def test_fused_dgrad_lora_matches_fp64(monkeypatch, dtype, R, alpha):
-    M, N, K = 2048, 1152, 1024
+def test_fused_dgrad_lora_matches_fp64(monkeypatch, dtype, R, alpha, M):
+    N, K = 1152, 1024
     w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, R, dtype)
     lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = dtype).requires_grad_(False)
     lin.weight.copy_(w)
