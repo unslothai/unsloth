@@ -17989,7 +17989,7 @@ class DiffusionBackend:
                 # plain LoRA for the layer check below: refuse from the file itself first
                 why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
                 if why is not None:
-                    raise ValueError(f"tensor parallelism cannot run adapter {name}: {why}")
+                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
@@ -18002,6 +18002,8 @@ class DiffusionBackend:
             # Reset graphs too, else a base-model render replays the removed adapters.
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            if isinstance(exc, LoraSelectionError):
+                raise  # the caller's to fix (400), not a failed load (500)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)

@@ -1850,6 +1850,8 @@ def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str
 
 
 def check_loras(transformer: Any) -> None:
+    from .diffusion_lora import LoraSelectionError
+
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1858,7 +1860,7 @@ def check_loras(transformer: Any) -> None:
         for name, m in blk.named_modules():
             if type(m).__name__ == "KronLinear":
                 # sync_loras only slices PEFT LoRA layers: LoKR would silently not run
-                raise ValueError(
+                raise LoraSelectionError(
                     "tensor parallelism cannot run this adapter: "
                     f"transformer_blocks.{i}.{name} is a LoKR adapter (plain LoRA on a Linear only)"
                 )
@@ -1866,7 +1868,7 @@ def check_loras(transformer: Any) -> None:
     for i, name, layer in layers:
         why = _layer_refusal(layer, f"transformer_blocks.{i}.{name}")
         if why is not None:
-            raise ValueError(f"tensor parallelism cannot run this adapter: {why}")
+            raise LoraSelectionError(f"tensor parallelism cannot run this adapter: {why}")
     if layers:
         for card in stack.shards():
             for blk in card:
@@ -1879,7 +1881,7 @@ def check_loras(transformer: Any) -> None:
                         k in sub.__dict__ for k in _FUSED_ATTRS + ("forward",)
                     ):
                         # a fused projection reads the weights itself: the per-Linear side branch would not run
-                        raise ValueError(
+                        raise LoraSelectionError(
                             "tensor parallelism cannot run adapters on fused per-card projections"
                         )
 
