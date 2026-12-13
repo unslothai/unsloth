@@ -2592,6 +2592,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
 
     @functools.wraps(original_get_train_dataloader)
     def patched_get_train_dataloader(self, *args, **kwargs):
+        _share_rebalanced_batches(self)
         loader = original_get_train_dataloader(self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 
@@ -3445,6 +3446,27 @@ def _check_same_batch(inputs, manager) -> None:
         )
 
 
+def _share_rebalanced_batches(trainer) -> None:
+    """BatchRebalanceSampler splits rows over the global world size and rank, and transformers then skips
+    accelerate's sharding. Context parallel peers must read the same rows, so build it over the data ranks."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env) takes the tensor parallel route, which already does this.
+    if (
+        mesh is None
+        or manager.size <= 1
+        or getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        != "batch_rebalance"
+        or trainer.__dict__.get("_unsloth_cp_rebalance_by_data_rank")
+    ):
+        return
+    from .models.tp_native import _tp_train_sampler
+
+    # The first mesh axis is the data axis (dp_replicate or dp_shard); cp peers share its index.
+    _tp_train_sampler(trainer, mesh.size(0), mesh.get_local_rank(0))
+    trainer.__dict__["_unsloth_cp_rebalance_by_data_rank"] = True
+
+
 def _seed_workers_by_data_rank(trainer, loader):
     """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
     manager = getattr(trainer, "_context_parallel_manager", None)
@@ -3452,6 +3474,13 @@ def _seed_workers_by_data_rank(trainer, loader):
     # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
     if mesh is None or manager.size <= 1:
         return loader
+    if (
+        getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        == "batch_rebalance"
+    ):
+        # A BatchSamplerShard around the rebuilt sampler hides set_epoch, so every epoch would repeat epoch 0.
+        from .models.tp_native import _tp_forward_set_epoch
+        _tp_forward_set_epoch(loader)
     # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
     for target in (loader, getattr(loader, "base_dataloader", None)):
         init_fn = getattr(target, "worker_init_fn", None)
