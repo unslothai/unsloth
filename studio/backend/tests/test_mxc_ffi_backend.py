@@ -73,7 +73,7 @@ def _request():
     }
 
 
-@pytest.mark.parametrize("outcome", ["ffi", "unavailable", "refused"])
+@pytest.mark.parametrize("outcome", ["ffi", "unavailable", "refused", "unexpected"])
 def test_adapter_falls_back_only_before_native_dispatch(monkeypatch, tmp_path, outcome):
     info = SimpleNamespace(path = tmp_path / "wxc-exec.exe")
     events = []
@@ -88,6 +88,8 @@ def test_adapter_falls_back_only_before_native_dispatch(monkeypatch, tmp_path, o
             raise mxc_runtime.MxcRuntimeUnavailable("no merged pipes")
         if outcome == "refused":
             raise ffi.FfiSpawnError("policy refused")
+        if outcome == "unexpected":
+            raise RuntimeError("can't start new thread")
         return SimpleNamespace()
 
     monkeypatch.setattr(ffi, "spawn", spawn)
@@ -96,7 +98,7 @@ def test_adapter_falls_back_only_before_native_dispatch(monkeypatch, tmp_path, o
         "Popen",
         lambda *_args, **_kwargs: events.append("cli") or SimpleNamespace(),
     )
-    if outcome == "refused":
+    if outcome in {"refused", "unexpected"}:
         with pytest.raises(mxc_adapter.MxcAdapterError) as error:
             mxc_adapter.spawn(
                 _request(), popen_kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}

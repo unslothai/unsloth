@@ -111,7 +111,8 @@ def spawn(
                 proc = mxc_ffi_backend.spawn(encoded_config, options, runtime_lease.info)
             except mxc_runtime.MxcRuntimeUnavailable as exc:
                 logger.info("MXC DLL unavailable; retaining the verified CLI backend: %s", exc)
-            except mxc_ffi_backend.FfiSpawnError as exc:
+            except Exception as exc:
+                # Only MxcRuntimeUnavailable is raised before dispatch; anything else may follow it.
                 raise MxcAdapterError(str(exc), stage = "engine", may_have_started = True) from exc
         if proc is None:
             try:
