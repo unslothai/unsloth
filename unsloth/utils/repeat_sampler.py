@@ -47,8 +47,7 @@ def make_repeat_sampler_resumable(sampler):
 
 
 def forward_repeat_sampler_set_epoch(dataloader):
-    """Deliver the hook through the batch sampler (BatchSamplerShard or plain BatchSampler), which survives
-    skip_first_batches; a batch sampler that already has set_epoch (the tensor parallel path) is left alone."""
+    """Deliver the hook via the batch sampler (survives skip_first_batches); never override an existing set_epoch."""
     batch_sampler = getattr(dataloader, "batch_sampler", None)
     if batch_sampler is None or hasattr(batch_sampler, "set_epoch"):
         return dataloader
@@ -73,8 +72,7 @@ def _install_skip_batch_sampler_set_epoch():
     if hasattr(SkipBatchSampler, "set_epoch"):
         return
 
-    # Transformers 5.0-5.16 call set_epoch only on the skipped loader, and accelerate < 1.7 never looks inside the
-    # SkipBatchSampler: forward to the marked batch samplers only.
+    # Transformers 5.0-5.16 call set_epoch only on the skipped loader; accelerate < 1.7 does not forward it.
     def _unsloth_skip_set_epoch(self, epoch):
         inner = getattr(self, "batch_sampler", None)
         if getattr(inner, "_unsloth_set_epoch_forward", False) or getattr(

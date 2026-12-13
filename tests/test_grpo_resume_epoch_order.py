@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CUDA only: the CPU backend leaves TRL's RL trainers unpatched."""
-
 import importlib.util
 import inspect
 import json
@@ -123,10 +121,9 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         return repeat_sampler(list(range(8)), **options)
 
     plain = sampler()
-    expected = [list(plain) for _ in range(4)]  # TRL's own order: one draw per epoch
+    expected = [list(plain) for _ in range(4)]
     assert expected[1] != expected[0]
     fixed = helper.make_repeat_sampler_resumable(sampler())
-    # Private hook: a public set_epoch would make accelerate skip the dataset's own set_epoch.
     assert not hasattr(fixed, "set_epoch") and callable(fixed._unsloth_set_epoch)
     got = []
     for epoch in range(4):
@@ -137,9 +134,8 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
     for epoch in range(1, 4):
         resumed = helper.make_repeat_sampler_resumable(sampler())
         resumed._unsloth_set_epoch(epoch)
-        resumed._unsloth_set_epoch(0)  # accelerate < 1.15: the skip loader sends set_epoch(0) late
+        resumed._unsloth_set_epoch(0)
         assert list(resumed) == expected[epoch], epoch
-    # A sampler that already has set_epoch keeps it; unshuffled or unseeded samplers need nothing.
     own = sampler()
     own.set_epoch = lambda epoch: None
     assert not hasattr(helper.make_repeat_sampler_resumable(own), "_unsloth_set_epoch")
@@ -234,9 +230,8 @@ def _loader(
     return helper.forward_repeat_sampler_set_epoch(dataloader)
 
 
-# Upstream resume orders: transformers 4.x sets the epoch before skip_first_batches, and accelerate < 1.15 builds
-# the skip loader at iteration 0 (a late set_epoch(0)); 5.0-5.16 set it on the skip loader only; 5.17+ also on the
-# skip loader's inner batch sampler.
+# Resume orders: transformers 4.x sets the epoch before skip_first_batches; accelerate < 1.15 builds the skip loader
+# at iteration 0 (a late set_epoch(0)); 5.0-5.16 set it on the skip loader only; 5.17+ also on its inner batch sampler.
 @pytest.mark.parametrize("order", ["tf4_old_accelerate", "tf4", "tf5_16", "tf5_17"])
 @pytest.mark.parametrize("ranks, process_index", [(1, 0), (2, 0), (2, 1)])
 def test_resume_reaches_the_sampler_in_every_trainer_order(order, ranks, process_index):
@@ -282,8 +277,6 @@ def test_dataset_set_epoch_still_runs(ranks):
 
 
 def test_no_positive_resampling_subclass_keeps_its_own_stream():
-    # No-Positive-Resampling swaps the sampler's class after the generated wrapper ran and draws extra
-    # permutations per epoch; restoring the start-of-epoch state would change its uninterrupted order.
     repeat_sampler = _repeat_sampler_class()
     accelerate_data_loader = pytest.importorskip("accelerate.data_loader")
     import torch
