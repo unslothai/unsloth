@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: `trainer.evaluate()` / `trainer.predict()` before `trainer.train()`.
-
-An evaluation forward runs no backward, so the root and the last block (reshard_after_forward False)
-stay gathered. Trainer.create_optimizer then read `model.parameters()` and bound AdamW to those
-temporary unsharded copies instead of the DTensor shards backward writes into: the last block's
-weights silently never moved. A PEFT adapter switch during the evaluation (GRPO / DPO reference
-scoring through `disable_adapter`) could also leave the shards with requires_grad False, which
-dropped them from the optimizer.
-
-On a gloo CPU world of 2, a tiny Llama (full finetuning and LoRA) evaluated before training must
-train exactly like the same run without the evaluation, with every trainable shard updated."""
+"""Native FSDP2: evaluate()/predict() before train() must train exactly like a run without them."""
 
 import multiprocessing
 import os
@@ -19,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -89,7 +79,6 @@ def _run(native, peft, mode, tmp):
             ignore_keys = None,
         ):
             if peft:
-                # Reference scoring as the preference / GRPO trainers do it.
                 with torch.no_grad(), model.disable_adapter():
                     model(**inputs)
             return super().prediction_step(model, inputs, prediction_loss_only, ignore_keys)

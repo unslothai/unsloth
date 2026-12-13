@@ -6758,8 +6758,7 @@ def _install_trainer_hooks():
             is_native_fsdp2(getattr(self, "model", None))
             and getattr(self, "optimizer", None) is None
         ):
-            # A forward without backward (evaluate / predict before train) leaves the root and last
-            # block gathered: the optimizer would bind those copies instead of the shards.
+            # Eval/predict before train leave units gathered: the optimizer must bind shards, not copies.
             from .fsdp2_save import _reshard_units, fsdp2_units
             _reshard_units(fsdp2_units(self.model))
         optimizer = original_create_optimizer(self, *args, **kwargs)
@@ -8155,10 +8154,7 @@ def _restore_shards_after_eval(trainer, method):
             return method(*args, **kwargs)
         from .fsdp2_save import _reshard_units, fsdp2_units
 
-        # An evaluation runs no backward, so the root and last block stay gathered afterwards, and
-        # a PEFT adapter switch inside it (reference scoring) can turn requires_grad off on a
-        # shard but back on only on its gathered copy. Record the shards' flags, then reshard and
-        # restore them, so a later create_optimizer binds every trainable shard.
+        # Eval leaves units gathered; an adapter switch can clear shard requires_grad, so restore the flags.
         units = fsdp2_units(model)
         _reshard_units(units)
         saved = [(p, p.requires_grad) for p in model.parameters()] if _is_peft(model) else ()
