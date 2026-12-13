@@ -1351,8 +1351,7 @@ def _remap_embedding_bits(
         if p.requires_grad:
             plain[int(name not in decay)].append(p)
     if split_groups is not None:
-        # Recent Trainer splits by mesh in first-seen order *before* AdamW4bit
-        # moves embeddings. Older Trainer leaves the split to TP afterwards.
+        # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older ones leave it to TP.
         import transformers.trainer as trainer_module
         mixed = getattr(trainer_module, "has_mixed_dtensor", None)
         if mixed is not None and mixed(p for group in plain for p in group):
@@ -1371,7 +1370,7 @@ def _remap_embedding_bits(
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
     if split_groups is not None:
-        # TP splits each Trainer group by DTensor vs plain before the scheduler is built.
+
         def split(layout):
             return [
                 (group["params"], emb)
@@ -1394,7 +1393,6 @@ def _remap_embedding_bits(
         for p, k in zip(ps, g["params"])
     }
     if split_groups is not None:
-        # Reject an ambiguous ordering (e.g. equal group sizes across Trainer versions).
         sharded = {i for i, key in state_dict["dtensor"]}
         for ps, _ in before:
             for p in ps:
