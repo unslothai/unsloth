@@ -9651,6 +9651,48 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+# CUDA moves an op with host weights to the GPU from 32 rows. With CPU experts behind a weak
+# link, a 33-47 row prompt chunk then pays a full routed-expert upload per layer.
+_MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
+_OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
+_MOE_SHORT_CPU_MIN_BATCH = "48"
+
+
+def _moe_short_cpu_env(
+    env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
+) -> Optional[dict]:
+    """The child env with op offload from 48 rows; None when switched off or the threshold is inherited."""
+    if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
+        return None
+    return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
+
+
+# Inkling's ngram-mod verify batch is the last sampled token plus up to 64 drafted ones. With CPU
+# experts behind a weak link, a batch of 32 or more rows uploads the routed experts per layer.
+_INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
+_INKLING_CPU_NGRAM_N = 30
+
+
+def _inkling_cpu_ngram_flags(
+    caps,
+    spec_flags,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[list]:
+    """ngram-mod spec flags drafting at most 30 tokens, or None when switched off, not the stock
+    ngram-mod block, or the user set the offload threshold."""
+    env = os.environ if env is None else env
+    if (
+        _moe_switch(_INKLING_CPU_NGRAM_ENV, env) == "off"
+        or _OP_OFFLOAD_MIN_BATCH_ENV in env
+        or (caps or {}).get("ngram_mod_flavor") != "new"
+        or list(spec_flags[:2]) != ["--spec-type", "ngram-mod"]
+        or list(spec_flags[2:]) != _build_ngram_mod_flags(caps)
+    ):
+        return None
+    n = _INKLING_CPU_NGRAM_N
+    return ["--spec-type", "ngram-mod", *_build_ngram_mod_flags(caps, n_min = n, n_max = n)]
+
+
 # unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
 # are flushed: garbage output (#22062) once the mapped experts exceed 1.2x free RAM. Exact tags only:
 # the -mix- hash covers the pins, and the fixed set reuses the same b130xx bases.
@@ -39855,6 +39897,28 @@ class LlamaCppBackend:
                         self._vocab_size or "unknown",
                     )
                     spec_flags.extend(_no_backend_draft)
+                # Inkling on a weak link: a 64-token offer moves routed expert
+                # weights back over PCIe. Keep the last sampled token + draft
+                # below CUDA's 32-row op-offload threshold. Require a full proposal
+                # before the server applies the remaining request budget.
+                if (
+                    _weak_link_cpu_experts
+                    and getattr(self, "_architecture", None) == "inkling2_loop"
+                    and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                    and _spec_canon_requested == "auto"
+                    and spec_draft_n_max is None
+                    and not extra_args
+                    and n_parallel == 1
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and _placed_by_fitter
+                    and _fit_load_mode == "none"
+                    and sys.platform.startswith("linux")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and (_ink_ngram := _inkling_cpu_ngram_flags(server_caps, spec_flags))
+                ):
+                    spec_flags = _ink_ngram
+                    logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -42013,6 +42077,33 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
+                        # Pinned CPU experts move back over PCIe at 32 rows. Keep small
+                        # prompt chunks on the host on the weak-link plan only. The
+                        # GGML threshold covers all host weights, so scope it to this
+                        # attempt and leave explicit settings and retries alone.
+                        _attempt_env = env
+                        if (
+                            _weak_link_cpu_experts
+                            and not label
+                            and not _spawn_attempt
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and n_parallel == 1
+                            and _fit_devices == 1
+                            and len(_detected_gpus or ()) == 1
+                            and sys.platform.startswith("linux")
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                            and _spec_canon_requested == "auto"
+                            and spec_flags[:2]
+                            in (["--spec-type", "none"], ["--spec-type", "ngram-mod"])
+                            and "--moe-cache-mib" not in run_cmd
+                            and _argv_loads_pinned(run_cmd, env)
+                            and (_short_env := _moe_short_cpu_env(env)) is not None
+                        ):
+                            _attempt_env = _short_env
+                            logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
@@ -42037,14 +42128,14 @@ class LlamaCppBackend:
                                     text = True,
                                     encoding = "utf-8",
                                     errors = "replace",
-                                    env = env,
+                                    env = _attempt_env,
                                     cwd = _spawn_cwd,
                                     **_windows_hidden_subprocess_kwargs(),
                                     **_child_popen_kwargs(),
                                 )
                             )
                             self._process = _spawned
-                            self._process_env = (_spawned, env)
+                            self._process_env = (_spawned, _attempt_env)
                             self._launched_argv = list(run_cmd)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
