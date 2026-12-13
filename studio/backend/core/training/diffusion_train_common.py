@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
@@ -760,6 +761,22 @@ DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
 DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
 
 
+def _triton_has_nvidia_backend() -> bool:
+    """An importable stub has no triton.jit for inductor's kernels, and torch's CUDA interface refuses a Triton whose
+    backend registry lacks NVIDIA; no registry to ask is left open."""
+    try:
+        import triton  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return False
+    if not callable(getattr(triton, "jit", None)):
+        return False
+    try:
+        from triton.backends import backends  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- older Triton has no registry
+        return True
+    return "nvidia" in backends
+
+
 def dit_fp16_compile_ok(resolved_family: str) -> bool:
     """Measured family on an sm75+ CUDA card, unless the kill switch is set; ``_should_compile`` decides. Never raises."""
     if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
@@ -776,7 +793,9 @@ def dit_fp16_compile_ok(resolved_family: str) -> bool:
         # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
         from core.inference.diffusion_speed import torch_compile_runtime_available
 
-        return bool(torch_compile_runtime_available())
+        if not torch_compile_runtime_available():
+            return False
+        return sys.platform != "win32" or _triton_has_nvidia_backend()
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
         return False
 
