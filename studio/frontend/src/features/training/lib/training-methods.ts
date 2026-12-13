@@ -77,7 +77,6 @@ export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {
   return datasetFormat === "raw";
 }
 
-/** Whether the run trains at the configured context length; only Laya decision runs have a fixed one. */
 export function trainingTakesContextLength(
   modelType: ModelType | null | undefined,
   layout: DecisionLayout | null | undefined,
