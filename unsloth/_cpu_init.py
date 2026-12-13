@@ -933,6 +933,35 @@ def _install_cpu_parallel_resume_guard():
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
 
+    # The stock CPU trainers keep a full reference on every rank. Reuse the
+    # native checkpoint format without changing TRL's live weight updates.
+    add = Trainer.add_callback
+
+    @functools.wraps(add)
+    def add_callback(self, callback):
+        result = add(self, callback)
+        if (
+            type(callback).__name__ == "SyncRefModelCallback"
+            and type(callback).__module__ == "trl.trainer.callbacks"
+            and any(
+                c.__module__ in ("trl.trainer.dpo_trainer", "trl.trainer.kto_trainer")
+                for c in type(self).__mro__
+            )
+            and getattr(self.args, "sync_ref_model", False)
+            and callback.ref_model is not None
+            and callback.ref_model is getattr(self, "ref_model", None)
+        ):
+            portable = _import_without_triton("models.portable_resume")
+            if not portable._sharded_trainer(self):
+                # Install the optimizer loader first so it stays inside the reference loader.
+                portable.install_portable_resume(self)
+                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
+                    self, callback.ref_model
+                )
+        return result
+
+    Trainer.add_callback = add_callback
+
 
 _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
