@@ -1183,14 +1183,16 @@ def test_a_folder_update_keeps_a_gguf_cached_inside_the_folder(monkeypatch, tmp_
     repo = _cached_repo(monkeypatch, tmp_path, _REPO, "").parents[1]
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(repo.parent))
     folder = lambda data: {"4-bit/config.json": b"{}", "4-bit/model.safetensors": data}
-    _publish(repo, "a" * 40, {**folder(b"old"), "4-bit/m-Q4_K_M.gguf": b"quant"}, None)
+    nested = {"4-bit/m-Q4_K_M.gguf": b"quant", "4-bit/lora/adapter_model.safetensors": b"lora"}
+    _publish(repo, "a" * 40, {**folder(b"old"), **nested}, None)
     os.utime(repo / "snapshots" / ("a" * 40), (1, 1))
     _publish(
         repo, "b" * 40, folder(b"new"), lambda state: w._reclaim_mlx_copies(_REPO, "4-bit", state)
     )
     old = repo / "snapshots" / ("a" * 40) / "4-bit"
     assert not (old / "model.safetensors").exists() and (old / "m-Q4_K_M.gguf").exists()
-    assert b"quant" in {b.read_bytes() for b in (repo / "blobs").iterdir()}
+    assert (old / "lora" / "adapter_model.safetensors").exists()
+    assert {b"quant", b"lora"} <= {b.read_bytes() for b in (repo / "blobs").iterdir()}
 
 
 @pytest.mark.parametrize("apple", [True, False])

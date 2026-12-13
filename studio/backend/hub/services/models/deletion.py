@@ -739,9 +739,13 @@ def reclaim_replaced_mlx_copies(
             stamps[snapshot] = snapshot.stat()
             if folder is not None:
                 top = snapshot / folder
-                entries = [top] if top.is_symlink() else top.rglob("*") if top.is_dir() else []
-                # A GGUF beside the folder's weights is another download's, never superseded here.
-                stale.extend(p for p in entries if not p.name.lower().endswith(".gguf"))
+                entries = [top] if top.is_symlink() else top.iterdir() if top.is_dir() else []
+                # Only the folder's own files are replaced; a nested folder or GGUF is another download's.
+                stale.extend(
+                    p
+                    for p in entries
+                    if (p.is_symlink() or not p.is_dir()) and not p.name.lower().endswith(".gguf")
+                )
                 continue
             if published is None:
                 published = files(snapshots / published_revision)
