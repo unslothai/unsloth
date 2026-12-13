@@ -284,7 +284,14 @@ def test_the_first_run_wizard_reads_the_rocm_card(chat_only_rocm_host, monkeypat
 R9700 = "AMD Radeon AI PRO R9700 (32624 MiB, 32400 MiB free)"
 
 
-def _windows_counters(monkeypatch, records, useds, *, util = None, temp = None):
+def _windows_counters(
+    monkeypatch,
+    records,
+    useds,
+    *,
+    util = None,
+    temp = None,
+):
     """A torch-free Windows host: DirectX records by LUID, Dedicated Usage counters by LUID."""
     import utils.hardware.hardware as hw
 
