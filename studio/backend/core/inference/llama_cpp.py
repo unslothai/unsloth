@@ -9928,6 +9928,9 @@ _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
 _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+# unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
+_GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
+_MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -9972,6 +9975,13 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_DOWN_DMA_ENV, switch_env) != "off"
+        and _MOE_CACHE_GEMMA_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -42659,7 +42669,7 @@ class LlamaCppBackend:
                                 ", ".join(
                                     f"{k}=1"
                                     for k in sorted(set(_pin_env) - set(env))
-                                    if k.startswith("GGML_CUDA_")
+                                    if k.startswith(("GGML_CUDA_", _MOE_CACHE_GEMMA_DMA_ENV))
                                 ),
                             )
                         logger.info(
