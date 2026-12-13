@@ -45,6 +45,7 @@ def test_drafter_alone_blocks_cache(share_with, share_without, expected):
 CELLS = {
     "10gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32",
     "off": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32_mtp_cache_off",
+    "mmap": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32_mmap",
     "12gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|txt32",
     "8gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|auto",
     "win": "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32",
@@ -101,6 +102,7 @@ def test_kill_switch_keeps_the_sidecar(plans):
     assert H.flag(argv, "-c", "--ctx-size") == H.flag(plans["10gb"]["argv"], "-c", "--ctx-size")
 
 
-@pytest.mark.parametrize("cell", ["12gb", "8gb", "win"])
+# "mmap": an explicit mmap load never gets the cache, so the drafter is kept.
+@pytest.mark.parametrize("cell", ["12gb", "8gb", "win", "mmap"])
 def test_other_gemma_launches_keep_the_sidecar(plans, cell):
     assert _spec(plans[cell]["argv"]) == "draft-mtp"

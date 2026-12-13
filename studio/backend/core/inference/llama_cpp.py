@@ -36602,6 +36602,8 @@ class LlamaCppBackend:
                         and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
                         and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
                         and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                        # An mmap / mlock / dio load never gets the cache, so the drafter would buy nothing.
+                        and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and sys.platform.startswith("linux")
                         and self._moe_cache_auto_eligible(
