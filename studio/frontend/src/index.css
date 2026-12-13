@@ -5609,8 +5609,8 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
 	position: absolute;
 	z-index: 3;
-	right: calc(6px * var(--ui-space-scale, 1));
-	bottom: calc(6px * var(--ui-space-scale, 1));
+	right: calc(10px * var(--ui-space-scale, 1));
+	bottom: calc(10px * var(--ui-space-scale, 1));
 	justify-content: center;
 	width: calc(28px * var(--ui-space-scale, 1));
 	min-height: calc(28px * var(--ui-space-scale, 1));
