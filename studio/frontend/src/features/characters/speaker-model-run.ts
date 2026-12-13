@@ -23,7 +23,6 @@ type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
-  /** Set when the speaker's own model answers: the chat keeps this one as its pick. */
   chatModel?: { checkpoint: string; variant: string | null };
   /** The slot name the status check confirmed, sent as the request's model: the store's copy can be stale. */
   served?: string;
@@ -96,7 +95,6 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
 }
 
 export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
-  // A chat where nobody has a model of their own runs exactly as before.
   if (!turn.cast.some((character) => character.model?.id)) return { runtime };
   const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
   const own = speaker?.model?.id ? speaker.model : null;

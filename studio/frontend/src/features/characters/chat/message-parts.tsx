@@ -153,7 +153,6 @@ function useFramePortraitClass(): string {
   return cn(FRAME_PORTRAIT, FRAME_SHAPE[style]);
 }
 
-/** The model a reply was stamped with when its group mixes models; muted when the chat's model stood in. */
 function SpeakerModelBadge() {
   const t = useT();
   const model = useAuiState(({ message }) => {
