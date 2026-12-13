@@ -14,6 +14,7 @@ export interface StreamTimingState<TUsage, TTimings> {
   serverMetadata: { usage?: TUsage; timings?: TTimings } | null;
   liveServerTimings: TTimings | undefined;
   finishTimings: TTimings | undefined;
+  inToolPass: boolean;
 }
 
 export function createStreamTimingState<TUsage, TTimings>(): StreamTimingState<
@@ -24,19 +25,8 @@ export function createStreamTimingState<TUsage, TTimings>(): StreamTimingState<
     serverMetadata: null,
     liveServerTimings: undefined,
     finishTimings: undefined,
+    inToolPass: false,
   };
-}
-
-function isToolCallChunk(chunk: StreamTimingChunk<unknown, unknown>): boolean {
-  const choice = chunk.choices?.[0];
-  if (
-    choice?.finish_reason === "tool_calls" ||
-    choice?.finish_reason === "function_call"
-  ) {
-    return true;
-  }
-  const calls = choice?.delta?.tool_calls;
-  return Array.isArray(calls) && calls.length > 0;
 }
 
 // Strata sends timings on the finish chunk and usage on the next one; without include_usage no usage chunk comes at all.
@@ -48,12 +38,19 @@ export function consumeServerTimingChunk<TUsage, TTimings>(
   if (timings && (timings as { diffusion?: unknown }).diffusion !== true) {
     state.liveServerTimings = timings;
   }
-  // A tool-call pass's timings are not the reply's.
-  if (isToolCallChunk(chunk)) {
+  const choice = chunk.choices?.[0];
+  const calls = choice?.delta?.tool_calls;
+  if (Array.isArray(calls) && calls.length > 0) state.inToolPass = true;
+  const finish = choice?.finish_reason;
+  // llama.cpp and vLLM can end a tool pass with "stop": its timings are not the reply's.
+  const toolPass =
+    state.inToolPass || finish === "tool_calls" || finish === "function_call";
+  if (toolPass) {
     state.finishTimings = undefined;
   } else if (timings) {
     state.finishTimings = timings;
   }
+  if (typeof finish === "string") state.inToolPass = false;
   if (chunk.usage) {
     state.serverMetadata = {
       usage: chunk.usage,

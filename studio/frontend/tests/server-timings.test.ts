@@ -196,3 +196,40 @@ test("keeps diffusion timings out of liveServerTimings and preserves diffusion h
     diffusionTimings,
   );
 });
+
+test("drops a tool pass's timings when it ends with stop in a separate chunk", () => {
+  const state = createStreamTimingState<Usage, Timings>();
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1" }] } }],
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: {}, finish_reason: "stop" }],
+    timings: toolCallTimings,
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { content: "Done." }, finish_reason: "stop" }],
+  });
+  consumeServerTimingChunk(state, { choices: [], usage: usagePayload });
+
+  assert.equal(resolveStreamServerTimings(state), undefined);
+});
+
+test("keeps the answer pass timings after a tool pass that ended with stop", () => {
+  const state = createStreamTimingState<Usage, Timings>();
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1" }] } }],
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: {}, finish_reason: "stop" }],
+    timings: toolCallTimings,
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { content: "Done." } }],
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: {}, finish_reason: "stop" }],
+    timings: finishTimings,
+  });
+
+  assert.deepEqual(resolveStreamServerTimings(state), finishTimings);
+});
