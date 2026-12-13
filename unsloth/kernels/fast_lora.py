@@ -546,8 +546,7 @@ def _shared_lora_backward(
     need_B = None,
     lora_dX = True,
 ):
-    # Shared X, S: X read once; dX starts as S * dB @ A.t() that base GEMMs accumulate onto. lora_dX False
-    # returns (dB, A rows) in its place, for a base dgrad that adds S * dB @ A rows in its own epilogue.
+    # lora_dX=False returns (dB, A rows) instead of dX, for a base dgrad to add S * dB @ A in its epilogue.
     need_A = (True,) * len(As) if need_A is None else need_A
     need_B = (True,) * len(Bs) if need_B is None else need_B
     A_rows = torch.cat([A.t() for A in As], 0)
@@ -588,12 +587,10 @@ def _shared_lora_dX(dB, A_rows, S, dX_out):
 
 
 def _has_dgrad_lora(W_quant) -> bool:
-    # Int8 base: its dgrad can add the shared LoRA input gradient in the epilogue (see _dgrad_lora_first).
     return callable(getattr(type(W_quant), "dgrad_lora", None))
 
 
 def _dgrad_lora_first(dB_A, W_quant, W, dY, S, dX_out):
-    # dY @ W + S * dB @ A rows in one int8 dgrad; else the LoRA term first and the base dgrad accumulating onto it.
     dB, A_rows = dB_A
     dX = W_quant.dgrad_lora(dY, W, dB, A_rows, S)
     if dX is None:

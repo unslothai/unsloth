@@ -637,11 +637,11 @@ if triton is not None:
         stride_la,
         stride_lbr,
         stride_lbk,
-        alpha,  # runtime fp32 LoRA scale (HAS_L): one binary for every scale
+        alpha,  # runtime fp32 LoRA scale: one binary for every scale
         inv_alpha,
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
-        HAS_L: tl.constexpr,  # add alpha * la @ lb (the LoRA input gradient) in the epilogue
-        BLOCK_LR: tl.constexpr,  # LoRA rank step, >= 16 (smallest tl.dot)
+        HAS_L: tl.constexpr,
+        BLOCK_LR: tl.constexpr,
         INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
         G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
         BLOCK_M: tl.constexpr,  # rows of c per program
@@ -687,8 +687,7 @@ if triton is not None:
                 d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
             ).to(tl.float32)
         if HAS_L:
-            # la [M, R] = dY @ B, lb [R, K] = A: accumulated in fp32 onto the tile (scaled by 1/alpha before and
-            # alpha after, as the forward epilogue), so the [M, K] 16-bit LoRA term is never written and read back.
+            # Base term pre-scaled by 1/alpha, so the alpha multiply below scales only la @ lb.
             z = z * inv_alpha
             offs_lr = tl.arange(0, BLOCK_LR)
             for l0 in range(0, R, BLOCK_LR):
@@ -1104,13 +1103,11 @@ def _fused_lora_ok(xq, XA, Bt) -> bool:
     )
 
 
-# Fused LoRA input gradient (dgrad_lora): total ranks (q + k + v share one dY @ B) up to this run the LoRA term
-# inside the int8 dgrad epilogue; 0 turns it off.
+# Max total LoRA rank for the fused dgrad epilogue (q+k+v share one dY @ B); 0 disables it.
 _FUSED_DGRAD_LORA_MAX_RANK = int(os.environ.get("UNSLOTH_INT8_LORA_FUSED_DGRAD_MAX_RANK", "512"))
 
 
 def _fused_dgrad_lora_ok(dY, L, Rm, alpha) -> bool:
-    """dY [M, N] @ W + alpha * L [M, R] @ Rm [R, K] can run as one int8 dgrad with the LoRA term in its epilogue."""
     return (
         _FUSED_DGRAD_LORA_MAX_RANK > 0
         and type(alpha) in (int, float)
@@ -1199,11 +1196,10 @@ def _dgrad_mm(
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
     d = delta if delta is not None else out
-    # lora = (la [M, R], lb [R, K], alpha): the LoRA input gradient alpha * la @ lb in the epilogue.
     la, lb, alpha = lora if lora is not None else (out, out, 1.0)
     R = la.shape[1] if lora is not None else 0
     if lora is not None:
-        # The kernel reads raw storage: a negative-bit view must be materialized first (no-op otherwise).
+        # Kernel reads raw storage: resolve negative-bit views first.
         la, lb = la.resolve_neg(), lb.resolve_neg()
         if la.stride(1) != 1:
             la = la.contiguous()
@@ -1369,7 +1365,6 @@ def int8_lora_dgrad_lora(
     Rm: torch.Tensor,
     alpha: float,
 ) -> torch.Tensor:
-    """dy [M, N] @ W + alpha * L [M, R] @ Rm [R, K] -> [M, K] in dy.dtype, the LoRA term in the dgrad epilogue."""
     _count("dgrad")
     _count("dgrad_fused_lora")
     if wqt is None:
@@ -1626,7 +1621,6 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return result if out is None else out.copy_(result)
 
     def dgrad_lora(self, dY, W, L, Rm, alpha):
-        """dY @ W + alpha * L @ Rm with the LoRA term in the int8 dgrad epilogue, or None when that cannot run."""
         if not (
             self._int8_dgrad(dY, W)
             and _fused_dgrad_lora_ok(dY, L, Rm, alpha)
