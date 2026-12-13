@@ -5322,6 +5322,44 @@ _WHOLE_MODULE_DECLINED_REASON = (
     "and {tflops:.0f} bf16 TFLOPS price a {steps}-step {side}px render at {model:.2f} s whole vs {group:.2f} s streamed"
 )
 
+_WHOLE_MODULE_PAGEABLE_REASON = (
+    "streaming kept over whole-module offload of the {dit} MiB denoiser: {avail} MiB of host RAM cannot also hold "
+    "pinned copies of it and the {te} MiB text encoder ({reserve} MiB reserve), and on ROCm a whole-module upload "
+    "from pageable memory left hipBLASLt unable to load its kernels (RX 9060 XT, 15 GB host: every denoise step hung)"
+)
+# ``0`` turns the ROCm pageable-upload refusal off.
+WHOLE_MODULE_ROCM_PAGEABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_WHOLE_PAGEABLE_GUARD"
+_PIN_SLAB_OVERHEAD = 1.06  # pinned slabs round each weight up
+
+
+def _rocm_whole_upload_pageable(dit_mib: int, te_mib: int) -> Optional[dict]:
+    """ROCm only: reason fields when the auto pin gate (same available / reserve reading) would leave the
+    whole-module denoiser pageable, else None."""
+    if _env_off(WHOLE_MODULE_ROCM_PAGEABLE_ENV):
+        return None
+    try:
+        import torch
+        if not is_rocm_torch(torch):
+            return None
+    except Exception:  # noqa: BLE001 - no torch: nothing uploads
+        return None
+    if _pin_mode() == "on":
+        return None
+    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    if available is None or total is None:
+        return None
+    reserve = max(_PIN_RESERVE_MIN_BYTES >> 20, int(int(total) * _PIN_RESERVE_FRACTION))
+    pinned = int((max(0, int(dit_mib)) + max(0, int(te_mib))) * _PIN_SLAB_OVERHEAD)
+    if int(available) - pinned >= reserve:
+        return None
+    return {
+        "dit": int(dit_mib),
+        "te": int(te_mib),
+        "avail": int(available),
+        "reserve": int(reserve),
+    }
+
+
 # ``auto``: whole-module offload only where priced cheaper; ``1`` always (#15129); ``0`` never.
 WHOLE_MODULE_OFFLOAD_ENV = "UNSLOTH_DIFFUSION_WHOLE_MODULE_OFFLOAD"
 WHOLE_MODULE_PER_REQUEST_ENV = "UNSLOTH_DIFFUSION_WHOLE_MODULE_PER_REQUEST"
@@ -5473,6 +5511,20 @@ def prefer_whole_module_offload(
         dit = sum(m for m, r in sizes.values() if r == "dit") or transformer
         if not calibrated and int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
             return refined
+        pageable = (
+            None
+            if switch in ("1", "on", "true", "yes", "always")
+            else _rocm_whole_upload_pageable(dit, te)
+        )
+        if pageable is not None:
+            declined = _WHOLE_MODULE_PAGEABLE_REASON.format(**pageable)
+            if logger is not None:
+                logger.info("diffusion.memory: %s", declined)
+            return replace(
+                refined,
+                reasons = refined.reasons + (declined,),
+                estimates = {**refined.estimates, "whole_module_declined": "rocm_pageable_upload"},
+            )
         reason = _WHOLE_MODULE_KEPT_REASON.format(dit = transformer, floor = floor)
         priced: dict = {}
         if (
