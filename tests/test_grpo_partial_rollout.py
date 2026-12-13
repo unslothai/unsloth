@@ -623,3 +623,386 @@ def test_more_history_dependent_params_never_cut(on, field, value):
     trainer.params_kw = {field: value}
     out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(0))
     assert len(out["inputs"]) == 16 and not engine.aborted
+
+
+def scored_gas(trainer, inputs):
+    out = original_gas(trainer, inputs)
+    rewards = torch.tensor(
+        [float(sum((i + 1) * t for i, t in enumerate(c)) % 13) for c in out["completion_ids"]],
+        dtype = torch.float64,
+    )
+    grouped = rewards.view(-1, trainer.num_generations)
+    advantages = (grouped - grouped.mean(1, keepdim = True)) / (grouped.std(1, keepdim = True) + 1e-4)
+    out["advantages"] = advantages.flatten()
+    return out
+
+
+class CkptTrainer(FakeTrainer):
+    def __init__(self, engine, **kw):
+        super().__init__(engine, **kw)
+        self.num_iterations = 1
+        self._step = 0
+        self._buffered_inputs = None
+        self.train_dataset = list(range(64))
+        self.args.per_device_train_batch_size = 8
+        self.args.gradient_accumulation_steps = self.args.steps_per_generation
+        self.args.seed = 3407
+        self.args.max_completion_length = MAX_TOKENS
+        self.rng_saved, self.rng_loaded = [], []
+
+    def _generate_and_score_completions(self, inputs):
+        return scored_gas(self, inputs)
+
+    def _save_rng_state(self, output_dir):
+        self.rng_saved.append(output_dir)
+
+    def _load_rng_state(self, checkpoint):
+        self.rng_loaded.append(checkpoint)
+
+
+pr.wrap_grpo_partial_rollout(CkptTrainer)
+
+
+def ckpt_steps(trainer, start, stop):
+    outs = []
+    for step in range(start, stop):
+        trainer.engine.version = trainer.state.global_step
+        outs.append(trainer._generate_and_score_completions(batch(step, trainer.groups)))
+        trainer._step += (
+            trainer.args.gradient_accumulation_steps
+        )  # every micro-step of the generation buffer
+        trainer.state.global_step += 1
+    return outs
+
+
+def resumed_trainer(old, global_step):
+    """Sampler draw counter carries over: it stands in for a seeded vLLM sampler, so both runs see the same draws."""
+    engine = FakeEngine(slots = old.engine.slots)
+    engine.draws = old.engine.draws
+    trainer = CkptTrainer(engine, groups = old.groups, G = old.num_generations)
+    trainer.counter = old.counter
+    trainer.state = types.SimpleNamespace(global_step = global_step)
+    return trainer
+
+
+def same_out(a, b):
+    assert a["inputs"] == b["inputs"] and a["prompt_ids"] == b["prompt_ids"]
+    assert a["completion_ids"] == b["completion_ids"]
+    for x, y in zip(a["logprobs"], b["logprobs"]):
+        assert [v.hex() for v in x] == [v.hex() for v in y]
+    assert torch.equal(a["advantages"], b["advantages"])
+
+
+def test_resume_restores_the_carry_bitwise(on, tmp_path):
+    assert pr.__file__.startswith(str(__import__("pathlib").Path(__file__).resolve().parents[1]))
+    full = CkptTrainer(FakeEngine(slots = 6))
+    want = ckpt_steps(full, 0, 6)
+
+    first = CkptTrainer(FakeEngine(slots = 6))
+    got = ckpt_steps(first, 0, 3)
+    carry = first._unsloth_partial_rollout.carry
+    assert carry and any(r.tokens and not r.done for g in carry for r in g.rows)
+    first._save_rng_state(str(tmp_path))
+    assert first.rng_saved == [str(tmp_path)] and (tmp_path / pr.CARRY_FILE).is_file()
+
+    second = resumed_trainer(first, 3)
+    second._load_rng_state(str(tmp_path))
+    assert second.rng_loaded == [str(tmp_path)]
+    restored = second._unsloth_partial_rollout_restored
+    assert [g.serial for g in restored.carry] == [g.serial for g in carry]
+    assert restored.serial == first._unsloth_partial_rollout.serial
+    for a, b in zip(restored.carry, carry):
+        assert a.age == b.age
+        for x, y in zip(a.rows, b.rows):
+            assert (x.input, x.prompt_ids, x.tokens, x.versions, x.done) == (
+                y.input, y.prompt_ids, y.tokens, y.versions, y.done,
+            )  # fmt: skip
+            assert [v.hex() for v in x.logprobs] == [v.hex() for v in y.logprobs]
+    got += ckpt_steps(second, 3, 4)
+    assert not hasattr(second, "_unsloth_partial_rollout_restored")
+    versions = second._unsloth_partial_rollout_last["versions"]
+    assert max(max(v) for v in versions) <= 3 and any(x < 3 for v in versions for x in v)
+    got += ckpt_steps(second, 4, 6)
+    for a, b in zip(got, want):
+        same_out(a, b)
+    old_prompts = {r.input["prompt"] for g in carry for r in g.rows}
+    assert old_prompts <= {x["prompt"] for x in got[3]["inputs"]}
+    assert second._metrics["train"]["partial_rollout/trained_groups"][0] == 4.0
+
+
+def _saved(on_tmp, steps = 3):
+    first = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(first, 0, steps)
+    first._save_rng_state(str(on_tmp))
+    return first
+
+
+def _fresh_first_step(trainer, step):
+    out = ckpt_steps(trainer, step, step + 1)[0]
+    assert not getattr(trainer, "_unsloth_partial_rollout_restored", None)
+    assert {x["prompt"] for x in out["inputs"]} <= {step * 4 + g for g in range(4)}
+    assert len(out["inputs"]) == 12  # an empty pool: B - E groups
+    return out
+
+
+def test_resume_refuses_a_foreign_step(on, tmp_path):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 2)
+    assert pr.load_partial_rollout_carry(second, str(tmp_path)) is False
+    _fresh_first_step(second, 2)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fraction",
+        "max_age",
+        "seed",
+        "batch",
+        "dataset",
+        "generations_per_step",
+        "dataset_rows",
+        "dataset_fingerprint",
+        "shuffle",
+        "ignore_data_skip",
+        "tokenizer_vocab",
+    ],
+)
+def test_resume_refuses_changed_settings(on, tmp_path, monkeypatch, change):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 3)
+    if change == "fraction":
+        monkeypatch.setenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT", "0.5")
+    elif change == "max_age":
+        monkeypatch.setenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT_MAX_AGE", "3")
+    elif change == "seed":
+        second.args.seed = 1
+    elif change == "batch":
+        second.args.per_device_train_batch_size = 4
+    elif change == "dataset":
+        second.train_dataset = list(range(65))
+    elif change == "dataset_rows":  # same length, other rows
+        second.train_dataset = list(range(100, 164))
+    elif change == "dataset_fingerprint":
+        first_rows = _FingerprintedRows(first.train_dataset, "aaaa")
+        second.train_dataset = _FingerprintedRows(first.train_dataset, "bbbb")
+        first.train_dataset = first_rows
+        first._save_rng_state(str(tmp_path))  # re-save under the fingerprinted dataset
+    elif change == "shuffle":
+        second.args.shuffle_dataset = False
+    elif change == "ignore_data_skip":
+        second.args.ignore_data_skip = True
+    elif change == "tokenizer_vocab":
+        first.processing_class = _Tok("ckpt/a", 1000)
+        first._save_rng_state(str(tmp_path))
+        second.processing_class = _Tok("ckpt/a", 1001)
+    else:
+        second.num_iterations = 2
+    assert pr.load_partial_rollout_carry(second, str(tmp_path)) is False
+    if change != "fraction":
+        _fresh_first_step(second, 3)
+
+
+def test_resume_with_partial_rollouts_off_ignores_the_file(on, tmp_path, monkeypatch):
+    first = _saved(tmp_path)
+    monkeypatch.delenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT")
+    second = resumed_trainer(first, 3)
+    second._load_rng_state(str(tmp_path))
+    assert not hasattr(second, "_unsloth_partial_rollout_restored")
+
+
+def test_no_carry_file_mid_buffer_or_when_off(on, tmp_path, monkeypatch):
+    first = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(first, 0, 2)
+    first._step += 1
+    first._save_rng_state(str(tmp_path / "mid"))
+    assert not (tmp_path / "mid" / pr.CARRY_FILE).exists()
+    monkeypatch.delenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT")
+    off = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(off, 0, 3)
+    assert "_unsloth_partial_rollout" not in off.__dict__
+    off._save_rng_state(str(tmp_path / "off"))
+    assert off.rng_saved and not (tmp_path / "off").exists()
+
+
+def test_inexact_json_inputs_are_not_saved(on, tmp_path):
+    first = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(first, 0, 2)
+    for group in first._unsloth_partial_rollout.carry:
+        for row in group.rows:
+            row.input = dict(row.input, extra = (1, 2))
+    first._save_rng_state(str(tmp_path))
+    assert not (tmp_path / pr.CARRY_FILE).exists()
+
+
+def test_restored_carry_dropped_when_the_rollout_is_refused(on, tmp_path):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 3)
+    second.vllm_importance_sampling_correction = False
+    second._load_rng_state(str(tmp_path))
+    assert second._unsloth_partial_rollout_restored.carry
+    out = ckpt_steps(second, 3, 4)[0]
+    assert not hasattr(second, "_unsloth_partial_rollout_restored")
+    assert {x["prompt"] for x in out["inputs"]} == {12 + g for g in range(4)}
+
+
+def test_restored_carry_of_another_run_is_dropped(on, tmp_path):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 3)
+    second._load_rng_state(str(tmp_path))
+    second.state = types.SimpleNamespace(global_step = 3)  # another train() replaced TrainerState
+    _fresh_first_step(second, 3)
+
+
+@pytest.mark.parametrize("binding", [["fraction"], 5, "x", None])
+def test_malformed_binding_is_refused_not_raised(on, tmp_path, binding):
+    first = _saved(tmp_path)
+    path = tmp_path / pr.CARRY_FILE
+    data = __import__("json").loads(path.read_text(encoding = "utf-8"))
+    data["binding"] = binding
+    path.write_text(__import__("json").dumps(data), encoding = "utf-8")
+    second = resumed_trainer(first, 3)
+    assert pr.load_partial_rollout_carry(second, str(tmp_path)) is False
+    _fresh_first_step(second, 3)
+
+
+class _FingerprintedRows(list):
+    """A list with a datasets-style fingerprint."""
+
+    def __init__(self, rows, fingerprint):
+        super().__init__(rows)
+        self._fingerprint = fingerprint
+
+
+class _Tok:
+    def __init__(
+        self,
+        name_or_path,
+        size,
+        template = "{{ messages }}",
+    ):
+        self.name_or_path, self.size, self.chat_template = name_or_path, size, template
+        self.all_special_ids = [1, 2]
+        self.bos_token_id, self.eos_token_id, self.pad_token_id = 1, EOS, EOS
+
+    def __len__(self):
+        return self.size
+
+
+def _restored_first_step(trainer, step, carry):
+    out = ckpt_steps(trainer, step, step + 1)[0]
+    assert len(out["inputs"]) == 16  # B groups: the restored group trained
+    assert {r.input["prompt"] for g in carry for r in g.rows} <= {
+        x["prompt"] for x in out["inputs"]
+    }
+    return out
+
+
+def test_same_length_dataset_replacement_drops_the_carry(on, tmp_path):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 3)
+    second.train_dataset = list(range(100, 164))
+    second._load_rng_state(str(tmp_path))
+    out = _fresh_first_step(second, 3)
+    old = {r.input["prompt"] for g in first._unsloth_partial_rollout.carry for r in g.rows}
+    assert not old & {x["prompt"] for x in out["inputs"]}
+
+
+def test_tokenizer_reloaded_from_the_checkpoint_keeps_the_carry(on, tmp_path):
+    first = CkptTrainer(FakeEngine(slots = 6))
+    first.processing_class = _Tok("Qwen/Qwen3-0.6B", 151669)
+    ckpt_steps(first, 0, 3)
+    first._save_rng_state(str(tmp_path))
+    second = resumed_trainer(first, 3)
+    second.processing_class = _Tok(str(tmp_path), 151669)  # name_or_path is the load path
+    second._load_rng_state(str(tmp_path))
+    assert second._unsloth_partial_rollout_restored.carry
+    _restored_first_step(second, 3, first._unsloth_partial_rollout.carry)
+
+
+def test_changed_tokenization_under_the_same_tokenizer_drops_not_crashes(on, tmp_path):
+    first = _saved(tmp_path)
+    carry = first._unsloth_partial_rollout.carry
+    assert any(not r.done for g in carry for r in g.rows)
+    second = resumed_trainer(first, 3)
+    second._tokenize_prompts = lambda prompts: (
+        [[100 + p, 101, 103 + p] for p in prompts], None, {},
+    )  # fmt: skip
+    second._load_rng_state(str(tmp_path))
+    assert second._unsloth_partial_rollout_restored.carry
+    out = ckpt_steps(second, 3, 4)[0]
+    assert not hasattr(second, "_unsloth_partial_rollout_restored")
+    assert len(out["inputs"]) == 12
+    assert {x["prompt"] for x in out["inputs"]} <= {12 + g for g in range(4)}
+
+
+def test_same_step_overwrite_removes_the_old_carry(on, tmp_path, monkeypatch):
+    first = _saved(tmp_path)
+    assert (tmp_path / pr.CARRY_FILE).is_file()
+    monkeypatch.delenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT")
+    other = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(other, 0, 3)  # another run, partial rollouts off, saves into the same checkpoint-3
+    other._save_rng_state(str(tmp_path))
+    assert not (tmp_path / pr.CARRY_FILE).exists()
+    monkeypatch.setenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT", "0.25")
+    second = resumed_trainer(first, 3)
+    second._load_rng_state(str(tmp_path))
+    _fresh_first_step(second, 3)
+
+
+def test_resume_on_the_same_trainer_with_a_consumed_buffer(on, tmp_path):
+    first = _saved(tmp_path)
+    carry = first._unsloth_partial_rollout.carry
+    first._buffered_inputs = [{"consumed": True}, {"consumed": True}]  # TRL keeps the last buffer
+    first.state = types.SimpleNamespace(
+        global_step = 3
+    )  # train(resume_from_checkpoint=...) on the same trainer
+    first._step = 0
+    first._load_rng_state(str(tmp_path))
+    assert first._unsloth_partial_rollout_restored.carry
+    _restored_first_step(first, 3, carry)
+
+
+def test_failed_first_resumed_scoring_keeps_the_restored_carry(on, tmp_path):
+    first = _saved(tmp_path)
+    second = resumed_trainer(first, 3)
+    second._load_rng_state(str(tmp_path))
+
+    def failing(inputs):
+        return pr.partial_rollout_generate_and_score(
+            second,
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("reward server down")),
+            inputs,
+        )
+
+    second.engine.version = 3
+    with pytest.raises(RuntimeError, match = "reward server down"):
+        failing(batch(3, second.groups))
+    assert second._unsloth_partial_rollout_restored.carry
+    retry = resumed_trainer(first, 3)  # the retry sees the same sampler draws as a first try
+    retry._load_rng_state(str(tmp_path))
+    second.engine, second.counter = retry.engine, retry.counter
+    _restored_first_step(second, 3, first._unsloth_partial_rollout.carry)
+
+
+def test_carry_file_write_error_does_not_fail_the_checkpoint(on, tmp_path):
+    first = CkptTrainer(FakeEngine(slots = 6))
+    ckpt_steps(first, 0, 3)
+    (tmp_path / (pr.CARRY_FILE + ".tmp")).mkdir()
+    first._save_rng_state(str(tmp_path))  # must not raise
+    assert first.rng_saved == [str(tmp_path)] and not (tmp_path / pr.CARRY_FILE).exists()
+
+
+@pytest.mark.parametrize("serial", ["1e400", "Infinity", "NaN"])
+def test_non_finite_numbers_in_the_carry_are_refused(on, tmp_path, serial):
+    first = _saved(tmp_path)
+    path = tmp_path / pr.CARRY_FILE
+    text = path.read_text()
+    import json as _json
+
+    data = _json.loads(text)
+    path.write_text(text.replace(f'"serial": {data["serial"]},', f'"serial": {serial},', 1))
+    assert serial in path.read_text()
+    second = resumed_trainer(first, 3)
+    assert pr.load_partial_rollout_carry(second, str(tmp_path)) is False
+    _fresh_first_step(second, 3)

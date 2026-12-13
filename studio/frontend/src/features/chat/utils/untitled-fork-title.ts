@@ -22,3 +22,36 @@ export function claimUntitledForkTitle(
   claimed.add(record.id);
   return true;
 }
+
+interface ThreadItemTitleState {
+  status?: string;
+  remoteId?: string;
+  title?: string;
+}
+
+const untitledAtRunStart = new Set<string>();
+
+function isUntitled(title: string | undefined): boolean {
+  return !title || title === "New Chat";
+}
+
+/** A chat created before its first send (files, queued send) opens as "regular", so assistant-ui never names it. */
+export function noteRunStartTitle(
+  threadId: string,
+  item: ThreadItemTitleState,
+): void {
+  if (item.remoteId && isUntitled(item.title)) untitledAtRunStart.add(threadId);
+  else untitledAtRunStart.delete(threadId);
+}
+
+export function claimUntitledRunTitle(
+  threadId: string,
+  item: ThreadItemTitleState,
+): boolean {
+  return (
+    untitledAtRunStart.delete(threadId) &&
+    item.status === "regular" &&
+    Boolean(item.remoteId) &&
+    isUntitled(item.title)
+  );
+}

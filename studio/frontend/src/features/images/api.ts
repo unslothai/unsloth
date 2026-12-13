@@ -77,6 +77,8 @@ export interface DiffusionStatus {
   baked_loras?: string[] | null;
   // The {id, weight} pairs the load baked in (int8 / fp8 builds); absent on older backends.
   baked_lora_specs?: LoraSpecInput[] | null;
+  /** Tensor-parallel shards run adapters per request (no load-time bake). */
+  tp_lora?: boolean;
   // Whether the attached LoRA set is folded into the weights, and why not; null without LoRAs or on older backends.
   lora_fuse?: string | null;
   // Multi-card placement (component split, layer split, guidance replica) and why; null for a one-card load.
@@ -254,6 +256,8 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
+  // `seed` was drawn here, not picked: the server may render this request in one batched call with others.
+  seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
   mask_image?: string;
@@ -358,6 +362,7 @@ export interface GalleryImage {
   batch_size: number;
   generation_seconds?: number | null;
   generation_count?: number | null;
+  warmup_render?: boolean | null;
   model: string | null;
   // Repo id alone is not enough; recipes need quant, torchao, adapters, engine (seed varies).
   engine?: string | null;

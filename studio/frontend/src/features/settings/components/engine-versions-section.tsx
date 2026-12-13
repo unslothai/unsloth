@@ -9,12 +9,13 @@ import { npuEngineVersions, useNpuStatus } from "@/features/npu";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import {
   type ComponentOffer,
+  type LlamaUpdateStatus,
   llamaUpdateOffered,
   useLlamaUpdateCheck,
 } from "@/hooks/use-llama-update-check";
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -25,7 +26,12 @@ type EngineRow = {
   offer: ComponentOffer | null;
 };
 
-export function EngineVersionsSection() {
+export function EngineVersionsSection({
+  onStatusChange,
+}: {
+  // Lets About's Copy diagnostics read the status this section shows, refreshes included.
+  onStatusChange?: (status: LlamaUpdateStatus | null) => void;
+} = {}) {
   const t = useT();
   const hw = useHardwareInfo();
   const isOwner = useIsAccountOwner();
@@ -33,6 +39,9 @@ export function EngineVersionsSection() {
     onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     passive: true,
   });
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [onStatusChange, status]);
   const [checking, setChecking] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [npuStatus] = useNpuStatus();

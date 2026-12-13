@@ -194,6 +194,9 @@ class ApiMonitorEntry:
     finished_at: Optional[float] = None
     context_length: Optional[int] = None
     prompt_tokens: Optional[int] = None
+    uncached_prompt_tokens: Optional[int] = None
+    cached_prompt_tokens: Optional[int] = None
+    cache_creation_prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     total_tokens_authoritative: bool = False
@@ -214,6 +217,7 @@ class ApiMonitorEntry:
     first_token_monotonic: Optional[float] = None
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
+    stream_deltas: int = 0
     prompt_ms: Optional[float] = None
     tok_per_sec: Optional[float] = None
     prompt_tok_per_sec: Optional[float] = None
@@ -252,6 +256,15 @@ class ApiMonitorEntry:
             ttft_ms = max(0, int((self.first_token_monotonic - self.started_monotonic) * 1000))
         elif self.prompt_ms is not None:
             ttft_ms = max(0, int(self.prompt_ms))
+        live_tok_per_sec = None
+        if (
+            self.status == "running"
+            and self.first_decode_monotonic is not None
+            and self.stream_deltas > 1
+        ):
+            gen_s = time.monotonic() - self.first_decode_monotonic
+            if gen_s > 0.25:
+                live_tok_per_sec = (self.stream_deltas - 1) / gen_s
         tok_per_sec = self.tok_per_sec
         if (
             tok_per_sec is None
@@ -305,6 +318,7 @@ class ApiMonitorEntry:
             "context_length": self.context_length,
             "context_usage": context_usage,
             "prompt_tokens": self.prompt_tokens,
+            "cached_prompt_tokens": self.cached_prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "error": self.error,
@@ -321,6 +335,12 @@ class ApiMonitorEntry:
             ),
             # Engine decode span, not the streamed window, which reasoning tokens inflate.
             "decode_ms": int(self.decode_ms) if self.decode_ms is not None else None,
+            "live_tok_per_sec": (
+                round(live_tok_per_sec, 2) if live_tok_per_sec is not None else None
+            ),
+            "live_completion_tokens": (
+                self.stream_deltas if self.status == "running" and self.stream_deltas else None
+            ),
             "stop_reason": self.stop_reason,
         }
         if include_details:
@@ -433,6 +453,7 @@ class ApiMonitor:
         running: bool = False,
         via_api_key: bool = False,
         subject: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> str:
         """Pass subject whenever via_api_key is set or attribution reaches nobody; it does not narrow visibility, since rows are shared with every subject"""
         if not self._enabled:
@@ -457,6 +478,7 @@ class ApiMonitor:
             # Refused switches skip api_monitor.start, so this row is the sole trace; attribution opens overlay
             via_api_key = via_api_key,
             subject = subject,
+            account_id = account_id or current_account_id(),
         )
         with self._lock:
             self._entries.appendleft(entry)
@@ -571,6 +593,7 @@ class ApiMonitor:
                     entry.first_token_monotonic = now
                 if entry.first_decode_monotonic is None:
                     entry.first_decode_monotonic = now
+                entry.stream_deltas += 1
             # Once the ... marker is present the head is frozen and the re-concat skipped; a reply exactly at the cap still needs one append to add the marker
             if len(entry.reply) >= _MAX_REPLY_CHARS:
                 if not entry.reply.endswith("..."):
@@ -678,6 +701,8 @@ class ApiMonitor:
                 entry.first_token_monotonic = now
             if entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
+            if entry.status == "running":
+                entry.stream_deltas += 1
             _advance_updated_at(entry)
 
     def take_openai_tool_calls(
@@ -741,6 +766,9 @@ class ApiMonitor:
                 entry.first_token_monotonic = now
             if decoded and entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
+            # Reasoning deltas skip append_reply.
+            if decoded and entry.status == "running":
+                entry.stream_deltas += 1
             entry.running_phase = "token_generation" if decoded else None
 
     def set_reply(self, entry_id: Optional[str], text: str) -> None:
@@ -813,6 +841,9 @@ class ApiMonitor:
         entry_id: Optional[str],
         *,
         prompt_tokens: Optional[int] = None,
+        uncached_prompt_tokens: Optional[int] = None,
+        cached_prompt_tokens: Optional[int] = None,
+        cache_creation_prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
         total_tokens: Optional[int] = None,
         context_length: Optional[int] = None,
@@ -821,6 +852,9 @@ class ApiMonitor:
             return
         # Coerce first: snapshot() does math on these arbitrary payload values.
         prompt_tokens = _token_count_or_none(prompt_tokens)
+        uncached_prompt_tokens = _token_count_or_none(uncached_prompt_tokens)
+        cached_prompt_tokens = _token_count_or_none(cached_prompt_tokens)
+        cache_creation_prompt_tokens = _token_count_or_none(cache_creation_prompt_tokens)
         completion_tokens = _token_count_or_none(completion_tokens)
         total_tokens = _token_count_or_none(total_tokens)
         context_length = _token_count_or_none(context_length)
@@ -828,6 +862,19 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None or entry.finished_at is not None:
                 return
+            # Anthropic deltas can omit fields or emit an all-zero usage placeholder.
+            if uncached_prompt_tokens or cached_prompt_tokens or cache_creation_prompt_tokens:
+                if uncached_prompt_tokens is not None:
+                    entry.uncached_prompt_tokens = uncached_prompt_tokens
+                if cached_prompt_tokens is not None:
+                    entry.cached_prompt_tokens = cached_prompt_tokens
+                if cache_creation_prompt_tokens is not None:
+                    entry.cache_creation_prompt_tokens = cache_creation_prompt_tokens
+                prompt_tokens = (
+                    (entry.uncached_prompt_tokens or 0)
+                    + (entry.cached_prompt_tokens or 0)
+                    + (entry.cache_creation_prompt_tokens or 0)
+                )
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
             if completion_tokens is not None:
@@ -1039,6 +1086,27 @@ class ApiMonitor:
                 for entry in self._entries
                 if entry.shared or not self._attributed(entry, subject) or entry.status == "running"
             )
+
+    def remove(
+        self,
+        entry_id: str,
+        *,
+        subject: Optional[str] = None,
+    ) -> str:
+        """One row of ``clear``: "removed", "running" (kept, as clear keeps it) or "missing"."""
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            if entry is None or not self._visible(entry, subject):
+                return "missing"
+            if entry.status == "running":
+                return "running"
+            if entry.shared and subject is not None:
+                self._hidden_shared.setdefault((current_account_id(), subject), set()).add(entry.id)
+                return "removed"
+            if not self._attributed(entry, subject):
+                return "missing"
+            self._entries = deque(e for e in self._entries if e.id != entry_id)
+            return "removed"
 
     def _visible(self, entry: ApiMonitorEntry, subject: Optional[str]) -> bool:
         if subject is None:

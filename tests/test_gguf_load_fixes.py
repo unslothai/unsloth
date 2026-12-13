@@ -53,6 +53,9 @@ def write_tiny_gguf_repo(
     folder,
     arch = "qwen3",
     name = "tiny.gguf",
+    config_json = True,
+    rope_freqs = None,
+    rope_base = 10000.0,
 ):
     """config.json + a float32 GGUF whose metadata holds a byte-level BPE tokenizer: a GGUF repo with no tokenizer
     files. Returns the vocabulary size."""
@@ -76,7 +79,7 @@ def write_tiny_gguf_repo(
     w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(1e-6)
     w.add_rope_dimension_count(head_dim)
-    w.add_rope_freq_base(10000.0)
+    w.add_rope_freq_base(rope_base)
     w.add_vocab_size(vocab)
     w.add_tokenizer_model("gpt2")
     w.add_tokenizer_pre("qwen2" if arch == "qwen3" else "default")
@@ -91,6 +94,8 @@ def write_tiny_gguf_repo(
         w.add_tensor(tensor, (rng.standard_normal(shape) * 0.02).astype(np.float32))
 
     add("token_embd.weight", vocab, hidden)
+    if rope_freqs is not None:
+        w.add_tensor("rope_freqs.weight", np.asarray(rope_freqs, dtype = np.float32))
     add("output.weight", vocab, hidden)
     for norm in ("output_norm", "blk.0.attn_norm", "blk.0.ffn_norm"):
         w.add_tensor(f"{norm}.weight", np.ones(hidden, dtype = np.float32))
@@ -126,8 +131,9 @@ def write_tiny_gguf_repo(
         "bos_token_id": vocab - 1,
         "torch_dtype": "float32",
     }
-    with open(os.path.join(folder, "config.json"), "w", encoding = "utf-8") as f:
-        json.dump(config, f)
+    if config_json:
+        with open(os.path.join(folder, "config.json"), "w", encoding = "utf-8") as f:
+            json.dump(config, f)
     return vocab
 
 
@@ -426,3 +432,210 @@ def test_real_mlx_backend_refuses_gguf(tmp_path):
         pytest.skip("unsloth did not select the MLX backend here")
     for name, outcome in probe["cases"].items():
         assert outcome.startswith("NotImplementedError: Unsloth: the MLX backend"), (name, outcome)
+
+
+@pytest.mark.parametrize("adapter", (False, True))
+def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
+    # Without gguf_file the load failed inside a download: "incomplete snapshot ... check your network connection".
+    import json
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
+    (base / "mmproj-F16.gguf").write_bytes(b"GGUF")
+    name = base
+    if adapter:
+        name = tmp_path / "lora"
+        name.mkdir()
+        (name / "adapter_config.json").write_text(
+            json.dumps({"base_model_name_or_path": str(base)}), encoding = "utf-8"
+        )
+    hint = _gguf_load().gguf_only_base_hint(str(name))
+    assert "gguf_file" in hint and "gguf_packed" in hint and "m-Q4_K_M.gguf" in hint
+    assert "mmproj" not in hint
+    assert ("was trained on" in hint) == adapter
+    # A repo with weights of its own, and one without any GGUF, keep their own error.
+    (base / "model.safetensors").write_bytes(b"x")
+    assert _gguf_load().gguf_only_base_hint(str(name)) is None
+    (base / "model.safetensors").unlink()
+    (base / "m-Q4_K_M.gguf").unlink()
+    assert _gguf_load().gguf_only_base_hint(str(name)) is None
+
+
+@pytest.mark.parametrize("used_as", (None, "eos_token"))
+def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
+    # Llama 3 GGUFs got GPT-2's `<|endoftext|>`, so every LoRA carried a resized embedding llama.cpp refused.
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"a": 0, "b": 1, "<|eot_id|>": 2}
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab = vocab, merges = []))
+    backend.add_special_tokens(["<|eot_id|>", "<|endoftext|>"])
+    assert backend.token_to_id("<|endoftext|>") == 3
+    eos = "<|endoftext|>" if used_as else "<|eot_id|>"
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, eos_token = eos)
+    tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
+    # A token the tokenizer uses for a role is kept; the file's own special tokens always are.
+    assert len(tokenizer) == (4 if used_as else 3)
+    assert tokenizer.encode("a<|eot_id|>") == [0, 2]
+
+
+def test_special_tokens_the_caller_asked_for_stay(tmp_path):
+    # `extra_special_tokens = [...]` is past the file's vocabulary too, and was dropped: "<|task|>" became 8 tokens.
+    tokenizers = pytest.importorskip("tokenizers")
+    import transformers
+    from packaging.version import Version
+    from transformers import PreTrainedTokenizerFast
+
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab = {"a": 0, "b": 1}, merges = []))
+    backend.add_special_tokens(["<|endoftext|>"])
+    # transformers 5 names them extra_special_tokens; 4.x additional_special_tokens.
+    v5 = Version(transformers.__version__.split("+")[0]) >= Version("5.0.0")
+    key = "extra_special_tokens" if v5 else "additional_special_tokens"
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, **{key: ["<|task|>"]})
+    assert len(tokenizer) == 4
+    tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
+    assert len(tokenizer) == 3
+    assert tokenizer.encode("a<|task|>") == [0, tokenizer.convert_tokens_to_ids("<|task|>")]
+
+
+_GPU_ADAPTER_ROUND_TRIP = r"""
+import json, sys, torch
+from unsloth import FastLanguageModel
+from transformers import LlamaConfig
+from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
+
+folder, adapter = sys.argv[1], sys.argv[2]
+kwargs = dict(gguf_file = "tiny.gguf", gguf_packed = True, max_seq_length = 64)
+
+def rope_error(model):
+    rotary = next(m for m in model.modules() if torch.is_tensor(getattr(m, "inv_freq", None)))
+    config = LlamaConfig(hidden_size = 16, num_attention_heads = 2, head_dim = 8, rope_parameters = dict(
+        rope_type = "llama3", rope_theta = 500000.0, factor = 8.0, low_freq_factor = 1.0, high_freq_factor = 4.0,
+        original_max_position_embeddings = 8192))
+    x = torch.zeros(1, 1, 8, device = "cuda")
+    positions = torch.arange(0, 6001, device = "cuda")[None]
+    want, _ = LlamaRotaryEmbedding(config).to("cuda")(x, positions)
+    paths = {"eager": rotary(x, positions)[0]}
+    if hasattr(rotary, "_compiled_position_embeddings"):
+        paths["compiled"] = rotary._compiled_position_embeddings(x, positions)[0]
+    return {k: float((v.float() - want).abs().max()) for k, v in paths.items()}
+
+model, tokenizer = FastLanguageModel.from_pretrained(folder, **kwargs)
+out = {"load": rope_error(model)}
+model = FastLanguageModel.get_peft_model(model, r = 4, target_modules = ["q_proj", "v_proj"])
+model.save_pretrained(adapter)
+reloaded, _ = FastLanguageModel.from_pretrained(adapter, **kwargs)
+out["reload"] = rope_error(reloaded)
+out["peft"] = type(reloaded).__name__
+print("PROBE " + json.dumps(out))
+"""
+
+
+def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope_scaling(tmp_path):
+    # A config-less GGUF folder: the adapter reload failed ("Unrecognized model"), RoPE was unscaled.
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda():
+        pytest.skip("gguf_packed needs a CUDA GPU")
+    import transformers
+    from packaging.version import Version
+
+    if Version(transformers.__version__.split("+")[0]) < Version("5.18.0"):
+        pytest.skip("gguf_packed needs transformers >= 5.18.0")
+    import math
+
+    base = [500000.0 ** (-i / 4) for i in range(4)]
+    factors = []
+    for freq in base:  # Llama 3 scaling, factor 8
+        wavelength = 2 * math.pi / freq
+        smooth = (8192 / wavelength - 1.0) / 3.0
+        factors.append(
+            1.0
+            if wavelength < 2048
+            else 8.0
+            if wavelength > 8192
+            else 1 / ((1 - smooth) / 8 + smooth)
+        )
+    folder = tmp_path / "gguf"
+    write_tiny_gguf_repo(folder, "llama", config_json = False, rope_freqs = factors, rope_base = 500000.0)
+    env = dict(os.environ, HF_HUB_OFFLINE = "1")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _GPU_ADAPTER_ROUND_TRIP, str(folder), str(tmp_path / "lora")],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-2000:] + out.stderr[-3000:]
+    assert probe["peft"].startswith("PeftModel")
+    for stage in ("load", "reload"):
+        assert probe[stage] and max(probe[stage].values()) < 1e-3, probe
+
+
+def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_share_base(
+    monkeypatch, tmp_path
+):
+    # A pinned adapter read main's adapter_config.json; a UNC base made the hint touch a path the loader refuses.
+    import huggingface_hub
+
+    module = _gguf_load()
+    configs = {"main": "unsloth/A-GGUF", "v1": "unsloth/B-GGUF", "unc": "//evil-host/share/base"}
+    calls = []
+
+    def download(
+        repo_id,
+        filename,
+        revision = None,
+        **kwargs,
+    ):
+        calls.append(revision)
+        path = tmp_path / f"{revision or 'main'}.json"
+        path.write_text(
+            json.dumps({"base_model_name_or_path": configs[revision or "main"]}), encoding = "utf-8"
+        )
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    assert module.adapter_base("someone/lora") == "unsloth/A-GGUF"
+    assert module.adapter_base("someone/lora", revision = "v1") == "unsloth/B-GGUF"
+    monkeypatch.setattr(module, "_is_network_share", lambda path: path.startswith("//"))
+    assert module.adapter_base("someone/lora", revision = "unc") is None
+    touched = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(
+        module.os.path,
+        "isdir",
+        lambda path: touched.append(path) or real_isdir(path),
+    )
+    module.gguf_only_base_hint("someone/lora", revision = "unc")
+    assert "//evil-host/share/base" not in touched
+
+
+def test_the_gguf_hint_lists_the_files_of_the_requested_revision(monkeypatch):
+    # The hint for a pinned model repo listed main's files, naming a GGUF that revision does not have.
+    import huggingface_hub
+
+    module = _gguf_load()
+    files = {None: ["main-only.gguf"], "v2": ["v2-only.gguf"]}
+
+    class _Api:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def list_repo_files(
+            self,
+            repo_id,
+            token = None,
+            revision = None,
+        ):
+            return files[revision]
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+    monkeypatch.setattr(module, "adapter_base", lambda *args, **kwargs: None)
+    hint = module.gguf_only_base_hint("unsloth/Some-GGUF", revision = "v2")
+    assert "v2-only.gguf" in hint and "main-only.gguf" not in hint

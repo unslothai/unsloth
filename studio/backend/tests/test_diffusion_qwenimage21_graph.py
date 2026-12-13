@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Graph plan checked on CPU; CUDA renders must match the stock diffusers forward bit for bit."""
+"""Graph plan checked on CPU; CUDA renders must match the eager forward bit for bit."""
 
 from __future__ import annotations
 
@@ -193,6 +193,15 @@ def test_a_failed_capture_falls_back_to_the_callers_own_call():
     assert cg._POOL_BOX[0] is None
 
 
+def test_a_new_prompt_length_records_on_the_first_render_only_unless_every_length(monkeypatch):
+    """Qwen-Image-2.1's text length follows the prompt: by default only the first render records a length, so the
+    eviction and warm-up tests below opt into recording every length."""
+    monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
+    assert cg.GraphedForward(_model()).length_varies is True
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
+    assert cg.GraphedForward(_model()).length_varies is False
+
+
 def _cuda_inputs(**case):
     return {k: (v.to("cuda") if torch.is_tensor(v) else v) for k, v in _inputs(**case).items()}
 
@@ -203,11 +212,22 @@ def _graphed(m, **kw):
     return handle
 
 
+def _reference_forward(monkeypatch, row_layout):
+    """Stock lays padded rows out from row 0, which per-row layout (the default) fixes: with it on, the eager fast
+    step is the reference; with it off, the stock forward."""
+    if row_layout:
+        assert q.install()
+    else:
+        monkeypatch.setenv(q.ROW_LAYOUT_ENV, "0")
+
+
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
+@pytest.mark.parametrize("row_layout", [True, False])
 @pytest.mark.parametrize("case", CASES)
-def test_graphed_render_is_bit_identical_to_the_stock_forward(case):
+def test_graphed_render_is_bit_identical_to_the_eager_forward(case, row_layout, monkeypatch):
     m = _model().to("cuda")
     inp = _cuda_inputs(**case)
+    _reference_forward(monkeypatch, row_layout)
     ref = _render(m, inp)
     assert q.install()
     handle = _graphed(m)
@@ -228,7 +248,8 @@ def test_graphed_render_is_bit_identical_to_the_stock_forward(case):
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
-def test_evicting_the_only_graph_does_not_reuse_its_dead_pool():
+def test_evicting_the_only_graph_does_not_reuse_its_dead_pool(monkeypatch):
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 13)
     refs = [_render(m, _cuda_inputs(text = n, seed = n)) for n in lengths]
@@ -245,7 +266,8 @@ def test_evicting_the_only_graph_does_not_reuse_its_dead_pool():
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
-def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted():
+def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted(monkeypatch):
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 9, 13)
     refs = [_render(m, _cuda_inputs(text = n, seed = n)) for n in lengths]
@@ -272,6 +294,7 @@ def test_a_new_prompt_length_warms_on_tensors_laid_out_like_the_capture(monkeypa
     """Compiled blocks guard on strides and storage offsets. The warm-up step of a new length must run on fresh copies
     (as the capture's statics are), else it compiles a variant for the caller's views and the capture that follows
     compiles inside the recording, which fails it (seen on the real model under block offload)."""
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     assert q.install()
     handle = _graphed(m)
@@ -387,13 +410,16 @@ def _block_streamed(m):
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
+@pytest.mark.parametrize("row_layout", [True, False])
 @pytest.mark.parametrize("case", [CASES[1], CASES[3]])
-def test_block_streamed_decode_steps_replay_bit_identically(case):
+def test_block_streamed_decode_steps_replay_bit_identically(case, row_layout, monkeypatch):
     """Under block offload the planned step enters through the offload hooks (which onload the top-level weights)
-    and the copy-stream onloads are recorded with it: renders match the eager streamed and the resident forward."""
+    and the copy-stream onloads are recorded with it: renders match the eager streamed and the resident forward
+    (the eager fast step under per-row layout, else the stock forward)."""
     pytest.importorskip("diffusers.hooks")
     from core.inference import diffusion_offload_prefetch as op
 
+    _reference_forward(monkeypatch, row_layout)
     resident = _render(_model().to("cuda"), _cuda_inputs(**case))
     assert q.install()
     m = _model()

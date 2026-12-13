@@ -354,3 +354,56 @@ def test_h3_modular_video_load_installs_it_before_placement():
     call = "install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)"
     assert call in src
     assert src.index(call) < src.index("manager.enable_auto_cpu_offload(")
+
+
+def _empty_and_keyword_cases(monkeypatch, hooked):
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    module = _embed()
+    stock = _embed()
+    stock.load_state_dict(module.state_dict())
+    if hooked:
+        accelerate_hooks = pytest.importorskip("accelerate.hooks")
+        accelerate_hooks.add_hook_to_module(module.proj, accelerate_hooks.ModelHook())
+    pipe = _Pipe(text_encoder = _Component(module))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm = True, rocm_only = True) == 1
+    return module, stock
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_empty_patch_batch_matches_the_stock_conv(monkeypatch, hooked):
+    module, stock = _empty_and_keyword_cases(monkeypatch, hooked)
+    x = torch.randn(0, 3, 2, 4, 4)
+    with torch.no_grad():
+        got, calls = _engaged(monkeypatch, module, x)
+        ref = stock.proj(x)
+    assert calls == [1]
+    assert got.shape == ref.shape == (0, 8, 1, 1, 1)
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_stock_input_keyword_still_works(monkeypatch, hooked):
+    module, stock = _empty_and_keyword_cases(monkeypatch, hooked)
+    x = torch.randn(3, 3, 2, 4, 4)
+    _got, calls = _engaged(monkeypatch, module, x)
+    with torch.no_grad():
+        got = module.proj(input = x)
+        ref = stock.proj(input = x)
+    assert calls == [1, 1]
+    assert (got - ref).abs().max().item() < 1e-5
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_matmul_compiles_without_graph_breaks(monkeypatch, dynamic):
+    from torch._dynamo.testing import CompileCounter
+
+    module, _stock = _empty_and_keyword_cases(monkeypatch, False)
+    monkeypatch.setattr(pe, "_is_cuda", lambda _x: True)
+    torch._dynamo.reset()
+    counter = CompileCounter()
+    fn = torch.compile(module.proj, backend = counter, fullgraph = True, dynamic = dynamic)
+    with torch.no_grad():
+        for n in (4, 7):
+            x = torch.randn(n, 3, 2, 4, 4)
+            assert (fn(x) - torch.nn.Conv3d.forward(module.proj, x)).abs().max().item() < 1e-5
+    assert counter.frame_count >= 1
+    torch._dynamo.reset()

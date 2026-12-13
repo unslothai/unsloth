@@ -1828,6 +1828,77 @@ def test_load_wan_ti2v_5b_pipeline(fake_runtime):
     assert backend._state.pipe.vae.decoder.hooks == []
 
 
+def test_wan_clip_records_the_load_time_shift_it_ran_with(fake_runtime, monkeypatch):
+    """No request override: flow_shift stays None, applied_flow_shift is the family shift set at load."""
+
+    class _UniPC:  # the shipped Wan2.2 scheduler config fields the shift logic reads
+        def __init__(self, **config):
+            self.config = dict(config)
+
+        @classmethod
+        def from_config(cls, config, **overrides):
+            return cls(**{**config, **overrides})
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_COMFY_SIGMAS", raising = False)
+    shipped = _UniPC(use_flow_sigmas = True, flow_shift = 5.0, use_karras_sigmas = False)
+
+    def _build(cls, repo, **kwargs):
+        pipe = _FakeWanPipeSingle()
+        pipe.scheduler = shipped
+        return pipe
+
+    monkeypatch.setattr(_FakeWanPipelineSingle, "from_pretrained", classmethod(_build))
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    assert backend._state.pipe.scheduler.config["flow_shift"] == 8.0
+
+    result = backend.generate(prompt = "a sloth", width = 64, height = 64, num_frames = 5, steps = 2)
+
+    assert result["flow_shift"] is None
+    assert result["applied_flow_shift"] == 8.0
+
+
+def test_dmd_student_clip_records_no_static_shift(fake_runtime, monkeypatch):
+    """FastWan swaps in its DMD timesteps after the record is taken: the resident UniPC shift is not what ran."""
+    import contextlib
+
+    from core.inference import video_dmd
+
+    class _UniPC:
+        def __init__(self, **config):
+            self.config = dict(config)
+
+        @classmethod
+        def from_config(cls, config, **overrides):
+            return cls(**{**config, **overrides})
+
+    def _build(cls, repo, **kwargs):
+        pipe = _FakeWanPipeSingle()
+        pipe.scheduler = _UniPC(use_flow_sigmas = True, flow_shift = 5.0, use_karras_sigmas = False)
+        return pipe
+
+    swaps = []
+
+    @contextlib.contextmanager
+    def _dmd(
+        pipe,
+        timesteps,
+        seed,
+        logger = None,
+    ):
+        swaps.append(tuple(timesteps))
+        yield pipe.scheduler
+
+    monkeypatch.setattr(_FakeWanPipelineSingle, "from_pretrained", classmethod(_build))
+    monkeypatch.setattr(video_dmd, "dmd_sampling", _dmd)
+    backend = VideoBackend()
+    backend.load_pipeline("FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers", model_kind = "pipeline")
+
+    result = backend.generate(prompt = "a sloth", width = 64, height = 64, num_frames = 5)
+
+    assert swaps and result["applied_flow_shift"] is None
+
+
 def test_first_clip_seeds_floats_before_the_denoise_and_keeps_them_before_the_decode(
     fake_runtime, monkeypatch
 ):
@@ -8037,6 +8108,52 @@ def test_h3_reference_video_decodes_an_explicit_trim_with_matching_audio():
     assert waveform is not None and waveform.shape[0] == 10 * sample_rate
 
 
+def _two_track_video(
+    path,
+    default: int,
+    seconds: int = 3,
+) -> None:
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+
+    with av.open(str(path), "w", format = "mp4") as out:
+        video = out.add_stream("libx264", rate = 24)
+        video.width, video.height = 160, 96
+        video.pix_fmt = "yuv420p"
+        tracks = [out.add_stream("aac", rate = 44_100) for _ in range(2)]
+        for index, track in enumerate(tracks):
+            track.disposition = av.stream.Disposition.default.value if index == default else 0
+        for index in range(24 * seconds):
+            plane = np.full((96, 160, 3), index % 255, dtype = np.uint8)
+            for packet in video.encode(av.VideoFrame.from_ndarray(plane, format = "rgb24")):
+                out.mux(packet)
+        t = np.arange(44_100 * seconds, dtype = np.float32) / 44_100
+        for track, freq in zip(tracks, (440.0, 880.0)):
+            tone = (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "fltp", layout = "mono")
+            frame.sample_rate = 44_100
+            for packet in [*track.encode(frame), *track.encode()]:
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+
+
+def _pitch(samples, rate) -> float:
+    import numpy as np
+    return float(np.fft.rfftfreq(len(samples), 1 / rate)[np.abs(np.fft.rfft(samples)).argmax()])
+
+
+@pytest.mark.parametrize("trim", [None, (0.5, 2.5)])
+@pytest.mark.parametrize("default, freq", [(0, 440), (1, 880)])
+def test_h3_reference_video_takes_the_default_audio_track(tmp_path, trim, default, freq):
+    _, decode_h3_reference_video = _shared_setup_2()
+
+    _two_track_video(tmp_path / "dubbed.mp4", default)
+    bounds = {} if trim is None else {"trim_start_seconds": trim[0], "trim_end_seconds": trim[1]}
+    _, waveform, rate = decode_h3_reference_video((tmp_path / "dubbed.mp4").read_bytes(), **bounds)
+    assert abs(_pitch(waveform[rate // 4 : rate, 0], rate) - freq) < 5
+
+
 def test_h3_reference_video_trim_uses_vfr_pts_relative_to_a_nonzero_stream_start():
     pytest.importorskip("av")
     import base64
@@ -9896,6 +10013,23 @@ def test_fp16_native_wan_is_planned_at_fp16_size(fake_runtime, monkeypatch):
 
     calls = _capture_plan(monkeypatch)
     VideoBackend().load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    assert calls[0]["model_dense_mib"] == int(sum(components) * _MIB_PER_GB)
+
+
+@pytest.mark.parametrize(
+    "repo", ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers")
+)
+def test_fp16_native_wan_14b_is_planned_at_fp16_size(fake_runtime, monkeypatch, repo):
+    # sm75 (T4): the 14B Wan DiTs stay fp16 instead of the fp32 promotion (A14B 57.2 GB, not 114.4 GB).
+    from core.inference.diffusion_fp16_guard import FP16_GUARD_ENV
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(FP16_GUARD_ENV, raising = False)
+    _fp32_promoted_cuda_target(monkeypatch)
+    components = detect_video_family(repo).bf16_components_gb
+
+    calls = _capture_plan(monkeypatch)
+    VideoBackend().load_pipeline(repo, model_kind = "pipeline")
     assert calls[0]["model_dense_mib"] == int(sum(components) * _MIB_PER_GB)
 
 
@@ -14429,3 +14563,54 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
             "Wan-AI/Wan2.2-TI2V-5B-Diffusers", attention_backend = "_native_bogus"
         )
     assert started == []
+
+
+def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeypatch):
+    from core.inference import video_minimax_h3
+    from core.inference.video import _h3_launch_flags, _h3_offloaded_render_flags
+    from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
+
+    gib = 1 << 30
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * gib, True))
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (1 << 50, 0))
+    _discrete_vram(monkeypatch, free = gib)
+    running = ("--offload-to-cpu", "--diffusion-fa")
+    state = {"alive": False, "released": []}
+
+    def release(reason):
+        state["released"].append(reason)
+        state["alive"] = False
+        return True
+
+    slot = types.SimpleNamespace(
+        alive_signature = lambda: ("bin", (), running, ()) if state["alive"] else None,
+        release = release,
+        is_alive = lambda: state["alive"],
+    )
+
+    def runtime(pageable = True):
+        rt = _render_runtime(base = running, slot = slot)
+        rt.fit_inputs = dataclasses.replace(rt.fit_inputs, pageable_offload = pageable)
+        return rt
+
+    def render(compute, pageable = True):
+        return _h3_offloaded_render_flags(
+            runtime(pageable),
+            list(running),
+            render_resident = False,
+            memory_mode = "balanced",
+            compute_bytes = compute,
+        )
+
+    with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
+        render(5 * gib)
+    assert _h3_launch_flags(runtime(), list(running), "balanced", compute_bytes = gib // 2) == list(
+        running
+    )
+    state["alive"] = True
+    assert render(gib // 2) == list(running) and not state["released"]
+    with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
+        render(5 * gib)
+    assert state["released"] and state["alive"] is False
+    state["alive"], state["released"] = True, []
+    assert render(5 * gib, pageable = False) == list(running) and not state["released"]

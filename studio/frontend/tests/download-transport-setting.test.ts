@@ -65,7 +65,7 @@ test("choosing a transport saves it for the install too", () => {
 
 test("the General tab carries the transport row", () => {
   assert.match(GENERAL_TAB, /<DownloadTransportRow \/>/);
-  assert.match(GENERAL_TAB, /settings\.general\.downloads\.sectionTitle/);
+  assert.match(GENERAL_TAB, /<HubSettingsSection>\s*<DownloadTransportRow \/>/);
 });
 
 test("the row offers HTTPS and Xet, and says which one is in force", () => {

@@ -361,6 +361,7 @@ OWNER_PATHS = [
     (method, path)
     for path, methods in {
         "/hugging-face-cache": ("GET", "PUT"),
+        "/projects-home": ("GET", "PUT"),
         "/llama-cpp-path": ("GET", "PUT"),
         "/upload-limit": ("PUT",),
         "/tool-result-limit": ("PUT",),
@@ -391,6 +392,7 @@ OWNER_PATHS = [
         "/lan-access/addresses": ("PUT",),
         "/preview-sharing": ("GET", "PUT"),
         "/keyless-api-access": ("GET", "PUT"),
+        "/cors-origins": ("GET", "PATCH"),
         "/debug/logs/sources": ("GET",),
         "/debug/logs": ("GET",),
     }.items()

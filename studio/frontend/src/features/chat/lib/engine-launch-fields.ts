@@ -3,6 +3,7 @@
 
 import type { LoadModelRequest } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
+import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 
 /** vLLM / SGLang launch options beyond precision and parallelism; unset means the engine default. */
 export type EngineLaunchFields = Required<
@@ -17,6 +18,16 @@ export const DEFAULT_ENGINE_LAUNCH_FIELDS: EngineLaunchFields = {
   engine_seed: null,
   engine_gpu_memory_utilization: null,
 };
+
+export function nonStackEngineFields(engine: unknown) {
+  return isManagedEngineId(engine) && !isStackEngine(engine)
+    ? {
+        engine_precision: "auto" as const,
+        engine_parallelism: "tensor" as const,
+        ...DEFAULT_ENGINE_LAUNCH_FIELDS,
+      }
+    : {};
+}
 
 export function engineLaunchFieldsFromParams(
   params: Pick<

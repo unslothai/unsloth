@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 from collections import deque
 from typing import Optional
 
@@ -155,6 +156,29 @@ def match_rank(rel_path: str, query: str) -> Optional[int]:
     return None
 
 
+def fold_search_text(text: str) -> str:
+    if text.isascii():
+        return text.lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if not "\u0300" <= ch <= "\u036f")
+    return unicodedata.normalize("NFC", stripped).casefold()
+
+
+def match_terms_rank(rel_path: str, terms: list) -> Optional[int]:
+    if len(terms) == 1:
+        return match_rank(rel_path, terms[0])
+    whole = match_rank(rel_path, " ".join(terms))
+    if whole is not None and whole <= 3:
+        return whole
+    worst = 0
+    for term in terms:
+        rank = match_rank(rel_path, term)
+        if rank is None or rank > 3:
+            return None
+        worst = max(worst, rank)
+    return worst
+
+
 def _skips_dir(base: str, name: str) -> bool:
     return name in _SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
@@ -166,9 +190,9 @@ def search_files(
     *,
     clock = time.monotonic,
 ) -> dict:
-    query = (query or "").strip().replace("\\", "/").lower()
+    terms = fold_search_text((query or "").replace("\\", "/")).split()
     limit = max(1, min(int(limit), SEARCH_MAX_LIMIT))
-    if not query or not os.path.isdir(root):
+    if not terms or not os.path.isdir(root):
         return {"results": [], "truncated": False}
     root = os.path.realpath(root)
     deadline = clock() + SEARCH_BUDGET_SECONDS
@@ -221,7 +245,7 @@ def search_files(
                 if files_seen > SEARCH_MAX_FILES:
                     truncated = True
                     break
-                rank = match_rank(rel.lower(), query)
+                rank = match_terms_rank(fold_search_text(rel), terms)
                 if rank is not None:
                     scored.append((rank, len(rel), rel.casefold(), rel, name))
     best = heapq.nsmallest(limit, scored)

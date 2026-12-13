@@ -55,7 +55,8 @@ const matches = (host: string, domain: string) => {
 
 function policyHost(url: string): string {
   try {
-    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    // The server stores IPv6 policy entries without brackets.
+    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[(.*)\]$/, "$1");
   } catch {
     return "";
   }

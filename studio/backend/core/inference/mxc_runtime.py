@@ -20,7 +20,18 @@ import threading
 MXC_SCHEMA_VERSION = "1.0.0"
 PROFILE_ID = "unsloth-mxc-windows-processcontainer-v3"
 RELEASE_REPOSITORY = "microsoft/mxc"
-_NPM_TARBALL = "https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"
+_DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
+_NPM_TARBALL_PATH = "@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"
+# Unlike the frontend build, npm's own variable counts: the archive is pinned by size and sha256.
+_NPM_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+
+
+def _npm_registry() -> str:
+    for name in _NPM_REGISTRY_ENVS:
+        value = (os.environ.get(name) or "").strip()
+        if value and value.lower() not in ("undefined", "null"):
+            return value.rstrip("/") + "/"
+    return _DEFAULT_NPM_REGISTRY
 
 
 @dataclass(frozen = True, eq = False)
@@ -44,7 +55,12 @@ class MxcPin:
 
     @property
     def url(self) -> str:
-        return _NPM_TARBALL.format(version = self.version)
+        return self.urls[0]
+
+    @property
+    def urls(self) -> tuple[str, ...]:
+        path = _NPM_TARBALL_PATH.format(version = self.version)
+        return tuple(dict.fromkeys((_npm_registry() + path, _DEFAULT_NPM_REGISTRY + path)))
 
     @property
     def has_host_prep(self) -> bool:

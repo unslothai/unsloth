@@ -213,3 +213,17 @@ def test_a_markdown_link_destination_keeps_its_trailing_punctuation(
     _, calls, _ = _run(monkeypatch, question = question)
 
     assert calls[0] == {"url": f"{LINKED}?q=why?"}
+
+
+@pytest.mark.parametrize("website_policy", [None, {"blockedDomains": ["example.org"]}])
+def test_handoff_keeps_literal_user_links(research_home, monkeypatch, website_policy):
+    finished, calls, _ = _run(
+        monkeypatch,
+        question = f"Compare the release announcement with {SECOND}.",
+        website_policy = website_policy,
+        max_steps = 3,
+    )
+
+    expected = [SECOND] if website_policy else [LINKED, SECOND]
+    assert [call["url"] for call in calls if "url" in call] == expected
+    assert [source["url"] for source in finished["sources"]][: len(expected)] == expected

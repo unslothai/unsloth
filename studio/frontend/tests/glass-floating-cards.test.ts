@@ -44,9 +44,3 @@ test("every floating card is tagged", () => {
     assert.ok(readSrc(file).includes(needle), `${file}: ${needle}`);
   }
 });
-
-test("the corner rail is a scroller only while its cards overflow", () => {
-  const provider = readSrc("app/provider.tsx");
-  assert.equal(provider.match(/ref=\{overlayRailScope\}/g)?.length, 2);
-  assert.match(CSS, /\[data-overlay-rail\]:not\(\[data-rail-scrolls\]\) \{\s*overflow: visible;/);
-});

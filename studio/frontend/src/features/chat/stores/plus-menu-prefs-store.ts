@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
 // Core items and the "More" overflow are always shown and intentionally not listed here.
 export type PlusMenuItemId =
@@ -13,10 +14,13 @@ export type PlusMenuItemId =
   | "computerUse"
   | "mcp"
   | "skills"
+  | "memory"
+  | "enhancePrompt"
   | "savedPrompts"
   | "compareChat"
   | "exportChat"
-  | "projects";
+  | "projects"
+  | "characters";
 
 // Default order; Settings > Chat lets the user reorder it.
 export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
@@ -26,14 +30,15 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "computerUse",
   "mcp",
   "skills",
+  "memory",
+  "enhancePrompt",
   "savedPrompts",
   "compareChat",
   "exportChat",
   "projects",
+  "characters",
 ];
 
-// Chat with files and Skills sit at the top level; everything else, MCP included, lives under
-// "More". Projects is a workspace the user opts into, not a per-message attachment.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,
@@ -41,10 +46,13 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   computerUse: true,
   mcp: false,
   skills: true,
+  memory: false,
   projects: false,
+  enhancePrompt: false,
   savedPrompts: false,
   compareChat: false,
   exportChat: false,
+  characters: false,
 };
 
 export function plusMenuAtDefaults(
@@ -127,7 +135,10 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         set((state) => ({ pins: { ...state.pins, [id]: !state.pins[id] } })),
       order: [...PLUS_MENU_ORDER],
       setOrder: (order) => set({ order: normalizePlusMenuOrder(order) }),
-      resetMenu: () => set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
+      resetMenu: () =>
+        forcePending("plusMenu", ["pins", "order"], () =>
+          set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
+        ),
       pinnedPromptIds: [],
       togglePinnedPrompt: (id) =>
         set((state) => ({

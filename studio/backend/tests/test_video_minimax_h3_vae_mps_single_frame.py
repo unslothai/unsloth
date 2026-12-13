@@ -38,7 +38,8 @@ def mps(monkeypatch):
 
 
 @pytest.mark.parametrize("speed_mode", ["default", "eager", "max"])
-def test_apply_engages_the_lever_on_mps(mps, speed_mode):
+def test_apply_engages_the_lever_on_mps(mps, monkeypatch, speed_mode):
+    monkeypatch.setattr(H, "_SINGLE_FRAME_DEVICE_TYPES", {})
     vae = AutoencoderKLMiniMaxH3(_convs()).double()
     x = torch.randn(1, 3, 1, 16, 16, dtype = torch.float64)
     want = vae.encoder(x)
@@ -97,3 +98,38 @@ def test_rocm_still_reports_its_own_lever(monkeypatch):
     assert H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True) == (
         H.LEVER_ROCM_SINGLE_FRAME_ENCODER,
     )
+
+
+@pytest.mark.parametrize(
+    "lever", [H.LEVER_ROCM_SINGLE_FRAME_ENCODER, H.LEVER_MPS_SINGLE_FRAME_ENCODER]
+)
+def test_counters_do_not_recompile_under_torch_compile(monkeypatch, lever):
+    from torch._dynamo.testing import CompileCounter
+
+    monkeypatch.setattr(H, "_SINGLE_FRAME_DEVICE_TYPES", {}, raising = False)
+    torch._dynamo.reset()
+    vae = AutoencoderKLMiniMaxH3(_convs())
+    calls = {}
+    for conv in vae.encoder:
+        conv.forward = H._single_frame_conv_forward(conv, calls, lever)
+    counter = CompileCounter()
+    compiled = torch.compile(vae.encoder, backend = counter, fullgraph = True, dynamic = False)
+    x = torch.randn(1, 3, 1, 16, 16)
+    with torch.no_grad():
+        want = vae.encoder(x)
+        eager_calls = dict(calls)
+        for _ in range(5):
+            torch.testing.assert_close(compiled(x), want)
+    assert counter.frame_count == 1
+    assert calls == eager_calls
+    torch._dynamo.reset()
+
+
+def test_cpu_operand_on_an_mps_host_runs_stock(mps):
+    vae = AutoencoderKLMiniMaxH3(_convs()).double()
+    assert H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True) == (
+        H.LEVER_MPS_SINGLE_FRAME_ENCODER,
+    )
+    vae.encoder(torch.randn(1, 3, 1, 16, 16, dtype = torch.float64))
+    assert H.h3_vae_lever_calls(vae) == {H.LEVER_MPS_SINGLE_FRAME_ENCODER: 0}
+    assert [c._unsloth_rocm_single_frame_calls for c in vae.encoder] == [0, 0, 0]

@@ -237,6 +237,35 @@ def test_search_ranks_name_matches_before_path_matches(tmp_path):
     ]
 
 
+def test_search_ignores_accents_case_and_word_order(tmp_path):
+    _tree(
+        tmp_path,
+        ["docs/re\u0301sume\u0301.pdf", "README.md", "notes/read.txt", "ｑｗｅｎ.txt"],
+    )
+
+    def paths(query):
+        return [r["path"] for r in project_files.search_files(str(tmp_path), query)["results"]]
+
+    assert paths("resume") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("RÉSUMÉ") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("readme md") == ["README.md"]
+    assert paths("md readme") == ["README.md"]
+    assert paths("pdf docs") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("qwen") == ["ｑｗｅｎ.txt"]
+    assert paths("readme txt") == []
+    assert paths("rdm md") == []
+
+
+def test_search_keeps_exact_names_and_non_latin_marks(tmp_path):
+    _tree(tmp_path, ["my file.txt", "file my notes.txt", "パス.txt", "バス.txt"])
+
+    def paths(query):
+        return [r["path"] for r in project_files.search_files(str(tmp_path), query)["results"]]
+
+    assert paths("my file.txt")[0] == "my file.txt"
+    assert paths("パス") == ["パス.txt"]
+
+
 def test_search_limit_is_clamped(tmp_path):
     _tree(tmp_path, [f"f{i}.txt" for i in range(5)])
     assert len(project_files.search_files(str(tmp_path), "f", limit = 0)["results"]) == 1
@@ -511,6 +540,59 @@ def test_routes_list_the_managed_folder_until_one_is_chosen(env):
         assert changes == {"repo": False, "branch": None, "changes": [], "truncated": False}
 
 
+@pytest.mark.parametrize("missing", ["root", "sandbox"])
+@pytest.mark.parametrize("endpoint", ["files", "files/search?q=keep", "changes"])
+def test_routes_report_an_offline_managed_workspace_without_recreating_it(env, missing, endpoint):
+    root = Path(env.project["rootPath"])
+    marker = root / "sandbox" / "keep.txt"
+    marker.write_text("original project contents")
+    absent = root if missing == "root" else root / "sandbox"
+    offline = absent.with_name(absent.name + "-offline")
+    absent.rename(offline)
+    before = studio_db.get_chat_project("p1")
+
+    with _routes() as client:
+        response = client.get(f"/api/chat/projects/p1/{endpoint}")
+
+        assert response.status_code == 503, response.text
+        detail = response.json()["detail"]
+        assert str(absent) in detail
+        assert "unavailable" in detail.lower()
+        assert "reconnect" in detail.lower() or "restore" in detail.lower()
+        assert not absent.exists()
+        assert studio_db.get_chat_project("p1") == before
+        assert (offline / marker.relative_to(absent)).read_text() == "original project contents"
+
+        offline.rename(absent)
+        restored = client.get(f"/api/chat/projects/p1/{endpoint}")
+        assert restored.status_code == 200, restored.text
+        assert marker.read_text() == "original project contents"
+
+
+@needs_git
+def test_routes_keep_a_linked_folder_usable_when_the_managed_root_is_offline(env):
+    _init_repo(env.repo)
+    _use_repo(env)
+    (env.repo / "main.py").write_text("print('changed')\n")
+    root = Path(env.project["rootPath"])
+    root.rename(root.with_name(root.name + "-offline"))
+
+    with _routes() as client:
+        listing = client.get("/api/chat/projects/p1/files")
+        assert listing.status_code == 200, listing.text
+        assert listing.json()["chosen"] is True
+        assert "main.py" in [entry["name"] for entry in listing.json()["entries"]]
+        found = client.get("/api/chat/projects/p1/files/search", params = {"q": "main"})
+        assert found.status_code == 200, found.text
+        assert found.json()["results"] == [{"path": "main.py", "name": "main.py"}]
+        changes = client.get("/api/chat/projects/p1/changes")
+        assert changes.status_code == 200, changes.text
+        assert changes.json()["repo"] is True
+        assert {"path": "main.py", "status": "modified"} in changes.json()["changes"]
+
+    assert not root.exists()
+
+
 def test_an_api_key_lists_the_managed_folder_not_the_chosen_one(env):
     from routes import chat_history
 
@@ -619,6 +701,28 @@ def test_reuse_repins_a_folder_recreated_at_the_same_path(env, monkeypatch):
     again = _create(env, monkeypatch, "p3", True)
     assert again.id == "p2"
     assert again.workingFolderStatus == "ok"
+
+
+def test_reuse_refreshes_the_device_identity_after_a_remount(env, monkeypatch):
+    from routes import chat_history
+
+    for module in (chat_history, studio_db):
+        monkeypatch.setattr(module, "project_working_folder_stable_identity", lambda *_: "fsid:1:2")
+    _create(env, monkeypatch, "p2", True)
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = '9:9', "
+            "working_folder_stable_identity = '9:9|fsid:1:2' WHERE id = 'p2'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert studio_db.get_chat_project("p2")["workingFolderStableIdentity"] == "fsid:1:2"
+    again = _create(env, monkeypatch, "p3", True)
+    assert again.id == "p2"
+    device, inode = _identity(env.repo)
+    assert studio_db.get_chat_project("p2")["workingFolderIdentity"] == f"{device}:{inode}"
 
 
 def test_reuse_still_requires_the_owner(env, monkeypatch):

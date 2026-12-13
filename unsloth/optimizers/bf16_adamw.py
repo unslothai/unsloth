@@ -40,8 +40,9 @@ if triton is not None:
         v = tl.load(V + i, valid, 0)
         step = tl.load(STEP)
         lr = tl.load(LR)
-        m = m + (g - m) * (1.0 - B1)
-        v = v + (g * g - v) * (1.0 - B2)
+        # Not m + (g - m) * (1 - B1): that cancels in fp32 for large g when B1 or B2 is 0.
+        m = m * B1 + g * (1.0 - B1)
+        v = v * B2 + g * g * (1.0 - B2)
         bc1 = 1.0 - tl.exp(tl.log(B1) * step.to(tl.float32))
         bc2 = 1.0 - tl.exp(tl.log(B2) * step.to(tl.float32))
         p = p * (1.0 - lr * WD) - lr * (m / bc1) / (tl.sqrt(v / bc2) + EPS)
@@ -247,7 +248,8 @@ def _shard_offset(p):
     """Flat index of the local shard's first element in the whole tensor, None if not contiguous."""
     global _SHARD_OFFSETS
     if not _is_dtensor(p):
-        return 0
+        # Offloaded element range of a larger weight: rounds from its own offset in that weight.
+        return getattr(p, "_unsloth_flat_offset", 0)
     if _SHARD_OFFSETS is None:
         from torch.utils.weak import WeakIdKeyDictionary
         _SHARD_OFFSETS = WeakIdKeyDictionary()
@@ -276,8 +278,29 @@ def _compute_shard_offset(p):
     return int(offset[0]) * math.prod(shape[1:])
 
 
+def _ddp_wrapped(model):
+    """True for a DistributedDataParallel wrapper, also under another wrapper's ``.module``."""
+    try:
+        from torch.nn.parallel import DistributedDataParallel
+    except ImportError:
+        return False
+    seen = set()
+    while model is not None and id(model) not in seen:
+        if isinstance(model, DistributedDataParallel):
+            return True
+        seen.add(id(model))
+        model = getattr(model, "module", None)
+    return False
+
+
 def prepare_bf16_training(model):
     params = [p for p in model.parameters() if p.requires_grad]
+    if _ddp_wrapped(model) and any(p.dtype != torch.bfloat16 for p in params):
+        # The dtype swap resets each parameter's AccumulateGrad node, so DDP's all-reduce hooks
+        # never fire again and every rank silently steps on its own gradients.
+        raise ValueError(
+            "Unsloth: call prepare_bf16_training before wrapping the model in DistributedDataParallel"
+        )
     for p in params:
         if (
             not _plain_parameter(p)
@@ -297,6 +320,9 @@ def prepare_bf16_training(model):
     return model
 
 
+_CPU_SKIP_CHUNK = 1 << 22
+
+
 def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_decay):
     generator = torch.Generator(device = "cpu")
     # CPU generators keep only the low 32 seed bits; sr_seed holds the index in the high 32 (splitmix64).
@@ -312,11 +338,15 @@ def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_de
     value = p.float() * (1 - lr * weight_decay)
     value = value - lr * (m / (1 - beta1**t)) / ((v / (1 - beta2**t)).sqrt() + eps)
     bits = value.contiguous().view(torch.int32)
-    # Draw the whole stream up to this shard so each element matches its unsharded draw.
-    random = torch.randint(
-        65536, (int(offset) + bits.numel(),), generator = generator, dtype = torch.int32
+    # Skip the prefix in bounded chunks: CPU draws are sequential, so the shard must consume the same stream.
+    skip = int(offset)
+    while skip > 0:
+        chunk = min(skip, _CPU_SKIP_CHUNK)
+        torch.randint(65536, (chunk,), generator = generator, dtype = torch.int32)
+        skip -= chunk
+    random = torch.randint(65536, (bits.numel(),), generator = generator, dtype = torch.int32).view(
+        bits.shape
     )
-    random = random[int(offset) :].view(bits.shape)
     upper = bits & -65536
     rounded = upper + ((random < (bits & 65535)).to(torch.int32) << 16)
     special = (bits & 2139095040) == 2139095040
@@ -345,6 +375,22 @@ def _moment_like(value, p):
     return DTensor.from_local(
         local, p.device_mesh, p.placements, run_check = False, shape = p.shape, stride = p.stride()
     )
+
+
+def _loaded_moment(value, p, param_id, state_dict, key):
+    """FP32 moment for `p`, placed by torch's state policy (offload swaps it during load to keep state on host)."""
+    if _is_dtensor(p):
+        return _moment_like(value, p)
+    if _is_dtensor(value):
+        value = value.full_tensor()
+    value = value.to(dtype = torch.float32).contiguous()
+    # 0-element FP32 stand-in on p's device: the policy keeps FP32 and only picks the device.
+    stand_in = torch.empty(0, dtype = torch.float32, device = p.device)
+    policy = torch.optim.Optimizer._process_value_according_to_param_policy
+    out = policy(stand_in, value, param_id, state_dict["param_groups"], key)
+    if out.dtype != torch.float32 or not out.is_contiguous():
+        return _moment_like(value, p)
+    return out
 
 
 class AdamWBF16(torch.optim.Optimizer):
@@ -402,7 +448,15 @@ class AdamWBF16(torch.optim.Optimizer):
         if hasattr(self, "_ready"):
             self._initialize()
 
-    def _initialize(self):
+    # Element-wise, keyed by flat index: state offload may step a weight in ranges, bit identical.
+    _unsloth_tileable_step = True
+    _unsloth_moment_dtype = torch.float32
+
+    def _unsloth_initialize_on_host(self, empty):
+        """_initialize, with device weights' new state in host buffers from empty(param, key, shape, dtype)."""
+        self._initialize(empty)
+
+    def _initialize(self, empty = None):
         params = [
             p
             for group in self.param_groups
@@ -433,13 +487,26 @@ class AdamWBF16(torch.optim.Optimizer):
                     index += 1
                     continue
                 state = self.state[p]
+                seed = (int(group["seed"]) + (index << 32)) % (2**63 - 1)
+                if (
+                    not state
+                    and empty is not None
+                    and p.device.type != "cpu"
+                    and not _is_dtensor(p)
+                ):
+                    state.update(
+                        step = empty(p, "step", (), torch.int64).zero_(),
+                        exp_avg = empty(p, "exp_avg", p.shape, torch.float32).zero_(),
+                        exp_avg_sq = empty(p, "exp_avg_sq", p.shape, torch.float32).zero_(),
+                        sr_seed = empty(p, "sr_seed", (), torch.int64).fill_(seed),
+                    )
                 if not state:
                     state.update(
                         step = torch.zeros((), device = p.device, dtype = torch.int64),
                         exp_avg = torch.zeros_like(p, dtype = torch.float32),
                         exp_avg_sq = torch.zeros_like(p, dtype = torch.float32),
                         sr_seed = torch.tensor(
-                            (int(group["seed"]) + (index << 32)) % (2**63 - 1),
+                            seed,
                             device = p.device,
                             dtype = torch.int64,
                         ),
@@ -564,7 +631,7 @@ class AdamWBF16(torch.optim.Optimizer):
                     if original[name].numel() != 1:
                         raise ValueError(f"AdamWBF16 state {name} must be a single value")
                 for name in ("exp_avg", "exp_avg_sq"):
-                    state[name] = _moment_like(original[name], p)
+                    state[name] = _loaded_moment(original[name], p, old_id, saved, name)
                 state["step"] = original["step"].to(device = p.device, dtype = torch.int64)
                 state["sr_seed"] = original["sr_seed"].to(device = p.device, dtype = torch.int64)
         self._initialize()
