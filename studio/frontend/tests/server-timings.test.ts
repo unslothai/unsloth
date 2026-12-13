@@ -31,6 +31,9 @@ const usagePayload = {
   total_tokens: 33,
 };
 
+type Usage = typeof usagePayload;
+type Timings = Partial<typeof finishTimings> & Record<string, unknown>;
+
 const toolCallTimings = {
   prompt_n: 10,
   cache_n: 0,
@@ -44,7 +47,7 @@ const toolCallTimings = {
 };
 
 test("preserves finish-chunk timings when a later usage chunk omits timings", () => {
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: { content: "Hi" }, finish_reason: null }],
   });
@@ -66,7 +69,7 @@ test("preserves finish-chunk timings when a later usage chunk omits timings", ()
 });
 
 test("preserves finish-chunk timings when no usage chunk arrives", () => {
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: { content: "Hi" }, finish_reason: null }],
   });
@@ -82,7 +85,7 @@ test("preserves finish-chunk timings when no usage chunk arrives", () => {
 
 test("prefers timings provided directly on the usage chunk", () => {
   const usageTimings = { ...finishTimings, predicted_per_second: 99.9 };
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: {}, finish_reason: "stop" }],
     timings: finishTimings,
@@ -98,7 +101,7 @@ test("prefers timings provided directly on the usage chunk", () => {
 });
 
 test("does not leak interim tool-call timings into a timing-less final text response", () => {
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [
       {
@@ -121,7 +124,7 @@ test("does not leak interim tool-call timings into a timing-less final text resp
 });
 
 test("returns undefined when no chunk contains timings", () => {
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: { content: "Hi" }, finish_reason: null }],
   });
@@ -139,7 +142,7 @@ test("returns undefined when no chunk contains timings", () => {
 });
 
 test("preserves continued-reply timing merge with withPriorServerTimings", () => {
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: {}, finish_reason: "stop" }],
     timings: finishTimings,
@@ -158,7 +161,10 @@ test("preserves continued-reply timing merge with withPriorServerTimings", () =>
     predicted_ms: 3800,
     predicted_per_second: 127 / 3.8,
   };
-  const merged = withPriorServerTimings(resolveStreamServerTimings(state), prior);
+  const merged = withPriorServerTimings(
+    resolveStreamServerTimings(state),
+    prior,
+  );
   assert.ok(merged);
   assert.equal(merged.prompt_n, 45);
   assert.equal(merged.predicted_n, 130);
@@ -171,7 +177,7 @@ test("keeps diffusion timings out of liveServerTimings and preserves diffusion h
     diffusion_steps: 8,
     diffusion_wall_ms: 1200,
   };
-  const state = createStreamTimingState();
+  const state = createStreamTimingState<Usage, Timings>();
   consumeServerTimingChunk(state, {
     choices: [{ delta: {}, finish_reason: "stop" }],
     timings: diffusionTimings,
@@ -184,7 +190,9 @@ test("keeps diffusion timings out of liveServerTimings and preserves diffusion h
   assert.equal(state.liveServerTimings, undefined);
   assert.deepEqual(resolveStreamServerTimings(state), diffusionTimings);
   assert.deepEqual(
-    withPriorServerTimings(resolveStreamServerTimings(state), { predicted_n: 5 }),
+    withPriorServerTimings(resolveStreamServerTimings(state), {
+      predicted_n: 5,
+    }),
     diffusionTimings,
   );
 });

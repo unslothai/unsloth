@@ -200,6 +200,7 @@ import {
   consumeServerTimingChunk,
   createStreamTimingState,
   resolveStreamServerTimings,
+  type StreamTimingChunk,
 } from "../utils/server-timings";
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
@@ -8622,14 +8623,7 @@ export function createOpenAIStreamAdapter(
               windowCount = windowEvidenceCount(chunkTimings) ?? windowCount;
               consumeServerTimingChunk(
                 serverTimingState,
-                chunk as {
-                  usage?: ServerUsage;
-                  timings?: ServerTimings;
-                  choices?: Array<{
-                    finish_reason?: string | null;
-                    delta?: { tool_calls?: unknown };
-                  }>;
-                },
+                chunk as StreamTimingChunk<ServerUsage, ServerTimings>,
               );
               // OpenAI usage may arrive in an empty trailing chunk or on the terminal Codex chunk.
               if (chunk.usage && chunk.choices?.length === 0) continue;
