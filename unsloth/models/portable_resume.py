@@ -1323,8 +1323,6 @@ def _sharded_trainer(trainer):
 
 
 def _remap_embedding_bits(trainer, inner, state_dict):
-    # AdamW4bitFromTrainer moves 32-bit embeddings to trailing groups and drops empty
-    # groups. Reconstruct only that split of Trainer's decay / no-decay parameter order.
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 

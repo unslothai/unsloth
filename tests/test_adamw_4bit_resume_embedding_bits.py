@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""AdamW4bit (adamw_4bit_unsloth) resumed with another embedding state precision: embedding_bits = 32 moves the
-embedding / lm_head weights into their own trailing groups (and drops an empty no-decay group), 4 and 8 keep the
-Trainer's groups. Switching between 32 and 4 / 8 on resume failed in torch's positional load ("different number of
-parameter groups" / "doesn't match the size of optimizer's group"); each weight's state now lands on its own
-parameter, decoded bit exactly into 32-bit state and requantized into 4 / 8-bit state."""
+"""Resume AdamW4bit across embedding_bits 32 <-> 4/8: map each weight's state by parameter, not by group position."""
 
 from __future__ import annotations
 
@@ -146,9 +142,9 @@ def test_resume_across_embedding_bits(tmp_path):
         seen = result[f"{save_bits}->{resume_bits}"]
         assert isinstance(seen, dict), result
         exact, close, total = seen["restored"]
-        assert total == 12 and close == total, result  # every weight's state on its own parameter
+        assert total == 12 and close == total, result
         if resume_bits == 32:
-            assert exact == total, result  # 4 / 8-bit codes decode bit exactly into 32-bit state
+            assert exact == total, result
         assert seen["moved"] == total, result
     assert result["32->4"]["saved_groups"] == [7, 3, 2] and result["32->4"]["groups"] == [
         9,
