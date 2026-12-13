@@ -33,7 +33,6 @@ export function ZonePicker({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        // Built on open: about 400 formatters.
         if (next) setZones(timeZoneChoices([value, browserTimeZone()]));
         else setQuery("");
       }}

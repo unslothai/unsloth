@@ -5836,7 +5836,6 @@ export const en = {
       nextRun: "Next run",
     },
     monthlyDay: "Monthly, day {day}",
-    // {interval} is a count with its unit, always 2 or more, e.g. "2 weeks".
     everyDays: "Every {interval}",
     everyWeeks: "Every {interval}",
     everyMonths: "Every {interval}",
@@ -5884,7 +5883,6 @@ export const en = {
       everyDays: "Every {interval} at {time}",
       everyWeeks: "Every {interval} on {days} at {time}",
       everyMonths: "Every {interval} on day {day} at {time}",
-      // {schedule} is an already translated schedule, e.g. "Every 2 hours".
       window: "{schedule}, {from}–{to}",
       onDays: "{schedule}, on {days}",
       until: "{schedule}, until {date}",
@@ -5920,7 +5918,6 @@ export const en = {
       timeZone: "Time zone",
       timeZoneSearch: "Search time zones…",
       between: "Only between",
-      // Names the start and end clocks of the "Only between" hour window.
       windowFrom: "From",
       windowTo: "To",
       ends: "Ends",
