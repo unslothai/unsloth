@@ -253,7 +253,10 @@ def _train(
         def training_step(self, *a, **k):
             loss = super().training_step(*a, **k)
             # a clip of its own: never deferred, as total_norm of the Trainer's clip reads its result
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), inner_clip)
+            if hasattr(self, "_clip_grad_norm"):
+                self._clip_grad_norm(self.model)  # the stock helper, called from custom code
+            else:
+                self.accelerator.clip_grad_norm_(self.model.parameters(), inner_clip)
             return loss
 
     class OwnLoop(Trainer):
@@ -433,15 +436,32 @@ def test_unsloth_zoo_fast_grad_clip_wrapper_still_folds(tmp_path):
     fast_grad = pytest.importorskip("unsloth_zoo.fast_grad_params")
     if not hasattr(fast_grad, "enable_fast_grad_params"):
         pytest.skip("unsloth_zoo without fast_grad_params")
+
+    def clips():
+        return dict(getattr(fast_grad, "FAST_GRAD_CALLS", {})).get("clip", 0)
+
+    before = clips()
     ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, zoo = True))
-    calls = dict(getattr(fast_grad, "FAST_GRAD_CALLS", {}))
-    got, norms, d, f = _with_defer(lambda: _train(tmp_path, True, 1, zoo = True))
-    if calls.get("clip", 0) == 0:
+    if clips() == before:
         pytest.skip("fast_grad_params did not take the clip on this Trainer")
+    before = clips()
+    got, norms, d, f = _with_defer(lambda: _train(tmp_path, True, 1, zoo = True))
+    assert clips() > before  # the deferred run went through the zoo wrapper too
     assert d == f == 5, (d, f)
     assert norms == ref_norms
     for a, b in zip(ref, got):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def _stand_in_of(opt):
+    """The copy of the stand-in whose Optimizer8bit `opt` is (the forced stand-in loads two); installed bitsandbytes
+    routes its step through Unsloth's copy."""
+    import sys
+
+    stand_in = _shim()
+    base = next(c for c in type(opt).__mro__ if c.__name__ == "Optimizer8bit")
+    S = sys.modules.get(base.__module__)
+    return S if hasattr(S, "_defer_target") else stand_in
 
 
 def _fake_trainer(optimizer):
@@ -458,13 +478,8 @@ def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
 
     import sys
 
-    stand_in = _shim()
     params, opt = _build(torch.float32, 0)
-    # the copy of the stand-in whose Optimizer8bit this optimizer is (the forced stand-in loads two); installed
-    # bitsandbytes routes its step through Unsloth's copy
-    base = next(c for c in type(opt).__mro__ if c.__name__ == "Optimizer8bit")
-    S = sys.modules.get(base.__module__)
-    S = S if hasattr(S, "_defer_target") else stand_in
+    S = _stand_in_of(opt)
     for p, g in zip(params, _grads(params, 0, False)):
         p.grad = g
     opt.step()  # builds the multi-tensor plans
@@ -500,3 +515,21 @@ def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
         assert S._defer_target(_fake_trainer(opt), params + [scalar], norm.float()) is None
     finally:
         opt.param_groups[0]["params"].pop()
+
+
+def test_decorated_step_is_not_the_routed_step():
+    import functools
+
+    params, opt = _build(torch.float32, 0)
+    S = _stand_in_of(opt)
+    routed = type(opt).step
+
+    @functools.wraps(routed)
+    def decorated(self, closure = None):
+        for p in self.param_groups[0]["params"]:
+            if p.grad is not None:
+                p.grad.add_(1)  # reads and changes the gradients before the routed step
+        return routed(self, closure)
+
+    assert S._unwrapped(routed)
+    assert not S._unwrapped(decorated)

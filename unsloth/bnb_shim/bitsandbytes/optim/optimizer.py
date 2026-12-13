@@ -344,10 +344,18 @@ class _PendingClip:
 
 
 def _unwrapped(fn):
+    """fn is the routed step itself (this module's, or own_8bit's by its own code: a functools.wraps decorator copies
+    attributes, not code), reached through torch's own step wrappers only (hooks / profiling, LR scheduler counter)."""
+    torch_dir = os.path.dirname(torch.__file__) + os.sep
     seen = 0
     while fn is not None and seen < 8:
-        if fn is Optimizer8bit.step or getattr(fn, "_unsloth_own_8bit", False):
+        code = getattr(fn, "__code__", None)
+        if fn is Optimizer8bit.step or (
+            code is not None and getattr(fn, "__dict__", {}).get("_unsloth_own_8bit_code") is code
+        ):
             return True
+        if code is None or not code.co_filename.startswith(torch_dir):
+            return False
         fn = getattr(fn, "__wrapped__", None)
         seen += 1
     return False
@@ -365,21 +373,17 @@ def _codes(fn):
     return codes
 
 
-def _stock_trainer_frame(frame, trainer):
-    """frame runs transformers' Trainer clip method or training loop (Unsloth's rewrite installed on Trainer
-    included), and `trainer`'s class overrides neither: a subclass's version may read or clip the gradients again."""
-    import sys
+# transformers' Trainer: the methods that run the clip and then optimizer.step() (one per version), the clip helpers
+# between them and accelerate; any of them overridden may clip again or touch the gradients in between
+_STEP_SITES = ("_inner_training_loop", "_run_epoch")
+_CLIP_HELPERS = ("_clip_grad_norm", "_get_grad_norm")
 
-    base = getattr(sys.modules.get("transformers"), "Trainer", None)
-    if base is None or not isinstance(trainer, base):
-        return False
-    for name in ("_clip_grad_norm", "_inner_training_loop"):
-        if getattr(type(trainer), name, None) is not getattr(base, name, None):
-            return False
-    name = (
-        "_clip_grad_norm" if frame.f_code.co_name == "_clip_grad_norm" else "_inner_training_loop"
-    )
-    return frame.f_code in _codes(getattr(base, name, None))
+
+def _trainer_codes(base, names):
+    codes = set()
+    for name in names:
+        codes |= _codes(getattr(base, name, None))
+    return codes
 
 
 # accelerator.clip_grad_norm_ wrappers that forward to accelerate's clip (fp16 unscale, a narrowed parameter
@@ -388,22 +392,33 @@ _CLIP_WRAPPER_NAMES = ("clip_grad_norm_", "_clip_grad_norm")
 
 
 def _trainer_in_stack(frame):
-    """transformers' Trainer whose own gradient clip (its training loop, Unsloth's rewrite of it included, or its
-    _clip_grad_norm) made this call through torch, accelerate and the forwarding accelerator clip wrappers only;
-    None for any other caller (a clip inside a custom training_step or an overridden method, a callback, user code),
-    which is never deferred."""
+    """transformers' Trainer whose stock training step (its loop or epoch method, Unsloth's rewrite installed on
+    Trainer included) made this clip through its stock clip helpers, accelerate, torch and the forwarding accelerator
+    clip wrappers only, with none of those methods overridden; None for any other caller (a clip in a custom
+    training_step or override, a callback, user code), which is never deferred."""
+    import sys
+
+    base = getattr(sys.modules.get("transformers"), "Trainer", None)
+    if base is None:
+        return None
+    sites = _trainer_codes(base, _STEP_SITES)
+    helpers = _trainer_codes(base, _CLIP_HELPERS)
     depth = 0
     while frame is not None and depth < 16:
-        module = frame.f_globals.get("__name__") or ""
-        name = frame.f_code.co_name
-        if name == "_clip_grad_norm" or name.endswith("_inner_training_loop"):
+        code = frame.f_code
+        if code in sites:
             trainer = frame.f_locals.get("self")
-            if trainer is not None and hasattr(trainer, "callback_handler"):
-                return trainer if _stock_trainer_frame(frame, trainer) else None
-        top = module.split(".")[0]
+            if not isinstance(trainer, base) or not hasattr(trainer, "callback_handler"):
+                return None
+            for name in _STEP_SITES + _CLIP_HELPERS:
+                if getattr(type(trainer), name, None) is not getattr(base, name, None):
+                    return None
+            return trainer
+        top = (frame.f_globals.get("__name__") or "").split(".")[0]
         if not (
-            top in ("torch", "accelerate")
-            or (top in ("unsloth", "unsloth_zoo") and name in _CLIP_WRAPPER_NAMES)
+            code in helpers
+            or top in ("torch", "accelerate")
+            or (top in ("unsloth", "unsloth_zoo") and code.co_name in _CLIP_WRAPPER_NAMES)
         ):
             return None
         frame = frame.f_back

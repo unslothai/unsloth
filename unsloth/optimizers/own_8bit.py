@@ -794,6 +794,8 @@ def _route_step(base2, base8):
         return loss
 
     step.__dict__[_MARK] = True
+    # its own code: a functools.wraps decorator copies the marks but not this code (deferred clipping checks it)
+    step.__dict__["_unsloth_own_8bit_code"] = step.__code__
     step.__qualname__ = "Optimizer2State.step"
     return step
 
