@@ -105,6 +105,19 @@ def test_mandatory_only_reasoning_and_missing_fields():
     assert openrouter_model_capabilities({"name": "no id"}) is None
 
 
+def test_custom_listing_keeps_only_published_reasoning():
+    # #21510: a Custom server publishing OpenRouter-shaped reasoning gets its
+    # per-model ladders; modalities/parameters/caps from its listing never leak.
+    plain = {"id": "acme/plain", "architecture": {"input_modalities": ["text"]}}
+    caps = provider_model_capabilities("custom", [_RAW_GPT, plain, _RAW_R1])
+    assert [c["id"] for c in caps] == ["openai/gpt-5.5", "deepseek/deepseek-r1"]
+    assert caps[0]["reasoning"]["supported_efforts"] == ["none", "low", "medium", "high", "xhigh"]
+    assert caps[0]["input_modalities"] is None
+    assert caps[0]["max_output_tokens"] is None
+    assert caps[0]["supported_parameters"] is None
+    assert caps[1]["reasoning"]["mandatory"] is True
+
+
 def test_only_openrouter_is_mapped():
     assert provider_model_capabilities("openai", [_RAW_GPT]) == []
     assert [
@@ -147,7 +160,11 @@ def capability_route(monkeypatch):
     def call(provider_type: str):
         return asyncio.run(
             providers_route.list_provider_model_capabilities(
-                ProviderModelsRequest(provider_type = provider_type),
+                ProviderModelsRequest(
+                    provider_type = provider_type,
+                    # Custom has no default base URL to fall back to.
+                    base_url = "https://gateway.example/v1" if provider_type == "custom" else None,
+                ),
                 _current_subject = "tester",
                 via_api_key = False,
             )
@@ -169,6 +186,13 @@ def test_route_maps_and_caches_the_openrouter_catalog(capability_route):
 def test_route_answers_empty_for_providers_without_a_capability_catalog(capability_route):
     assert capability_route("openai") == []
     assert _FakeClient.calls == 0
+
+
+def test_route_maps_custom_reasoning_catalog(capability_route):
+    caps = capability_route("custom")
+    assert [m["id"] for m in caps] == ["openai/gpt-5.5", "deepseek/deepseek-r1"]
+    assert caps[0]["input_modalities"] is None
+    assert _FakeClient.calls == 1
 
 
 def test_route_surfaces_upstream_failure_when_nothing_is_cached(capability_route):

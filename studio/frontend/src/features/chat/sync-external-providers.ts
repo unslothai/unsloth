@@ -677,7 +677,8 @@ export async function refreshProviderModelCatalogs(
   if (isCurrent && !isCurrent()) return;
   for (const provider of providers) {
     const providerType = provider.providerType;
-    if (providerType !== "openrouter") continue;
+    // Custom servers may publish OpenRouter-shaped per-model reasoning (#21510).
+    if (providerType !== "openrouter" && providerType !== "custom") continue;
     const catalogKey = providerLiveCatalogKey(providerType, provider);
     const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;

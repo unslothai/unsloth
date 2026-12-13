@@ -240,6 +240,11 @@ type CatalogConnection = Pick<ExternalProviderConfig, "id" | "baseUrl">;
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
   const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
+  if (providerType === "custom" && connection && baseUrl) {
+    // Custom gateways are user-defined: two connections can front different
+    // servers (and different per-model ladders), so never share one catalog.
+    return JSON.stringify([providerType, connection.id, baseUrl]);
+  }
   if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
     return providerType;
   }

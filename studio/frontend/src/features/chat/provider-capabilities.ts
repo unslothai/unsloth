@@ -1234,6 +1234,8 @@ function resolveMistralReasoningCapabilities(modelId: string): ExternalReasoning
 
 export interface ExternalReasoningResolveOptions {
   isReasoningProvider?: boolean;
+  /** Saved connection id: scopes a Custom connection's live catalog (#21510). */
+  providerId?: string | null;
   baseUrl?: string | null;
   apiType?: "chat_completions" | "responses";
   reasoningConfig?: unknown;
@@ -1381,6 +1383,20 @@ const OPENROUTER_GENERIC_TOGGLE: ExternalReasoningCapabilities = {
   reasoningEffortLevels: DEFAULT_EFFORT_LEVELS,
 };
 
+/** Per-model ladder from a Custom connection's own /models listing, when it published one. */
+function customLiveReasoningCapabilities(
+  modelId: string | null | undefined,
+  options: ExternalReasoningResolveOptions | undefined,
+): ExternalReasoningCapabilities | null {
+  if (!modelId?.trim() || !options?.providerId || !options?.baseUrl) return null;
+  const entry = resolveModelCatalogEntry("custom", modelId, {
+    id: options.providerId,
+    baseUrl: options.baseUrl,
+  });
+  if (!entry?.reasoning) return null;
+  return projectCatalogEntry(entry, { levels: null, off: "unified" });
+}
+
 export function getExternalReasoningCapabilities(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -1404,13 +1420,18 @@ export function getExternalReasoningCapabilities(
           })
         : withEnableThinkingStyle();
     }
-    return config.style === "reasoning_effort" || config.style === "reasoning"
-      ? withReasoningEffortStyle({
-          supportsReasoning: true,
-          supportsReasoningOff: true,
-          reasoningEffortLevels: ["none", "low", "medium", "high"],
-        })
-      : withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    if (config.style === "reasoning_effort" || config.style === "reasoning") {
+      // A Custom server publishing OpenRouter-shaped reasoning wins per model
+      // (#21510); anything unlisted keeps the connection's fixed ladder.
+      const live = customLiveReasoningCapabilities(modelId, options);
+      if (live) return live;
+      return withReasoningEffortStyle({
+        supportsReasoning: true,
+        supportsReasoningOff: true,
+        reasoningEffortLevels: ["none", "low", "medium", "high"],
+      });
+    }
+    return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
   }
   // The capability map is keyed by the catalog's id, so look it up before case-folding.
   const catalogModel = modelId?.trim() ?? "";

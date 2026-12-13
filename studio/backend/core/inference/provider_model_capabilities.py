@@ -8,7 +8,9 @@ from typing import Any
 
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+# Custom connections may front an OpenRouter-shaped /models listing (#21510);
+# only the reasoning block is read from them, everything else stays unset.
+MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter", "custom"})
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:
@@ -88,10 +90,25 @@ def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
 def provider_model_capabilities(
     provider_type: str, models: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    if provider_type != "openrouter":
+    if provider_type not in MODEL_CAPABILITY_PROVIDERS:
         return []
     mapped = (openrouter_model_capabilities(m) for m in models if isinstance(m, dict))
-    return [entry for entry in mapped if entry is not None]
+    entries = [entry for entry in mapped if entry is not None]
+    if provider_type == "custom":
+        # A Custom server's listing is not OpenRouter's: keep only the reasoning
+        # block it chose to publish, so modalities/parameters/caps never leak in
+        # from a shape Studio did not ask this server for.
+        entries = [
+            {
+                **entry,
+                "input_modalities": None,
+                "max_output_tokens": None,
+                "supported_parameters": None,
+            }
+            for entry in entries
+            if entry.get("reasoning") is not None
+        ]
+    return entries
 
 
 MODELS_DEV_URL = "https://models.dev/api.json"

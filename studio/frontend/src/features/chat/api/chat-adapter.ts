@@ -6876,6 +6876,7 @@ export function createOpenAIStreamAdapter(
               externalSelection.modelId,
               {
                 isReasoningProvider: externalProvider.isReasoningModel === true,
+                providerId: externalProvider.id,
                 baseUrl: externalProvider.baseUrl ?? null,
                 apiType: externalProvider.apiType,
                 reasoningConfig: externalProvider.reasoningConfig,

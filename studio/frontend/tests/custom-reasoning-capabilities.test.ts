@@ -9,6 +9,16 @@ registerBundlerResolver();
 const { getExternalReasoningCapabilities } = await import(
   "../src/features/chat/provider-capabilities.ts"
 );
+const { providerLiveCatalogKey, setProviderModelCatalog } = await import(
+  "../src/features/chat/model-catalog.ts"
+);
+
+const CUSTOM_CONNECTION = { id: "conn-1", baseUrl: "https://gateway.example/v1" };
+const EFFORT_OPTIONS = {
+  providerId: CUSTOM_CONNECTION.id,
+  baseUrl: CUSTOM_CONNECTION.baseUrl,
+  reasoningConfig: { enabled: true, style: "reasoning_effort" },
+};
 
 for (const style of [
   "reasoning_effort",
@@ -50,4 +60,39 @@ test("unconfigured Custom keeps mandatory-reasoning routes always on", () => {
     getExternalReasoningCapabilities("custom", "unlisted-model", {}).supportsReasoning,
     false,
   );
+});
+
+// #21510: a Custom server publishing OpenRouter-shaped reasoning wins per model.
+test("Custom live catalog narrows the ladder per model", () => {
+  setProviderModelCatalog(
+    providerLiveCatalogKey("custom", CUSTOM_CONNECTION),
+    [
+      {
+        id: "model-b",
+        reasoning: { supported_efforts: ["low", "high", "xhigh"], mandatory: false },
+      },
+      { id: "model-c", reasoning: { supported_efforts: ["none", "low"], mandatory: true } },
+    ],
+    1,
+  );
+  const capsB = getExternalReasoningCapabilities("custom", "model-b", EFFORT_OPTIONS);
+  assert.equal(capsB.reasoningStyle, "reasoning_effort");
+  assert.deepEqual([...capsB.reasoningEffortLevels], ["none", "low", "high", "xhigh"]);
+  assert.equal(capsB.supportsReasoningOff, true);
+
+  const capsC = getExternalReasoningCapabilities("custom", "model-c", EFFORT_OPTIONS);
+  assert.equal(capsC.reasoningAlwaysOn, true);
+  assert.equal(capsC.supportsReasoningOff, false);
+  assert.deepEqual([...capsC.reasoningEffortLevels], ["low"]);
+
+  // Unlisted models keep the connection's fixed ladder.
+  const capsA = getExternalReasoningCapabilities("custom", "model-a", EFFORT_OPTIONS);
+  assert.deepEqual([...capsA.reasoningEffortLevels], ["none", "low", "medium", "high"]);
+
+  // Another connection (different id/url) sees none of this catalog.
+  const other = getExternalReasoningCapabilities("custom", "model-b", {
+    ...EFFORT_OPTIONS,
+    providerId: "conn-2",
+  });
+  assert.deepEqual([...other.reasoningEffortLevels], ["none", "low", "medium", "high"]);
 });
