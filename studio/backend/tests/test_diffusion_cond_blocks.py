@@ -458,7 +458,9 @@ def test_klein_edit_groups_last_and_prefetch_follows_each_request(monkeypatch, s
     model, groups = _packed_offloaded(_flux3(), flow_map = True)
     owners = {_owner(model, g): g for g in groups}
     if "mode_blocks.image_cond.0" not in owners:
-        pytest.skip("diffusers folds per-mode blocks into the top group")
+        pytest.skip(
+            reason = "this diffusers version folds per-mode blocks into the top group, so there is no image_cond group to place"
+        )
     ref = owners["mode_blocks.image_cond.0"]
     joint = owners["single_transformer_blocks.1"]
     assert dm._cond_blocks_last(model, "cuda") is None
