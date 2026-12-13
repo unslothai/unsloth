@@ -19,7 +19,7 @@ import type { ReactNode } from "react";
 import type { ActionEvent, OpenUIError } from "@openuidev/react-lang";
 import { GenerativeUiErrorBoundary } from "./error-boundary.tsx";
 import { readOpenUiPayload } from "./payload.ts";
-import { GENERATIVE_UI_TOOL_NAME } from "./types.ts";
+import { GENERATIVE_UI_TOOL_NAME, isOpenUiAccepted } from "./types.ts";
 
 const LazyRenderer = lazy(() => import("./renderer.tsx"));
 
@@ -114,6 +114,9 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
     renderErrorState.ui === payload.ui ? renderErrorState.errors : [];
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
   const streaming = running || propStatus.ui === "streaming";
+  // Positive acceptance, not a list of failure wordings: a settled program the server never
+  // checked (tool budget, tool_choice "none", skipped, no result) must not become interactive.
+  const accepted = isOpenUiAccepted(result);
 
   const onError = useCallback(
     (errors: readonly OpenUIError[]) => {
@@ -149,8 +152,9 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
 
   const sendFollowUp = useCallback(
     (message: string, { params, formState }: ActionEvent) => {
-      // A turn that is already running would race the model; ignore the click.
-      if (threadRunning) return;
+      // A turn that is already running would race the model; ignore the click. A preview
+      // the server has not accepted yet sends nothing.
+      if (threadRunning || !accepted) return;
       const composer = aui.composer();
       const draft = composer.getState();
       // Never send a half-written draft or a staged attachment along with the click.
@@ -177,13 +181,13 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
         console.error("[generative-ui] follow-up failed", error);
       }
     },
-    [aui, threadRunning],
+    [aui, threadRunning, accepted],
   );
 
   if (result === "OpenUI submission skipped.") return null;
 
   if (
-    (backendError || payload.error || renderErrors.length > 0) &&
+    (backendError || payload.error || renderErrors.length > 0 || !accepted) &&
     repairedLater &&
     !streaming
   ) {
@@ -212,6 +216,17 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
         <Fallback
           ui={payload.ui}
           reason="Generation stopped before the interface was complete."
+        />
+      </Frame>
+    );
+  }
+
+  if (!streaming && !accepted) {
+    return (
+      <Frame label="Generative UI" tone="error">
+        <Fallback
+          ui={payload.ui}
+          reason="Unsloth did not run its checks on this interface."
         />
       </Frame>
     );

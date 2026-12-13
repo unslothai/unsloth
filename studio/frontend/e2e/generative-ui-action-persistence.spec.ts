@@ -4,14 +4,18 @@
 // Saved-action lifecycle: a real Studio stores and reloads the chat; only completions are fixtures.
 
 import { expect, test, type Page } from "@playwright/test";
+import { OPENUI_ACCEPTED_RESULT } from "../src/features/generative-ui/types";
 import { completionUrl, openChat, rootSelector, send, token } from "./openui-browser";
 
 test.skip(!token, "Set UNSLOTH_E2E_AUTH_TOKEN for the isolated Studio.");
 
 type Wire = { role: string; content: string };
 
-/** The first completion renders `ui`, later ones answer in text. Returns each request's messages. */
-async function fixtureChat(page: Page, ui: string) {
+/** The first completion renders `ui` with tool result `result` (null: no tool_end), later ones
+ * answer in text. `say` is model text streamed before the call. Returns each request's messages. */
+async function fixtureChat(
+  page: Page, ui: string, result: string | null = OPENUI_ACCEPTED_RESULT, say = "",
+) {
   const requests: Wire[][] = [];
   const tool = { tool_call_id: "call_browser_replay", tool_name: "render_openui" };
   const stop = { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] };
@@ -20,10 +24,11 @@ async function fixtureChat(page: Page, ui: string) {
     requests.push(route.request().postDataJSON().messages);
     const events = requests.length === 1
       ? [
+          ...(say ? [{ choices: [{ index: 0, delta: { content: say } }] }] : []),
           { type: "tool_start", ...tool },
           { type: "tool_args", ...tool, text: JSON.stringify({ ui }) },
           { type: "tool_start", ...tool, arguments: { ui } },
-          { type: "tool_end", ...tool, result: "Interface accepted for display.", is_error: false },
+          ...(result === null ? [] : [{ type: "tool_end", ...tool, result, is_error: false }]),
           stop,
         ]
       : [{ choices: [{ index: 0, delta: { content: `Noted ${requests.length}.` } }] }, stop];
@@ -163,3 +168,36 @@ test("plain buttons stay plain and a reopened interface still acts", async ({ pa
   await page.locator(rootSelector).getByRole("button", { name: "Inspect" }).click();
   expect(users(await request(page, requests, 3))).toEqual(["Show options.", "Tell me more", actionTurn]);
 });
+
+// Receipts copied from studio/backend/core/inference/studio_tool_loop.py.
+const unexecuted = {
+  budget:
+    "Unsloth did not execute this tool call because the per-message tool-call limit was reached. " +
+    "Continue with the available results and answer without calling another tool.",
+  toolChoiceNone:
+    "Unsloth did not execute this tool call because tool calls are turned off for this request " +
+    '(tool_choice is "none").',
+  noResult: null,
+};
+
+for (const [name, result] of Object.entries(unexecuted)) {
+  test(`a valid program the server never ran (${name}) stays non-interactive after reopening`, async ({ page }) => {
+    const ui = 'root = Stack([Button("Inspect", @ToAssistant("Show details", {orderId: 42}))])';
+    await openChat(page);
+    // The model claiming acceptance in its own text authorizes nothing.
+    const requests = await fixtureChat(page, ui, result, `${OPENUI_ACCEPTED_RESULT} `);
+    const thread = await start(page, `Show my order (${name}).`);
+    await request(page, requests, 1);
+    await waitForSaved(page, thread, result ? "Unsloth did not execute" : "Inspect");
+    for (let pass = 0; pass < 3; pass++) {
+      if (pass > 0) {
+        await page.goto(`/chat?thread=${encodeURIComponent(thread)}`);
+        await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
+      }
+      await expect(page.getByText("This interface could not be displayed."), `pass ${pass}`).toBeVisible();
+      await expect(page.locator(rootSelector)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Inspect" })).toHaveCount(0);
+    }
+    expect(requests.length).toBe(1);
+  });
+}

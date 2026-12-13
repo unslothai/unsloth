@@ -3,6 +3,18 @@
 
 export const GENERATIVE_UI_TOOL_NAME = "render_openui";
 
+/** First sentence of the receipt `_render_openui_result` (studio/backend/core/inference/tools.py)
+ * returns once a program passes every server check; the chart evidence check replaces it with an
+ * error. The server writes a tool call's result, never the model. */
+export const OPENUI_ACCEPTED_RESULT =
+  "OpenUI program passed the server's initial checks and was sent to the browser.";
+
+/** Only an accepted call renders interactively: errors, skipped, unexecuted (tool budget,
+ * tool_choice "none") and missing results are all "not accepted", whatever their wording. */
+export function isOpenUiAccepted(result: unknown): boolean {
+  return typeof result === "string" && result.startsWith(OPENUI_ACCEPTED_RESULT);
+}
+
 /** Payloads above this are rejected before parsing: a model loop must not freeze the chat. */
 export const MAX_OPENUI_CHARS = 120_000;
 

@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { OPENUI_PROMPT_EXAMPLES } from "../src/features/generative-ui/prompt";
+import { OPENUI_ACCEPTED_RESULT } from "../src/features/generative-ui/types";
 import {
   completionUrl, compound, finalChartValues, metric, mortgage, numericControl, openChat, rootSelector, send, token,
 } from "./openui-browser";
@@ -27,7 +28,7 @@ async function replayTool(page: Page, ui: string, prompt: string) {
     { type: "tool_args", ...tool, text: args.slice(0, Math.floor(args.length / 2)) },
     { type: "tool_args", ...tool, text: args.slice(Math.floor(args.length / 2)) },
     { type: "tool_start", ...tool, arguments: { ui } },
-    { type: "tool_end", ...tool, result: "Interface accepted for display.", is_error: false },
+    { type: "tool_end", ...tool, result: OPENUI_ACCEPTED_RESULT, is_error: false },
     { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
   ];
   let requests = 0;
