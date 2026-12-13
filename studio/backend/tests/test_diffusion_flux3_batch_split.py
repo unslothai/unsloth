@@ -216,3 +216,18 @@ def test_per_call_activation_scaling_keeps_both_splits_off(monkeypatch):
     assert router.stats["batch_splits"] == 0 and router.stats["sequence_splits"] == 0
     assert "per-call activation scaling" in router.stats["batch_split_skip"]
     assert not built
+
+
+def test_a_batch_larger_than_the_copy_was_priced_for_runs_whole_without_room(monkeypatch):
+    ref = _loop(_model(), 2)
+    model = _model()
+    router, built = _router(model)
+    _loop(model, 2)
+    splits = router.stats["batch_splits"]
+    # as if the copy had been built for a smaller canvas, with the replica card now nearly full
+    router.admitted_tokens = IMG - 1
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (64, 15000))
+    _assert_same(_loop(model, 2), ref)
+    assert router.stats["batch_splits"] == splits
+    assert "built for %d tokens" % (IMG - 1) in router.stats["batch_split_skip"]
+    assert router.replica is built[0] and len(built) == 1

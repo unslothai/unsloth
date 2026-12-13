@@ -36,6 +36,8 @@ If the CUDA kernel cannot be built or loaded on NVIDIA (no NVRTC, failed compile
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import os
 import threading
@@ -216,6 +218,9 @@ _LOADED: dict = {}
 # (device index, head dim) -> why the CUDA kernel cannot run there (NVRTC, compile, module load or launch error)
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
+_QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
+    "unsloth_int8_query_fallback", default = None
+)
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
 _KINDS: dict = {}  # torch dtype -> _OUT_KIND, filled on first use (torch is imported lazily)
 # Card verdicts and long / mid race floors persist per card + toolchain + these sources; sink decisions stay per
@@ -1842,9 +1847,23 @@ def int8_attention_impl(
                     exc,
                 )
     STATS["native"] += 1
+    if fallback is None:
+        held = _QUERY_FALLBACK.get()
+        if held is not None and held[0] is q:
+            fallback = held[1]
     with torch.autocast(q.device.type, enabled = False):
         out = fallback() if fallback is not None else native_attention(q, k, v)
     return out if getattr(out, "dtype", v.dtype) == v.dtype else out.to(v.dtype)
+
+
+@contextlib.contextmanager
+def query_fallback(query: Any, fallback: Callable) -> Any:
+    """Eager calls on ``query`` that the kernel does not run call ``fallback()``, not torch attention on every row."""
+    token = _QUERY_FALLBACK.set((query, fallback))
+    try:
+        yield
+    finally:
+        _QUERY_FALLBACK.reset(token)
 
 
 def _tracing() -> bool:
@@ -2001,6 +2020,20 @@ def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, fo
     q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
     q = q[:, :LONG_PROBE_QUERIES]
     out = int8_attention(q, k, v, config = config)
+    # The EVEN_K binary is held to the ragged probe's accuracy bars too, not only to its block V^T layout (a common-mode miss)
+    acc = accuracy(out, reference_attention(q, k, v)) if bool(torch.isfinite(out).all()) else None
+    sharp = int8_attention(q * SHARP_GAIN, k * SHARP_GAIN, v, config = config)
+    sharp_cos = (
+        accuracy(sharp, reference_attention(q * SHARP_GAIN, k * SHARP_GAIN, v))["cos"]
+        if bool(torch.isfinite(sharp).all())
+        else 0.0
+    )
+    del sharp
+    found.update(
+        aligned_cos = acc["cos"] if acc else 0.0,
+        aligned_rel_l1 = acc["rel_l1"] if acc else float("inf"),
+        aligned_sharp_cos = sharp_cos,
+    )
     if found.get("vblk_equal"):
         try:
             same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
@@ -2066,6 +2099,9 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             acc["cos"] >= MIN_COSINE
             and acc["rel_l1"] <= MAX_REL_L1
             and sharp_cos >= MIN_SHARP_COSINE
+            and found.get("aligned_cos", 1.0) >= MIN_COSINE
+            and found.get("aligned_rel_l1", 0.0) <= MAX_REL_L1
+            and found.get("aligned_sharp_cos", 1.0) >= MIN_SHARP_COSINE
         )
     if found["ok"]:
         _LONG_VERIFIED.add(key)
@@ -2087,7 +2123,19 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             index,
             hd,
             impl,
-            found.get("error") or {x: found.get(x) for x in ("cos", "rel_l1", "sharp_cos")},
+            found.get("error")
+            or {
+                x: found.get(x)
+                for x in (
+                    "cos",
+                    "rel_l1",
+                    "sharp_cos",
+                    "aligned_cos",
+                    "aligned_rel_l1",
+                    "aligned_sharp_cos",
+                )
+                if x in found
+            },
         )
     _LONG_CHECKS[key] = found
     return found

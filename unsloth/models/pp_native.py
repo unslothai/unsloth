@@ -394,6 +394,24 @@ def _stage_class(adjacent, train, schedule_cls):
 
 
 @functools.lru_cache(maxsize = None)
+def _static_metadata_stage_class(base):
+    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
+    if not hasattr(base, "_post_metadata_inference_cleanup"):
+        return base
+    try:
+        from torch.distributed.pipelining._utils import InferenceMode
+    except ImportError:
+        return base
+
+    class _StaticMetadataStage(base):
+        def _post_metadata_inference_cleanup(self):
+            if getattr(self, "_inference_mode", None) is not InferenceMode.STATIC:
+                return super()._post_metadata_inference_cleanup()
+
+    return _StaticMetadataStage
+
+
+@functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
     """A PipelineStage for two adjacent stages on one rank (V schedules, loop schedules at pp 1).
     torch < 2.12 (no PipelineStage._is_same_rank) warms up with a send / recv to the neighbour stages' rank even
@@ -1844,6 +1862,11 @@ class _PPLayerTableSlice(nn.Module):
         if scale is not None:
             self.register_buffer("embed_scale", scale.detach().clone(), persistent = False)
         self.padding_idx = getattr(source, "padding_idx", None)
+        self.register_buffer(
+            "_pp_owned",
+            torch.tensor(owned, dtype = torch.long, device = weight.device),
+            persistent = False,
+        )
         self.__dict__["_pp_layers"] = (tuple(owned), layers, width)
         self.__dict__["_pp_out_dtype"] = _embedding_output_dtype(source)
 
@@ -1857,8 +1880,11 @@ class _PPLayerTableSlice(nn.Module):
         if scale is not None:
             rows = rows * scale.to(dtype)
         out = rows.new_zeros((*input_ids.shape, layers, width))
-        index = torch.tensor(owned, dtype = torch.long, device = rows.device)
-        return out.index_copy(-2, index, rows.view(*input_ids.shape, len(owned), width))
+        index = self._pp_owned
+        if index.device != rows.device:
+            index = index.to(rows.device)
+        # In place: the table is frozen and `out` is fresh, so an out-of-place copy only adds a second slab.
+        return out.index_copy_(-2, index, rows.view(*input_ids.shape, len(owned), width))
 
     def extra_repr(self):
         owned, layers, width = self._pp_layers
@@ -1897,15 +1923,19 @@ def _ple_project(
     else:
         received = ctx.ple_input
         received = received.view(*received.shape[:2], layers - ctx.start, width)
-        head = received.new_zeros((*received.shape[:2], ctx.start, width))
-        projection = torch.cat([head, received], dim = 2)
+        projection = torch.nn.functional.pad(received, (0, 0, ctx.start, 0))
     if not ctx.is_last:
         ctx.ple_output = projection[:, :, ctx.end :]
     if per_layer_inputs is None:
         return projection
     # As the model's own project_per_layer_inputs: no cast, so float16 projections meet forced float32 per-layer
     # inputs in float32 (a float16 sum rounds every layer's input and moved Gemma-4 T4 step-1 gradients 2x).
-    return (projection + per_layer_inputs) * decoder.per_layer_input_scale
+    mixed = projection + per_layer_inputs
+    scale = decoder.per_layer_input_scale
+    if type(scale) in (int, float) and mixed.is_floating_point():
+        # A plain number scales the fresh sum in place (one slab less); `projection` itself is still sent unscaled.
+        return mixed.mul_(scale)
+    return mixed * scale
 
 
 def _install_per_layer_inputs(pp_stage, parts, owned, kept):
@@ -2917,6 +2947,8 @@ class PipelineParallel:
             from torch.distributed.pipelining import ScheduleGPipe
             cls = ScheduleGPipe
         stage_cls = _stage_class(adjacent, train, cls)
+        if self.dp_mesh is not None:
+            stage_cls = _static_metadata_stage_class(stage_cls)
         for index, module in zip(self.local_stages, self.stage_modules):
             if index == 0:
                 example_in = torch.empty((mb, seq), dtype = torch.long, device = "meta")

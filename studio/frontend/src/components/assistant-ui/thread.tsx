@@ -172,6 +172,7 @@ import {
   isPlainPasteChord,
   plainPasteStillCounts,
   insertAtCaret,
+  pasteAsMarkdown,
   richPasteMarkdown,
   currentDictationEntryMode,
   isStudioDictationAvailable,
@@ -7171,6 +7172,8 @@ const ToolStatusDisplay: FC = () => {
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
+        ) : kind === "queue" ? (
+          <HugeiconsIcon icon={Clock01Icon} className="size-3.5" />
         ) : (
           <HugeiconsIcon
             icon={TOOL_STATUS_GLYPHS[kind]}
@@ -8802,13 +8805,19 @@ const AssistantMessage: FC = () => {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const adjustHeight = () => {
+  const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
     if (el) {
       el.style.height = "auto";
       el.style.height = `${el.scrollHeight}px`;
     }
-  };
+  }, []);
+  const markdownPaste = useMarkdownPaste(
+    useCallback((next: string) => {
+      if (textareaRef.current) textareaRef.current.value = next;
+      adjustHeight();
+    }, [adjustHeight]),
+  );
 
   useEffect(() => {
     if (isEditing) setTimeout(adjustHeight, 0);
@@ -8870,6 +8879,7 @@ const AssistantMessage: FC = () => {
               className="block min-h-14 w-full max-h-[70dvh] resize-none overflow-y-auto bg-transparent p-4 text-foreground text-sm font-[450] outline-none"
               autoFocus
               onInput={adjustHeight}
+              {...markdownPaste}
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (isModEnter(e)) {
@@ -9777,8 +9787,34 @@ const UserMoreMenu: FC = () => {
   );
 };
 
+function useMarkdownPaste(setText: (next: string) => void) {
+  const plainPasteAtRef = useRef(0);
+  return useMemo(() => {
+    const endPlainPasteChord = () => {
+      plainPasteAtRef.current = 0;
+    };
+    return {
+      onKeyDownCapture: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        plainPasteAtRef.current = isPlainPasteChord(event) ? performance.now() : 0;
+      },
+      onKeyUpCapture: endPlainPasteChord,
+      onBlurCapture: endPlainPasteChord,
+      onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
+        const plainPaste = plainPasteStillCounts(plainPasteAtRef.current, performance.now());
+        plainPasteAtRef.current = 0;
+        if (useChatPreferencesStore.getState().richTextPaste && !plainPaste) {
+          pasteAsMarkdown(event, setText);
+        }
+      },
+    };
+  }, [setText]);
+}
+
 const EditComposer: FC = () => {
   const aui = useAui();
+  const markdownPaste = useMarkdownPaste(
+    useCallback((next: string) => aui.composer().setText(next), [aui]),
+  );
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const editMultiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const { inputProps, isComposingRef } = useImeComposerInputHandlers();
@@ -9835,6 +9871,7 @@ const EditComposer: FC = () => {
           autoFocus={true}
           dir="auto"
           {...inputProps}
+          {...markdownPaste}
         />
         <div className="aui-edit-composer-footer mx-4 mb-4 flex items-center gap-2 self-end">
           <ComposerPrimitive.Cancel asChild={true}>

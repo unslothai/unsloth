@@ -280,7 +280,7 @@ def _controls(model, kind, control, monkey):
 
         def local_topk(indexer, hidden, q_resid, pe, group, module):
             # Shard-local selection: each rank scores only its own keys, then indices are offset.
-            local = real(indexer, hidden, q_resid, pe, _SOLO[0], module)
+            local = real(indexer, hidden, q_resid, pe, _SOLO[0], module).to(torch.int32)
             local = local + dist.get_rank(group) * hidden.shape[1]
             parts = [torch.empty_like(local) for _ in range(dist.get_world_size(group))]
             dist.all_gather(parts, local.contiguous(), group = group)

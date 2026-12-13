@@ -464,12 +464,43 @@ def _ktail_pad(x):
     return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
 
 
+_KTAIL_KEEP = {}
+
+
+def _ktail_keep(t, device):
+    # Bool mask over the last _KTAIL tokens: True for the t tail tokens the aligned main GEMM misses.
+    key = (t, device)
+    keep = _KTAIL_KEEP.get(key)
+    if keep is None:
+        with torch.inference_mode(False):
+            if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+                # Captured kernels do not run now: a mask built here is valid only inside the graph.
+                return torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
+            # Blocking host copy: the mask is ready before any other stream can read it from the cache.
+            keep = (torch.arange(_KTAIL) >= (_KTAIL - t)).to(device)
+        _KTAIL_KEEP[key] = keep
+    return keep
+
+
 def _tokens_addmm_(out, a, b, alpha):
     # Device first: off-ROCm, a traced backward must not guard on the token count.
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
         return out.addmm_(a, b, alpha = alpha, beta = 0)
     K = a.shape[1]
     K0 = K - K % _KTAIL
+    if K0 and not _is_compiling():
+        # Tail GEMM reads the last 64 tokens in place (overlap with the main GEMM masked to 0); view must be 16-byte aligned.
+        tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
+        copy_a = a.shape[0] <= b.shape[1]
+        if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
+            keep = _ktail_keep(K - K0, a.device)
+            if copy_a:
+                tail_a = torch.where(keep, tail_a, 0)
+            else:
+                tail_b = torch.where(keep[:, None], tail_b, 0)
+            out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+            out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+            return out
     tail_a = a.new_zeros((a.shape[0], _KTAIL))
     tail_a[:, : K - K0] = a[:, K0:]
     tail_b = b.new_zeros((_KTAIL, b.shape[1]))
@@ -1288,6 +1319,8 @@ class LoRA_MLP(torch.autograd.Function):
         if upM is not None:
             df, d_upM = _dora_scale_backward(df, g_z, upM, upN, out = df)
             d_upM = d_upM if _grad_needed(ctx, 26) else None
+        # h aliases DW's storage; drop DW so the dropout replay can free the pre-mask h.
+        del DW
         if down_mask is not None:
             h = _dropout_replay(h, down_mask, down_p)
 
@@ -1304,6 +1337,8 @@ class LoRA_MLP(torch.autograd.Function):
         if need_downB:
             d_downB = torch.empty_like(downB)
             _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
+        # The gate / up gradients below never read h: free it before they allocate.
+        del h
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(

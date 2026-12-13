@@ -15,6 +15,8 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from .diffusion_compiling import is_compiling as _thread_compiling
+
 logger = get_logger(__name__)
 
 # Reference recipe. Stage 1 is diffusers' DISTILLED_SIGMA_VALUES; stage 2 is the reference workflow's tail (diffusers'
@@ -928,10 +930,22 @@ def expand_valid_rows(rows: Any, mask: Any, *, device: Any, dtype: Any) -> Any:
     mixing tokens, so their outputs equal the full-width ones."""
     import torch
 
-    mask = mask.to(device = device)
     batch, seq_len = mask.shape[0], mask.shape[-1]
     rows = rows.to(device = device, dtype = dtype)
     full = torch.zeros((batch, seq_len, rows.shape[-1]), device = rows.device, dtype = rows.dtype)
+    if (
+        mask.device.type == "cpu"
+        and rows.device.type in ("cpu", "cuda")
+        and rows.ndim == 2
+        and not _thread_compiling()
+        and os.environ.get("UNSLOTH_LTX25_INDEX_ROWS", "").strip() != "0"
+    ):
+        # same row-major order as compact_valid_rows; nonzero stays on the host
+        ids = mask.reshape(batch * seq_len).bool().nonzero().flatten()
+        if ids.numel() == rows.shape[0]:
+            full.flatten(0, 1).index_copy_(0, ids.to(rows.device), rows)
+            return full
+    mask = mask.to(device = device)
     full.masked_scatter_(mask.view(batch, seq_len, 1).bool(), rows)
     return full
 
@@ -1763,12 +1777,14 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
             for text in dict.fromkeys(texts):
                 if not is_cached([text], length):
                     missing.append(text)
-        if len(missing) < 2:
-            # Nothing to share: each clip's call encodes (or reads its cache hit) as before.
+        hold = len(missing)
+        if hold < 2:
+            # A lone cold prompt keeps a slot for its own entry so it can't evict a later clip's hit first.
+            hold = hold if len(texts) > 1 else 0
             missing = []
         scope = {"counted": False}
         client._batch_render = scope
-        client._hold = len(missing)
+        client._hold = hold
         try:
             if missing:
                 scope["counted"] = True
@@ -2491,9 +2507,10 @@ def _render(
             # Saved before the move: Module.to() swaps the parameter's storage in place, so param.device follows it.
             home = param.device
             moved = home != video_latents.device
-            if moved:
-                upsampler.to(video_latents.device)
             try:
+                if moved:
+                    # Inside the try: Module.to can move the first parameters before a later allocation fails.
+                    upsampler.to(video_latents.device)
                 # ``dtype`` reads a per-layer cast's compute dtype (fp16-card low-RAM route), else the weights'
                 stage1_latents = video_latents.to(getattr(upsampler, "dtype", None) or param.dtype)
                 if stage1_latents.shape[0] > 1:

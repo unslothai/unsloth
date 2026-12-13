@@ -391,3 +391,22 @@ def test_an_encoder_without_the_batch_pass_keeps_one_call_per_clip():
     with video_batch.per_row_encode(pipe):
         pipe.encode_prompt(prompt = ["ab", "abc"], negative_prompt = None)
     assert seen == ["ab", "abc"]
+
+
+@pytest.mark.parametrize("indices", [(2, 0), (2, 0, 1, 2)])
+def test_single_miss_does_not_evict_later_batch_hits(rig, indices):
+    r = rig(with_prompt_cache = False)
+    warm = [r.encode(p) for p in PROMPTS[:2]]
+    before = r.counts()
+    got = r.batched([PROMPTS[i] for i in indices])
+    assert {k: r.counts()[k] - before[k] for k in before} == {
+        "leases": 1,
+        "onloads": 1,
+        "requests": 1,
+    }
+    assert r.requests[-1]["prompts"] == [PROMPTS[2]] and "rows" not in r.requests[-1]
+    assert r.client._hold == 0 and len(r.client._cache) == 2
+    assert r.client.renders == 3 and r.leases == r.restores
+    warm.append(rig(with_prompt_cache = False).encode(PROMPTS[2]))
+    for k in (0, 1):
+        assert torch.equal(got[k], torch.cat([warm[i][k] for i in indices]))

@@ -311,6 +311,8 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .inkling2_default_load import inkling2_nf4_experts_only
+from .inkling2_packed import convert_inkling2_packed_experts_to_nf4
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
     _remember_gguf_load,
@@ -321,7 +323,13 @@ from .gguf_packed import (
     gguf_offload_placement_message,
     keep_gguf_int8_codes,
 )
-from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
+from ._utils import (
+    EXPERT_LORA_NOTE_ATTR,
+    EXPERT_LORA_RANK_ATTR,
+    cap_expert_lora_rank,
+    raise_if_expert_lora_shortfall,
+)
+from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -340,6 +348,7 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _dequantize_leftover_fp8_params,
+    _load_fp8_weight_map,
     _drop_fp8_dequantize_conversions,
     _restore_dropped_fp8_scales,
     _dequantize_multihead_attention_out_proj,
@@ -357,6 +366,7 @@ from .loader_utils import (
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
+    auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     resolve_unsloth_device_map,
@@ -1073,6 +1083,35 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
         except Exception:
             op = None
 
+    def _compact_host_embedding(module, ids, target):
+        """Host table lookup that copies each distinct row to the GPU once and expands it there (None: not worth it)."""
+        weight = module.weight
+        if (
+            target is None
+            or torch.device(target).type != "cuda"
+            or not isinstance(ids, torch.Tensor)
+            or ids.device.type != "cpu"
+            or ids.dtype not in (torch.int32, torch.int64)
+            or ids.numel() < 1024
+            or weight.device.type != "cpu"
+            or weight.requires_grad
+            or not weight.is_floating_point()
+        ):
+            return None
+        if ids.numel() * weight.shape[1] * weight.element_size() < (4 << 20):
+            return None
+        flat = ids.reshape(-1)
+        # A diverse batch is turned away on a 1,024 id sample before paying for the full sort.
+        if torch.unique(flat[:1024]).numel() > 768:
+            return None
+        unique, inverse = torch.unique(flat, return_inverse = True)
+        # Same 3/4 bar as the sample, so a batch that passed it is rarely sorted only to be declined.
+        if unique.numel() * 4 > ids.numel() * 3:
+            return None
+        rows = torch.nn.Embedding.forward(module, unique).to(target)
+        out = rows.index_select(0, inverse.to(target))
+        return out.view(*ids.shape, rows.shape[-1])
+
     if op is not None:
         slow_pre_hook, slow_post_hook = _unsloth_offload_pre_hook, _unsloth_offload_post_hook
 
@@ -1111,6 +1150,18 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
                 return op(
                     args[0], self.weight, self.padding_idx, self.embed_scale if scaled else None
                 )
+            if (
+                len(args) == 1
+                and not kwargs
+                and cls_forward is base_forward
+                and type(self).forward is cls_forward
+                and type(self.weight) is torch.nn.Parameter
+                and len(self._forward_pre_hooks) == 1
+                and not torch.compiler.is_compiling()
+            ):
+                out = _compact_host_embedding(self, args[0], _decoder_device())
+                if out is not None:
+                    return out
             return type(self).forward(self, *args, **kwargs)
 
         import types
@@ -5539,6 +5590,7 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         _expert_lora_note = None
+        _expert_lora_rank = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5600,6 +5652,7 @@ class FastBaseModel:
                 device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
+            _expert_lora_rank = auto_plan_expert_lora_rank() or 0
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -5852,8 +5905,41 @@ class FastBaseModel:
                 _apply_user_rope_scaling(model_config, user_rope_scaling) or user_rope_scaling
             )
 
+        # sm80 / sm86: an experts-only block-FP8 checkpoint keeps its experts FP8 (fused W8A16 software decode).
+        _keep_fp8_experts = False
+        from unsloth_zoo.utils import get_quant_type as _get_quant_type
+
+        if _get_quant_type(model_config) == "fp8":
+            from ._fp8_experts_sm80 import fp8_experts_stay_fp8_below_sm89
+            def _fp8_weight_map():
+                return _load_fp8_weight_map(
+                    model_name,
+                    kwargs.get("local_files_only", False),
+                    token,
+                    revision = kwargs.get("revision"),
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    variant = kwargs.get("variant"),
+                    index_only = True,
+                )
+
+            _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
+                model_config,
+                _fp8_weight_map,
+                dtype = dtype,
+                load_in_4bit = load_in_4bit,
+                load_in_8bit = load_in_8bit,
+                full_finetuning = full_finetuning,
+                fast_inference = bool(fast_inference),
+                load_in_16bit = load_in_16bit,
+                # The checkpoint's own config rebuilt above is fine; a caller's config or a dequantizing one is not.
+                quantization_config = user_quantization_config,
+                dequantize = bool(getattr(kwargs.get("quantization_config"), "dequantize", False)),
+            )
         verify_fp8_support_if_applicable(
-            model_config, fast_inference = bool(fast_inference and is_vLLM_available())
+            model_config,
+            fast_inference = bool(fast_inference and is_vLLM_available()),
+            keep_fp8_experts = _keep_fp8_experts,
         )
 
         raise_handler = RaiseUninitialized()
@@ -5903,6 +5989,7 @@ class FastBaseModel:
                             sync_load_when_quantizing(
                                 kwargs.get("quantization_config"), model_config
                             ),
+                            keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
                             try:
                                 model = auto_model.from_pretrained(
@@ -5994,6 +6081,8 @@ class FastBaseModel:
                 quantize_moe_experts_if_requested(
                     model, full_finetuning = full_finetuning, load_in_fp8 = load_in_fp8
                 )
+                if inkling2_nf4_experts_only():
+                    convert_inkling2_packed_experts_to_nf4(model, dtype = torch_dtype)
                 if full_finetuning:
                     _dequantize_bitsandbytes_for_full_finetuning(model, torch_dtype, model_name)
                 elif fsdp2_requested():
@@ -6725,6 +6814,8 @@ class FastBaseModel:
         )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if _expert_lora_rank is not None:
+            setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         if (
             _offload_layers_auto
             and _embedding_needed is not None
@@ -7225,6 +7316,19 @@ class FastBaseModel:
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
+        _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
+            model,
+            r,
+            lora_alpha,
+            target_parameters,
+            kwargs.get("rank_pattern"),
+            kwargs.get("alpha_pattern"),
+            use_rslora,
+        )
+        if _rank_pattern:
+            kwargs["rank_pattern"] = _rank_pattern
+        if _alpha_pattern:
+            kwargs["alpha_pattern"] = _alpha_pattern
 
         local_variables = {
             **locals(),

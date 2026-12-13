@@ -55,6 +55,7 @@ from core.inference.external_provider import (
     _CATALOG_WINDOW_PROVIDERS,
     _SERVED_WINDOW_PROVIDERS,
     ExternalProviderClient,
+    reported_listing_window,
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
@@ -1842,7 +1843,9 @@ async def list_provider_models(
             ProviderModelInfo(
                 id = m.get("id", ""),
                 display_name = _listed_display_name(m),
-                context_length = m.get("context_length") or m.get("context_window"),
+                context_length = reported_listing_window(m, models)
+                or m.get("context_length")
+                or m.get("context_window"),
                 owned_by = m.get("owned_by"),
                 capabilities = _model_capability_names(m),
             )

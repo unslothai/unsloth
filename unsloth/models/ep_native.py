@@ -140,12 +140,16 @@ def ep_env_load(fn, args, kwargs, sharded):
         return fn(*args, **kwargs)
 
 
-def ep_env_apply(model):
-    """get_peft_model / Trainer.__init__ under UNSLOTH_EP_SIZE."""
+def ep_env_apply(model, preflight = None):
+    """get_peft_model / Trainer.__init__ under UNSLOTH_EP_SIZE, on every rank (see apply_expert_parallel).
+    preflight: a rank-local refusal (Trainer's prebuilt optimizer check) run inside the vote, so a rank it
+    refuses still votes and its peers raise with it instead of waiting in the vote for it."""
     # Already expert parallel models go through too: apply_expert_parallel's vote returns them unchanged when
     # every rank agrees, and refuses on every rank when only some ranks hold one.
     if ep_env_size() > 1 and isinstance(model, nn.Module):
-        apply_expert_parallel(model, ep_env_mesh())
+        _apply_expert_parallel(model, ep_env_mesh(), preflight)
+    elif preflight is not None:
+        preflight()
     return model
 
 
@@ -1116,14 +1120,22 @@ def _ep_world_vote(already, error, plan):
     parallel, nothing to do), False (one identical plan: shard), or the same refusal raised everywhere."""
     import torch.distributed as dist
 
-    if already:
-        mine = ("ep", None)
-    elif error is not None:
+    if error is not None:
         mine = ("error", f"{type(error).__name__}: {error}"[:1000])
+    elif already:
+        mine = ("ep", None)
     else:
         mine = ("plan", plan)
     votes = [None] * dist.get_world_size()
-    dist.all_gather_object(votes, mine)
+    try:
+        dist.all_gather_object(votes, mine)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Unsloth: apply_expert_parallel's expert plan vote did not complete on every rank ({type(exc).__name__}: "
+            f"{str(exc)[:300]}). apply_expert_parallel, and get_peft_model / Trainer under UNSLOTH_EP_SIZE, must "
+            "run on every rank of the world, re-applying to an already expert parallel model included: a rank that "
+            "skips the call, or raises before it, leaves its peers waiting here until the process group timeout."
+        ) from exc
     me = dist.get_rank()
     if error is not None:
         raise error
@@ -1153,7 +1165,17 @@ def _ep_world_vote(already, error, plan):
 
 
 def apply_expert_parallel(model, mesh = None):
-    """Shard MoE blocks' routed experts by index over ep ranks; blocks that cannot be cut exactly stay whole."""
+    """Shard MoE blocks' routed experts by index over ep ranks; blocks that cannot be cut exactly stay whole.
+
+    Collective: with more than one process, call it on every rank of the world with the same model, also to
+    re-apply it to an already expert parallel model (a no-op when every rank holds one). One vote over the world
+    precedes any change, so ranks that disagree on the expert plan, or hold a sharded model on some ranks and an
+    unsharded one on others, all raise instead of diverging. A call on some ranks only waits for the others until
+    the process group timeout and then raises."""
+    return _apply_expert_parallel(model, mesh, None)
+
+
+def _apply_expert_parallel(model, mesh, preflight):
     import torch.distributed as dist
 
     tpn = _tpn()
@@ -1164,7 +1186,12 @@ def apply_expert_parallel(model, mesh = None):
     if already and world == 1:
         return model
     plan, error = None, None
-    if not already:
+    if preflight is not None:
+        try:
+            preflight()
+        except Exception as exc:
+            error = exc
+    if not already and error is None:
         try:
             ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists = _ep_setup_plan(
                 model, mesh, world
@@ -1660,7 +1687,7 @@ def ep_sync_expert_grads(model):
     """ep < world: sum the expert gradients over the replica groups (each holds the same experts). A no-op for
     ep = world. Call once per optimizer step, after the last backward (ep_trainer_setup does)."""
     import torch.distributed as dist
-    from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+    from torch._utils import _flatten_dense_tensors
 
     rep = _replicas(model)
     if rep is None:
@@ -1689,9 +1716,29 @@ def ep_sync_expert_grads(model):
                 continue
             flat = _flatten_dense_tensors(tensors)
             dist.all_reduce(flat, group = group)
-            for t, v in zip(tensors, _unflatten_dense_tensors(flat, tensors)):
-                t.copy_(v)
-            del flat, v  # a view of flat in v would keep it alive beside the next bucket's buffer
+            _copy_reduced_bucket(tensors, flat)
+            del flat
+
+
+def _copy_reduced_bucket(tensors, flat):
+    """In place: the optimizer holds these grad objects, so never rebind p.grad here."""
+    from torch._utils import _unflatten_dense_tensors
+
+    views = _unflatten_dense_tensors(flat, tensors)
+    copy_many = getattr(torch, "_foreach_copy_", None)
+    if (
+        copy_many is not None
+        and len(tensors) > 1
+        and not torch.compiler.is_compiling()
+        and all(type(t) is torch.Tensor and t.dtype == flat.dtype for t in tensors)
+    ):
+        try:
+            copy_many(tensors, views)
+            return
+        except (RuntimeError, NotImplementedError, TypeError):
+            pass  # copying again from the unchanged flat buffer below is safe
+    for t, v in zip(tensors, views):
+        t.copy_(v)
 
 
 # One flat copy of every expert gradient would double their memory.
@@ -2098,7 +2145,39 @@ def _load_rank_optimizer(
     if payload is None:
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
-        optimizer.load_state_dict(payload["optimizer"])
+        saved = payload["optimizer"]
+        inner = optimizer
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer
+        # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
+        cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
+        # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
+        if (
+            cpu_step is None
+            and isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            and any(
+                isinstance(entry, dict)
+                and (
+                    torch.is_tensor(entry.get("m_codes"))
+                    or (
+                        torch.is_tensor(entry.get("state1"))
+                        and entry["state1"].dtype == torch.uint8
+                    )
+                )
+                for entry in (saved.get("state") or {}).values()
+            )
+        ):
+            # Torch Adam/AdamW would fail at step 1 (no exp_avg): decode codes to float32 moments with the saved eps.
+            from ..optimizers.cpu_offload_step import float_moments_of
+            from .fsdp2_bnb_optim import _align_param_group_keys
+
+            saved = dict(
+                saved,
+                state = float_moments_of(inner, saved, dense_8bit = True),
+                param_groups = [dict(g) for g in saved["param_groups"]],
+            )
+            _align_param_group_keys(inner, saved)
+        optimizer.load_state_dict(saved)
 
 
 def _refuse(what):
