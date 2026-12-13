@@ -842,9 +842,14 @@ def _restorable(p):
     return type(p).__name__ != "Params4bit" and _local(p).is_floating_point()
 
 
-def portable_load_weights(model, checkpoint):
+def portable_load_weights(
+    model,
+    checkpoint,
+    before_copy = None,
+):
     """Collective: every parameter the checkpoint's 1-GPU adapter holds (the trainable ones, and frozen ones PEFT
-    saved such as resized embeddings or an inactive adapter), each rank keeping its slice."""
+    saved such as resized embeddings or an inactive adapter), each rank keeping its slice. `before_copy(mapped)`:
+    called with the saved tensors keyed by parameter name before any copy."""
     from .fsdp2_native import checkpoint_state_by_name
 
     mapped, legacy, _ = checkpoint_state_by_name(model, checkpoint)
@@ -853,6 +858,8 @@ def portable_load_weights(model, checkpoint):
             f"Unsloth: {checkpoint} holds fused MoE expert lora_B saved grouped_by_expert (an older layout); "
             "resume it on the layout it was saved on, or set UNSLOTH_MOE_LORA_B_LAYOUT to that layout."
         )
+    if before_copy is not None:
+        before_copy(mapped)
     # The same names in the same order on every rank of a shard group (one file, one model): slice maps
     # are collectives over that group.
     targets = [(n, p) for n, p in model.named_parameters() if n in mapped and _restorable(p)]
