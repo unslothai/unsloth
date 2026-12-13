@@ -117,10 +117,7 @@ def _record_hub(monkeypatch, tmp_path) -> list[tuple[str, str]]:
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
     monkeypatch.setattr(huggingface_hub.file_download, "hf_hub_download", hf_hub_download)
 
-    # huggingface_hub >= 1.33 builds the user agent with detect_agent(), which fetches
-    # /api/agent-harnesses once per process when its daily cache under HF_HOME is missing (a fresh
-    # runner). That is the client's own telemetry, not a plan's metadata call, and it lands in
-    # whichever test makes the first Hub request of the worker, so keep it out of the recording.
+    # huggingface_hub >= 1.33 telemetry (detect_agent -> /api/agent-harnesses) would land in whichever test hits the Hub first.
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
 
     def _refuse(request):
