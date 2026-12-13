@@ -3,9 +3,9 @@
 
 """One in-process model turn with Studio's tool loop, collected into savable message parts.
 
-Built on the same machinery scheduled tasks use (`core.scheduled_tasks.scheduler`): a synthetic
-request into `produce_openai_chat_completions`, its SSE stream collected by `_ToolSteps`. Claw turns
-choose their own messages and tools and never swap the loaded local model.
+Built on the scheduled-task runner (`core.scheduled_tasks.scheduler`): the same in-process request
+into Studio's chat route, collected and saved the same way. Claw turns choose their own messages
+and tools and never swap the loaded local model.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from core.scheduled_tasks.scheduler import Answer
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -44,16 +45,7 @@ class TurnFailed(Exception):
 
 
 @dataclass
-class TurnResult:
-    content: str
-    reasoning: str
-    model: Optional[str]
-    checkpoint: Optional[str]
-    gguf_variant: Optional[str]
-    provider: Optional[dict]
-    steps: list[dict]
-    reasoning_durations: list[int]
-    replay: dict
+class TurnResult(Answer):
     usage: dict = field(default_factory = dict)
     started_at: int = 0
     finished_at: int = 0
@@ -127,35 +119,22 @@ async def run_turn(
     cancel_event: threading.Event,
     timeout_s: Optional[float],
     extra_fields: Optional[dict] = None,
-    private_attrs: Optional[dict] = None,
     sampling: Optional[dict] = None,
     claw_context: Any = None,
 ) -> TurnResult:
     """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed."""
     from fastapi import HTTPException
-    from fastapi.responses import StreamingResponse
 
+    from core.claw import tools as claw_tools
+    from core.claw.store import now_ms
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
     from core.inference.llama_keepwarm import (
         InferenceActivityReservation,
         end_in_process_request,
         unattended_activity,
     )
-    from core.scheduled_tasks.scheduler import (
-        _collected_reply,
-        _producer_request,
-        _serving_checkpoint,
-        _stamping_progress,
-        _ToolSteps,
-    )
+    from core.scheduled_tasks.scheduler import _producer_request, _ToolSteps, produce_collected
     from models.inference import ChatCompletionRequest
-    from routes.inference import (
-        _relay_split_thinking,
-        _responses_should_parse_think_markers,
-        get_llama_cpp_backend,
-        produce_openai_chat_completions,
-    )
-    from core.claw.store import now_ms
 
     started_at = now_ms()
     fields, provider = model_fields(model)
@@ -188,8 +167,6 @@ async def run_turn(
             **(extra_fields or {}),
         }
     )
-    for name, value in (private_attrs or {}).items():
-        setattr(payload, name, value)
 
     serving: dict = {}
     steps = _ToolSteps()
@@ -213,49 +190,22 @@ async def run_turn(
             if cancel_event.is_set():
                 raise TurnFailed("cancelled")
 
-            async def produce() -> Any:
-                reply = None
-                try:
-                    reply = await produce_openai_chat_completions(
-                        payload, request, owner_subject, cancel_on_disconnect = False
-                    )
-                    if isinstance(reply, StreamingResponse):
-                        reply.body_iterator = _stamping_progress(
-                            reply.body_iterator,
-                            stamp_progress,
-                            serving if provider is None else None,
-                        )
-                        reply.body_iterator = _relay_split_thinking(
-                            reply.body_iterator,
-                            payload.stop,
-                            parse_thinking = (
-                                payload.enable_thinking is not False
-                                if provider is not None
-                                else _responses_should_parse_think_markers(
-                                    payload, get_llama_cpp_backend()
-                                )
-                            ),
-                        )
-                        cancelled = cancel_event.is_set()
-                        reply = await _collected_reply(reply, payload.model, steps)
-                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
-                    if provider is None:
-                        serving.update(_serving_checkpoint())
-                    return reply
-                finally:
-                    end_in_process_request(
-                        request.scope,
-                        answered = reply is not None
-                        and int(getattr(reply, "status_code", 200)) < 400,
-                    )
-
-            from core.claw import tools as claw_tools
-
             # The task copies the context it is created in: only this request offers and runs
             # the claw's tools.
             token = claw_tools.activate(claw_context)
             try:
-                producer = asyncio.ensure_future(produce())
+                producer = asyncio.ensure_future(
+                    produce_collected(
+                        payload,
+                        request,
+                        owner_subject,
+                        cancel_event,
+                        provider,
+                        stamp_progress,
+                        serving,
+                        steps,
+                    )
+                )
             finally:
                 claw_tools.deactivate(token)
             while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
@@ -324,44 +274,11 @@ async def run_turn(
 
 
 def answer_parts(result: TurnResult, source: dict) -> tuple[list[dict], dict]:
-    """Message parts and metadata in the shape Studio's chat UI renders (as scheduled tasks save)."""
-    from core.scheduled_tasks.scheduler import _search_sources
+    """Message parts and metadata in the shape Studio's chat renders, as scheduled tasks save them."""
+    from core.scheduled_tasks.scheduler import answer_parts as studio_answer_parts
 
     model = result.model or ""
-    checkpoint = result.checkpoint or model
     answered_at = max(result.finished_at, result.started_at + 1)
-    metadata: dict = {
-        "claw": source,
-        "responseDetails": {
-            "modelId": checkpoint,
-            "modelLabel": model,
-            "responseModelId": model,
-            **(
-                {
-                    "providerId": result.provider["id"],
-                    "providerName": result.provider["display_name"],
-                    "providerType": result.provider["provider_type"],
-                }
-                if result.provider
-                else {"providerName": "Local model", "providerType": "local"}
-            ),
-            "startedAt": result.started_at,
-            "finishedAt": answered_at,
-            "durationMs": answered_at - result.started_at,
-            "toolCalls": result.tool_names,
-        },
-    }
-    parts: list[dict] = []
-    if result.reasoning.strip():
-        parts.append({"type": "reasoning", "text": result.reasoning})
-    if result.reasoning_durations:
-        metadata.update(
-            reasoningDuration = sum(result.reasoning_durations),
-            reasoningDurations = result.reasoning_durations,
-        )
-    metadata.update(result.replay)
-    parts.extend(result.steps)
-    if result.content.strip() or not result.steps:
-        parts.append({"type": "text", "text": result.content})
-    parts.extend(_search_sources(result.steps))
-    return parts, metadata
+    return studio_answer_parts(
+        result, {"claw": source}, result.checkpoint or model, model, result.started_at, answered_at
+    )

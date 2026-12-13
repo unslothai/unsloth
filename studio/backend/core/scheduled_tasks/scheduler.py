@@ -15,7 +15,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from starlette.requests import Request
 
@@ -1196,16 +1196,11 @@ async def generate_answer(
         end_in_process_request,
         unattended_activity,
     )
-    from fastapi.responses import StreamingResponse
 
     from models.inference import ChatCompletionRequest
     from routes.inference import (
         _loaded_slot_ident,
-        _relay_split_thinking,
-        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
-        get_llama_cpp_backend,
-        produce_openai_chat_completions,
         require_for_model_switch,
     )
 
@@ -1348,53 +1343,23 @@ async def generate_answer(
             serving: dict = {}
             steps = _ToolSteps()
 
-            async def produce() -> Any:
-                # Settled in this task: slot routing lives in its context, which the caller never sees.
-                reply = None
-                try:
-                    reply = await produce_openai_chat_completions(
-                        payload,
-                        request,
-                        task["ownerSubject"],
-                        cancel_on_disconnect = False,
-                    )
-                    if isinstance(reply, StreamingResponse):
-                        reply.body_iterator = _stamping_progress(
-                            reply.body_iterator,
-                            stamp_progress,
-                            # A connection run keeps its connection's name.
-                            serving if provider is None else None,
-                        )
-                        reply.body_iterator = _relay_split_thinking(
-                            reply.body_iterator,
-                            payload.stop,
-                            parse_thinking = (
-                                payload.enable_thinking is not False
-                                if provider is not None
-                                # The route's own rule: a model without reasoning keeps literal tags.
-                                else _responses_should_parse_think_markers(
-                                    payload, get_llama_cpp_backend()
-                                )
-                            ),
-                        )
-                        cancelled = cancel_event.is_set()
-                        reply = await _collected_reply(reply, payload.model, steps)
-                        # The route sets the cancel event when an in-band error ends the stream.
-                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
-                    if provider is None:
-                        serving.update(_serving_checkpoint())
-                    # Checked before the request ends, while nobody else can have loaded a model yet.
-                    if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
-                        serving["loaded"] = _model_is_loaded(payload.model)
-                    return reply
-                finally:
-                    end_in_process_request(
-                        request.scope,
-                        answered = reply is not None
-                        and int(getattr(reply, "status_code", 200)) < 400,
-                    )
+            def loaded() -> None:
+                # Checked before the request ends, while nobody else can have loaded a model yet.
+                serving["loaded"] = _model_is_loaded(payload.model)
 
-            producer = asyncio.ensure_future(produce())
+            producer = asyncio.ensure_future(
+                produce_collected(
+                    payload,
+                    request,
+                    task["ownerSubject"],
+                    cancel_event,
+                    provider,
+                    stamp_progress,
+                    serving,
+                    steps,
+                    answered = loaded if allow_switch else None,
+                )
+            )
             while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
                 if not time_left():
                     raise RunFailed("timeout")
@@ -1479,6 +1444,71 @@ async def generate_answer(
         reasoning_durations = steps.reasoning_durations,
         replay = steps.replay,
     )
+
+
+async def produce_collected(
+    payload: Any,
+    request: Request,
+    owner_subject: str,
+    cancel_event: threading.Event,
+    provider: Optional[dict],
+    stamp_progress: Callable[[], None],
+    serving: dict,
+    steps: _ToolSteps,
+    answered: Optional[Callable[[], None]] = None,
+) -> Any:
+    """Run the chat route in-process and collect its stream into `steps`, noting in `serving` the
+    model that answered. Run it as its own task: slot routing lives in that task's context, which
+    the caller never sees. `answered` runs after a successful reply, before the request ends."""
+    from fastapi.responses import StreamingResponse
+
+    from core.inference.llama_keepwarm import end_in_process_request
+    from routes.inference import (
+        _relay_split_thinking,
+        _responses_should_parse_think_markers,
+        get_llama_cpp_backend,
+        produce_openai_chat_completions,
+    )
+
+    reply = None
+    try:
+        reply = await produce_openai_chat_completions(
+            payload,
+            request,
+            owner_subject,
+            cancel_on_disconnect = False,
+        )
+        if isinstance(reply, StreamingResponse):
+            reply.body_iterator = _stamping_progress(
+                reply.body_iterator,
+                stamp_progress,
+                # A connection run keeps its connection's name.
+                serving if provider is None else None,
+            )
+            reply.body_iterator = _relay_split_thinking(
+                reply.body_iterator,
+                payload.stop,
+                parse_thinking = (
+                    payload.enable_thinking is not False
+                    if provider is not None
+                    # The route's own rule: a model without reasoning keeps literal tags.
+                    else _responses_should_parse_think_markers(payload, get_llama_cpp_backend())
+                ),
+            )
+            cancelled = cancel_event.is_set()
+            reply = await _collected_reply(reply, payload.model, steps)
+            # The route sets the cancel event when an in-band error ends the stream.
+            serving["failed"] = not cancelled and int(reply.status_code) >= 400
+        if provider is None:
+            serving.update(_serving_checkpoint())
+        if answered is not None and int(getattr(reply, "status_code", 200)) < 400:
+            answered()
+        return reply
+    finally:
+        end_in_process_request(
+            request.scope,
+            answered = reply is not None and int(getattr(reply, "status_code", 200)) < 400,
+        )
 
 
 def _serving_checkpoint() -> dict:
@@ -1583,10 +1613,18 @@ def _answer_parts(
     started_at: int,
     answered_at: int,
 ) -> tuple[list[dict], dict]:
+    source = {"scheduledTask": {"taskId": task["id"], "runId": run["id"]}}
+    return answer_parts(answer, source, checkpoint, model, started_at, answered_at)
+
+
+def answer_parts(
+    answer: Answer, source: dict, checkpoint: str, model: str, started_at: int, answered_at: int
+) -> tuple[list[dict], dict]:
+    """An answer as the parts and metadata of a saved chat message, in the shape Studio's chat
+    renders. `source` is the metadata naming what asked, e.g. {"scheduledTask": {...}}."""
     parts: list[dict] = []
-    source = {"taskId": task["id"], "runId": run["id"]}
     metadata: dict = {
-        "scheduledTask": source,
+        **source,
         "responseDetails": {
             "modelId": checkpoint,
             "modelLabel": model,
