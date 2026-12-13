@@ -417,15 +417,16 @@ def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
     from multiprocessing.reduction import ForkingPickler
 
     if worker.sys.platform != "linux":
-        pytest.skip("Linux shm_open")
+        pytest.skip(
+            "the /dev/shm guard only runs on Linux, where torch shares CPU tensors via shm_open"
+        )
     r = rig(with_prompt_cache = False)
     prompts = PROMPTS[:size]
 
     def render():
         return r.batched(prompts) if size > 1 else r.encode(prompts[0])
 
-    # The worker is already ready. Price the mount in blocks, with room for one pair
-    # but not four. Keep the regular transport for the control under the same limit.
+    # Room for one pair, not four; the guard-off control runs under the same limit.
     fs = SimpleNamespace(f_frsize = 4096, f_bavail = 4 if size > 1 else 1)
     monkeypatch.setattr(
         worker,
@@ -437,7 +438,7 @@ def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
 
     def send(msg):
         messages.append(msg["type"])
-        # The rig normally uses a thread queue. Exercise the actual multiprocessing wire format.
+        # The rig uses a thread queue: round-trip through the multiprocessing pickler.
         if msg["type"] == "conditioning_bytes" or "inline_rows" in msg:
             msg = ForkingPickler.loads(ForkingPickler.dumps(msg))
         put(msg)

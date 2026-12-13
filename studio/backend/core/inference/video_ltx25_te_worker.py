@@ -1662,11 +1662,8 @@ def _bind_device(config: dict) -> None:
 
 
 def _send_conditioning(queue: Any, reply: dict) -> None:
-    """Keep a large Gemma reply off a short Linux /dev/shm, including a whole batch's storages.
-
-    Queue.put returns before torch shares CPU storages. An allocation failure in that feeder thread
-    can lose the reply while the worker stays alive. Earlier replies can still be in the client's LRU.
-    """
+    """Keep a reply too large for Linux /dev/shm off it: torch shares CPU storages in the queue's
+    feeder thread, where an allocation failure drops the reply silently and the server waits forever."""
     if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
         try:
             fs = os.statvfs("/dev/shm")
@@ -1685,8 +1682,7 @@ def _send_conditioning(queue: Any, reply: dict) -> None:
 def _send_inline(queue: Any, reply: dict, rows: list) -> None:
     import torch
 
-    # Queue numpy views, not bytes copies of the entire batch. Only the feeder serializes a chunk
-    # at a time. The uint8 view preserves bf16 and avoids torch's shared-storage reducer.
+    # uint8 numpy views: keep bf16 bytes, skip torch's shm reducer, and copy one chunk at a time in the feeder.
     chunk = 4 << 20
     for pair in rows:
         for t in pair:
