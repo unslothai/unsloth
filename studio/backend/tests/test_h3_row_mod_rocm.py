@@ -164,24 +164,12 @@ def test_the_batched_race_verdict_is_keyed_on_the_row_mod_switch(rocm, monkeypat
 
 
 def _hip_compile(kernel, sig, const):
-    triton = pytest.importorskip("triton")
     try:
-        from triton.backends.compiler import GPUTarget
-        from triton.compiler import ASTSource
-    except Exception:  # noqa: BLE001
-        pytest.skip(reason = "this Triton has no cross-compile API")
-    if "amd" not in getattr(triton.backends, "backends", {}):
-        pytest.skip(reason = "this Triton ships no AMD backend to cross-compile for gfx1151")
-    try:
-        return triton.compile(
-            ASTSource(kernel, sig, const),
-            target = GPUTarget("hip", "gfx1151", 32),
-            options = {"num_warps": 4, "enable_fp_fusion": False},
-        )
-    except Exception as exc:  # noqa: BLE001
-        if "AttributeError" in type(exc).__name__ or "has no attribute" in str(exc):
-            raise
-        pytest.skip(f"no HIP toolchain here: {type(exc).__name__}")
+        from ._hip_cross_compile import hip_compile
+    except ImportError:
+        from _hip_cross_compile import hip_compile
+
+    return hip_compile(kernel, sig, const)
 
 
 @pytest.mark.parametrize("dt", ["bf16", "fp16"])
@@ -189,6 +177,7 @@ def _hip_compile(kernel, sig, const):
 def test_the_hip_build_has_no_ptx_and_no_contraction(dt, which):
     import re
 
+    pytest.importorskip("triton")  # before the kernel factory imports it
     kernel = R._kernels()[which]
     if which == 0:
         names = [
