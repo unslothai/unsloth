@@ -1610,6 +1610,9 @@ def engage_for_plan(
         return keep("one card selected")
     if any(w for (_i, w) in _lora_pairs(loras)) and not lora_enabled():
         return keep(f"the load names LoRA adapters ({TP_LORA_ENV}=0)")
+    if getattr(pipe, "_unsloth_loras_baked", False):
+        # merged into the weights the shards would copy, while the request path runs TP adapters as side branches
+        return keep("the load baked its LoRA adapters into the weights")
     if (
         getattr(plan, "secondary_components", None)
         and getattr(plan, "offload_policy", None) == "none"
