@@ -928,6 +928,8 @@ def begin(
     if len(state.refused) + len(state.validated) > _MAX_KEYS:
         state.refused.clear()
         state.validated.clear()
+    if len(state.capture_failed) > _MAX_KEYS:
+        state.capture_failed.clear()
 
 
 def end(model, keep = False):
