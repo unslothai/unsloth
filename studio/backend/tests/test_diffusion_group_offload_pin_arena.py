@@ -185,7 +185,7 @@ def test_klein_stream_pins_prefer_both_streams_then_decode_restore(unpinned_slab
         )
         group._unsloth_resident = resident
         if resident:
-            layer.weight.data = layer.weight.detach().clone()  # stand-in for the device copy
+            layer.weight.data = layer.weight.detach().clone()
         groups.append(group)
 
     def pointers(g):

@@ -11224,7 +11224,6 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
 
 
 def _rocm_klein_stream_pins(pipe: Any, device: Any) -> bool:
-    """Linux RX 9060 XT, dense FLUX.2 klein 4B with the Qwen3 encoder."""
     import torch
     from .diffusion_pinned_arena import pin_arena_enabled
     from .rocm_bf16 import _device_gfx_arch
@@ -11253,16 +11252,13 @@ def _pin_rocm_klein_groups(
     cap: int,
     logger: Any = None,
 ) -> None:
-    """Spend the DiT pin allowance after placement. The streamed blocks upload every step, the
-    streamed encoder every new prompt. Decode releases resident encoder groups in reverse order."""
+    """Streamed groups pin first; resident encoder groups follow in reverse, the order decode releases them."""
     import torch
     from .diffusion_pinned_arena import PinnedArena, arena_reserved_bytes, packable_bytes
 
     try:
         groups = [g for g in dit + encoder if not getattr(g, "_unsloth_resident", False)]
         groups.extend(g for g in reversed(encoder) if getattr(g, "_unsloth_resident", False))
-        # The streamless top group has its own pin and budget. Keep no extra references to the
-        # mapped sources as the slab views replace them.
         rows = [
             (g.cpu_param_dict, t)
             for g in groups
@@ -11275,7 +11271,6 @@ def _pin_rocm_klein_groups(
             and not src.dtype.is_complex
             and not src.is_pinned()
         ]
-        # Price the prefix in copy order, including slab rounding and tail fragmentation.
         lo, hi = 0, len(rows)
         while lo < hi:
             mid = (lo + hi + 1) // 2
@@ -11297,7 +11292,7 @@ def _pin_rocm_klein_groups(
                 arena.payload_bytes >> 20,
                 arena.reserved_bytes >> 20,
             )
-    except Exception as exc:  # noqa: BLE001 - low_cpu_mem_usage pins the remainder on demand
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning(
                 "diffusion.memory: ROCm klein pin stopped (%s), rest pins at upload", exc
@@ -11687,7 +11682,6 @@ def _apply_group_offload(
                 _drop_deferred_pinning(pipe, module)
                 module.to(onload)
         if klein_pins:
-            # Recheck free host RAM after placement, charging the separate top group only once.
             cap_mib = min(dit_pin_mib - pinned_mib[0], _pin_budget_mib() or 0)
             _pin_rocm_klein_groups(
                 _offload_groups(transformer),
