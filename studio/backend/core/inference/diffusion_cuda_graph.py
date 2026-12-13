@@ -2040,7 +2040,6 @@ class GraphedForward:
         self._real_warm_closed.clear()
         identity = self.__dict__.get("_cv_identity")
         if identity is not None:
-            # New weights in a new layout (adapter loaded, layers re-quantised): verdicts timed on the old one are stale.
             fresh = (identity[0], _cverdict.module_signature(self.module))
             if fresh != identity:
                 self._cv_identity = fresh

@@ -174,8 +174,6 @@ def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
 
 
 def test_a_compile_kicked_under_another_renders_stance_still_compiles():
-    """A render's process-wide stance (another backend's eager batch) held when the compile starts would run every
-    recorded call eager: the job must not report done with nothing compiled."""
     if not callable(getattr(torch.compiler, "set_stance", None)):
         pytest.skip("torch has no compiler.set_stance")
     from core.inference import diffusion_batch_race
@@ -203,7 +201,7 @@ def test_a_compile_kicked_under_another_renders_stance_still_compiles():
     try:
         assert job.kick()
         time.sleep(0.3)
-        assert job.state == "compiling"  # waits the stance out, never runs the call eager
+        assert job.state == "compiling"
         stance.__exit__(None, None, None)
         released = True
         job.wait()
@@ -214,4 +212,4 @@ def test_a_compile_kicked_under_another_renders_stance_still_compiles():
     assert len(graphs) == 1
     with torch.inference_mode():
         img(x)
-    assert len(graphs) == 1  # the next render runs the background-built graph
+    assert len(graphs) == 1

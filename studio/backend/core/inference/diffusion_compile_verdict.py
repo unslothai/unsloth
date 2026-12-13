@@ -88,7 +88,7 @@ def module_signature(module: Any) -> Optional[str]:
             count += 1
             numel += int(p.numel())
             dtypes.add(str(p.dtype))
-            # torchao FP8 / INT8 / NVFP4 weights keep the dense dtype and numel: only the tensor subclass tells them apart.
+            # torchao FP8 / INT8 / NVFP4 weights keep the dense dtype and numel: only the subclass tells them apart.
             kinds.add(type(p).__qualname__)
         # Buffer-held weights (native INT8 / FP8 codes and scales) never show up in parameters().
         bcount = bnumel = 0

@@ -2001,7 +2001,7 @@ def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, fo
     q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
     q = q[:, :LONG_PROBE_QUERIES]
     out = int8_attention(q, k, v, config = config)
-    # its own binary: held to the ragged probe's accuracy bars, not only to its block V^T layout (a common-mode miss)
+    # The EVEN_K binary is held to the ragged probe's accuracy bars too, not only to its block V^T layout (a common-mode miss)
     acc = accuracy(out, reference_attention(q, k, v)) if bool(torch.isfinite(out).all()) else None
     sharp = int8_attention(q * SHARP_GAIN, k * SHARP_GAIN, v, config = config)
     sharp_cos = (

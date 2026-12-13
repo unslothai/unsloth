@@ -793,8 +793,6 @@ def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatc
 
 
 def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(monkeypatch):
-    """With the stance left off (another backend compiling in the background), the batch still runs eager on its own
-    thread: a batch shape the warm load never saw would otherwise compile on the request."""
     torch = pytest.importorskip("torch")
     if not video_batch.eager_batch_available():
         pytest.skip("torch has no compiler.set_stance")
@@ -827,7 +825,6 @@ def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(mo
             assert diffusion_bg_compile.eager_forced()
         assert torch.equal(out, torch.full((4, 3, 2), 3.0))
         assert not diffusion_bg_compile.eager_forced()
-        # The gate is gone after the batch: the compiled slot serves the next call again.
         dit(torch.ones(1, 2))
         assert len(graphs) == warm
     finally:
@@ -836,8 +833,7 @@ def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(mo
 
 
 def test_any_compiling_survives_a_load_arming_a_compile_mid_scan(monkeypatch):
-    """A load on another thread arms a background compile while a render scans for one: the scan must not raise
-    "Set changed size during iteration" (a WeakSet iterates in Python, between bytecodes)."""
+    """A load arming a compile mid-scan must not raise "Set changed size during iteration" (a WeakSet iterates in Python)."""
     pytest.importorskip("torch")
     import threading
     import weakref
@@ -864,9 +860,7 @@ def test_any_compiling_survives_a_load_arming_a_compile_mid_scan(monkeypatch):
 
                     loader = threading.Thread(target = _load)
                     loader.start()
-                    loader.join(
-                        0.5
-                    )  # unlocked: the load lands mid-scan; locked: it waits for the scan
+                    loader.join(0.5)
                     keep.append(loader)
                 yield item
 

@@ -437,14 +437,13 @@ def _fresh_decode(
     free_gib,
     vae = None,
 ):
-    vae = _gate(monkeypatch, [free_gib], vae)  # a fresh wrapper, as in a new process
+    vae = _gate(monkeypatch, [free_gib], vae)
     vae.decode(z)
     return vae.seen
 
 
 def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path):
-    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later
-    process, after the pressure was gone."""
+    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later process."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 11, 44, 80)
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
@@ -453,11 +452,7 @@ def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path
     assert oom.seen == [(704, 704, True), (256, 256, True)]
     oom.oom_wide = False
     oom.decode(z)
-    assert oom.seen[2] == (
-        256,
-        256,
-        True,
-    )  # this process keeps the plan that did not run out of memory
+    assert oom.seen[2] == (256, 256, True)
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
 
 
@@ -472,7 +467,7 @@ def test_the_latch_switch_does_not_seed_the_latched_plan(monkeypatch, tmp_path):
     monkeypatch.delenv(U.TILE_LATCH_ENV)
     assert _fresh_decode(monkeypatch, z, 12.0) == [(704, 704, True)]
     monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
-    assert _fresh_decode(monkeypatch, z, 6.0) == low  # the switched-off policy keeps its own plans
+    assert _fresh_decode(monkeypatch, z, 6.0) == low
 
 
 def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_path):

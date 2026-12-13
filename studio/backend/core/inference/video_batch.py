@@ -423,8 +423,7 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
                     READY_STANCE if compiled_ready else "force_eager"
                 )
             else:
-                # The batch shape would compile here: run eager on this thread only (the compile guards' signal),
-                # with whole-module compiled calls gated to eager too.
+                # The batch shape would compile here: run eager on this thread only (the compile guards' signal).
                 stance = diffusion_bg_compile.force_eager()
                 restore_gate = diffusion_bg_compile.gate_compiled_eager(_compiled_modules(pipe))
         try:
@@ -443,12 +442,11 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
 
 
 def _compiled_modules(pipe: Any) -> list:
-    """Every denoiser (sub)module serving calls from a ``Module.compile`` slot."""
     found = []
     for module in _denoisers(pipe):
         try:
             subs = [sub for _name, sub in module.named_modules()]
-        except Exception:  # noqa: BLE001 - not a torch module
+        except Exception:  # noqa: BLE001
             subs = [module]
         found.extend(sub for sub in subs if getattr(sub, "_compiled_call_impl", None) is not None)
     return found

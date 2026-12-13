@@ -427,7 +427,7 @@ def test_a_reset_onto_a_new_weight_layout_measures_again(stub, monkeypatch):
     _render(handle, 9, pending = True)
     _render(handle, 9)
     assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
-    handle.reset()  # same layout (a scale-only change): the verdict stands
+    handle.reset()
     assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
     sig["v"] = "with-adapter"
     module.compiled_ms = 200.0

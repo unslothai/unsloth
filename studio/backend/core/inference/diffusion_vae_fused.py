@@ -1550,8 +1550,7 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
         if found:
             params = found[0]
         elif _thread_compiling():
-            # Read, never cached, inside a trace: filling ``found`` there fails the trace's own guard on it, and the
-            # next call recompiles the enclosing graph.
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
             params = _storage_cast_params(module)
         else:
             found.append(_storage_cast_params(module))

@@ -1120,8 +1120,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return _scoped(args, kwargs)
 
         def _rows(args: tuple, kwargs: dict, chunk: int) -> Any:
-            """One recovery scope across every chunk: a chunk that frees the card keeps it freed for the next ones
-            (each chunk restoring the pipeline only to free it again thrashed), restored once after the last."""
+            """One recovery scope for all chunks: a per-chunk restore only thrashes, so restore once after the last."""
             if oom_retry_disabled():
                 return vae_rows.decode_rows(inner, vae, args, kwargs, chunk)
             holder: dict = {"session": None}
@@ -1129,8 +1128,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
             z = args[0] if args else kwargs.get("z")
 
             def part(*a: Any, **kw: Any) -> Any:
-                # Only the session (what was moved off the card) carries over: each chunk climbs its own ladder
-                # from the untiled decode, as a decode of its own would.
+                # Only the session carries over: each chunk climbs its own ladder from the untiled decode.
                 for key in ("first_oom", "exhausted", "recovered"):
                     holder.pop(key, None)
                 with expandable_decode(vae, a[0] if a else kw.get("z")):

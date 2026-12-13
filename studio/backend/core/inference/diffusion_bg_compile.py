@@ -1222,13 +1222,11 @@ def _capture_armed(module: Any) -> bool:
     )
 
 
-# A render's process-wide stance seen across a background compile call: polled, then the call is redone.
 _STANCE_POLL_S = 0.05
 _STANCE_RETRIES = 3
 
 
 def _stance_mark() -> tuple:
-    """(process_stance entries so far, whether one is held now)."""
     try:
         from .diffusion_batch_race import stance_mark
         return stance_mark()
@@ -1792,9 +1790,7 @@ class BackgroundCompile:
                     args, kwargs = _rebuild(spec, clones)
                     # Past the gate: a frame of this module on the stack refuses every freeze.
                     call = self._gate[1] if self._gate is not None else self.module
-                    # Inline (no helper frame, which the freeze would refuse): a render's process-wide stance (an
-                    # eager batch, possibly another backend's) held across the call runs it eager and compiles
-                    # nothing, so wait it out and redo a call it overlapped.
+                    # Inline (the freeze refuses helper frames): a held stance runs eager; wait it out and redo any overlapped call.
                     for _attempt in range(_STANCE_RETRIES):
                         self._wait_out_stance()
                         before = _stance_mark()
@@ -1857,7 +1853,6 @@ class BackgroundCompile:
                 self._cv.notify_all()
 
     def _wait_out_stance(self) -> None:
-        """Parked (a render's pause returns at once) while a stance or a pause is held."""
         if not _stance_mark()[1]:
             return
         with self._cv:
