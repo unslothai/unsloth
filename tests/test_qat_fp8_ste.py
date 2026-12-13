@@ -145,6 +145,24 @@ def test_rowwise_forward_peak_bytes(ste, dtype):
     assert mode.peak <= 6.1 * x.numel(), mode.peak / x.numel()
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_selective_checkpoint_caching_casts(ste, dtype):
+    from functools import partial
+    from torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts
+
+    quantizer = fq.Float8FakeQuantizer(
+        Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
+    )
+    x = _inputs(dtype, (16, DIM)).requires_grad_(True)
+    # The square saves its input, so backward recomputes the region and checks the cached casts.
+    context_fn = partial(create_selective_checkpoint_contexts, [torch.ops.aten._to_copy.default])
+    out = checkpoint(lambda t: quantizer(t).square(), x, use_reentrant = False, context_fn = context_fn)
+    out.sum().backward()
+    y = _torchao_reference(quantizer.config, x.detach())
+    assert torch.equal(out, y.square())
+    assert torch.equal(x.grad, 2 * y)
+
+
 def test_upper_bound_clamp_masks_gradient(ste):
     config = Float8FakeQuantizeConfig(
         dtype = torch.float8_e4m3fn, granularity = PerRow(), hp_value_ub = 4.0

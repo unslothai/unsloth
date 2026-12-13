@@ -45,6 +45,20 @@ def _nonzero_scale(scale):
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
+def _selective_checkpoint_active():
+    """Selective activation checkpointing may cache the FP32 cast; the in place scratch would then mutate a saved tensor."""
+    stack_len = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if stack_len is not None and stack_len() == 0:
+        return False
+    try:
+        from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
+        from torch.utils.checkpoint import _CachedTorchDispatchMode, _CachingTorchDispatchMode
+    except ImportError:
+        return True
+    sac = (_CachingTorchDispatchMode, _CachedTorchDispatchMode)
+    return any(isinstance(mode, sac) for mode in _get_current_dispatch_mode_stack())
+
+
 class _Float8FakeQuantizeSTE(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, float8_dtype, granularity, hp_value_lb, hp_value_ub):
@@ -60,6 +74,7 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
             and type(x) in (torch.Tensor, torch.nn.Parameter)
             and x.dtype in (torch.float16, torch.bfloat16)
             and scale.shape == (*x.shape[:-1], 1)
+            and not _selective_checkpoint_active()
         ):
             # torchao's steps in one FP32 buffer (the 16-bit to FP32 cast owns its storage): 6 bytes per value
             # live instead of 13. Rowwise scales only; compiled graphs keep torchao's ops.
