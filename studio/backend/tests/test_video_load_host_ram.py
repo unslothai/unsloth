@@ -234,3 +234,148 @@ def test_the_stream_build_is_told_the_injected_components():
         and getattr(node.func, "id", None) == "_video_native_stream_build"
     ]
     assert calls and all(any(k.arg == "injected" for k in c.keywords) for c in calls)
+
+
+class _FakeSubprocPool:
+    """Stands in for Inductor's SubprocPool (no worker processes): records the worker count it was built with."""
+
+    built: list = []
+
+    def __init__(self, nprocs, *args, **kwargs):
+        self.nprocs = nprocs
+        self.closed = False
+        _FakeSubprocPool.built.append(self)
+
+    def submit(self, fn, *args, **kwargs):
+        from concurrent.futures import Future
+
+        fut = Future()
+        fut.set_result(fn(*args, **kwargs))
+        return fut
+
+    def shutdown(self, *args, **kwargs):
+        self.closed = True
+
+
+class _InductorKnobs(_Knobs):
+    """``set_knob`` that also reaches Inductor's config, as ``diffusion_compile_config`` does."""
+
+    def set_knob(self, module, attr, value):
+        import torch._inductor.config as inductor_config
+
+        super().set_knob(module, attr, value)
+        inductor_config.compile_threads = value
+        return True
+
+
+@pytest.fixture
+def inductor_pool(monkeypatch):
+    """Inductor's real AsyncCompile pool cache, built from a fake subprocess pool at config.compile_threads."""
+    import torch._inductor.config as inductor_config
+    from torch._inductor import async_compile as ac
+
+    import core.inference.diffusion_bg_compile as bg
+
+    ac.after_fork()
+    _FakeSubprocPool.built = []
+    monkeypatch.setattr(ac, "SubprocPool", _FakeSubprocPool)
+    monkeypatch.setattr(inductor_config, "worker_start_method", "subprocess")
+    monkeypatch.setattr(inductor_config, "compile_threads", 8)
+    monkeypatch.setattr(bg, "_POOL_WARMED", False)
+    yield ac.AsyncCompile
+    ac.after_fork()
+
+
+def test_a_cap_restarts_a_pool_an_earlier_compile_started(monkeypatch, inductor_pool):
+    """Before: the cap only rewrote compile_threads; AsyncCompile's lru_cache kept the 8-worker pool alive."""
+    old = inductor_pool.process_pool()
+    assert old.nprocs == 8
+    _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = _InductorKnobs(8))
+    # 4000 - 3200 reserve = 800 MiB -> 2 workers of 400 MiB
+    assert H.cap_compile_workers(object(), _Log()) == 2
+    assert old.closed
+    new = inductor_pool.process_pool()
+    assert new is not old and new.nprocs == 2
+
+
+def test_a_lifted_cap_restarts_the_smaller_pool_and_rewarms_it(monkeypatch, inductor_pool):
+    import core.inference.diffusion_bg_compile as bg
+
+    knobs = _InductorKnobs(8)
+    _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = knobs)
+    assert H.cap_compile_workers(object(), _Log()) == 2
+    small = inductor_pool.process_pool()
+    assert small.nprocs == 2
+    import threading
+
+    warmed = threading.Event()
+    monkeypatch.setattr(bg, "_POOL_WARMED", True)
+    monkeypatch.setattr(bg, "warm_compile_pool", lambda logger = None: warmed.set())
+    monkeypatch.setattr(small_host_module(), "host_ram_mib", lambda: (32_000, 300_000))
+    assert H.cap_compile_workers(object(), _Log()) is None
+    assert small.closed and inductor_pool.process_pool().nprocs == 8
+    assert warmed.wait(5)
+
+
+def small_host_module():
+    import core.inference.diffusion_small_host as small_host
+    return small_host
+
+
+def test_an_unchanged_count_keeps_the_pool(monkeypatch, inductor_pool):
+    pool = inductor_pool.process_pool()
+    _patch(monkeypatch, available = 300_000, pending = 0, threads = 8, knobs = _InductorKnobs(8))
+    assert H.cap_compile_workers(object(), _Log()) is None
+    assert not pool.closed and inductor_pool.process_pool() is pool
+
+
+def test_a_running_compile_keeps_its_pool(monkeypatch, inductor_pool):
+    import threading
+
+    from torch._dynamo import convert_frame
+
+    pool = inductor_pool.process_pool()
+    held, release = threading.Event(), threading.Event()
+
+    def compile_running():
+        with convert_frame.compile_lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target = compile_running)
+    t.start()
+    try:
+        held.wait(5)
+        _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = _InductorKnobs(8))
+        assert H.cap_compile_workers(object(), _Log()) == 2
+        assert not pool.closed and inductor_pool.process_pool() is pool
+    finally:
+        release.set()
+        t.join()
+
+
+def test_unloading_the_video_model_lifts_its_cap(monkeypatch, inductor_pool):
+    """Before: a cap a tight video load set stayed for every later image compile in the process."""
+    import core.inference.diffusion_bg_compile as bg
+
+    knobs = _InductorKnobs(8)
+    _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = knobs)
+    assert H.cap_compile_workers(object(), _Log()) == 2
+    small = inductor_pool.process_pool()
+    monkeypatch.setattr(bg, "_POOL_WARMED", True)
+    rewarms = []
+    monkeypatch.setattr(bg, "warm_compile_pool", lambda logger = None: rewarms.append(1))
+    assert H.lift_compile_worker_cap(_Log()) is True
+    assert knobs.value == 8 and small.closed
+    assert rewarms == [] and bg._POOL_WARMED is False  # nothing loaded: the next load warms it
+    assert H.lift_compile_worker_cap(_Log()) is False
+
+
+def test_video_unload_lifts_the_compile_worker_cap():
+    tree = ast.parse((BACKEND / "core/inference/video.py").read_text(encoding = "utf-8"))
+    unload = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "unload"
+    )
+    assert "lift_compile_worker_cap" in _call_lines(unload, {"lift_compile_worker_cap"})

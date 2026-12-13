@@ -157,13 +157,115 @@ def _inductor_default_threads() -> Optional[int]:
         return None
 
 
+def _compile_threads_knob() -> Any:
+    try:
+        from . import diffusion_compile_config
+        return diffusion_compile_config.get_knob("torch._inductor.config", "compile_threads")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
+    """Shut down Inductor's cached compile worker pool after its worker count changed: ``AsyncCompile`` builds its
+    pool once (``lru_cache``) at the count of that moment, so a new count only reaches a pool started after it. Only
+    while no compile runs (dynamo's compile lock free); the next compile, or the re-warm, starts the pool at the new
+    count. Never raises; True when a pool was shut down."""
+    try:
+        from torch._dynamo import convert_frame
+        from torch._inductor import async_compile as ac
+
+        AC = ac.AsyncCompile
+        has_proc = AC.process_pool.cache_info().currsize > 0
+        has_thread = AC.pool.cache_info().currsize > 0
+        if not (has_proc or has_thread):
+            return False
+        lock = getattr(convert_frame, "compile_lock", None)
+        if lock is None or not lock.acquire(False):
+            if logger is not None:
+                logger.debug("video.host_ram: compile running, its worker pool keeps its size")
+            return False
+        try:
+            if has_proc:
+                ac.shutdown_compile_workers()
+                AC.process_pool.cache_clear()
+                AC._ready_future = None
+            if has_thread:
+                AC.pool().shutdown(wait = False)
+                AC.pool.cache_clear()
+        finally:
+            lock.release()
+    except Exception as exc:  # noqa: BLE001 - the pool keeps its size, as before
+        if logger is not None:
+            logger.debug("video.host_ram: compile pool reset skipped (%s)", exc)
+        return False
+    if logger is not None:
+        logger.info(
+            "video.host_ram: Inductor compile worker pool restarted at the new worker count"
+        )
+    try:
+        import threading
+
+        from . import diffusion_bg_compile as bg
+
+        # The next warm-up (this load's, or a later image load's deferred prewarm) starts it at the new count.
+        warmed, bg._POOL_WARMED = bg._POOL_WARMED, False
+        if rewarm and warmed:
+            threading.Thread(
+                target = bg.warm_compile_pool,
+                args = (logger,),
+                name = "unsloth-video-compile-rewarm",
+                daemon = True,
+            ).start()
+    except Exception:  # noqa: BLE001 - the first compile starts it inline
+        pass
+    return True
+
+
+def lift_compile_worker_cap(logger: Any = None) -> bool:
+    """Inductor's own worker count again once the video model that set a cap is gone, so a later load (an image
+    model, which never re-judges it) does not compile with the cap; a pool at the capped count is shut down and not
+    re-warmed (nothing is loaded). Never raises; True when a cap was lifted."""
+    global _capped_to
+    try:
+        if _capped_to is None:
+            return False
+        from . import diffusion_compile_config
+
+        before = _compile_threads_knob()
+        diffusion_compile_config.set_knob(
+            "torch._inductor.config", "compile_threads", _original_threads
+        )
+        _capped_to = None
+        if _compile_threads_knob() != before:
+            _reset_compile_pool(logger, rewarm = False)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def cap_compile_workers(
     pipe: Any,
     logger: Any = None,
     device: Any = None,
 ) -> Optional[int]:
     """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
-    set, or None when Inductor's count fits. Never raises."""
+    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). A worker pool an earlier
+    compile started at another count is restarted at the new one. Never raises."""
+    before = _compile_threads_knob()
+    cap = _cap_compile_workers(pipe, logger, device)
+    try:
+        if _compile_threads_knob() != before:
+            _reset_compile_pool(logger)
+    except Exception:  # noqa: BLE001
+        pass
+    return cap
+
+
+def _cap_compile_workers(
+    pipe: Any,
+    logger: Any = None,
+    device: Any = None,
+) -> Optional[int]:
     global _capped_to, _original_threads
     try:
         if _env_off(COMPILE_POOL_HOST_RAM_ENV):
