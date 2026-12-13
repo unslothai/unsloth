@@ -1039,6 +1039,10 @@ def _bnb_import(inner, state_dict):
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
+    if not getattr(inner, "initialized", True):
+        # _import_state allocates now, before the first step would resolve per-module overrides (the Trainer's
+        # 32-bit embedding state for 8-bit Adam): resolve them first or the embedding gets 8-bit state.
+        inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
         for gindex, group in enumerate(inner.param_groups)
@@ -1379,6 +1383,29 @@ def _remap_embedding_bits(trainer, inner, state_dict):
     return dict(state_dict, param_groups = groups)
 
 
+def _adam_backend_switch(inner, state_dict):
+    """A positional optimizer.pt of torch Adam written for a bitsandbytes Adam, or the reverse (8-bit or 32-bit,
+    bitsandbytes' wrapped state included); AMSGrad and one-moment states are not converted."""
+    state = state_dict["state"]
+    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+        return False
+    if _is_bnb(inner):
+        return _is_bnb_adam(inner) and all(
+            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            for v in state.values()
+        )
+    return (
+        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        and not any(g.get("amsgrad") for g in inner.param_groups)
+        and all(
+            isinstance(v, dict)
+            and {"state1", "state2"}
+            <= (v.get(_BNB_WRAPPED) if isinstance(v.get(_BNB_WRAPPED), dict) else v).keys()
+            for v in state.values()
+        )
+    )
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1428,7 +1455,16 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                if _adam_backend_switch(inner, state_dict):
+                    # Same optim, other backend (adamw_8bit on CPU with UNSLOTH_CPU_8BIT_OPTIMIZER toggled): each
+                    # loader would take the other's keys as is and the first step raises KeyError.
+                    return _load_named(
+                        trainer.model,
+                        inner,
+                        _named_from_positional(trainer.model, inner, state_dict),
+                    )
                 from ..optimizers.cpu_offload_step import float_moments_of
+
                 state = float_moments_of(
                     inner,
                     state_dict,
