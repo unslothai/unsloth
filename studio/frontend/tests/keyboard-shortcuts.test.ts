@@ -995,10 +995,10 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
-test("Restore defaults also resets the Send message dropdown", async () => {
+test("Reset all to defaults also resets the Send message dropdown", async () => {
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
-    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*disabled=\{pristine\}/,
+    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*<SettingsResetButton\s+pristine=\{pristine\}/,
   );
   assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
 });

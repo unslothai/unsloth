@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -26,8 +25,8 @@ import {
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import {
+  Edit03Icon,
   EnergyRectangleIcon,
-  PencilEdit02Icon,
   PlusSignIcon,
   Search01Icon,
   UndoIcon,
@@ -62,6 +61,7 @@ import {
   parseBinding,
   unrecordableModifier,
 } from "../lib/keyboard-shortcuts";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import {
   assignedBinding,
   findConflicts,
@@ -86,7 +86,7 @@ function IconButton({
   onClick,
   className,
 }: {
-  icon: typeof PencilEdit02Icon;
+  icon: typeof Edit03Icon;
   label: string;
   onClick: () => void;
   className?: string;
@@ -111,7 +111,7 @@ function IconButton({
 /** The ⇧⌘O key cap. */
 function Chord({ label, note }: { label: string; note?: string }) {
   const cap = (
-    <span className="inline-flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center rounded-md bg-muted px-[calc(10px*var(--ui-space-scale,1))] text-ui-13 font-medium tabular-nums text-muted-foreground">
+    <span className="inline-flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center rounded-full bg-muted px-[calc(11px*var(--ui-space-scale,1))] text-ui-13 font-medium tabular-nums text-muted-foreground">
       {label}
     </span>
   );
@@ -346,7 +346,7 @@ export function KeyboardShortcutsTab() {
         onBlur={stopRecording}
         placeholder={t("settings.keyboardShortcuts.recording")}
         aria-label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
-        className="h-[calc(36px*var(--ui-space-scale,1))] w-[calc(13rem*var(--ui-space-scale,1))] min-w-0 rounded-xl border border-control-accent bg-background px-3 text-ui-13p5 text-foreground caret-transparent outline-none ring-1 ring-control-accent placeholder:text-foreground"
+        className="h-[calc(36px*var(--ui-space-scale,1))] w-[calc(13rem*var(--ui-space-scale,1))] min-w-0 rounded-xl border border-control-accent bg-background px-3 text-ui-13p5 text-foreground caret-transparent outline-none placeholder:text-foreground"
       />
       <button
         type="button"
@@ -360,7 +360,55 @@ export function KeyboardShortcutsTab() {
     </div>
   );
 
+  // Send message is a behaviour choice, not a chord: only its dropdown, flush right, nothing to remove.
+  const renderSendRow = (def: ShortcutDef) => {
+    const label = t(def.labelKey);
+    return (
+      <div
+        key={def.id}
+        data-settings-label={label}
+        className="flex items-center gap-6 py-4"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-ui-14 font-medium text-foreground">
+            {label}
+          </span>
+          <span className="text-ui-13 leading-snug text-muted-foreground">
+            {t(sendDescriptionKey[sendShortcut], { mod: modLabel })}
+          </span>
+        </div>
+        <Select
+          value={sendShortcut}
+          onValueChange={(value) =>
+            setSendShortcut(
+              value === "mod-enter" || value === "mod-enter-multiline"
+                ? value
+                : "enter",
+            )
+          }
+        >
+          <SelectTrigger
+            className="w-auto max-w-72"
+            aria-label={t("composerSettings.sendShortcut")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="enter">Enter</SelectItem>
+            <SelectItem value="mod-enter-multiline">
+              {t("composerSettings.sendMultiline", { mod: modLabel })}
+            </SelectItem>
+            <SelectItem value="mod-enter">
+              {t("composerSettings.sendAlways", { mod: modLabel })}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    );
+  };
+
   const renderRow = (def: ShortcutDef) => {
+    if (def.id === "sendMessage") return renderSendRow(def);
     const label = t(def.labelKey);
     const isRecording = recording?.id === def.id;
     const conflicted = conflicts.has(def.id) && !isRecording;
@@ -402,10 +450,7 @@ export function KeyboardShortcutsTab() {
     const freeSlot = SHORTCUT_SLOTS.find((slot) => !shownSlots.includes(slot));
     const hasChord = inForce.some(Boolean);
 
-    const description =
-      def.id === "sendMessage"
-        ? t(sendDescriptionKey[sendShortcut], { mod: modLabel })
-        : t(def.descriptionKey);
+    const description = t(def.descriptionKey);
     const note: ReactNode = isRecording ? (
       recordingError ? (
         <span className="text-destructive">{recordingError}</span>
@@ -424,37 +469,7 @@ export function KeyboardShortcutsTab() {
     ) : null;
 
     const lines: ReactNode[] = [];
-    if (def.id === "sendMessage") {
-      lines.push(
-        <Select
-          key="send"
-          value={sendShortcut}
-          onValueChange={(value) =>
-            setSendShortcut(
-              value === "mod-enter" || value === "mod-enter-multiline"
-                ? value
-                : "enter",
-            )
-          }
-        >
-          <SelectTrigger
-            className="w-auto max-w-72"
-            aria-label={t("composerSettings.sendShortcut")}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            <SelectItem value="enter">Enter</SelectItem>
-            <SelectItem value="mod-enter-multiline">
-              {t("composerSettings.sendMultiline", { mod: modLabel })}
-            </SelectItem>
-            <SelectItem value="mod-enter">
-              {t("composerSettings.sendAlways", { mod: modLabel })}
-            </SelectItem>
-          </SelectContent>
-        </Select>,
-      );
-    } else if (def.id === "clearChatSelection") {
+    if (def.id === "clearChatSelection") {
       lines.push(<Chord key="builtin" label="Esc" />);
     }
     for (const slot of shownSlots) {
@@ -475,7 +490,7 @@ export function KeyboardShortcutsTab() {
             }
           />
           <IconButton
-            icon={PencilEdit02Icon}
+            icon={Edit03Icon}
             label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
             onClick={() => startRecording(def, slot)}
           />
@@ -590,16 +605,28 @@ export function KeyboardShortcutsTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1.5">
-        <h1
-          data-settings-label={t("settings.keyboardShortcuts.title")}
-          className="text-2xl font-semibold font-heading"
-        >
-          {t("settings.keyboardShortcuts.title")}
-        </h1>
-        <p className="text-ui-14 text-muted-foreground">
-          {t("settings.keyboardShortcuts.intro")}
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <h1
+            data-settings-label={t("settings.keyboardShortcuts.title")}
+            className="text-2xl font-semibold font-heading"
+          >
+            {t("settings.keyboardShortcuts.title")}
+          </h1>
+          <p className="text-ui-14 text-muted-foreground">
+            {t("settings.keyboardShortcuts.intro")}
+          </p>
+        </div>
+        <SettingsResetButton
+          pristine={pristine}
+          label={t("settings.keyboardShortcuts.resetAll")}
+          onReset={() => {
+            stopRecording();
+            setJustRecorded(null);
+            resetAll();
+            setSendShortcut("enter");
+          }}
+        />
       </header>
 
       <div className="flex flex-col gap-4">
@@ -705,30 +732,13 @@ export function KeyboardShortcutsTab() {
           data-settings-label={t(group.labelKey)}
           className="flex flex-col"
         >
-          <h2 className="border-b border-border/60 pb-3 text-ui-14 font-medium text-foreground">
+          <h2 className="border-b border-border/60 pb-4 text-ui-17 font-medium text-foreground">
             {t(group.labelKey)}
           </h2>
           <div className="divide-y divide-border/60">{defs.map(renderRow)}</div>
         </section>
       ))}
 
-      {/* Same footer as Appearance: Reset sits after the list, not floating over it. */}
-      <div className="mt-auto flex justify-end border-t border-border/60 pt-4">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={pristine}
-          onClick={() => {
-            stopRecording();
-            setJustRecorded(null);
-            resetAll();
-            setSendShortcut("enter");
-          }}
-        >
-          {t("settings.keyboardShortcuts.resetAll")}
-        </Button>
-      </div>
     </div>
   );
 }
