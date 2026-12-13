@@ -43,8 +43,7 @@ MAX_TAGS = 64
 MAX_TAG_CHARS = 100
 # Where a character's read-aloud voice lives; it names this install's saved voices, so cards never carry it.
 VOICE_EXTENSION = "unsloth_voice"
-# Marks a task assistant (Teacher, Financial Advisor) rather than a roleplay character; unlike the
-# voice it is part of the definition, so exported cards keep it.
+# Unlike the voice, part of the card's definition, so exports keep it.
 ASSISTANT_EXTENSION = "unsloth_assistant"
 MAX_ASSISTANT_STARTERS = 8
 MAX_STARTER_CHARS = 500
@@ -360,7 +359,6 @@ def _string_list(
 
 
 def assistant_config(extensions: Any) -> Optional[dict]:
-    """The assistant settings a character's extensions hold, cleaned for the client; None for a roleplay character."""
     value = extensions.get(ASSISTANT_EXTENSION) if isinstance(extensions, dict) else None
     if not isinstance(value, dict):
         return None
@@ -372,7 +370,6 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         if isinstance(starters, list)
         else [],
     }
-    # Optional defaults, each dropped unless well-formed: unset means the chat's own setting.
     for key, low, high in (("temperature", 0, 2), ("topP", 0, 1)):
         number = value.get(key)
         if (

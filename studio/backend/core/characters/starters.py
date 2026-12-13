@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundled starter cards (``<id>.json`` + ``<id>.webp``) and seeded assistants: each reaches an account once, even one added in a later release."""
+"""Bundled starter cards (``<id>.json`` + ``<id>.webp``): each reaches an account once, even one added in a later release."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ STARTERS = (
     "kip",
     "rin-takeda",
 )
-# Seeded assistants' ids in character_starters, kept apart from the character starters' ids.
 ASSISTANT_PREFIX = "assistant-"
 # Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()

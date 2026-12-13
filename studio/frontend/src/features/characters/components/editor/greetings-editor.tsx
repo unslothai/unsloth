@@ -22,7 +22,6 @@ export function GreetingsEditor({
   alternates: string[];
   onFirstMes: (text: string) => void;
   onAlternates: (alternates: string[]) => void;
-  /** One opening message: alternates (a roleplay reroll) show only when an imported card has them. */
   assistant?: boolean;
 }) {
   const t = useT();

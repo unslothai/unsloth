@@ -26,10 +26,8 @@ import {
 
 const NO_KNOWLEDGE = "__none__";
 const CHAT_DEFAULT = "__default__";
-// Where a switched-on value starts; the chat's own setting applies while it is off.
 const START = { temperature: 0.7, topP: 0.95, contextMessages: 20 } as const;
 
-/** What a new one-on-one chat with this assistant starts with; each stays changeable in that chat. */
 export function AssistantDefaultsEditor({
   assistant,
   onChange,
@@ -158,7 +156,6 @@ export function AssistantDefaultsEditor({
   );
 }
 
-/** One picker for thinking: off, on, or a level. Lists the loaded model's levels, or every level when none is loaded. */
 function ThinkingPicker({
   assistant,
   onChange,
@@ -242,7 +239,6 @@ function Row({
   );
 }
 
-/** Label, slider and a typeable value on one row, like Run settings; off leaves the chat's own value. */
 function SamplingRow({
   label,
   hint,

@@ -41,7 +41,6 @@ export interface CharacterRun {
   stop: string[];
   /** A resumed reply's partial as the model should see it: named like the rest of a group's replies. */
   prefill: (partial: string) => string;
-  /** A one-on-one assistant chat, which keeps tool nudges and ordinary stop handling. */
   assistant: boolean;
   /** Stamped on the reply as `metadata.custom.roleplay`. */
   replyMeta: CharacterReplyMeta;

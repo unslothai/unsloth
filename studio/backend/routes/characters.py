@@ -61,27 +61,22 @@ class CharacterVoice(BaseModel):
 
 
 class AssistantConfig(BaseModel):
-    """Present on a task assistant: its avatar emoji and the prompts its empty chat suggests."""
-
     model_config = ConfigDict(extra = "forbid")
 
     emoji: Annotated[str, Field(max_length = cards.MAX_EMOJI_CHARS)] = ""
     starters: list[Annotated[str, Field(max_length = cards.MAX_STARTER_CHARS), NotBlank]] = Field(
         default_factory = list, max_length = cards.MAX_ASSISTANT_STARTERS
     )
-    # Defaults a new one-on-one chat starts with; None leaves the chat's own setting.
     temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
     webSearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
-    # How many recent messages the model sees; the rest of the chat stays on screen.
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
     thinking: Optional[bool] = None
     thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
-    # Only suggested in the chat: loading a model on open would be slow and surprising.
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
 
 
@@ -226,7 +221,6 @@ _EXTENSION_FIELDS = {"voice": cards.VOICE_EXTENSION, "assistant": cards.ASSISTAN
 
 
 def _with_extensions(fields: dict, extensions: dict) -> dict:
-    """Moves a set or cleared ``voice`` or ``assistant`` into the character's extensions."""
     if not any(key in fields for key in _EXTENSION_FIELDS):
         return fields
     fields = dict(fields)
@@ -237,7 +231,6 @@ def _with_extensions(fields: dict, extensions: dict) -> dict:
         value = fields.pop(key)
         merged.pop(extension, None)
         if value is not None:
-            # An assistant with no emoji or starters is still an assistant; a voice with nothing set is none.
             kept = {k: v for k, v in value.items() if v not in (None, "")}
             if kept or key == "assistant":
                 merged[extension] = kept
@@ -318,7 +311,6 @@ def list_assistant_templates():
 
 @router.post("/assistant-templates/{template_id}", status_code = 201)
 def add_assistant_template(template_id: str):
-    """A new assistant in the library, copied from a bundled template."""
     parsed = assistants.template_card(template_id)
     if parsed is None:
         raise HTTPException(status_code = 404, detail = "Template not found")
@@ -523,7 +515,6 @@ def delete_persona_avatar(persona_id: str):
 
 
 def _loaded_reasoning_levels() -> Optional[list[str]]:
-    """The loaded model's thinking levels, so an assistant chat starts at one it has; None when unknown."""
     try:
         from routes.inference import _serving_reasoning_flags
         flags = _serving_reasoning_flags()
@@ -535,7 +526,6 @@ def _loaded_reasoning_levels() -> Optional[list[str]]:
         or flags.get("reasoning_style") == "enable_thinking"
     ):
         return None
-    # The composer's fallback when a template names no levels.
     return list(flags.get("reasoning_effort_levels") or ("low", "medium", "high"))
 
 

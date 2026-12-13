@@ -91,7 +91,6 @@ export function ChatViewMenu({ threadId }: { threadId: string | null | undefined
   const avatars = useCharacterPreferences((s) => s.chatAvatars);
   if (!thread || !threadId) return null;
   const view = chatViewOf(thread.scene.settings);
-  // Stage and novel views are for scenes; an assistant chat offers them only to switch back.
   if (thread.soloAssistant && view === "chat") return null;
   const current = VIEWS.find((option) => option.value === view) ?? VIEWS[0];
   return (

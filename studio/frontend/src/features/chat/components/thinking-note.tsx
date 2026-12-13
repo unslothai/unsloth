@@ -6,15 +6,13 @@ import type { ModelThinking } from "../thinking-levels";
 
 const QUANT_SUFFIX = /:[^/:]+$/;
 
-/** Under a thinking picker: which levels are listed, and what a model without the chosen one does. */
 export function ThinkingNote({
   thinking,
   model,
   className,
 }: {
-  /** null: the model is not loaded, so every level is listed. */
+  /** null: not loaded, so every level is listed. */
   thinking: ModelThinking | null;
-  /** The model's id; shown without its path or quant ("org/Qwen3-8B-GGUF:Q4_K_M" reads "Qwen3-8B-GGUF"). */
   model: string;
   className?: string;
 }) {

@@ -23,9 +23,7 @@ export interface PromptCharacter {
   postHistoryInstructions: string;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
-  /** A task assistant: alone in a chat it answers as a helper, not in a roleplay. */
   assistant?: boolean;
-  /** An assistant's limit on how many recent messages are sent. */
   contextMessages?: number;
   replyLanguage?: string;
 }
@@ -82,7 +80,6 @@ export interface BuiltPrompt {
   namesTurns: boolean;
   /** The user's name as turns and stop strings write it; "Rin (you)" when a character is also Rin. */
   user: string;
-  /** A one-on-one assistant chat: no roleplay frame, reply cleanup or stop strings. */
   assistant: boolean;
 }
 
@@ -103,7 +100,6 @@ export const ASSISTANT_FRAME =
   "Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. " +
   "Use Markdown where it makes an answer easier to read.";
 
-/** Reply cleanup for roleplay prose; an assistant's answers (code, tables, lists) are left as written. */
 export function cleanupFor(assistant: boolean, options: CharacterPromptOptions): CharacterPromptOptions {
   return assistant ? { ...options, trimIncomplete: false, collapseBlankLines: false } : options;
 }
@@ -374,7 +370,7 @@ function injectDepthNotes(
   return noted;
 }
 
-/** Unsends all but the last `count` sent messages, starting on a user turn so the template sees one first. */
+/** Starts on a user turn: strict templates need one first. */
 function limitContext(history: HistoryEntry[], sent: boolean[], count: number): void {
   let kept = 0;
   let first = history.length;
@@ -385,7 +381,6 @@ function limitContext(history: HistoryEntry[], sent: boolean[], count: number): 
   }
   if (kept < count) return;
   while (first < history.length && (!sent[first] || history[first].role !== "user")) first += 1;
-  // A window with no user turn in it (Continue on a reply with a limit of 1) keeps the last one.
   if (first === history.length) {
     first = -1;
     for (let index = history.length - 1; index >= 0 && first < 0; index -= 1) {
@@ -466,7 +461,6 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
   }
   const texts = parts.map((lines) => lines.filter(Boolean).join("\n\n"));
 
-  // An assistant may quote a "Name:" line in an answer (a sample dialogue, a transcript).
   const stop = assistant && !namesTurns ? [] : [`\n${user}:`];
   if (namesTurns) {
     const others = new Set([...names, ...spoken.values()]);

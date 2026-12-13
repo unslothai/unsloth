@@ -50,7 +50,6 @@ import { GroupSelectBar } from "./group-select-bar";
 const TAG_CHIPS = 10;
 const SORTS: SortKey[] = ["recent", "name", "newest"];
 
-/** The Characters or Assistants tab: the same library, split by whether each card is a task assistant. */
 export function CharactersLibrary({ kind }: { kind: "character" | "assistant" }) {
   const t = useT();
   const assistants = kind === "assistant";
@@ -209,7 +208,6 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            {/* Settings > Characters tunes portraits, roleplay replies and groups, none of which an assistant uses. */}
             {assistants ? null : (
               <Button
               variant="ghost"

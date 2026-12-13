@@ -47,7 +47,6 @@ export function useCharacterReplyText(text: string): string {
   const finished = useAuiState(({ message }) => message.status?.type !== "running");
   const thread = useCharacterChat();
   if (!speakerName || !isTextPart(aui)) return text;
-  // An assistant's answer may well hold tags or blank-line runs on purpose.
   if (thread?.soloAssistant) return stripSpeakerPrefix(text, speakerName);
   const shown = tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName));
   // A reply still streaming is never trimmed: its last sentence is not done yet.

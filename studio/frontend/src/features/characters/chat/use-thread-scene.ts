@@ -14,7 +14,6 @@ export interface ThreadScene {
   cast: Character[];
   persona: ResolvedPersona;
   isGroup: boolean;
-  /** The one character of a one-on-one chat with a task assistant, which reads as a helper chat. */
   soloAssistant: Character | null;
 }
 

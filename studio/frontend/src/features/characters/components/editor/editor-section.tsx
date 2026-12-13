@@ -51,7 +51,6 @@ export function EditorSection({
   icon: IconSvgElement;
   badge?: string;
   defaultOpen?: boolean;
-  /** Opens as the user last left this section in this editor; defaultOpen until they toggle it. */
   memory?: { scope: SectionScope; id: string };
   children: ReactNode;
 }) {

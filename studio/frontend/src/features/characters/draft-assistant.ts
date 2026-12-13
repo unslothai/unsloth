@@ -23,7 +23,6 @@ export const DRAFT_SYSTEM_PROMPT =
 
 const text = (value: unknown, limit = 20_000) => (typeof value === "string" ? value.trim().slice(0, limit) : "");
 
-/** The draft in a model's reply: the outermost JSON object, thinking and code fences ignored. */
 export function parseAssistantDraft(reply: string): AssistantDraft | null {
   const body = reply.replace(/<think>[\s\S]*?<\/think>/gi, "");
   const start = body.indexOf("{");
@@ -51,9 +50,8 @@ export function parseAssistantDraft(reply: string): AssistantDraft | null {
   return draft.instructions ? draft : null;
 }
 
-/** Asks the loaded model for a first draft of an assistant, for the user to edit before saving. */
 export async function draftAssistant(idea: string, loaded: string, signal?: AbortSignal): Promise<AssistantDraft> {
-  // Late, so the parser above loads in node tests without the app's path aliases.
+  // Late, so node tests load the parser without the app's path aliases.
   const [{ completeChat }, { useChatRuntimeStore }, { servedCheckpoint }, { localSamplingFields }, { getLocale, translate }] =
     await Promise.all([
       import("@/features/chat/api/chat-api"),
@@ -66,7 +64,6 @@ export async function draftAssistant(idea: string, loaded: string, signal?: Abor
   const state = useChatRuntimeStore.getState();
   const reply = await completeChat(
     {
-      // The store's pick when Chat set one; else the id the server reported as loaded.
       model: state.params.checkpoint
         ? servedCheckpoint(state.loadedModels, state.params.checkpoint, state.activeGgufVariant)
         : loaded,

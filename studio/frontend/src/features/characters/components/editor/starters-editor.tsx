@@ -8,7 +8,6 @@ import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MAX_ASSISTANT_STARTERS, MAX_STARTER_CHARS } from "../../draft";
 
-/** The prompts an assistant's new chat suggests above the composer. */
 export function StartersEditor({ starters, onChange }: { starters: string[]; onChange: (starters: string[]) => void }) {
   const t = useT();
   return (

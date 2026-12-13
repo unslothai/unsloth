@@ -116,7 +116,6 @@ export function CharacterActionsMenu({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
-          {/* An assistant is a helper, not someone to speak as. */}
           {character.assistant ? null : (
             <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
             <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />

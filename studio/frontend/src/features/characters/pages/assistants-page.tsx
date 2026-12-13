@@ -4,7 +4,6 @@
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { CharactersLibrary } from "../components/characters-library";
 
-/** Task assistants get their own page; they are characters underneath, so chats, export and groups still mix. */
 export function AssistantsPage() {
   useAppShellReadySignal();
   return (

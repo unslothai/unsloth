@@ -22,7 +22,6 @@ export function PortraitPicker({
 }: {
   original: Character | null;
   name: string;
-  /** An assistant's emoji, shown while there is no picture; set (even empty) for an assistant, whose frame is square. */
   emoji?: string;
   avatar: AvatarChoice;
   previewUrl: string | null;

@@ -20,14 +20,12 @@ import type { AssistantTemplate } from "../types";
 import { LoadFailed } from "./load-failed";
 import { Portrait } from "./portrait";
 
-/** Bundled assistants by category; adding one copies it into the library, where it can be edited like any other. */
 export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useT();
   const [templates, setTemplates] = useState<AssistantTemplate[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string | null>(null);
-  // Template id to the character it was added as, so its button can open a chat instead.
   const [added, setAdded] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState<AssistantTemplate | null>(null);

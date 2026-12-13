@@ -20,7 +20,6 @@ export const Route = createRoute({
     search.view === "personas" || search.view === "assistants" ? { view: search.view } : {},
   beforeLoad: ({ search }) => {
     requireAuth();
-    // Assistants were a tab here before they got their own page.
     if (search.view === "assistants") throw redirect({ to: "/assistants", replace: true });
   },
   component: CharactersPage,

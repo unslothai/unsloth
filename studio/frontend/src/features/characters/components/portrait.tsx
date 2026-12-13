@@ -13,7 +13,6 @@ export type PortraitSubject = {
   name: string;
   hasAvatar: boolean;
   avatarRev: number;
-  /** An assistant without a picture shows its emoji instead of initials. */
   assistant?: { emoji?: string } | null;
 };
 
@@ -29,7 +28,6 @@ type PortraitProps = {
   dimmed?: boolean;
   /** An avatar on a transparent background shows whole, standing on the frame's bottom, with no tile behind it. */
   cutout?: boolean;
-  /** Raises an emoji above text laid over the frame's lower part (a library card's name). */
   liftEmoji?: boolean;
 };
 

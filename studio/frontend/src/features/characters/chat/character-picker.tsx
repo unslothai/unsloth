@@ -75,7 +75,6 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
       .filter((c) => kind === "all" || Boolean(c.assistant) === (kind === "assistant"))
       .filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.tags.some((tag) => tag.toLowerCase().includes(needle)));
   }, [order, characters, excludeKey, query, kind]);
-  // Templates not yet in the library, by name, so search finds a Teacher before one was ever added.
   const shownTemplates = useMemo(() => {
     if (kind === "character") return [];
     const needle = query.trim().toLowerCase();

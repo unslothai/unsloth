@@ -839,7 +839,6 @@ def test_seeded_assistants_arrive_once_as_assistants(client):
     assert len(seeded) == len(SEEDED)
     assert all("Starter" not in c["tags"] and c["assistant"]["emoji"] for c in seeded)
     assert all(c["assistant"]["starters"] and c["creatorNotes"] for c in seeded)
-    # The roleplay starters stay characters.
     assert all(c["assistant"] is None for c in listed if "Starter" in c["tags"])
     teacher = next(c for c in seeded if c["name"] == "Teacher")
     assert client.delete(f"/api/characters/{teacher['id']}").status_code == 204
@@ -860,11 +859,9 @@ def test_assistant_templates_list_and_add_copies(client):
     assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
     budget = next(t for t in templates if t["id"] == "budget-coach")
     assert character["assistant"]["starters"] == budget["starters"]
-    # Adding twice makes two independent copies.
     second = client.post("/api/characters/assistant-templates/budget-coach").json()
     assert second["id"] != character["id"]
     assert client.post("/api/characters/assistant-templates/nope").status_code == 404
-    # A template's chat defaults come along: the researcher starts with web search on.
     researcher = client.post("/api/characters/assistant-templates/research-assistant").json()
     assert researcher["assistant"]["webSearch"] is True
     assert client.post("/api/characters/assistant-templates/..%2Fteacher").status_code == 404
@@ -881,7 +878,6 @@ def test_assistant_settings_save_clear_and_travel_with_the_card(client):
         },
     ).json()
     assert created["assistant"] == {"emoji": "📚", "starters": ["Teach me fractions"]}
-    # Changing one extension keeps the other.
     patched = client.patch(
         f"/api/characters/{created['id']}", json = {"assistant": {"emoji": "", "starters": []}}
     ).json()
@@ -936,7 +932,6 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
     assert settings["mcpEnabledForChat"] is True
     assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
-    # Tools it does not set stay off, as in any character chat.
     assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
 
     other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
@@ -960,7 +955,6 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
         f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "ultra"}}
     )
     assert bad.status_code == 422
-    # Thinking turned off sends no effort with it.
     quiet = client.post(
         "/api/characters",
         json = {

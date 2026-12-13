@@ -188,7 +188,6 @@ function useTaskConnection(model: string | null): ConnectionChoice | undefined {
   }, [model, providers, connectionsEnabled]);
 }
 
-/** The thinking row: what the model does (null: not loaded, so every level is listed) and the levels to list. */
 type EffortMenu = {
   thinking: ModelThinking | null;
   levels: readonly ThinkingLevel[];
@@ -196,7 +195,7 @@ type EffortMenu = {
   connection: boolean;
 };
 
-/** Null hides the row: a connection whose model takes no effort. */
+/** Null: a connection that takes no effort, so the row is hidden. */
 function effortMenu(
   connection: ConnectionChoice | undefined,
   loaded: (ModelThinking & { model: string }) | null,
@@ -291,7 +290,6 @@ export function TaskDialog({
       ? loadedThinking
       : null,
   );
-  // A connection runs only the levels it offers; a local model runs any, at its closest level.
   const effort =
     chosenEffort === null || !menu?.connection
       ? chosenEffort

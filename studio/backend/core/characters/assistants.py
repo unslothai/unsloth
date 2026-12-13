@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundled assistant templates (``assets/assistants/<id>.json``): cards marked with the assistant extension."""
 
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ from core.characters import cards
 logger = logging.getLogger(__name__)
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "assets" / "assistants"
-# The gallery's order.
 TEMPLATES = (
     "teacher",
     "language-tutor",
@@ -40,7 +38,7 @@ TEMPLATES = (
     "travel-planner",
     "home-chef",
 )
-# Templates every account also gets in its library, once; seeded in this order, so the last shows first.
+# Seeded in this order, so the last shows first.
 SEEDED = ("health-tracker", "financial-advisor", "teacher")
 
 
@@ -54,7 +52,6 @@ def template_card(template_id: str) -> Optional[cards.ParsedCard]:
 
 @functools.cache
 def list_templates() -> list[dict]:
-    """What the gallery shows of each template; the full card is read again when one is added."""
     out = []
     for template_id in TEMPLATES:
         try:
@@ -70,7 +67,6 @@ def list_templates() -> list[dict]:
                 "name": fields["name"],
                 "category": fields["tags"][0] if fields["tags"] else "",
                 "summary": fields["creatorNotes"],
-                # The gallery previews these before a template is added.
                 "instructions": fields["description"],
                 "greeting": fields["firstMes"],
                 "emoji": assistant["emoji"],

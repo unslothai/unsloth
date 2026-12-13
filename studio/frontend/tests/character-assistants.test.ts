@@ -48,7 +48,6 @@ test("a one-on-one assistant gets the helper frame, untouched answers and no sto
   assert.ok(!built.system.includes("roleplay"));
   assert.ok(built.system.includes("You explain things step by step."));
   assert.deepEqual(built.stop, []);
-  // Neither the blank-line collapse nor the sentence trim touches an assistant's answer.
   assert.equal(built.texts[1], answer);
 });
 
@@ -114,10 +113,8 @@ test("an assistant's context limit sends only its latest turns, starting on a us
       options,
     }).sent;
   assert.deepEqual(run(3), [false, false, false, true, true, true]);
-  // Two would start on a reply, so the window moves on to the next user turn.
   assert.deepEqual(run(2), [false, false, false, false, false, true]);
   assert.deepEqual(run(50), [true, true, true, true, true, true]);
-  // Continuing a reply with a limit of one still sends the question it answers.
   const resumed = buildCharacterPrompt({
     cast: [{ ...teacher, contextMessages: 1 }],
     speakerId: "t",
@@ -127,7 +124,6 @@ test("an assistant's context limit sends only its latest turns, starting on a us
     options,
   }).sent;
   assert.deepEqual(resumed.slice(-2), [true, true]);
-  // A roleplay character ignores the field.
   const roleplay = buildCharacterPrompt({
     cast: [{ ...rin, contextMessages: 1 }],
     speakerId: "r",

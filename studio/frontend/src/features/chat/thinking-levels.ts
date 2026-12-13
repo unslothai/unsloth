@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Named thinking levels, weakest first (utils/reasoning_levels.py on the server). */
+// Mirrors utils/reasoning_levels.py.
 export const THINKING_LEVELS = [
   "minimal",
   "low",
@@ -12,7 +12,7 @@ export const THINKING_LEVELS = [
 ] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-/** What a model does with thinking; `levels` is empty when it only turns thinking on or off. */
+/** `levels` is empty when the model only turns thinking on or off. */
 export type ModelThinking = {
   thinks: boolean;
   canTurnOff: boolean;
@@ -27,7 +27,7 @@ export function thinkingLevelsOf(offered: readonly string[]): ThinkingLevel[] {
   return THINKING_LEVELS.filter((level) => offered.includes(level));
 }
 
-/** The level a model without `level` runs at: the nearest one below, else its lowest (the composer's clamp). */
+/** Nearest offered level below, else the lowest: the composer's clamp. */
 export function closestThinkingLevel(
   level: ThinkingLevel,
   offered: readonly ThinkingLevel[],
@@ -47,7 +47,6 @@ export function thinkingLevelLabel(level: ThinkingLevel): string {
     : level.charAt(0).toUpperCase() + level.slice(1);
 }
 
-/** The loaded model's thinking, from the chat runtime's capability fields. */
 export function modelThinking(caps: {
   supportsReasoning: boolean;
   reasoningAlwaysOn: boolean;

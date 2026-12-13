@@ -46,7 +46,6 @@ export function CharacterSpeakerBar() {
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
   const suggestions = useCharacterPreferences((s) => s.replySuggestions);
-  // Hidden turns are user messages too, so only a real one counts.
   const started = useAuiState(({ thread: state }) =>
     active && state.messages.some((m) => m.role === "user" && roleplayMetaOf(m) === null),
   );
@@ -209,7 +208,6 @@ export function CharacterSpeakerBar() {
   );
 }
 
-/** An assistant's suggested prompts: chips in an empty chat, a menu once it has started; a pick fills the composer. */
 function AssistantStarters({
   starters,
   collapsed,

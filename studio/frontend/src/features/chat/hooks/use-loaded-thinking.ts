@@ -7,7 +7,6 @@ import { tryAdoptServerActiveModel } from "../lib/apply-inference-status-to-stor
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { type ModelThinking, modelThinking } from "../thinking-levels";
 
-/** The loaded model's id and thinking; null when nothing is loaded. Follows loads and unloads. */
 export function useLoadedThinking():
   | (ModelThinking & { model: string })
   | null {
@@ -21,7 +20,7 @@ export function useLoadedThinking():
       reasoningEffortLevels: s.reasoningEffortLevels,
     })),
   );
-  // A page opened directly has not met the served model yet; Chat adopts it the same way.
+  // A page opened directly has not met the served model yet.
   useEffect(() => {
     if (!caps.model) tryAdoptServerActiveModel().catch(() => undefined);
   }, [caps.model]);

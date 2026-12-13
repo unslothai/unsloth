@@ -39,7 +39,6 @@ export function CharacterCard({
   const holder = useRef<HTMLDivElement>(null);
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
-  // An assistant's emoji tile reads best square; Card shape is for character portraits.
   const square = useCharacterPreferences((s) => s.cardShape === "square") || Boolean(character.assistant);
   const chats =
     character.chatCount === 0

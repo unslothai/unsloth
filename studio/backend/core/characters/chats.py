@@ -29,8 +29,6 @@ OPENING_TEXT = "[Start a new chat]"
 
 
 def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None) -> dict:
-    """A one-on-one assistant chat's defaults as stored chat settings, so the composer shows and can change them.
-    ``levels``: the loaded model's thinking levels; a level it lacks starts at the closest one it has."""
     settings: dict = {}
     for key in ("temperature", "topP"):
         if key in assistant:

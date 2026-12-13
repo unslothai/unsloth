@@ -122,7 +122,6 @@ export function isAssistant(character: { assistant?: AssistantSettings | null })
   return Boolean(character.assistant);
 }
 
-/** Blank starters dropped and the rest trimmed, as the server would refuse a blank one. */
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
   const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
   const { mcpTools, thinking, thinkingEffort } = assistant;

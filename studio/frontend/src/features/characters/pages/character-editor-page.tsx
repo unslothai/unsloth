@@ -75,7 +75,7 @@ export function CharacterEditorPage({
   const nameMissing = !draft.name.trim();
   const assistant = draft.assistant ?? null;
   const sectionScope = assistant ? "assistant" : "character";
-  // Roleplay-only fields an assistant shows only when an imported card already fills them.
+  // Roleplay-only: an assistant shows these only when an imported card fills them.
   const kept = {
     systemPrompt: !assistant || Boolean(draft.systemPrompt.trim()),
     postHistory: !assistant || Boolean(draft.postHistoryInstructions.trim()),
@@ -358,7 +358,6 @@ export function CharacterEditorPage({
           </EditorSection>
           )}
 
-          {/* The creator still travels in exported cards; an assistant's editor just doesn't show it. */}
           {assistant ? null : (
           <EditorSection
             icon={QuillWrite02Icon}

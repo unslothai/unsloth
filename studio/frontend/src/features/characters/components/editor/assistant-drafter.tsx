@@ -14,7 +14,6 @@ import { type AssistantDraft, draftAssistant } from "../../draft-assistant";
 import { useLoadedModel } from "../../hooks/use-loaded-model";
 import { EditorCard } from "./editor-section";
 
-/** A new assistant's first draft from a one-line idea, written by the loaded model into the fields below. */
 export function AssistantDrafter({ onDraft }: { onDraft: (draft: AssistantDraft) => void }) {
   const t = useT();
   const checkpoint = useLoadedModel();

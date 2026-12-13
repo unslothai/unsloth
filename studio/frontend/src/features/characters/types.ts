@@ -58,26 +58,19 @@ export interface CharacterVoice {
   pitch?: number;
 }
 
-/** Present on a task assistant (Teacher, Financial Advisor) rather than a roleplay character. */
 export interface AssistantSettings {
-  /** Shown in place of a picture when there is none. */
   emoji: string;
-  /** Prompts an assistant chat offers before the first message, and later from a menu. */
   starters: string[];
-  /** Defaults a new one-on-one chat starts with; unset leaves that chat setting as it is. */
   temperature?: number;
   topP?: number;
   webSearch?: boolean;
   codeTools?: boolean;
   knowledgeBaseId?: string;
-  /** How many recent messages the model sees. */
   contextMessages?: number;
   replyLanguage?: string;
   mcpTools?: boolean;
-  /** Unset leaves thinking as the chat has it. */
   thinking?: boolean;
   thinkingEffort?: ThinkingLevel;
-  /** A model id the chat suggests switching to; never loaded on its own. */
   preferredModel?: string;
 }
 
@@ -186,7 +179,6 @@ export type RoleplayMessageMeta =
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
 
-/** A bundled assistant the library can add a copy of. */
 export interface AssistantTemplate {
   id: string;
   name: string;
