@@ -1133,7 +1133,12 @@ class ClawService:
         # In the background: folding old turns into memory must not hold up the next message.
         self._spawn(self.consolidate(thread_id, int(context)), "claw-consolidate")
 
-    async def consolidate(self, thread_id: str, context_tokens: int) -> bool:
+    async def consolidate(
+        self,
+        thread_id: str,
+        context_tokens: int,
+        keep_tail: int = memory.KEEP_TAIL_MESSAGES,
+    ) -> bool:
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
@@ -1141,7 +1146,7 @@ class ClawService:
         branch = await asyncio.to_thread(
             lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
         )
-        fold, new_boundary = memory.split_for_consolidation(branch, boundary)
+        fold, new_boundary = memory.split_for_consolidation(branch, boundary, keep_tail)
         if not fold or new_boundary is None:
             return False
         messages = memory.build_request(fold, self.timezone, max_chars = int(context_tokens * 2))
@@ -1567,7 +1572,10 @@ class ClawService:
             await self.notify("Started a fresh conversation. The old one stays in Studio.")
             state = await self.model_state()
             if state.get("ready") and state.get("context"):
-                self._spawn(self.consolidate(old, int(state["context"])), "claw-consolidate")
+                # All of it: the new conversation shows none of the old one.
+                self._spawn(
+                    self.consolidate(old, int(state["context"]), keep_tail = 0), "claw-consolidate"
+                )
         elif command == "/heartbeat":
             settings = self.config.setdefault("heartbeat", {})
             if arg.lower() in ("on", "off"):

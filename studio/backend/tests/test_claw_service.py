@@ -1211,3 +1211,24 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
     finished = await _job_finished(service, "q", 1)
     assert finished[-1]["status"] == "failed" and finished[-1]["outcome"] is None
     assert store.request_run(store.get_job("q")["id"])  # not blocked by a stuck run
+
+
+@pytest.mark.asyncio
+async def test_new_folds_the_whole_conversation_into_history(claw):
+    """A conversation left with /new is summarized in full: its last messages are exactly the
+    ones the next conversation would otherwise lose."""
+    service, script, fake = claw
+    fake.inject_text("Create a job called price-watch")
+    await _sent(fake, 0)
+    seq = len(fake.sent)
+    fake.inject_text("/new")
+    await _sent(fake, seq)
+    deadline = time.time() + 10
+    while time.time() < deadline and not any(call["kind"] is None for call in script.calls):
+        await asyncio.sleep(0.05)
+    summary = next(call for call in script.calls if call["kind"] is None)
+    assert "Create a job called price-watch" in summary["messages"][-1]["content"]
+    history = workspace.home() / workspace.HISTORY_FILE
+    while time.time() < deadline and not history.exists():
+        await asyncio.sleep(0.05)
+    assert history.read_text().count("\n[") == 1

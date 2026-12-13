@@ -465,6 +465,8 @@ def test_memory_parse_and_split():
     fold, boundary = memory.split_for_consolidation(branch, None)
     assert [m["id"] for m in fold] == ["0", "1", "2", "3"] and boundary == "3"
     assert memory.split_for_consolidation(branch[:5], None) == ([], None)
+    fold, boundary = memory.split_for_consolidation(branch[:5], None, keep_tail = 0)
+    assert len(fold) == 5 and boundary == "4"
 
 
 def test_looks_like_error_and_repeat():

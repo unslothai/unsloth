@@ -42,16 +42,19 @@ def _stamp(ms: Optional[int], tz: str) -> str:
 
 
 def split_for_consolidation(
-    branch: list[dict], boundary_id: Optional[str]
+    branch: list[dict],
+    boundary_id: Optional[str],
+    keep_tail: int = KEEP_TAIL_MESSAGES,
 ) -> tuple[list[dict], Optional[str]]:
-    """Messages to fold (after the boundary, before the kept tail) and the new boundary id."""
+    """Messages to fold (after the boundary, before the last `keep_tail`, which the next turn
+    still shows) and the new boundary id. A conversation left with /new keeps no tail."""
     if boundary_id:
         ids = [message["id"] for message in branch]
         if boundary_id in ids:
             branch = branch[ids.index(boundary_id) + 1 :]
-    if len(branch) <= KEEP_TAIL_MESSAGES:
+    if not branch or len(branch) <= keep_tail:
         return [], None
-    fold = branch[: len(branch) - KEEP_TAIL_MESSAGES]
+    fold = branch[: len(branch) - keep_tail]
     # Cut before a user message so the kept tail opens on the owner.
     while fold and len(fold) < len(branch) and branch[len(fold)].get("role") != "user":
         fold = fold[:-1]
