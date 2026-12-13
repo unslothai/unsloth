@@ -8606,6 +8606,17 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
 
 
 def _tp_train_sampler(trainer, dp_size, dp_rank):
+    # Trainer cannot see native TP / PP in Accelerate's ParallelismConfig. The
+    # loader below shards over data ranks only, as must the reported step size.
+    total = getattr(trainer, "get_total_train_batch_size", None)
+    if getattr(total, "__module__", None) == "transformers.trainer":
+
+        @functools.wraps(total)
+        def total_batch_size(*args, **kwargs):
+            replicas = 1 if trainer.accelerator.split_batches else dp_size
+            return trainer._train_batch_size * trainer.args.gradient_accumulation_steps * replicas
+
+        trainer.__dict__["get_total_train_batch_size"] = total_batch_size
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
         return
@@ -8661,6 +8672,23 @@ def tp_trainer_setup(
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
+        # Trainer's input-token counter uses gather (world), not gather_for_metrics
+        # (dp). Correct only the new increment, preserving restored checkpoint state.
+        track = getattr(trainer, "_track_num_input_tokens", None)
+        if getattr(track, "__module__", None) == "transformers.trainer" and "gather" in getattr(
+            getattr(track, "__code__", None), "co_names", ()
+        ):
+            tp = tp_mesh.size()
+
+            @functools.wraps(track)
+            def track_tokens(*args, **kwargs):
+                before = trainer.state.num_input_tokens_seen
+                result = track(*args, **kwargs)
+                added = trainer.state.num_input_tokens_seen - before
+                trainer.state.num_input_tokens_seen = before + added // tp
+                return result
+
+            trainer.__dict__["_track_num_input_tokens"] = track_tokens
     _tp_train_sampler(trainer, data_size, data_rank)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
         True  # the generated TRL trainers skip for_inference()
