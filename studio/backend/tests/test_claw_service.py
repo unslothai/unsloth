@@ -1387,3 +1387,85 @@ async def test_retry_after_new_skips_a_turn_of_the_old_conversation(claw):
     assert len(script.calls) == calls
     assert not any("Nothing to answer" in t for t in _texts(fake.sent))
     assert await _wait_status(["skipped"]) == ["skipped"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_start_keeps_the_lock_until_preparation_ends(claw, monkeypatch):
+    """Preparation runs in a worker thread that a cancel cannot stop, and it requeues work: no
+    other claw may start on this home until that thread has finished."""
+    import threading as _threading
+
+    service, script, fake = claw
+    await service.stop()
+    entered, release = _threading.Event(), _threading.Event()
+    real_prepare = claw_service.ClawService._prepare
+
+    def slow(self):
+        entered.set()
+        release.wait(10)
+        real_prepare(self)
+
+    monkeypatch.setattr(claw_service.ClawService, "_prepare", slow)
+    starting = asyncio.create_task(
+        service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    )
+    while not entered.is_set():
+        await asyncio.sleep(0.01)
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    other = claw_service.ClawService(None)
+    with pytest.raises(claw_service.ClawConflict):  # the worker still runs
+        await other.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    release.set()
+    monkeypatch.setattr(claw_service.ClawService, "_prepare", real_prepare)
+    deadline = time.time() + 10
+    while True:  # free once the worker has finished
+        try:
+            await other.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+            break
+        except claw_service.ClawConflict:
+            assert time.time() < deadline
+            await asyncio.sleep(0.05)
+    assert other.running
+    await other.stop()
+
+
+@pytest.mark.asyncio
+async def test_restart_does_not_settle_a_message_of_an_earlier_conversation(claw):
+    """A runs, /new, B queued, restart: B is answered in the new conversation and A is skipped
+    with a notice, not marked done by B's answer."""
+    service, script, fake = claw
+    script.delay = 30  # A is still running when the claw stops
+    script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
+    fake.inject_text("question A")
+    deadline = time.time() + 10
+    while time.time() < deadline and not service._turn_active:
+        await asyncio.sleep(0.05)
+    fake.inject_text("/new")
+    await _sent(fake, 0, predicate = lambda o: any("fresh conversation" in t for t in _texts(o)))
+    fake.inject_text("question B")
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        with store.connect() as conn:
+            if conn.execute("SELECT COUNT(*) FROM claw_inbound").fetchone()[0] == 2:
+                break
+        await asyncio.sleep(0.05)
+    await service.stop()
+    script.delay = 0
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    out = await _sent(fake, 0, timeout = 20, predicate = lambda o: "answer to B" in _texts(o))
+    assert any("from before /new were interrupted" in t for t in _texts(out))
+    with store.connect() as conn:
+        rows = conn.execute("SELECT text, status FROM claw_inbound ORDER BY created_at").fetchall()
+    deadline = time.time() + 10
+    while time.time() < deadline and [r["status"] for r in rows] != ["skipped", "done"]:
+        await asyncio.sleep(0.05)
+        with store.connect() as conn:
+            rows = conn.execute(
+                "SELECT text, status FROM claw_inbound ORDER BY created_at"
+            ).fetchall()
+    assert [(r["text"], r["status"]) for r in rows] == [
+        ("question A", "skipped"),
+        ("question B", "done"),
+    ]

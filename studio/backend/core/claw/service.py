@@ -270,11 +270,22 @@ class ClawService:
                     "Another Unsloth Studio process is running the claw for this Studio home."
                 ) from None
             self._home_lock = home_lock
+            preparing = asyncio.ensure_future(asyncio.to_thread(self._prepare))
             try:
-                await asyncio.to_thread(self._prepare)
+                await asyncio.shield(preparing)
             except BaseException:
                 # A failed start leaves nothing held: the next start must be able to try again.
-                home_lock.release()
+                # A cancelled one leaves the worker thread running, and that thread requeues
+                # work, so the lock is released only once it has finished.
+                if preparing.done():
+                    home_lock.release()
+                else:
+
+                    def release(done: asyncio.Future) -> None:
+                        done.cancelled() or done.exception()  # retrieved, so never logged
+                        home_lock.release()
+
+                    preparing.add_done_callback(release)
                 self._home_lock = None
                 await client.close()
                 self.client = None
@@ -1031,6 +1042,19 @@ class ClawService:
         return int(value) if value else None
 
     async def _chat_turn(self, queued: list[dict]) -> None:
+        # A turn answers the current conversation only. A message saved in an earlier one (its
+        # turn was running at /new, then a restart requeued it) is not answered out of place.
+        current = await asyncio.to_thread(self._ensure_thread)
+        earlier = [i["id"] for i in queued if i.get("userMessageId") and i["threadId"] != current]
+        if earlier:
+            await asyncio.to_thread(store.skip_inbound, earlier)
+            await self.notify(
+                f"[claw] {len(earlier)} message(s) from before /new were interrupted by a restart "
+                "and were not answered: send them again if they still need an answer."
+            )
+            queued = [item for item in queued if item["id"] not in earlier]
+            if not queued:
+                return
         ids = [item["id"] for item in queued]
         turn_id = str(uuid.uuid4())
         await asyncio.to_thread(store.mark_inbound, ids, "running", turn_id)

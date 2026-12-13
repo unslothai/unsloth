@@ -155,6 +155,7 @@ def _inbound_from_row(row: sqlite3.Row) -> dict:
         "status": row["status"],
         "turnId": row["turn_id"],
         "userMessageId": row["user_message_id"],
+        "threadId": row["thread_id"],
     }
 
 
@@ -256,6 +257,13 @@ def release_turn(ids: list[str], status: str) -> None:
         conn.executemany(
             "UPDATE claw_inbound SET status = ? WHERE id = ? AND status = 'running'",
             [(status, inbound_id) for inbound_id in ids],
+        )
+
+
+def skip_inbound(ids: list[str]) -> None:
+    with connect() as conn:
+        conn.executemany(
+            "UPDATE claw_inbound SET status = 'skipped' WHERE id = ?", [(i,) for i in ids]
         )
 
 
