@@ -337,16 +337,16 @@ def _pin_host_weights(
         for attr, t in inner:
             if t.device.type == "cpu" and _pinnable_layout(t) and not t.is_pinned():
                 params.append((name, p, attr, t))
-    buffers = [
-        (name, b)
+    # Sources live only in params, which _fill_exact_chunks clears per chunk; another list would hold them all.
+    params.extend(
+        ("\0" + name, b, None, b)
         for name, b in _named_buffers(module)
         if (buffer_host or {}).get(name) is b
         and b.device.type == "cpu"
         and _keepable_buffer(b)
         and b.is_contiguous()
         and not b.is_pinned()
-    ]
-    params = params + [("\0" + name, b, None, b) for name, b in buffers]
+    )
     sizes = [-(-t.nbytes // _PIN_ALIGN) * _PIN_ALIGN for _, _, _, t in params]
     if not sizes or sum(sizes) == 0:
         return 0
@@ -552,6 +552,8 @@ def _fill_exact_chunks(
             host[name] = view
         for name, p in wrapped.items():
             host[name] = p.data  # the kept host weight now reads the pinned inner tensors
+        # A chunk can be one large buffer: drop the loop's last references to it.
+        p = src = _src = None
         done.append((buf, entries))
         pinned += size
     if layout is not None:
