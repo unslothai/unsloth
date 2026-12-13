@@ -363,6 +363,13 @@ export function KeyboardShortcutsTab() {
   // Send message is a behaviour choice, not a chord: only its dropdown, flush right, nothing to remove.
   const renderSendRow = (def: ShortcutDef) => {
     const label = t(def.labelKey);
+    // No "+" here, but a chord saved before the row went dropdown-only still fires, so it stays
+    // visible with edit and remove until it is gone.
+    const legacySlots = SHORTCUT_SLOTS.filter(
+      (slot) =>
+        (recording?.id === def.id && recording.slot === slot) ||
+        resolveBinding(overrides, def.id, slot),
+    );
     return (
       <div
         key={def.id}
@@ -377,6 +384,33 @@ export function KeyboardShortcutsTab() {
             {t(sendDescriptionKey[sendShortcut], { mod: modLabel })}
           </span>
         </div>
+        {legacySlots.length > 0 ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {legacySlots.map((slot) => {
+              if (recording?.id === def.id && recording.slot === slot) {
+                return <div key={slot}>{renderRecorder(label)}</div>;
+              }
+              const parsed = parseBinding(resolveBinding(overrides, def.id, slot));
+              return (
+                <div key={slot} className="flex items-center gap-1.5">
+                  <Chord label={parsed ? formatBindingLabel(parsed, mac) : ""} />
+                  <IconButton
+                    icon={Edit03Icon}
+                    label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
+                    onClick={() => startRecording(def, slot)}
+                  />
+                </div>
+              );
+            })}
+            {recording?.id === def.id ? null : (
+              <IconButton
+                icon={TrashIcon}
+                label={`${t("settings.keyboardShortcuts.remove")}: ${label}`}
+                onClick={() => removeShortcut(def.id)}
+              />
+            )}
+          </div>
+        ) : null}
         <Select
           value={sendShortcut}
           onValueChange={(value) =>

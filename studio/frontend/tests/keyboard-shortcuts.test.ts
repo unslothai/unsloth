@@ -1003,6 +1003,16 @@ test("Reset all to defaults also resets the Send message dropdown", async () => 
   assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
 });
 
+test("a Send message chord saved before the dropdown-only row stays visible and removable", async () => {
+  const row = KEYBOARD_SHORTCUTS_TAB.slice(
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderSendRow"),
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderRow"),
+  );
+  assert.match(row, /resolveBinding\(overrides, def\.id, slot\)/);
+  assert.match(row, /onClick=\{\(\) => removeShortcut\(def\.id\)\}/);
+  assert.doesNotMatch(row, /PlusSignIcon/);
+});
+
 test("a cleared chord leaves + and the row's restore control", async () => {
   // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
   assert.match(
