@@ -2146,17 +2146,24 @@ def _load_rank_optimizer(
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
         saved = payload["optimizer"]
-        from ..optimizers.cpu_offload_step import _is_q4_entry, _is_q8_blockwise_entry
-        from .fsdp2_native import _inner_optimizer
-
-        inner = _inner_optimizer(optimizer)
+        inner = optimizer
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer  # accelerate's AcceleratedOptimizer
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
+        # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
         if (
             cpu_step is None
             and isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
             and any(
-                _is_q4_entry(entry) or _is_q8_blockwise_entry(entry)
+                isinstance(entry, dict)
+                and (
+                    torch.is_tensor(entry.get("m_codes"))
+                    or (
+                        torch.is_tensor(entry.get("state1"))
+                        and entry["state1"].dtype == torch.uint8
+                    )
+                )
                 for entry in (saved.get("state") or {}).values()
             )
         ):
