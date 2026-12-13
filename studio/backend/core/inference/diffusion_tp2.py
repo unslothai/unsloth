@@ -1883,6 +1883,21 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
     def hook(module: Any, args: tuple, kwargs: dict, out: Any) -> Any:
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         acc = out
+        if out.dtype == torch.float32 and (
+            x.dtype in (torch.float16, torch.bfloat16) or _autocast_fp16(x)
+        ):
+            # a float32 row-parallel partial (RowParallelOut on fp16): the adapter partial stays float32 too, else
+            # two shard-local +-Inf rank activations reduce to NaN where the unsplit product is finite
+            with torch.autocast(device_type = x.device.type, enabled = False):
+                for a, b, scale in adapters:
+                    xa = x.to(a.dtype)
+                    x2 = xa.reshape(-1, xa.shape[-1])
+                    h = _mm_fp32(x2, a) if xa.dtype != torch.float32 else F.linear(x2, a)
+                    h = F.linear(h, b.float()) * scale
+                    acc = acc + h.reshape(*x.shape[:-1], h.shape[-1])
+            if not _thread_compiling():
+                stack.lora_calls = int(getattr(stack, "lora_calls", 0)) + 1
+            return acc
         for a, b, scale in adapters:
             acc = acc + F.linear(F.linear(x.to(a.dtype), a), b) * scale
         if not _thread_compiling():
