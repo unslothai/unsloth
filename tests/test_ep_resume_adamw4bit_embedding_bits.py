@@ -12,18 +12,18 @@ from test_tp_native_oracle import tpn  # noqa: E402,F401  (side effect: unsloth 
 from unsloth_models_loader import load_models_module  # noqa: E402
 
 epn = load_models_module("ep_native")
-EMB = 96 * 32
+EMB = 160 * 32  # above min_4bit_numel, so the 4-bit side really packs the embedding moments
 
 
 class _Model(torch.nn.Module):
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
-        self.embed_tokens = torch.nn.Embedding(96, 32)
+        self.embed_tokens = torch.nn.Embedding(160, 32)
         self.experts = torch.nn.Parameter(torch.randn(2, 32, 64) * 0.02)
         self.proj = torch.nn.Linear(32, 32)
         self.norm = torch.nn.LayerNorm(32)
-        self.lm_head = torch.nn.Linear(32, 96, bias = False)
+        self.lm_head = torch.nn.Linear(32, 160, bias = False)
 
 
 class _Trainer:
@@ -32,6 +32,13 @@ class _Trainer:
 
     def get_decay_parameter_names(self, model):
         return [n for n, _ in model.named_parameters() if "bias" not in n and "norm" not in n]
+
+
+def _kind(st):
+    return "m_codes" if "m_codes" in st else "state1" if "state1" in st else "exp_avg"
+
+
+_KIND = {4: "m_codes", 8: "state1", 32: "exp_avg"}
 
 
 def _build(bits):
@@ -71,6 +78,9 @@ def test_ep_rank_state_resumes_across_embedding_bits(saved_bits, bits):
             p.grad = torch.randn(p.shape, generator = g)
         opt.step()
     saved = opt.state_dict()
+    assert {_kind(opt.state[p]) for p in (model.embed_tokens.weight, model.lm_head.weight)} == {
+        _KIND[saved_bits]
+    }
     names = {id(p): n for n, p in model.named_parameters()}
     written = {names[id(p)]: _moments(opt, p) for g in opt.param_groups for p in g["params"]}
 
@@ -94,6 +104,8 @@ def test_ep_rank_state_resumes_across_embedding_bits(saved_bits, bits):
             assert (m - sm).norm() <= tol * sm.norm(), n
             assert (v - sv).norm() <= tol * sv.norm() + 1e-30, n
         assert int(opt2.state[p]["step"]) == 2
+        if p.numel() == EMB:
+            assert _kind(opt2.state[p]) == _KIND[bits], n
     name_of = {id(p): n for n, p in model2.named_parameters()}
     for g in opt2.param_groups:
         no_decay = {("bias" in name_of[id(p)] or "norm" in name_of[id(p)]) for p in g["params"]}

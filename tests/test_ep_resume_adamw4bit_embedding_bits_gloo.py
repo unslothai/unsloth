@@ -23,7 +23,14 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
 _TIMEOUT_S = 60
-EMB = 96 * 32
+EMB = 160 * 32  # above min_4bit_numel, so the 4-bit side really packs the embedding moments
+
+
+def _kind(st):
+    return "m_codes" if "m_codes" in st else "state1" if "state1" in st else "exp_avg"
+
+
+_KIND = {4: "m_codes", 8: "state1", 32: "exp_avg"}
 
 
 def _build(bits, rank):
@@ -33,10 +40,10 @@ def _build(bits, rank):
 
     torch.manual_seed(0)
     model = torch.nn.Module()
-    model.embed_tokens = torch.nn.Embedding(96, 32)
+    model.embed_tokens = torch.nn.Embedding(160, 32)
     model.experts = torch.nn.Parameter(torch.randn(2, 32, 64) * 0.02 + rank)
     model.proj = torch.nn.Linear(32, 32)
-    model.lm_head = torch.nn.Linear(32, 96, bias = False)
+    model.lm_head = torch.nn.Linear(32, 160, bias = False)
     decay = [n for n, _ in model.named_parameters() if "bias" not in n]
     groups = [
         {"params": [p for n, p in model.named_parameters() if n in decay], "weight_decay": 0.01},
@@ -98,6 +105,10 @@ def _case(rank, world, tmp, saved_bits, bits):
     trainer._load_from_checkpoint(directory)
     trainer._load_optimizer_and_scheduler(directory)
     out = {
+        "kinds": (
+            _kind(opt.state[model.embed_tokens.weight]),
+            _kind(opt2.state[model2.embed_tokens.weight]),
+        ),
         "groups_saved": len(opt.param_groups),
         "groups_live": len(opt2.param_groups),
         "base_lrs": list(scheduler2.base_lrs),
@@ -177,12 +188,13 @@ def _spawn(
         return out
 
 
-@pytest.mark.parametrize("saved_bits,bits", [(4, 32), (32, 8)])
+@pytest.mark.parametrize("saved_bits,bits", [(4, 32), (32, 4), (32, 8)])
 def test_ep_trainer_resume_regroups_rank_state_and_scheduler(saved_bits, bits):
     results = _spawn(saved_bits, bits)
     for r in results:
         assert r is not None and "error" not in r, results
         assert r["groups_saved"] != r["groups_live"], r
+        assert r["kinds"] == (_KIND[saved_bits], _KIND[bits]), r
         assert r["weights_equal"] and r["steps"] == [2] and r["finite"], r
         assert r["base_lrs"] == [1e-3] * r["groups_live"], r
         assert r["lrs"] == pytest.approx([1e-3 * (1 - 4 / 10)] * r["groups_live"]), r
