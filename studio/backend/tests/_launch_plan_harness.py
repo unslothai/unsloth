@@ -64,6 +64,8 @@ PROFILES = {
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
+    # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
+    "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
     "txt32_pair_off": {
@@ -76,8 +78,8 @@ PROFILES = {
 
 
 def _ram_avail_gb(ram_gb):
-    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0}[ram_gb]
+    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
+    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0}[ram_gb]
 
 
 def cells(full = None):
@@ -140,6 +142,9 @@ def cells(full = None):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        for gen in (3, 4):
+            add("cuda-linux", model, 6, gen, 128, "x8c48")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
