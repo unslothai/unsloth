@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""KTO after SFT under native TP / FSDP2: the default reference is the in-memory trained policy, not the
-checkpoint on disk (the DPO snapshot, applied to KTO)."""
+"""KTO's default reference after SFT is the in-memory trained policy, not the checkpoint on disk."""
 
 import importlib.util
 import json
@@ -131,5 +130,4 @@ def test_kto_reference_snapshot_native_parallel(tmp_path, mode, arch, trainer):
         assert r["error"] is None, r["error"]
         assert r["sharded"] > 0 and r["same_keys"] and r["sft_moved"] > 0, r
         assert r["policy_kept"] == r["params"], r
-        # Before the fix every reference tensor held the pre-SFT checkpoint weights.
         assert r["ref_diff"] == 0, r

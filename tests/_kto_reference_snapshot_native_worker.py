@@ -109,7 +109,6 @@ try:
         return {k: _full(p.detach(), p, layouts.get(id(p))) for k, p in model.named_parameters()}
 
     trained = policy()
-    # The default reference is the policy as handed to KTO (after SFT), not the checkpoint on disk.
     kto = KTOTrainer(
         model = model,
         processing_class = tok,
