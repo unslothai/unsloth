@@ -694,7 +694,6 @@ class JobManager:
                 self._job.artifact_path = event.get("artifact_path")
                 self._job.execution_type = event.get("execution_type")
                 self._job.dataset = event.get("dataset")
-                # Subscribers get thumbnails; the job keeps the original cells for the download.
                 if isinstance(self._job.dataset, list):
                     event = {
                         **event,

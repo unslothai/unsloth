@@ -53,7 +53,6 @@ function rebuild(input: string) {
 test("the product photos template round-trips through two saves", () => {
   const source = JSON.parse(PRODUCT_PHOTOS).recipe;
   const first = rebuild(PRODUCT_PHOTOS).built;
-  // JSON drops the builders' undefined fields.
   const saved = JSON.parse(JSON.stringify(first.payload.recipe));
   assert.deepEqual(first.errors, []);
   assert.deepEqual(saved.columns, source.columns);

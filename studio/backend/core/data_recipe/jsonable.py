@@ -220,7 +220,7 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
             return None
     try:
         return _open_pil_image_from_bytes(raw_bytes)
-    except Exception:  # A bomb, truncated file or non-image stays as text.
+    except Exception:  # Bombs, truncated files and non-images stay as text.
         return None
 
 

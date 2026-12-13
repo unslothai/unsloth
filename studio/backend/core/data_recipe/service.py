@@ -522,13 +522,12 @@ def _apply_data_designer_sql_inline_config_patch() -> None:
     setattr(SQLValidator, "_unsloth_sql_inline_config_patch_applied", True)
 
 
-# Set by the jobs route on local image presets; stripped before Data Designer sees the config.
 DIFFUSION_ROUTE_KEY = "unsloth_diffusion_route"
 _studio_diffusion_aliases: set[str] = set()
 
 
 def _apply_data_designer_local_image_route_patch() -> None:
-    # Data Designer sends only names like "dall-e-" to /images/generations; Studio's image models match none.
+    # Data Designer routes images only for "dall-e-" names; Studio's image models match none.
     from data_designer.engine.models.facade import ModelFacade  # pyright: ignore[reportMissingImports]
 
     if getattr(ModelFacade, "_unsloth_local_image_route_patch_applied", False):
@@ -539,8 +538,7 @@ def _apply_data_designer_local_image_route_patch() -> None:
     @functools.wraps(original_build)
     def _patched_build(self, prompt, multi_modal_context, kwargs):
         request = original_build(self, prompt, multi_modal_context, kwargs)
-        # Keyed by alias so a remote preset naming the same model keeps its route; an empty model
-        # makes media auto-switch keep the loaded image model.
+        # Keyed by alias, not model; an empty model lets media auto-switch keep the loaded image model.
         if self.model_alias in _studio_diffusion_aliases:
             return dataclasses.replace(request, model = "", messages = None)
         return request

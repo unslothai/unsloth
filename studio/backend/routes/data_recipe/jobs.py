@@ -201,8 +201,6 @@ def _resolve_local_v1_endpoint(request: Request) -> str:
 
 
 def _used_llm_model_aliases(recipe: dict[str, Any], *, image: bool = False) -> set[str]:
-    """model_aliases referenced by an LLM (or, with *image*, an image) column. Narrows the "model loaded"
-    gates so orphan model_config nodes don't block unrelated runs."""
     aliases: set[str] = set()
     for column in recipe.get("columns", []):
         if not isinstance(column, dict):
@@ -401,7 +399,6 @@ def _inject_local_structured_response_format(
         model_configs.extend(new_configs)
 
 
-# Data Designer waits 60s by default; a FLUX image can take minutes.
 _LOCAL_IMAGE_TIMEOUT_S = 600
 
 
@@ -469,7 +466,6 @@ def _inject_local_providers(
     # Orphan model_config nodes never reach /v1, so they must not block runs.
     local_names = {providers[i].get("name") for i in local_indices if providers[i].get("name")}
 
-    # Data Designer uses the first provider when a config omits its provider.
     first = providers[0] if isinstance(providers[0], dict) else {}
     default_name = first.get("name")
     local_configs = []
@@ -483,7 +479,6 @@ def _inject_local_providers(
     uses_local_chat = bool(local_aliases & _used_llm_model_aliases(recipe))
     uses_local_image = bool(local_aliases & _used_llm_model_aliases(recipe, image = True))
 
-    # Point-in-time checks; /v1 still returns a clear error if a model changes later.
     if uses_local_image and not _local_image_model_loaded():
         raise ValueError("No image model loaded. Load one on the Images page, then run the recipe.")
     served, slot = None, None
@@ -539,7 +534,6 @@ def _inject_local_providers(
             from core.data_recipe.service import DIFFUSION_ROUTE_KEY
 
             mc[DIFFUSION_ROUTE_KEY] = True
-            # Keyless callers get a 403 for the default url format.
             params["extra_body"] = {**extra_body, "response_format": "b64_json"}
             params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
             continue

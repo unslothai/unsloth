@@ -139,7 +139,6 @@ def test_unmarked_image_presets_keep_data_designers_own_route(tmp_path, provider
     from core.data_recipe.service import build_config_builder, create_data_designer
 
     endpoint, requests = provider
-    # A remote preset naming the local model still goes to chat.
     recipe = _recipe(endpoint + "/local")
     recipe["model_providers"].append(
         {"name": "remote", "endpoint": endpoint + "/remote", "provider_type": "openai"}
@@ -341,7 +340,6 @@ def test_a_chat_and_image_recipe_explains_keeping_both_models_loaded(inject):
 def test_mixed_recipe_routes_the_image_and_pins_the_chat_quant(inject):
     recipe = _local_recipe(with_llm = True)
     painter, writer = recipe["model_configs"]
-    # Both presets inherit the first provider under the recipe schema.
     painter.pop("provider")
     writer.pop("provider")
     writer.update(model = "unsloth/Qwen3-0.6B", gguf_variant = "Q4_K_M")
