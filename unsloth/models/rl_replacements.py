@@ -991,25 +991,47 @@ def dpo_trainer_prepare_dataset(function_name, function):
     return function
 
 
-def _unsloth_dpo_reference_loadable(policy_sd, ref_sd):
-    # Plain materialised tensors only (not DTensor / quantized / meta), equal shapes, equal tying:
-    # an untied policy loaded into a tied reference writes twice into one tensor.
+def _unsloth_dpo_reference_loadable(
+    policy_sd,
+    ref_sd,
+    policy = None,
+):
+    # Equal tying: an untied policy loaded into a tied reference writes twice into one tensor.
     if policy_sd.keys() != ref_sd.keys():
         return False
     policy_first, ref_first = {}, {}
+    params = None
     for key, value in policy_sd.items():
         ref = ref_sd[key]
-        if (
-            type(value) is not torch.Tensor
-            or type(ref) is not torch.Tensor
-            or value.shape != ref.shape
-            or value.is_meta
-            or ref.is_meta
-        ):
+        if type(ref) is not torch.Tensor or ref.is_meta:
             return False
-        if policy_first.setdefault(value.data_ptr(), key) != ref_first.setdefault(
-            ref.data_ptr(), key
-        ):
+        if type(value) is torch.Tensor:
+            source = value.data_ptr()
+        else:
+            if policy is None or not hasattr(value, "device_mesh"):
+                return False
+            from torch.distributed.tensor import DTensor
+
+            # _local_tensor, not to_local(): its view fails on some subclasses and hides Params4bit under grad.
+            if (
+                type(value) is not DTensor
+                or type(getattr(value, "_local_tensor", None)) is not torch.Tensor
+            ):
+                return False
+            if params is None:
+                from unsloth.models import fsdp2_native, tp_native
+                if not (
+                    tp_native.is_tensor_parallel(policy) or fsdp2_native.is_native_fsdp2(policy)
+                ):
+                    return False
+                params = dict(policy.named_parameters(remove_duplicate = False))
+            if key not in params:
+                return False
+            # Empty local shards have a null data_ptr: detect ties by parameter identity.
+            source = ("shard", id(params[key]))
+        if value.shape != ref.shape or value.is_meta:
+            return False
+        if policy_first.setdefault(source, key) != ref_first.setdefault(ref.data_ptr(), key):
             return False
     return True
 
@@ -1022,10 +1044,32 @@ def _unsloth_dpo_copy_policy_into_reference(
     # Recast first: load_state_dict would round FP32 norm updates into a BF16 reference; .data keeps ties.
     tensors = dict(ref_model.named_parameters(remove_duplicate = False))
     tensors.update(ref_model.named_buffers(remove_duplicate = False))
+    layouts = None
     for key, value in policy_sd.items():
         tensor = tensors.get(key)
         if tensor is not None and tensor.dtype != value.dtype:
             tensor.data = tensor.data.to(value.dtype)
+        if type(value) is not torch.Tensor:
+            if layouts is None:
+                from unsloth.models.tp_native import _full, _param_layouts
+                layouts = _param_layouts(policy)
+                params = dict(policy.named_parameters(remove_duplicate = False))
+            param = params[key]
+            local = value._local_tensor
+            mesh_type = value.device_mesh.device_type
+            if local.device.type == "cpu" and mesh_type != "cpu":
+                # FSDP2 CPUOffloadPolicy keeps shards on the host; NCCL can only gather device tensors.
+                device = torch.device(mesh_type, getattr(torch, mesh_type).current_device())
+                value = type(value).from_local(
+                    local.to(device),
+                    value.device_mesh,
+                    value.placements,
+                    shape = value.shape,
+                    stride = value.stride(),
+                )
+            tensor.detach().copy_(_full(value, param, layouts.get(id(param))))
+            # Alias the reference's storage: this temporary state dict keeps no gathered weights.
+            policy_sd[key] = tensor.detach()
     ref_model.load_state_dict(policy_sd)
     # bfloat16 full finetuning runs the policy's FP32 norms under a bfloat16 autocast forward; the recast reference
     # needs the same, else its FP32 norm outputs reach BF16 projections ("mat1 and mat2 must have the same dtype").
@@ -1054,7 +1098,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             # Unbound calls: rl.py strips every literal `.state_dict()` (legacy vLLM weight loads).
             "    _unsloth_policy_sd = torch.nn.Module.state_dict(self.model)\n"
             # Checked first: load_state_dict writes matching tensors before raising on the rest.
-            "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model)):\n"
+            "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model), self.model):\n"
             "        _unsloth_dpo_copy_policy_into_reference(self.ref_model, _unsloth_policy_sd, self.model)\n"
             "    else:\n"
             # Aliased: a bare `import warnings` here would shadow TRL's module-level one in all of __init__.
@@ -6759,6 +6803,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             _pg_w = logits_to_keep + max_left_pad
                             if _pg_r.shape[1] > _pg_w:
                                 _pg_r = _pg_r[:, -_pg_w:]
+                            elif _pg_r.shape[1] < _pg_w:
+                                # Rows were sized from the micro-batch's own pad; the extra left columns are prompt slots.
+                                _pg_r = torch.nn.functional.pad(_pg_r, (_pg_w - _pg_r.shape[1], 0))
                             return _pg_r
 
                         # Trust only within the verified envelope: re-verify when T or the longest segment grows, like the packed path.
@@ -8911,6 +8958,62 @@ def grpo_trainer_scalerl_hooks(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_scalerl_hooks)
+
+
+def rl_trainer_resumable_repeat_sampler(function_name, function):
+    if function_name == "get_train_dataloader":
+        signature = re.search(r"^([ \t]*)def get_train_dataloader\(self\b", function, re.MULTILINE)
+        if signature is None or "_unsloth_trl_get_train_dataloader" in function:
+            return function
+        spacing = signature.group(1)
+        return (
+            function.replace(
+                "def get_train_dataloader(self", "def _unsloth_trl_get_train_dataloader(self", 1
+            ).rstrip("\n")
+            + f"\n\n{spacing}def get_train_dataloader(self, *args, **kwargs):\n"
+            + f"{spacing}    return _unsloth_forward_repeat_sampler_set_epoch(\n"
+            + f"{spacing}        self._unsloth_trl_get_train_dataloader(*args, **kwargs)\n"
+            + f"{spacing}    )\n"
+        )
+    if (
+        function_name != "_get_train_sampler"
+        or "_unsloth_make_repeat_sampler_resumable(" in function
+    ):
+        return function
+    pieces, cursor = [], 0
+    for match in re.finditer(r"\bRepeatSampler\(", function):
+        if match.start() < cursor:
+            continue
+        depth, end = 0, None
+        for i in range(match.end() - 1, len(function)):
+            if function[i] == "(":
+                depth += 1
+            elif function[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is None:
+            return function
+        pieces.append(function[cursor : match.start()])
+        pieces.append(
+            "_unsloth_make_repeat_sampler_resumable(" + function[match.start() : end + 1] + ")"
+        )
+        cursor = end + 1
+    if not pieces:
+        return function
+    return "".join(pieces) + function[cursor:]
+
+
+_RESUMABLE_REPEAT_SAMPLER_IMPORT = (
+    "from unsloth.utils.repeat_sampler import (\n"
+    "    make_repeat_sampler_resumable as _unsloth_make_repeat_sampler_resumable,\n"
+    "    forward_repeat_sampler_set_epoch as _unsloth_forward_repeat_sampler_set_epoch,\n"
+    ")"
+)
+for _sampler_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_FUNCTIONS[_sampler_trainer].append(rl_trainer_resumable_repeat_sampler)
+    RL_PRE_ITEMS[_sampler_trainer].append(_RESUMABLE_REPEAT_SAMPLER_IMPORT)
 
 
 def _unsloth_grpo_is_metric_values(delta, flat_is_ratio, mask, sequence_level):

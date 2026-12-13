@@ -171,6 +171,9 @@ ROCM_KERNEL_CONFIGS: dict = {
         128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
 }
+# gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
+ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {

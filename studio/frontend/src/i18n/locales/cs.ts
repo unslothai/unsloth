@@ -797,6 +797,13 @@ export const cs = {
     seedPlaceholder: "Výchozí hodnota modulu",
     seedHelp:
       "Nastaví náhodný seed modulu. Souběžné chaty mohou vzorkované odpovědi přesto ovlivnit.",
+    strataMtp: "Návrhová vrstva (MTP)",
+    strataAuto: "Automaticky",
+    strataOn: "Zapnuto",
+    strataOff: "Vypnuto",
+    strataMtpHelp: "Odhaduje několik tokenů dopředu, takže odpovědi přicházejí rychleji. Vypnuto využívá asi o 1 GB méně paměti GPU.",
+    strataParallel: "Paralelní požadavky",
+    strataParallelHelp: "Kolik požadavků Strata zpracovává najednou. Automaticky je přizpůsobí GPU. Některé modely odpovídají vždy jen na jeden.",
     default: "Výchozí",
     installRequired: "vyžaduje instalaci",
     ownerRequired: "Požádejte vlastníka Unsloth o instalaci tohoto modulu.",
@@ -1495,6 +1502,10 @@ export const cs = {
       active: "Aktivní",
       inactive: "Deaktivováno",
       regenerate: "Znovu vygenerovat kód nastavení",
+      setupPending: "Čeká",
+      setupWaiting: "Ještě se nepřihlásil pomocí kódu nastavení.",
+      setupExpired: "Platnost kódu nastavení vypršela. Nový vytvoříte pomocí Znovu vygenerovat kód nastavení.",
+      setupPasswordNotSet: "Kód nastavení byl použit, ale heslo zatím nebylo zvoleno. Pokud se nemůže přihlásit, použijte Znovu vygenerovat kód nastavení.",
       resetTitle: "Obnovit heslo účtu {username}?",
       resetDescription:
         "Opětovným vygenerováním kódu nastavení se nahradí heslo účtu {username}, uživatel bude odhlášen a jeho klíče API budou odvolány. Předejte mu nový kód, aby si mohl znovu zvolit heslo.",
@@ -1792,14 +1803,12 @@ export const cs = {
     },
     keyboardShortcuts: {
       title: "Klávesové zkratky",
-      intro:
-        "Pokud chcete zkratku změnit, vyberte kombinaci kláves a potom stiskněte nové klávesy",
+      intro: "Zkontrolujte a změňte klávesové zkratky",
       searchPlaceholder: "Hledat zkratky…",
       keystrokePlaceholder: "Stiskněte zkratku, kterou chcete vyhledat",
       searchByKeystrokes: "Hledat podle kláves",
       searchByName: "Hledat podle názvu",
       noResults: "Hledání neodpovídají žádné zkratky.",
-      unassigned: "žádná",
       recording: "Stiskněte posloupnost kláves",
       needsModifier:
         "Přidejte ⌘, Ctrl nebo Alt. Samotná klávesa by zachytávala psaní.",
@@ -1813,6 +1822,10 @@ export const cs = {
       metaUnsupported: "Klávesu Windows nelze ve zkratkách použít.",
       altGraphUnsupported: "Kombinace s AltGr nelze použít jako zkratky.",
       desktopOnly: "Pouze v desktopové aplikaci",
+      all: "Vše",
+      addShortcut: "Přidat zkratku",
+      remove: "Odebrat zkratku",
+      sendMultilineDescription: "Enter odešle jeden řádek, {mod} odešle víceřádkovou zprávu",
       groups: {
         composer: "Pole zprávy",
         chat: "Chat",

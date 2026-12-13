@@ -6491,7 +6491,6 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
 
 
 def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
-    """FLUX.3 Base conditioning blocks run once per render (diffusion_cond_blocks): pinned after the per-step blocks."""
     try:
         from .diffusion_cond_blocks import resident_last_test
         return resident_last_test(module, device)
@@ -10244,6 +10243,50 @@ def _deferred_pin_mib(module: Any) -> int:
         return _module_host_mib(module)
 
 
+BACKGROUND_GGUF_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_GGUF_SLABS"
+
+
+def _background_gguf_arena(groups: list) -> Any:
+    """The plan still prices GGUF bytes per weight, as an upper bound."""
+    if _env_off(BACKGROUND_GGUF_SLABS_ENV):
+        return None
+    gguf = _gguf_parameter_class()
+    if gguf is None or not callable(getattr(gguf, "as_tensor", None)):
+        return None
+    import torch
+    from .diffusion_pinned_arena import PinnedArena, _pow2_ceil, arena_reserved_bytes
+
+    raw = []
+    for group in groups:
+        for src in group.cpu_param_dict.values():
+            if (
+                type(src) is not gguf
+                or src.device.type != "cpu"
+                or not src.numel()
+                or src.is_pinned()
+            ):
+                continue
+            if src.dtype != torch.uint8 or not src.is_contiguous() or src.quant_type is None:
+                return None
+            raw.append(src.as_tensor())
+    slab = 64 << 20
+    if not raw or arena_reserved_bytes(raw, slab) >= sum(_pow2_ceil(t.nbytes) for t in raw):
+        return None
+    return PinnedArena(slab_bytes = slab, expected_bytes = sum(t.nbytes for t in raw))
+
+
+def _background_pin_one(src: Any, arena: Any, gguf_arena: Any) -> Any:
+    import torch
+
+    if type(src) is torch.Tensor:
+        return arena.pin_plain(src)
+    if gguf_arena is None or type(src) is not _gguf_parameter_class():
+        return src.pin_memory()
+    # As in _registered_pin: wrap the packed bytes in the original quant, never dequantized.
+    pinned = gguf_arena.pin_plain(src.as_tensor())
+    return type(src)(pinned, requires_grad = False, quant_type = src.quant_type)
+
+
 class _GroupPinner:
     """Pins a streamed module's offload groups on a worker thread, first block first.
 
@@ -10279,6 +10322,7 @@ class _GroupPinner:
         # logical bytes served by a tied partner's pinned copy (``pinned`` still counts them, as the cap charged them)
         self.shared_bytes = 0
         self.arena = None
+        self.gguf_arena = None
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self._stop = threading.Event()
@@ -10520,6 +10564,7 @@ class _GroupPinner:
             arena = None
             if not self.fast and _background_slab_pins():
                 from .diffusion_pinned_arena import PinnedArena, packable_bytes
+
                 arena = PinnedArena(
                     expected_bytes = packable_bytes(
                         src
@@ -10529,6 +10574,8 @@ class _GroupPinner:
                     )
                 )
                 self.arena = arena
+                if self.byte_cap is None:
+                    self.gguf_arena = _background_gguf_arena(self.groups)
             pin = self._tied_pin_sharer(arena)
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
@@ -10554,7 +10601,6 @@ class _GroupPinner:
                         for tensor, src, future in copies.pop(id(group))
                     ]
                 elif arena is not None:
-                    # GGUF keeps its own pin, which preserves the class
                     placed = [
                         (
                             tensor,
@@ -10562,9 +10608,7 @@ class _GroupPinner:
                             pin(
                                 tensor,
                                 src,
-                                lambda s: arena.pin_plain(s)
-                                if type(s) is torch.Tensor
-                                else s.pin_memory(),
+                                lambda s: _background_pin_one(s, arena, self.gguf_arena),
                             ),
                         )
                         for tensor, src in self._unpinned(group)
@@ -10604,7 +10648,10 @@ class _GroupPinner:
                 if self.fast:
                     how = ", registered"
                 elif self.arena is not None:
-                    how = ", in %.2f GiB of slabs" % (self.arena.reserved_bytes / 2**30)
+                    reserved = self.arena.reserved_bytes
+                    if self.gguf_arena is not None:
+                        reserved += self.gguf_arena.reserved_bytes
+                    how = ", in %.2f GiB of slabs" % (reserved / 2**30)
                 else:
                     how = ""
                 if self.shared_bytes:

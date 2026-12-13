@@ -802,6 +802,13 @@ export const es419 = {
     seedPlaceholder: "Predeterminado del motor",
     seedHelp:
       "Establece la semilla aleatoria del motor. Los chats simultáneos aún pueden cambiar las respuestas muestreadas.",
+    strataMtp: "Capa de borrador (MTP)",
+    strataAuto: "Automático",
+    strataOn: "Activado",
+    strataOff: "Desactivado",
+    strataMtpHelp: "Adivina varios tokens por adelantado para que las respuestas lleguen más rápido. Desactivado usa cerca de 1 GB menos de memoria de GPU.",
+    strataParallel: "Solicitudes en paralelo",
+    strataParallelHelp: "Cuántas solicitudes responde Strata a la vez. Automático lo ajusta a la GPU. Algunos modelos responden una a la vez.",
     default: "Predeterminado",
     installRequired: "requiere instalación",
     ownerRequired: "Pide al propietario de Unsloth que instale este motor.",
@@ -1501,6 +1508,10 @@ export const es419 = {
       active: "Activada",
       inactive: "Desactivada",
       regenerate: "Regenerar código de configuración",
+      setupPending: "Pendiente",
+      setupWaiting: "Aún no inició sesión con el código de configuración.",
+      setupExpired: "El código de configuración venció. Usa Regenerar código de configuración para crear uno nuevo.",
+      setupPasswordNotSet: "Usó el código de configuración pero no eligió una contraseña. Si no puede entrar, usa Regenerar código de configuración.",
       resetTitle: "¿Restablecer la contraseña de {username}?",
       resetDescription:
         "Regenerar el código de configuración reemplaza la contraseña de {username}, cierra sus sesiones y revoca sus claves de API. Dale el código nuevo para que vuelva a elegir una contraseña.",
@@ -1799,14 +1810,12 @@ export const es419 = {
     },
     keyboardShortcuts: {
       title: "Atajos de teclado",
-      intro:
-        "Para cambiar un atajo, selecciona la combinación de teclas y luego presiona las nuevas teclas",
+      intro: "Revisa y cambia los atajos de teclado",
       searchPlaceholder: "Buscar atajos…",
       keystrokePlaceholder: "Presiona un atajo para buscar",
       searchByKeystrokes: "Buscar por teclas",
       searchByName: "Buscar por nombre",
       noResults: "Ningún atajo coincide con esa búsqueda.",
-      unassigned: "Sin asignar",
       recording: "Presiona la secuencia de teclas",
       needsModifier:
         "Agrega ⌘, Ctrl o Alt. Una tecla sola capturaría lo que escribes.",
@@ -1822,6 +1831,10 @@ export const es419 = {
       altGraphUnsupported:
         "Las combinaciones con AltGr no se pueden usar como atajos.",
       desktopOnly: "Solo en la aplicación de escritorio",
+      all: "Todos",
+      addShortcut: "Agregar atajo",
+      remove: "Quitar atajo",
+      sendMultilineDescription: "Enter para enviar una sola línea o {mod} para enviar un mensaje de varias líneas",
       groups: {
         composer: "Redactor",
         chat: "Chat",

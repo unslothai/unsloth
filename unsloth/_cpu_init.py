@@ -73,6 +73,11 @@ from .import_fixes import fix_peft_stale_torchao_import_error
 fix_peft_stale_torchao_import_error()
 del fix_peft_stale_torchao_import_error
 
+from .import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+fix_peft_torchao_missing_tensor_subclass()
+del fix_peft_torchao_missing_tensor_subclass
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -518,6 +523,11 @@ def to_sharegpt(*args, **kwargs):
     return _to_sharegpt(*args, **kwargs)
 
 
+def add_new_tokens(*args, **kwargs):
+    from unsloth_zoo.tokenizer_utils import add_new_tokens as _add_new_tokens
+    return _add_new_tokens(*args, **kwargs)
+
+
 def PatchDPOTrainer():
     """No-op like the GPU route: TRL's DPO / ORPO / CPO trainers run as is on CPU."""
 
@@ -887,6 +897,62 @@ _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
 
 
+def _checkpoint_lora_is_float32(checkpoint):
+    path = os.path.join(checkpoint, "adapter_model.safetensors")
+    if not os.path.isfile(path):
+        return False
+    try:
+        from safetensors import safe_open
+        with safe_open(path, framework = "pt") as f:
+            for key in f.keys():
+                if ".lora_" in key:
+                    return f.get_slice(key).get_dtype() == "F32"
+    except Exception:
+        return False
+    return False
+
+
+def _install_cpu_float32_lora_resume():
+    # bf16 lora_dtype runs save float32 adapters; reloading them into bf16 params rounds updates away.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    load = getattr(Trainer, "_load_from_checkpoint", None)
+    if load is None or getattr(load, "_unsloth_cpu_float32_lora", False):
+        return
+
+    @functools.wraps(load)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        target = self.model if model is None else model
+        marked = any(
+            vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+            for c in (target, getattr(target, "base_model", None))
+            if c is not None and hasattr(c, "__dict__")
+        )
+        if (
+            marked
+            and isinstance(resume_from_checkpoint, (str, os.PathLike))
+            and _checkpoint_lora_is_float32(resume_from_checkpoint)
+        ):
+            from unsloth_zoo.cpu.loader import _cast_lora_adapters
+            _cast_lora_adapters(target, torch.float32)
+        return load(self, resume_from_checkpoint, model, *args, **kwargs)
+
+    _load_from_checkpoint._unsloth_cpu_float32_lora = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+
+_install_cpu_float32_lora_resume()
+del _install_cpu_float32_lora_resume
+
+
 def _cpu_router_collate(collator, examples):
     # A real attention_mask would disable packed-document isolation.
     batch = type(collator).torch_call(collator, examples)
@@ -914,6 +980,23 @@ def _install_cpu_context_parallel():
         "context_parallel_backend",
         "context_parallel_rotate_method",
     )
+    cp_defaults = (1, "auto", "allgather")
+    config_init = _SFTConfig.__init__
+    config_fields = getattr(_SFTConfig, "__dataclass_fields__", {})
+
+    @functools.wraps(config_init)
+    def config_with_cp_fields(self, *args, **kwargs):
+        # Stock TRL lacks the GPU route's CP fields (same defaults); validated when a trainer requests CP.
+        cp = {
+            key: kwargs.pop(key, default)
+            for key, default in zip(cp_keys, cp_defaults)
+            if key not in config_fields
+        }
+        config_init(self, *args, **kwargs)
+        for key, value in cp.items():
+            setattr(self, key, value)
+
+    _SFTConfig.__init__ = config_with_cp_fields
     state = {}
 
     @functools.wraps(original_init)
@@ -1054,6 +1137,7 @@ __all__ = [
     "train_on_responses_only",
     "check_dataset",
     "to_sharegpt",
+    "add_new_tokens",
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "UnslothTrainer",

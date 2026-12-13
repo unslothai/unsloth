@@ -660,6 +660,17 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
+    path = _odf(
+        tmp_path / "ruby.odt",
+        "<office:text><text:p>Guide: "
+        "<text:ruby><text:ruby-base><text:span>東京</text:span></text:ruby-base>"
+        "<text:ruby-text>とうきょう</text:ruby-text></text:ruby>"
+        "都の交通</text:p></office:text>",
+    )
+    assert _text(path) == "Guide: 東京都の交通"
+
+
 def test_odt_reads_paragraphs_spaces_notes_and_tables(tmp_path):
     assert _text(build_odt(tmp_path / "memo.odt")) == (
         "Quarterly report\nRevenue  increased [see appendix].\nZebramarker | 1200"

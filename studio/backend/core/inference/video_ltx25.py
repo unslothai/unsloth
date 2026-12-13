@@ -1375,6 +1375,8 @@ class Ltx25TextEncoderClient:
         """The next worker reply. With ``request_id``, an error for another request (one a cancel abandoned) is skipped
         rather than raised, so it cannot fail the encode that follows."""
         began = time.monotonic()
+        parts: list = []
+        offset = 0
         while True:
             if cancel is not None and cancel.is_set():
                 from .video_families import VIDEO_CANCELLED_MSG
@@ -1393,6 +1395,31 @@ class Ltx25TextEncoderClient:
                     raise TextEncoderWorkerError(
                         f"The LTX-2.5 text encoder worker timed out while {what}."
                     )
+                continue
+            if msg.get("type") == "conditioning_bytes" or "inline_rows" in msg:
+                if msg.get("id") != request_id:
+                    continue  # a cancelled request may have left a partial reply in the queue
+                if "inline_rows" in msg:
+                    count = msg.pop("inline_rows")
+                    if offset or len(parts) != 2 * (count or 1):
+                        raise TextEncoderWorkerError("Incomplete Gemma conditioning reply.")
+                    if count:
+                        msg["rows"] = list(zip(parts[::2], parts[1::2]))
+                    else:
+                        msg["embeds"], msg["mask"] = parts
+                    return msg
+                import torch
+
+                if msg["offset"] != offset:
+                    raise TextEncoderWorkerError("Out-of-order Gemma conditioning reply.")
+                if not offset:
+                    parts.append(torch.empty(msg["shape"], dtype = msg["dtype"], device = "cpu"))
+                target = parts[-1].reshape(-1).view(torch.uint8).numpy()
+                data = msg["data"]
+                target[offset : offset + data.size] = data
+                offset += data.size
+                if offset == target.size:
+                    offset = 0
                 continue
             if msg.get("type") == "error":
                 if (

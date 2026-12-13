@@ -802,6 +802,13 @@ export const pl = {
     seedPlaceholder: "Domyślne silnika",
     seedHelp:
       "Ustawia losowe ziarno silnika. Równoczesne czaty nadal mogą zmieniać próbkowane odpowiedzi.",
+    strataMtp: "Warstwa szkicu (MTP)",
+    strataAuto: "Automatycznie",
+    strataOn: "Włączona",
+    strataOff: "Wyłączona",
+    strataMtpHelp: "Odgaduje kilka tokenów naprzód, dzięki czemu odpowiedzi przychodzą szybciej. Wyłączona zużywa około 1 GB mniej pamięci GPU.",
+    strataParallel: "Równoległe żądania",
+    strataParallelHelp: "Ile żądań Strata obsługuje jednocześnie. Automatycznie dopasowuje to do GPU. Niektóre modele odpowiadają na jedno żądanie naraz.",
     default: "Domyślny",
     installRequired: "wymaga instalacji",
     ownerRequired: "Poproś właściciela Unsloth o zainstalowanie tego silnika.",
@@ -1503,6 +1510,10 @@ export const pl = {
       active: "Włączone",
       inactive: "Wyłączone",
       regenerate: "Wygeneruj nowy kod konfiguracji",
+      setupPending: "Oczekuje",
+      setupWaiting: "Jeszcze nie zalogowano się kodem konfiguracji.",
+      setupExpired: "Kod konfiguracji wygasł. Użyj opcji Wygeneruj nowy kod konfiguracji, aby utworzyć nowy.",
+      setupPasswordNotSet: "Kod konfiguracji został użyty, ale hasło nie zostało wybrane. Jeśli logowanie nie działa, użyj opcji Wygeneruj nowy kod konfiguracji.",
       resetTitle: "Zresetować hasło użytkownika {username}?",
       resetDescription:
         "Wygenerowanie nowego kodu konfiguracji zastąpi hasło użytkownika {username}, wyloguje go i unieważni jego klucze API. Przekaż mu nowy kod, aby mógł ponownie wybrać hasło.",
@@ -1801,14 +1812,12 @@ export const pl = {
     },
     keyboardShortcuts: {
       title: "Skróty klawiaturowe",
-      intro:
-        "Aby zmienić skrót, wybierz kombinację klawiszy, a następnie naciśnij nowe klawisze",
+      intro: "Przeglądaj i zmieniaj skróty klawiszowe",
       searchPlaceholder: "Szukaj skrótów…",
       keystrokePlaceholder: "Naciśnij skrót, aby wyszukać",
       searchByKeystrokes: "Szukaj według klawiszy",
       searchByName: "Szukaj według nazwy",
       noResults: "Żaden skrót nie pasuje do wyszukiwania.",
-      unassigned: "brak",
       recording: "Naciśnij sekwencję klawiszy",
       needsModifier:
         "Dodaj ⌘, Ctrl lub Alt. Sam klawisz przechwytywałby wpisywany tekst.",
@@ -1823,6 +1832,10 @@ export const pl = {
       metaUnsupported: "Klawisza Windows nie można używać w skrótach.",
       altGraphUnsupported: "Kombinacji z AltGr nie można używać jako skrótów.",
       desktopOnly: "Tylko aplikacja komputerowa",
+      all: "Wszystkie",
+      addShortcut: "Dodaj skrót",
+      remove: "Usuń skrót",
+      sendMultilineDescription: "Enter wysyła jeden wiersz, {mod} wysyła wiadomość wielowierszową",
       groups: {
         composer: "Pole wiadomości",
         chat: "Czat",

@@ -299,6 +299,91 @@ def test_gemini_reimport_picks_up_a_completed_answer(monkeypatch, tmp_path, upda
     assert "Complete answer" in texts and "Partial" not in texts
 
 
+def test_gemini_reimport_applies_batched_patch_and_order(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+
+    def result(text):
+        return [{"functionResponse": {"response": {"output": text}}}]
+
+    records = [
+        _GEMINI_HEAD,
+        _turn("u1", "user", "Hi"),
+        _turn(
+            "g1",
+            "gemini",
+            "Partial",
+            toolCalls = [
+                {"id": "c1", "name": "read", "args": {}, "result": result("partial result")}
+            ],
+        ),
+        _turn("u2", "user", "More"),
+        _turn("g2", "gemini", "Second answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    records.append(
+        {
+            "$patch": {
+                "updates": [
+                    {
+                        "id": "g1",
+                        "content": "Complete answer",
+                        "toolCalls": [{"id": "c1", "result": result("complete result")}],
+                    }
+                ],
+                "orderIds": ["u1", "g1"],
+            }
+        }
+    )
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    rows = _chat(gemini.SOURCE, _GEMINI_SID)[1]
+    texts = _texts(rows)
+    assert {"More", "Second answer", "Hi", "Complete answer", "complete result"} <= set(texts)
+    assert {"Partial", "partial result"}.isdisjoint(texts)
+    by_text = {
+        next(part["text"] for part in row["content"] if part.get("type") == "text"): row
+        for row in rows
+    }
+    assert by_text["More"]["parentId"] is None
+    assert by_text["Second answer"]["parentId"] == by_text["More"]["id"]
+    assert by_text["Hi"]["parentId"] == by_text["Second answer"]["id"]
+    assert by_text["Complete answer"]["parentId"] == by_text["Hi"]["id"]
+
+
+def test_gemini_reimport_reparents_messages_moved_by_order(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+    records = [
+        _GEMINI_HEAD,
+        _turn("u1", "user", "Hi"),
+        _turn("g1", "gemini", "First answer"),
+        _turn("u2", "user", "More"),
+        _turn("g2", "gemini", "Second answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1"]}}])
+    run_import(gemini.SOURCE)
+    rows = _chat(gemini.SOURCE, _GEMINI_SID)[1]
+    by_text = {
+        next(part["text"] for part in row["content"] if part.get("type") == "text"): row
+        for row in rows
+    }
+    assert len(rows) == 4
+    assert by_text["More"]["parentId"] is None
+    assert by_text["Second answer"]["parentId"] == by_text["More"]["id"]
+    assert by_text["Hi"]["parentId"] == by_text["Second answer"]["id"]
+    assert by_text["First answer"]["parentId"] == by_text["Hi"]["id"]
+
+
+def test_gemini_full_order_patch_is_not_a_rewrite(tmp_path):
+    path = tmp_path / "session-x.jsonl"
+    records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Hello")]
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1", "u1"]}}])
+    _, messages, rewrites, _ = gemini._replay(path)
+    assert [m["id"] for m in messages] == ["u1", "g1"] and rewrites == 0
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     _json(home / "projects.json", {"projects": {"/Users/me/app": "app"}})

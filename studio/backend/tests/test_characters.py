@@ -1027,15 +1027,6 @@ def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
     assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
 
 
-def test_closest_effort_rounds_down_then_up():
-    from utils.reasoning_levels import closest_effort
-
-    assert closest_effort("medium", ["low", "high"]) == "low"
-    assert closest_effort("minimal", ["low", "high"]) == "low"
-    assert closest_effort("max", ["none", "low"]) == "low"
-    assert closest_effort("high", []) == "high"
-
-
 def test_malformed_assistant_extension_reads_as_clean_settings(client):
     card = {
         **V2,

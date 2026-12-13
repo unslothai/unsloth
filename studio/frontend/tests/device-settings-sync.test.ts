@@ -215,6 +215,22 @@ test("turning Glass on sends its style with it, so another device's newer style 
   ]);
 });
 
+test("an account menu saved on the old default layout moves to the new one and syncs it back", async () => {
+  freshBrowser();
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { ...usePlusMenuPrefsStore.getInitialState().pins, computerUse: true, mcp: false };
+  account = { ...empty, saved: true, plusMenu: { pins: v1Pins, order: v1Order } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  const state = usePlusMenuPrefsStore.getState();
+  assert.equal(state.pins.mcp, true);
+  assert.equal(state.pins.computerUse, false);
+  assert.deepEqual(state.order, [...PLUS_MENU_ORDER]);
+  const sent = puts.find((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === 2);
+  assert.ok(sent, "the upgraded layout is sent to the account");
+});
+
 test("resetting the plus menu sends default pins and order even if one already matched here", async () => {
   freshBrowser();
   account = {

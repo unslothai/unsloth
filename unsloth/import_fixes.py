@@ -6546,12 +6546,14 @@ def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return
     try:
-        from transformers import core_model_loading
         from transformers.trainer import Trainer
     except Exception:
         return
-    if not hasattr(core_model_loading, "revert_weight_conversion"):
-        return
+    try:
+        from transformers import core_model_loading
+    except ImportError:
+        core_model_loading = None
+    can_convert = hasattr(core_model_loading, "revert_weight_conversion")
     load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
     load_best_model = getattr(Trainer, "_load_best_model", None)
     if load_from_checkpoint is None or getattr(
@@ -6572,7 +6574,38 @@ def patch_trainer_resume_converted_weights():
         return model
 
     def _run(trainer, original, checkpoint_dir, model, call):
-        target = _plain_model(trainer, model) if checkpoint_dir else None
+        # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
+        peft = trainer.model if model is None else model
+        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and hasattr(
+            peft, "_unsloth_full_finetuning"
+        ):
+            import torch
+            bf16 = {
+                key.split(".lora_", 1)[1].split(".")[1]
+                for key, p in peft.named_parameters()
+                if p.requires_grad
+                and p.dtype == torch.bfloat16
+                and ".lora_" in key
+                and "." in key.split(".lora_", 1)[1]
+            }
+            if bf16:
+                original_load = peft.load_adapter
+                previous = vars(peft).get("load_adapter")
+
+                def load_adapter(model_id, adapter_name, *args, **kwargs):
+                    if adapter_name in bf16:
+                        kwargs.setdefault("autocast_adapter_dtype", False)
+                    return original_load(model_id, adapter_name, *args, **kwargs)
+
+                peft.load_adapter = load_adapter
+                try:
+                    return call()
+                finally:
+                    if previous is None:
+                        del peft.load_adapter
+                    else:
+                        peft.load_adapter = previous
+        target = _plain_model(trainer, model) if can_convert and checkpoint_dir else None
         restored = []
         if target is not None and os.path.isdir(checkpoint_dir):
             try:

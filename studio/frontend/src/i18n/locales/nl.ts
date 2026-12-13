@@ -802,6 +802,13 @@ export const nl = {
     seedPlaceholder: "Standaard van engine",
     seedHelp:
       "Stelt de willekeurige seed van de engine in. Gelijktijdige chats kunnen gesamplede antwoorden nog steeds beïnvloeden.",
+    strataMtp: "Conceptlaag (MTP)",
+    strataAuto: "Automatisch",
+    strataOn: "Aan",
+    strataOff: "Uit",
+    strataMtpHelp: "Raadt meerdere tokens vooruit zodat antwoorden sneller komen. Uit gebruikt ongeveer 1 GB minder GPU-geheugen.",
+    strataParallel: "Parallelle verzoeken",
+    strataParallelHelp: "Hoeveel verzoeken Strata tegelijk beantwoordt. Automatisch stemt dit af op de GPU. Sommige modellen beantwoorden één verzoek tegelijk.",
     default: "Standaard",
     installRequired: "installatie vereist",
     ownerRequired:
@@ -1507,6 +1514,10 @@ export const nl = {
       active: "Ingeschakeld",
       inactive: "Uitgeschakeld",
       regenerate: "Installatiecode opnieuw genereren",
+      setupPending: "Openstaand",
+      setupWaiting: "Heeft nog niet ingelogd met de installatiecode.",
+      setupExpired: "De installatiecode is verlopen. Gebruik Installatiecode opnieuw genereren om een nieuwe te maken.",
+      setupPasswordNotSet: "Heeft de installatiecode gebruikt maar nog geen wachtwoord gekozen. Gebruik Installatiecode opnieuw genereren als inloggen niet lukt.",
       resetTitle: "Wachtwoord van {username} resetten?",
       resetDescription:
         "Als je de installatiecode opnieuw genereert, wordt het wachtwoord van {username} vervangen, wordt deze persoon uitgelogd en worden de bijbehorende API-sleutels ingetrokken. Geef de nieuwe code door, zodat er opnieuw een wachtwoord kan worden gekozen.",
@@ -1803,14 +1814,12 @@ export const nl = {
     },
     keyboardShortcuts: {
       title: "Sneltoetsen",
-      intro:
-        "Om een sneltoets te wijzigen, selecteer je de toetscombinatie en typ je daarna de nieuwe toetsen",
+      intro: "Bekijk en wijzig sneltoetsen",
       searchPlaceholder: "Sneltoetsen zoeken…",
       keystrokePlaceholder: "Druk op een sneltoets om te zoeken",
       searchByKeystrokes: "Zoeken op toetsaanslagen",
       searchByName: "Zoeken op naam",
       noResults: "Geen sneltoetsen komen overeen met die zoekopdracht.",
-      unassigned: "geen",
       recording: "Druk op een toetsreeks",
       needsModifier:
         "Voeg ⌘, Ctrl of Alt toe. Een losse toets zou typen onderscheppen.",
@@ -1827,6 +1836,10 @@ export const nl = {
       altGraphUnsupported:
         "Combinaties met AltGr kunnen niet als sneltoets worden gebruikt.",
       desktopOnly: "Alleen desktopapp",
+      all: "Alle",
+      addShortcut: "Sneltoets toevoegen",
+      remove: "Sneltoets verwijderen",
+      sendMultilineDescription: "Enter om één regel te versturen of {mod} om een bericht met meerdere regels te versturen",
       groups: {
         composer: "Invoerveld",
         chat: "Chat",

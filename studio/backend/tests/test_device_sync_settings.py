@@ -136,7 +136,12 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
     }
-    plus_menu = {"pins": {"mcp": True}, "order": ["mcp", "skills"], "pinnedPromptIds": ["p1"]}
+    plus_menu = {
+        "pins": {"mcp": True},
+        "order": ["mcp", "skills"],
+        "pinnedPromptIds": ["p1"],
+        "layout": 2,
+    }
     client.put("/api/settings/client-preferences", json = {"chat": chat, "plusMenu": plus_menu})
     client.put("/api/settings/client-preferences", json = {"timeFormat": "24h", "spellcheck": False})
     body = client.get("/api/settings/client-preferences").json()
@@ -144,6 +149,7 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
     assert body["plusMenu"]["pins"] == {"mcp": True}
     assert body["plusMenu"]["order"] == ["mcp", "skills"]
     assert body["plusMenu"]["pinnedPromptIds"] == ["p1"]
+    assert body["plusMenu"]["layout"] == 2
     assert body["timeFormat"] == "24h"
     assert body["spellcheck"] is False
 

@@ -6754,6 +6754,13 @@ def _install_trainer_hooks():
 
     @functools.wraps(original_create_optimizer)
     def create_optimizer(self, *args, **kwargs):
+        if (
+            is_native_fsdp2(getattr(self, "model", None))
+            and getattr(self, "optimizer", None) is None
+        ):
+            # Eval/predict before train leave units gathered: the optimizer must bind shards, not copies.
+            from .fsdp2_save import _reshard_units, fsdp2_units
+            _reshard_units(fsdp2_units(self.model))
         optimizer = original_create_optimizer(self, *args, **kwargs)
         if is_native_fsdp2(getattr(self, "model", None)):
             # Before the LR scheduler records one base LR per group.
@@ -8064,6 +8071,50 @@ def native_fsdp2_shard_teachers(trainer):
     return [m for m in done.values() if is_native_fsdp2(m)]
 
 
+@torch.no_grad()
+def _sync_replicated_reference(model, target_model, alpha):
+    from .tp_native import _full, _param_layouts
+
+    # accelerate keeps torch.compile wrappers (`_orig_mod.` names) on either model.
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    while hasattr(target_model, "_orig_mod"):
+        target_model = target_model._orig_mod
+    policy = dict(model.named_parameters())
+    reference = dict(target_model.named_parameters())
+    if policy.keys() != reference.keys():
+        raise ValueError(
+            "Unsloth: reference sync needs matching policy and reference parameter names."
+        )
+    layouts = _param_layouts(model)
+    # Policy order: the gathers are collectives, so every rank must walk the same order.
+    for name, param in policy.items():
+        target = reference[name]
+        value = param.detach()
+        mesh = getattr(value, "device_mesh", None)
+        if mesh is not None and value.device.type != mesh.device_type:
+            # CPUOffloadPolicy keeps shards on host; NCCL meshes have no CPU collectives.
+            value = value.to(mesh.device_type)
+        value = _full(value, param, layouts.get(id(param)))
+        target.mul_(1.0 - alpha).add_(value.to(device = target.device), alpha = alpha)
+        del value
+
+
+def _install_reference_sync(trainer):
+    if not getattr(getattr(trainer, "args", None), "sync_ref_model", False):
+        return
+    from .tp_native import is_tensor_parallel
+
+    if not (is_tensor_parallel(trainer.model) or is_native_fsdp2(trainer.model)):
+        return
+    from trl.trainer.callbacks import SyncRefModelCallback
+
+    for callback in trainer.callback_handler.callbacks:
+        if type(callback) is SyncRefModelCallback and callback.ref_model is not None:
+            if not any(hasattr(p, "device_mesh") for p in callback.ref_model.parameters()):
+                callback.sync_target_model = _sync_replicated_reference
+
+
 def wrap_native_fsdp2_shard_reference(trainer_cls):
     original_init = trainer_cls.__init__
     if getattr(original_init, "_unsloth_fsdp2_shard_ref", False):
@@ -8074,6 +8125,7 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
         original_init(self, *args, **kwargs)
         native_fsdp2_shard_reference(self)
         native_fsdp2_shard_teachers(self)
+        _install_reference_sync(self)
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
@@ -8136,6 +8188,29 @@ def _hold_reference_root(function):
                     model.reshard()
 
     wrapped._unsloth_fsdp2_shard_ref = True
+    return wrapped
+
+
+def _restore_shards_after_eval(trainer, method):
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        model = trainer.model
+        if getattr(trainer, "is_in_train", False) or not is_native_fsdp2(model):
+            return method(*args, **kwargs)
+        from .fsdp2_save import _reshard_units, fsdp2_units
+
+        # Eval leaves units gathered; adapter switches can clear shard requires_grad.
+        units = fsdp2_units(model)
+        _reshard_units(units)
+        saved = [(p, p.requires_grad) for p in model.parameters()] if _is_peft(model) else ()
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _reshard_units(units)
+            for p, enabled in saved:
+                if p.requires_grad != enabled:
+                    p.requires_grad_(enabled)
+
     return wrapped
 
 
@@ -8208,4 +8283,9 @@ def native_fsdp2_trainer_setup(
         return shard_model(model, config)
     if trainer is not None and is_native_fsdp2(getattr(trainer, "model", None)):
         _scaler_for_native(trainer)
+        # Generated TRL trainers may already have captured the base Trainer methods.
+        for name in ("evaluate", "predict"):
+            method = getattr(trainer, name, None)
+            if callable(method):
+                setattr(trainer, name, _restore_shards_after_eval(trainer, method))
     return model

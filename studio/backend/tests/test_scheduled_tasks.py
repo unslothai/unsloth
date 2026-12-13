@@ -2465,21 +2465,7 @@ def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
             "xhigh",
             {"reasoning_effort": "high"},
         ),
-        (
-            {
-                "reasoning_style": "enable_thinking_effort",
-                "reasoning_effort_levels": ["low", "high"],
-            },
-            "medium",
-            {"enable_thinking": True, "reasoning_effort": "low"},
-        ),
-        (
-            {"reasoning_style": "enable_thinking_effort"},
-            "minimal",
-            {"enable_thinking": True, "reasoning_effort": "low"},
-        ),
         ({}, "max", {"enable_thinking": True}),
-        ({"supports_reasoning": False}, "medium", {}),
     ],
 )
 def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):

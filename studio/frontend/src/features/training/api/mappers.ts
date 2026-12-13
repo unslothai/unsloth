@@ -4,6 +4,7 @@
 import {
   isRawTextDatasetFormat,
   toBackendTrainingType,
+  trainingTakesContextLength,
 } from "../lib/training-methods";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
@@ -394,8 +395,12 @@ export function buildTrainingStartPayload(
       trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
       lowPrecision.lora_base_precision === "default" &&
       lowPrecision.qat_scheme === null,
-    // Hidden for decision runs: Laya always trains at 1024 tokens, Clef and LLMs at the recipe's length.
-    max_seq_length: isDecision && !hasLlmBackbone ? 1024 : config.contextLength,
+    max_seq_length: trainingTakesContextLength(
+      config.modelType,
+      config.decisionLayout,
+    )
+      ? config.contextLength
+      : 1024,
     vision_image_size:
       config.isVisionModel && config.isDatasetImage === true && !isDeepseekOcr
         ? config.visionImageSize

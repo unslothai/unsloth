@@ -74,7 +74,7 @@ export const PLUS_MENU_PINS_STORAGE_KEY = "unsloth_plus_menu_pins";
 // The v1 defaults: a menu still exactly on them moves to the current ones, a customized one stays.
 const V1_ORDER: PlusMenuItemId[] = [
   "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
-  "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters", "assistants",
+  "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
 ];
 const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = { ...DEFAULT_PINS, computerUse: true, mcp: false };
 
@@ -84,12 +84,13 @@ export function migrateV1Defaults<T extends { pins?: Partial<Record<string, bool
   const untouchedPins = Object.entries(V1_PINS).every(([id, on]) => (pins[id] ?? on) === on);
   const order = Array.isArray(saved.order) ? saved.order.filter((id) => V1_ORDER.includes(id)) : null;
   const untouchedOrder = order === null || order.every((id, i) => id === V1_ORDER.filter((v) => order.includes(v))[i]);
-  return {
-    ...saved,
-    ...(untouchedPins ? { pins: { ...pins, computerUse: false, mcp: true } } : {}),
-    ...(untouchedOrder ? { order: [...PLUS_MENU_ORDER] } : {}),
-  };
+  // Either one customized keeps the whole layout as the user left it.
+  if (!untouchedPins || !untouchedOrder) return saved;
+  return { ...saved, pins: { ...pins, computerUse: false, mcp: true }, order: [...PLUS_MENU_ORDER] };
 }
+
+/** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
+export const PLUS_MENU_LAYOUT = 2;
 
 /** Drops unknown ids; ids missing from an older save go after their default predecessor. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuItemId[] {
@@ -141,6 +142,9 @@ export interface PlusMenuPrefsState {
   setOrder: (order: PlusMenuItemId[]) => void;
   /** Default order and pins; saved prompt and list pins are kept. */
   resetMenu: () => void;
+  layout: number;
+  /** After an account record loads: one saved before this layout moves to it, unless customized. */
+  upgradeSyncedLayout: (remote: unknown) => void;
   // Prompt ids pinned to the submenu; kept client-side since prompts use stable server ids.
   pinnedPromptIds: string[];
   togglePinnedPrompt: (id: string) => void;
@@ -150,7 +154,7 @@ export interface PlusMenuPrefsState {
 
 export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       pins: { ...DEFAULT_PINS },
       setPin: (id, value) =>
         set((state) => ({ pins: { ...state.pins, [id]: value } })),
@@ -162,6 +166,22 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         forcePending("plusMenu", ["pins", "order"], () =>
           set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
         ),
+      layout: PLUS_MENU_LAYOUT,
+      upgradeSyncedLayout: (remote) => {
+        const saved = remote as { layout?: unknown } | null;
+        if (typeof saved?.layout === "number" && saved.layout >= PLUS_MENU_LAYOUT) return;
+        const { pins, order } = get();
+        const next = migrateV1Defaults({ pins, order });
+        if (next.pins === pins) return;
+        // Forced: the new stamp may already be here, and the account must get it with the layout.
+        forcePending("plusMenu", ["pins", "order", "layout"], () =>
+          set({
+            pins: { ...DEFAULT_PINS, ...next.pins },
+            order: normalizePlusMenuOrder(next.order),
+            layout: PLUS_MENU_LAYOUT,
+          }),
+        );
+      },
       pinnedPromptIds: [],
       togglePinnedPrompt: (id) =>
         set((state) => ({
@@ -184,7 +204,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
       migrate: (persisted, version) => {
         let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
         if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
-        if (version < 2) saved = migrateV1Defaults(saved);
+        if (version < 2) saved = { ...migrateV1Defaults(saved), layout: PLUS_MENU_LAYOUT };
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a
@@ -195,6 +215,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           ...current,
           pins: { ...DEFAULT_PINS, ...(saved?.pins ?? {}) },
           order: normalizePlusMenuOrder(saved?.order),
+          layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],
         };

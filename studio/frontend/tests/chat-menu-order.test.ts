@@ -173,16 +173,14 @@ test("Composer settings in the + menu opens Settings at the Chat menu section", 
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
 });
 
-test("a + menu still on the v1 defaults moves to the new layout; a customized one stays", async () => {
+test("a + menu still on the v1 defaults moves to the new layout; changing its order or pins keeps it", async () => {
   const { migrateV1Defaults, PLUS_MENU_ORDER } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
   const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   const moved = migrateV1Defaults({ pins: v1Pins, order: v1Order });
-  assert.equal(moved.pins.computerUse, false);
   assert.equal(moved.pins.mcp, true);
   assert.deepEqual(moved.order, PLUS_MENU_ORDER);
-  assert.equal(PLUS_MENU_ORDER.at(-1), "exportChat");
-  const custom = migrateV1Defaults({ pins: { ...v1Pins, memory: true }, order: ["mcp", ...v1Order.filter((id) => id !== "mcp")] });
-  assert.equal(custom.pins.computerUse, true);
-  assert.equal(custom.order[0], "mcp");
+  const reordered = ["skills", ...v1Order.filter((id) => id !== "skills")];
+  assert.deepEqual(migrateV1Defaults({ pins: v1Pins, order: reordered }).order, reordered);
+  assert.equal(migrateV1Defaults({ pins: { ...v1Pins, memory: true }, order: v1Order }).pins.mcp, false);
 });
