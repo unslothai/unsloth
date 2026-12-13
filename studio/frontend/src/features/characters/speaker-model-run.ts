@@ -25,6 +25,8 @@ export type SpeakerModelRun = {
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   /** Set when the speaker's own model answers: the chat keeps this one as its pick. */
   chatModel?: { checkpoint: string; variant: string | null };
+  /** The slot name the status check confirmed, sent as the request's model: the store's copy can be stale. */
+  served?: string;
 };
 
 /** Every chat model the server has loaded, read fresh: the store's copy only updates while a chat page polls. */
@@ -126,6 +128,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
         runtime: withSpeakerStatus(runtime, route.checkpoint, status),
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
+        served,
       };
     }
   }

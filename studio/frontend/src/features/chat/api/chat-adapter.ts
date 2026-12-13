@@ -5534,11 +5534,13 @@ export function createOpenAIStreamAdapter(
         revalidate: true,
       });
       let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
+      let speakerServedModel: string | undefined;
       if (characterTurn && !options.pairId) {
         const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
         runtime = speaking.runtime;
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
+        speakerServedModel = speaking.served;
       }
       const { params } = runtime;
       if (
@@ -7566,11 +7568,13 @@ export function createOpenAIStreamAdapter(
             !queuedRunSettings && !continuation,
           );
           return {
-            model: servedCheckpoint(
-              useChatRuntimeStore.getState().loadedModels,
-              params.checkpoint,
-              runtime.activeGgufVariant,
-            ),
+            model:
+              speakerServedModel ??
+              servedCheckpoint(
+                useChatRuntimeStore.getState().loadedModels,
+                params.checkpoint,
+                runtime.activeGgufVariant,
+              ),
             messages: outboundMessages,
             stream: true,
             ...(continuation ? { continue_final_message: true } : {}),

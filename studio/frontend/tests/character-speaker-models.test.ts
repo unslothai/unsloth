@@ -211,6 +211,21 @@ test("each group turn runs on the speaker's own loaded model and the chat keeps 
   assert.deepEqual(run.chatModel, { checkpoint: QWEN, variant: "Q4_K_M" });
   assert.deepEqual(run.meta, { model: "gemma-3-270m-it-GGUF (Q8_0)" });
   assert.ok(requests.includes(GEMMA));
+  assert.equal(run.served, GEMMA);
+
+  // Two quants of one repo loaded: the confirmed quant-qualified slot name is what the request sends.
+  serveStatus(
+    { [`${GEMMA}:Q8_0`]: gemmaStatus },
+    {
+      ...primaryStatus,
+      serving: [QWEN, GEMMA, GEMMA],
+      serving_checkpoints: [QWEN, `${GEMMA}:Q4_K_M`, `${GEMMA}:Q8_0`],
+      serving_quants: ["Q4_K_M", "Q4_K_M", "Q8_0"],
+    },
+  );
+  const twin = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" } }, "mira"), chatRuntime(), signal);
+  assert.equal(twin.served, `${GEMMA}:Q8_0`);
+  assert.equal(twin.runtime.params.checkpoint, GEMMA);
 
   // A member without a model of its own speaks with the chat's model, labelled so the mix shows.
   const otto = await speakerModelRun(turnOf({ mira: { id: GEMMA }, otto: null }, "otto"), chatRuntime(), signal);
@@ -258,6 +273,7 @@ test("the adapter picks the speaker before reading the model, and builds the pro
   const paramsAt = adapter.indexOf("const { params } = runtime;", turnAt);
   assert.ok(turnAt > 0 && paramsAt > turnAt);
   assert.match(adapter.slice(turnAt, paramsAt), /speakerModelRun\(characterTurn, runtime, abortSignal\)/);
+  assert.match(adapter, /model:\s*speakerServedModel \?\?\s*servedCheckpoint\(/);
   assert.match(adapter, /prepareCharacterRun\(\{[\s\S]{0,200}turn: characterTurn,\s*model: speakerModelMeta,/);
   // The chat's own pick is what reopening it offers, not the speaker's model.
   assert.match(adapter, /speakerChatModel\?\.checkpoint \?\? modelId/);
