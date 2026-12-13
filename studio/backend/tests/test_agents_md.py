@@ -120,7 +120,6 @@ def test_project_files_share_their_own_cap_and_the_cut_is_logged(home, caplog):
     assert text.endswith(agents_md.TRUNCATED_NOTE) and "Notes: tests pass." not in text
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert "UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES" in caplog.text
-    # Once per set of files, not on every send.
     agents_md.agents_md_text(_project(home))
     assert len(caplog.records) == 1
 
@@ -135,7 +134,6 @@ def test_cap_is_configurable(home, monkeypatch):
     assert agents_md.write_memory(rules) == rules
     with pytest.raises(ValueError, match = "64 KiB"):
         agents_md.write_memory("x" * 65536)
-    # The editor reads at most MAX_MEMORY_EDIT_BYTES, so the cap never goes past it.
     monkeypatch.setenv("UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES", str(10**9))
     assert agents_md.max_agents_md_bytes() == agents_md.MAX_MEMORY_EDIT_BYTES
     for bad in ("", "abc", "0", "-5"):

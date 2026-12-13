@@ -17,8 +17,7 @@ from utils.paths import ensure_dir, workspace_root
 
 logger = logging.getLogger(__name__)
 
-# Codex's project_doc_max_bytes default. The global file and the project files each get one,
-# so a full global file cannot push every project rule out of the prompt.
+# Codex's project_doc_max_bytes default.
 MAX_AGENTS_MD_BYTES = 32 * 1024
 TRUNCATED_NOTE = "\n[AGENTS.md truncated at 32 KiB]"
 _DISABLE_ENV = "UNSLOTH_STUDIO_AGENTS_MD"
@@ -186,7 +185,7 @@ _warned_truncations: set[tuple[str, ...]] = set()
 
 
 def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) -> str:
-    # Like Codex, the budget counts file bytes, not the source lines, so a file the editor saved fits.
+    # Counts bytes, as Codex does, so a file the editor saved fits.
     sections, cut = [], []
     remaining = limit
     for candidates, confine in sources:
@@ -206,7 +205,6 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
                 )
             continue
         sections.append(f"# Source: {label}\n\n{body}")
-    # The model sees the note; the user only sees the server log, once per set of files and cap.
     key = (str(limit), *cut)
     if cut and key not in _warned_truncations:
         _warned_truncations.add(key)
@@ -220,12 +218,11 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
 
 
 def agents_md_text(project: Optional[dict]) -> str:
-    """Global then project AGENTS.md, each under its source; the global file and the project files
-    are capped separately at max_agents_md_bytes(). "" when there is none."""
+    """Global then project AGENTS.md, capped separately at max_agents_md_bytes(); "" if none."""
     if not agents_md_enabled():
         return ""
     limit = max_agents_md_bytes()
-    # Studio's own file for every account: another tool's ~/.claude or ~/.codex rules would change existing chats.
+    # Studio's own file only: other tools' ~/.claude or ~/.codex rules would change existing chats.
     global_sources = [((global_agents_md_path(),), None)] if memory_enabled() else []
     parts = [_capped(global_sources, limit), _capped(_project_sources(project), limit)]
     return "\n\n".join(part for part in parts if part)
