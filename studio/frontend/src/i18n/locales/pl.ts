@@ -1817,6 +1817,7 @@ export const pl = {
       all: "Wszystkie",
       addShortcut: "Dodaj skrót",
       remove: "Usuń skrót",
+      sendMultilineDescription: "Enter wysyła jeden wiersz, {mod} wysyła wiadomość wielowierszową",
       groups: {
         composer: "Pole wiadomości",
         chat: "Czat",

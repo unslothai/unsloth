@@ -1802,6 +1802,7 @@ export const tr = {
       all: "Tümü",
       addShortcut: "Kısayol ekle",
       remove: "Kısayolu kaldır",
+      sendMultilineDescription: "Tek satır göndermek için Enter, çok satırlı mesaj göndermek için {mod}",
       groups: {
         composer: "Yazma alanı",
         chat: "Sohbet",

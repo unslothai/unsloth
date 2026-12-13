@@ -1661,6 +1661,7 @@ export const ko = {
       all: "전체",
       addShortcut: "단축키 추가",
       remove: "단축키 제거",
+      sendMultilineDescription: "한 줄은 Enter, 여러 줄 메시지는 {mod}로 보냅니다",
       groups: {
         composer: "입력창",
         chat: "채팅",

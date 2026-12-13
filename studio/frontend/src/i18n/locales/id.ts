@@ -1804,6 +1804,7 @@ export const id = {
       all: "Semua",
       addShortcut: "Tambah pintasan",
       remove: "Hapus pintasan",
+      sendMultilineDescription: "Enter untuk mengirim satu baris atau {mod} untuk mengirim pesan multibaris",
       groups: {
         composer: "Kolom pesan",
         chat: "Chat",

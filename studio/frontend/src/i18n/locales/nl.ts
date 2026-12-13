@@ -1821,6 +1821,7 @@ export const nl = {
       all: "Alle",
       addShortcut: "Sneltoets toevoegen",
       remove: "Sneltoets verwijderen",
+      sendMultilineDescription: "Enter om één regel te versturen of {mod} om een bericht met meerdere regels te versturen",
       groups: {
         composer: "Invoerveld",
         chat: "Chat",

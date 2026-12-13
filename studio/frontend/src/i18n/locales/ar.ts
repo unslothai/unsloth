@@ -1673,6 +1673,7 @@ export const ar = {
       all: "الكل",
       addShortcut: "إضافة اختصار",
       remove: "إزالة الاختصار",
+      sendMultilineDescription: "Enter لإرسال سطر واحد أو {mod} لإرسال رسالة متعددة الأسطر",
       groups: {
         composer: "محرر الرسائل",
         chat: "الدردشة",

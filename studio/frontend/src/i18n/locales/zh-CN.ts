@@ -1658,6 +1658,7 @@ export const zhCN = {
       all: "全部",
       addShortcut: "添加快捷键",
       remove: "移除快捷键",
+      sendMultilineDescription: "按 Enter 发送单行，按 {mod} 发送多行消息",
       groups: {
         composer: "输入框",
         chat: "聊天",

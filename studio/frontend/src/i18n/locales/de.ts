@@ -1683,6 +1683,7 @@ export const de = {
       all: "Alle",
       addShortcut: "Kürzel hinzufügen",
       remove: "Kürzel entfernen",
+      sendMultilineDescription: "Enter sendet eine einzelne Zeile, {mod} eine mehrzeilige Nachricht",
       groups: {
         composer: "Eingabefeld",
         chat: "Chat",

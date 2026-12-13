@@ -1805,6 +1805,7 @@ export const vi = {
       all: "Tất cả",
       addShortcut: "Thêm phím tắt",
       remove: "Xóa phím tắt",
+      sendMultilineDescription: "Enter để gửi một dòng hoặc {mod} để gửi tin nhắn nhiều dòng",
       groups: {
         composer: "Khung soạn thảo",
         chat: "Trò chuyện",

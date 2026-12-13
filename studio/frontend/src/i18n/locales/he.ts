@@ -1715,6 +1715,7 @@ export const he = {
       all: "הכול",
       addShortcut: "הוספת קיצור דרך",
       remove: "הסרת קיצור הדרך",
+      sendMultilineDescription: "Enter לשליחת שורה אחת או {mod} לשליחת הודעה מרובת שורות",
       groups: {
         composer: "תיבת הכתיבה",
         chat: "צ'אט",

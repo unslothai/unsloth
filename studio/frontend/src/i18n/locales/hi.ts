@@ -1676,6 +1676,7 @@ export const hi = {
       all: "सभी",
       addShortcut: "शॉर्टकट जोड़ें",
       remove: "शॉर्टकट हटाएँ",
+      sendMultilineDescription: "एक पंक्ति भेजने के लिए Enter या बहु-पंक्ति संदेश भेजने के लिए {mod}",
       groups: {
         composer: "कंपोज़र",
         chat: "चैट",

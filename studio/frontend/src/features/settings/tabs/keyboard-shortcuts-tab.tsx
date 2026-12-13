@@ -312,11 +312,6 @@ export function KeyboardShortcutsTab() {
   };
 
   const modLabel = mac ? "⌘" : "Ctrl";
-  const sendDescriptionKey = {
-    enter: "composerSettings.sendEnterDescription",
-    "mod-enter-multiline": "composerSettings.sendMultilineDescription",
-    "mod-enter": "composerSettings.sendAlwaysDescription",
-  } as const;
 
   const conflictingLabels = (id: ShortcutId): string => {
     const values = new Set(
@@ -378,7 +373,16 @@ export function KeyboardShortcutsTab() {
             {label}
           </span>
           <span className="text-ui-13 leading-snug text-muted-foreground">
-            {t(sendDescriptionKey[sendShortcut], { mod: modLabel })}
+            {sendShortcut === "mod-enter-multiline"
+              ? t("settings.keyboardShortcuts.sendMultilineDescription", {
+                  mod: mac ? "⌘⏎" : "Ctrl+Enter",
+                })
+              : t(
+                  sendShortcut === "mod-enter"
+                    ? "composerSettings.sendAlwaysDescription"
+                    : "composerSettings.sendEnterDescription",
+                  { mod: modLabel },
+                )}
           </span>
         </div>
         {legacySlots.length > 0 ? (

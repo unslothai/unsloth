@@ -1752,6 +1752,7 @@ export const sv = {
       all: "Alla",
       addShortcut: "Lägg till genväg",
       remove: "Ta bort genväg",
+      sendMultilineDescription: "Enter skickar en rad, {mod} skickar ett meddelande med flera rader",
       groups: {
         composer: "Meddelandefält",
         chat: "Chatt",

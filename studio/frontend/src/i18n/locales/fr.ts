@@ -1684,6 +1684,7 @@ export const fr = {
       all: "Tous",
       addShortcut: "Ajouter un raccourci",
       remove: "Supprimer le raccourci",
+      sendMultilineDescription: "Entrée pour envoyer une seule ligne ou {mod} pour envoyer un message de plusieurs lignes",
       groups: {
         composer: "Zone de saisie",
         chat: "Discussion",

@@ -1735,6 +1735,7 @@ export const th = {
       all: "ทั้งหมด",
       addShortcut: "เพิ่มทางลัด",
       remove: "ลบทางลัด",
+      sendMultilineDescription: "Enter เพื่อส่งบรรทัดเดียว หรือ {mod} เพื่อส่งข้อความหลายบรรทัด",
       groups: {
         composer: "ช่องเขียนข้อความ",
         chat: "แชท",

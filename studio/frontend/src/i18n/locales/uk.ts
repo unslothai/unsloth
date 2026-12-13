@@ -1815,6 +1815,7 @@ export const uk = {
       all: "Усі",
       addShortcut: "Додати сполучення",
       remove: "Видалити сполучення",
+      sendMultilineDescription: "Enter надсилає один рядок, {mod} надсилає багаторядкове повідомлення",
       groups: {
         composer: "Поле введення",
         chat: "Чат",

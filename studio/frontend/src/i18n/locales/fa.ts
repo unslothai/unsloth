@@ -1795,6 +1795,7 @@ export const fa = {
       all: "همه",
       addShortcut: "افزودن میان‌بر",
       remove: "حذف میان‌بر",
+      sendMultilineDescription: "Enter برای ارسال یک خط یا {mod} برای ارسال پیام چندخطی",
       groups: {
         composer: "کادر نوشتن",
         chat: "گفتگو",

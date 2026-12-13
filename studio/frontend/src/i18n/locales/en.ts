@@ -1679,6 +1679,7 @@ export const en = {
       all: "All",
       addShortcut: "Add shortcut",
       remove: "Remove shortcut",
+      sendMultilineDescription: "Enter to send a single line or {mod} to send a multiline message",
       groups: {
         composer: "Composer",
         chat: "Chat",

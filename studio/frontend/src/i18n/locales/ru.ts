@@ -1677,6 +1677,7 @@ export const ru = {
       all: "Все",
       addShortcut: "Добавить сочетание",
       remove: "Удалить сочетание",
+      sendMultilineDescription: "Enter отправляет одну строку, {mod} отправляет многострочное сообщение",
       groups: {
         composer: "Поле ввода",
         chat: "Чат",

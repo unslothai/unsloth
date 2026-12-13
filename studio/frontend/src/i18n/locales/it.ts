@@ -1520,6 +1520,7 @@ export const it = {
       all: "Tutte",
       addShortcut: "Aggiungi scorciatoia",
       remove: "Rimuovi scorciatoia",
+      sendMultilineDescription: "Invio per inviare una sola riga o {mod} per inviare un messaggio su più righe",
       groups: {
         composer: "Editor messaggi",
         chat: "Chat",

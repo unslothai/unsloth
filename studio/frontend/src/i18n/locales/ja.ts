@@ -1662,6 +1662,7 @@ export const ja = {
       all: "すべて",
       addShortcut: "ショートカットを追加",
       remove: "ショートカットを削除",
+      sendMultilineDescription: "Enter で 1 行を送信、{mod} で複数行のメッセージを送信",
       groups: {
         composer: "入力欄",
         chat: "チャット",

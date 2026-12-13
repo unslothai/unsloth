@@ -1720,6 +1720,7 @@ export const zhTW = {
       all: "全部",
       addShortcut: "新增快速鍵",
       remove: "移除快速鍵",
+      sendMultilineDescription: "按 Enter 傳送單行，按 {mod} 傳送多行訊息",
       groups: {
         composer: "輸入框",
         chat: "聊天",

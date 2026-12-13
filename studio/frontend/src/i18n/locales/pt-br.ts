@@ -1677,6 +1677,7 @@ export const ptBR = {
       all: "Todos",
       addShortcut: "Adicionar atalho",
       remove: "Remover atalho",
+      sendMultilineDescription: "Enter para enviar uma única linha ou {mod} para enviar uma mensagem com várias linhas",
       groups: {
         composer: "Caixa de mensagem",
         chat: "Chat",

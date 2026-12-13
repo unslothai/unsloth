@@ -1680,6 +1680,7 @@ export const es = {
       all: "Todos",
       addShortcut: "Añadir atajo",
       remove: "Quitar atajo",
+      sendMultilineDescription: "Enter para enviar una sola línea o {mod} para enviar un mensaje de varias líneas",
       groups: {
         composer: "Redactor",
         chat: "Chat",

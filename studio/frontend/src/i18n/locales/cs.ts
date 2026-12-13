@@ -1807,6 +1807,7 @@ export const cs = {
       all: "Vše",
       addShortcut: "Přidat zkratku",
       remove: "Odebrat zkratku",
+      sendMultilineDescription: "Enter odešle jeden řádek, {mod} odešle víceřádkovou zprávu",
       groups: {
         composer: "Pole zprávy",
         chat: "Chat",
