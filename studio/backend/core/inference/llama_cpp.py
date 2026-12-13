@@ -9928,9 +9928,7 @@ _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
 _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
-# #660 sends the missed down bank of the Gemma host-driven MoE cache after the slot map so it overlaps
-# gate/up (gates itself: Gemma 4, top-8, one cache device, one visible CUDA device, host lookup layers).
-# Spilled Gemma-4-26B-A4B-it UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +7.4% / +6.8%, chat +8.0% / +7.8%.
+# unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
 _GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
 _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 

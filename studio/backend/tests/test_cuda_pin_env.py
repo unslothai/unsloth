@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
-down-bank DMA overlap for the Gemma-4 MoE cache."""
+"""Opt-in CUDA pin switches: Gemma-4 split-D attention, Qwen4 down-bank overlap, Gemma-4 MoE-cache DMA."""
 
 from __future__ import annotations
 
@@ -148,8 +147,7 @@ def test_inherited_down_overlap_value_wins(value):
 def test_other_models_untouched():
     assert _pin(GEMMA_CMD) is None
     assert _pin(QWEN4_CMD) is None
-    # The Gemma split-D gate never fires on a Qwen4-shaped launch and the reverse; the model flag
-    # alone picks the MoE cache pin (Gemma DMA, not the Qwen4 overlap).
+    # Pins follow the gemma4/qwen4 flags, not the -m file: a Qwen4-shaped launch with gemma4 gets Gemma DMA.
     assert _pin(GEMMA_CMD, qwen4 = True) is None
     assert _pin(QWEN4_CMD, gemma4 = True) == GDMA
 
@@ -193,7 +191,6 @@ def test_all_pins_compose_with_other_child_env():
 
 
 def test_gemma_moe_cache_gets_down_dma():
-    # No MTP, F16 K/V, default slots: the DMA pin does not need the split-D conditions.
     assert _pin(GEMMA_CACHE_CMD, gemma4 = True) == GDMA
     assert _pin([*GEMMA_CACHE_CMD[:-2], "--moe-cache-mib=auto"], gemma4 = True) == GDMA
     assert _pin([*GEMMA_CMD, "--moe-cache-mib", "auto"], gemma4 = True) == {**SPLIT_D, **GDMA}
@@ -243,7 +240,6 @@ def test_gemma_down_dma_needs_moe_cache_auto(tail):
 def test_gemma_down_dma_skips_other_models():
     assert _pin(GEMMA_CACHE_CMD) is None
     assert _pin(QWEN4_CMD) is None
-    # Qwen4 gets its own overlap pin, never the Gemma DMA one.
     assert _pin(QWEN4_CMD, qwen4 = True) == DOWN
 
 
