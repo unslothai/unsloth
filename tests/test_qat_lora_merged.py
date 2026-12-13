@@ -344,6 +344,18 @@ def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
     assert all(torch.equal(a, b) for a, b in zip(grads, ref_grads))
 
 
+def test_merged_adapter_grad_returns_the_zero_added_output():
+    """The old branch returned out + 0: a fresh tensor with -0.0 turned into +0.0."""
+    out = torch.tensor([[-0.0, 1.5]], requires_grad = True)
+    z = torch.randn(1, 4, requires_grad = True)
+    weight = torch.randn(2, 4, requires_grad = True)
+    lora = F.linear(z, weight) * 2.0
+    ref = out + (lora - lora.detach())
+    got = qlm._MergedAdapterGrad.apply(out, z, weight, 2.0)
+    assert got.data_ptr() != out.data_ptr()
+    assert torch.equal(got.signbit(), ref.signbit()) and torch.equal(got, ref)
+
+
 def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
     """Two merged models with one recipe: disabling the first one's quantizers (a QAD teacher pass) must not
     switch off fake quantization in the second."""

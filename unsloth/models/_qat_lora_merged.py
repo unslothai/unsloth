@@ -832,8 +832,8 @@ class _MergedAdapterGrad(torch.autograd.Function):
     def forward(ctx, out, z, weight, scale):
         ctx.save_for_backward(z, weight)
         ctx.scale = scale
-        # Preserve the fresh output of the old addition, including for in-place consumers.
-        return out.clone()
+        # The old `out + 0`: a fresh tensor (in-place consumers) and -0.0 becomes +0.0, bitwise.
+        return out + 0.0
 
     @staticmethod
     def backward(ctx, grad):
