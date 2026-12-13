@@ -73,6 +73,11 @@ from .import_fixes import fix_peft_stale_torchao_import_error
 fix_peft_stale_torchao_import_error()
 del fix_peft_stale_torchao_import_error
 
+from .import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+fix_peft_torchao_missing_tensor_subclass()
+del fix_peft_torchao_missing_tensor_subclass
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -395,6 +400,15 @@ def _attach_inkling2_lora_targets(model):
         type(model).unsloth_lora_target_modules = inkling2._unsloth_lora_target_modules
 
 
+def _cpu_requested_float32(args, kwargs):
+    dtype = args[2] if len(args) > 2 else kwargs.get("dtype")
+    if dtype is None:
+        dtype = kwargs.get("torch_dtype")
+    if isinstance(dtype, str):
+        dtype = getattr(torch, dtype.removeprefix("torch."), None)
+    return dtype is torch.float32
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -428,6 +442,9 @@ def _cpu_from_pretrained(
         )._architecture_skip_modules
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if _cpu_requested_float32(args, kwargs):
+        # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
+        model._unsloth_user_float32 = True
     if packed_load is not None:
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
@@ -848,6 +865,23 @@ def _install_cpu_parallel_resume_guard():
                 "count, or save there with UNSLOTH_PORTABLE_RESUME=1. To start a new run from these "
                 "weights, load the checkpoint with from_pretrained and train without resume_from_checkpoint."
             )
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not self.__dict__.get("_unsloth_portable_resume")
+            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
+        ):
+            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
+            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            try:
+                installed = _import_without_triton(
+                    "models.portable_resume"
+                ).install_portable_resume(self)
+            except Exception as e:
+                print(f"Unsloth: layout-portable resume not installed ({e}).")
+                installed = False
+            if installed:
+                return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
         return original(self, checkpoint, *args, **kwargs)
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
@@ -856,6 +890,19 @@ def _install_cpu_parallel_resume_guard():
 
 _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
+
+
+def _cpu_router_collate(collator, examples):
+    # A real attention_mask would disable packed-document isolation.
+    batch = type(collator).torch_call(collator, examples)
+    if "attention_mask" not in batch:
+        lengths = [len(row["input_ids"]) for row in examples]
+        if collator.padding_free:
+            lengths = [sum(lengths)]
+        width = batch["input_ids"].shape[1]
+        # Every batch carries the key: Accelerate's dispatch_batches concatenates by the first batch's keys.
+        batch["_unsloth_router_mask"] = torch.arange(width) < torch.tensor(lengths)[:, None]
+    return batch
 
 
 def _install_cpu_context_parallel():
@@ -910,7 +957,18 @@ def _install_cpu_context_parallel():
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
-        if manager is not None and manager.backend == "ulysses":
+        ulysses = manager is not None and manager.backend == "ulysses"
+        model = getattr(self, "model", None)
+        model_config = getattr(model, "config", None)
+        aux = manager is None and (
+            getattr(self, "aux_loss_enabled", False)
+            or getattr(
+                getattr(model_config, "text_config", None) or model_config,
+                "output_router_logits",
+                False,
+            )
+        )
+        if ulysses or aux:
             collator = getattr(self, "data_collator", None)
             config = getattr(self, "args", None)
             bfd = getattr(config, "packing", False) and getattr(
@@ -926,9 +984,16 @@ def _install_cpu_context_parallel():
                     and type(collator) is DataCollatorForLanguageModeling
                     and "torch_call" not in vars(collator)
                 ):
-                    # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
-                    collator.padding_free = True
-                    collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
+                    if ulysses:
+                        # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
+                        collator.padding_free = True
+                        collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
+                    else:
+                        router = _load_by_file(
+                            "models._cpu_router_aux", "models", "moe_router_aux.py"
+                        )
+                        if router.install_packed_router_aux_mask(model, cpu = True):
+                            collator.torch_call = functools.partial(_cpu_router_collate, collator)
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
             try:
                 _cpu_run_report().install_memory_report(self, cpu = True)

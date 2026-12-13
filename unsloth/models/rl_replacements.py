@@ -4214,6 +4214,64 @@ def _unsloth_rank_consistent_image_log(function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
 
 
+def _unsloth_rollout_copies(self):
+    if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
+        return 1
+    return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
+
+
+def _unsloth_rollout_copy(self, rows):
+    """One copy of world-gathered rows: tensor parallel peers gather duplicates, which shrink batch std."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies == 1 or rows.dim() != 1 or rows.size(0) % world:
+        return rows
+    return rows.reshape(world // copies, copies, -1)[:, 0].reshape(-1)
+
+
+def _unsloth_rollout_share(self, rows):
+    """Tensor parallel peers take their replica's first-rank rewards, so stochastic rewards cannot split advantages."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies == 1 or rows.dim() == 0 or rows.size(0) % world:
+        return rows
+    one = rows.reshape(world // copies, copies, -1, *rows.shape[1:])[:, :1]
+    return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
+
+
+def grpo_trainer_tp_rollout_statistics(function_name, function):
+    if function_name not in ("_generate", "_generate_and_score_completions", "_calculate_rewards"):
+        return function
+    # The reward gather lives in _calculate_rewards on newer TRL, inline on older TRL.
+    function = function.replace(
+        "rewards_per_func = gather(rewards_per_func)",
+        "rewards_per_func = _unsloth_rollout_share(self, gather(rewards_per_func))",
+    )
+    # The logged token counter only: the loss normalizer divides the gathered token sum by the world on purpose.
+    function = re.sub(
+        r"^([ \t]*self\.state\.num_input_tokens_seen \+= [^\n]*\.item\(\))[ \t]*$",
+        r"\1 // _unsloth_rollout_copies(self)",
+        function,
+        flags = re.MULTILINE,
+    )
+    if function_name != "_generate_and_score_completions":
+        return function
+    for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
+        one = f"_unsloth_rollout_copy(self, {rows})"
+        function = function.replace(f"nanstd({rows})", f"nanstd({one})")
+        function = re.sub(rf"(?<![\w.]){re.escape(rows)}\.std\(\)", f"{one}.std()", function)
+    return function.replace(
+        "if rewards.numel() > 1", "if _unsloth_rollout_copy(self, rewards).numel() > 1"
+    )
+
+
+for _trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copies))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
+
+
 def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
     spaces = function.find("def ")
     if spaces % 4 != 0:
@@ -6701,6 +6759,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             _pg_w = logits_to_keep + max_left_pad
                             if _pg_r.shape[1] > _pg_w:
                                 _pg_r = _pg_r[:, -_pg_w:]
+                            elif _pg_r.shape[1] < _pg_w:
+                                # Rows were sized from the micro-batch's own pad; the extra left columns are prompt slots.
+                                _pg_r = torch.nn.functional.pad(_pg_r, (_pg_w - _pg_r.shape[1], 0))
                             return _pg_r
 
                         # Trust only within the verified envelope: re-verify when T or the longest segment grows, like the packed path.

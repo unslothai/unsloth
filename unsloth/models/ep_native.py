@@ -2145,7 +2145,39 @@ def _load_rank_optimizer(
     if payload is None:
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
-        optimizer.load_state_dict(payload["optimizer"])
+        saved = payload["optimizer"]
+        inner = optimizer
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer
+        # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
+        cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
+        # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
+        if (
+            cpu_step is None
+            and isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            and any(
+                isinstance(entry, dict)
+                and (
+                    torch.is_tensor(entry.get("m_codes"))
+                    or (
+                        torch.is_tensor(entry.get("state1"))
+                        and entry["state1"].dtype == torch.uint8
+                    )
+                )
+                for entry in (saved.get("state") or {}).values()
+            )
+        ):
+            # Torch Adam/AdamW would fail at step 1 (no exp_avg): decode codes to float32 moments with the saved eps.
+            from ..optimizers.cpu_offload_step import float_moments_of
+            from .fsdp2_bnb_optim import _align_param_group_keys
+
+            saved = dict(
+                saved,
+                state = float_moments_of(inner, saved, dense_8bit = True),
+                param_groups = [dict(g) for g in saved["param_groups"]],
+            )
+            _align_param_group_keys(inner, saved)
+        optimizer.load_state_dict(saved)
 
 
 def _refuse(what):
