@@ -34,8 +34,14 @@ def _advantages(
     return [(a - mean) / (std + 1e-4) for a in adv]
 
 
-@pytest.mark.parametrize("nproc", [2, 4], ids = ["tp2", "dp2_tp2"])
-def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(tmp_path, nproc):
+@pytest.mark.parametrize(
+    "nproc, peer_rewards_differ",
+    [(2, False), (4, False), (2, True)],
+    ids = ["tp2", "dp2_tp2", "tp2_peer_rewards_differ"],
+)
+def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
+    tmp_path, nproc, peer_rewards_differ
+):
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
     env = dict(
@@ -43,6 +49,7 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(tmp_
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "c"),
+        UNSLOTH_TEST_PEER_REWARDS_DIFFER = "1" if peer_rewards_differ else "0",
     )
     for key in (
         "UNSLOTH_PP_SIZE",
@@ -80,7 +87,12 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(tmp_
     results = [json.loads((tmp_path / f"result_{rank}.json").read_text()) for rank in range(nproc)]
     # tp is the inner mesh dim: ranks 2k and 2k + 1 are the tp pair of dp replica k and share their rollouts.
     for dp in range(nproc // 2):
-        assert results[2 * dp] == results[2 * dp + 1], "tp ranks disagree on their rollouts"
+        a, b = results[2 * dp], results[2 * dp + 1]
+        if peer_rewards_differ:
+            # Every peer trains on its replica's first-rank rewards.
+            assert [a[k]["steps"] for k in a] == [b[k]["steps"] for k in b], (a, b)
+        else:
+            assert a == b, "tp ranks disagree on their rollouts"
     replicas = results[::2]
     for algo in ("grpo", "rloo"):
         steps = len(replicas[0][algo]["steps"])

@@ -24,6 +24,7 @@ assert os.path.realpath(unsloth.__file__).startswith(
     os.path.realpath(sys.argv[2])
 ), unsloth.__file__
 rank = int(os.environ["RANK"])
+peer_rewards_differ = os.environ.get("UNSLOTH_TEST_PEER_REWARDS_DIFFER") == "1"
 torch.set_num_threads(1)
 dist.init_process_group("gloo")
 V = 512
@@ -78,6 +79,9 @@ for algo in ("grpo", "rloo"):
 
     def reward(prompts, completions, completion_ids, pid, **kwargs):
         scores = [sum(c) / 1000 for c in completion_ids]
+        if peer_rewards_differ and rank % 2:
+            # A stochastic judge: the second tp peer scores the same completions differently.
+            scores = [s + 0.25 * j for j, s in enumerate(scores)]
         draws.append(
             dict(pid = list(pid), scores = scores, tokens = [prompt_len + len(c) for c in completion_ids])
         )
@@ -96,6 +100,7 @@ for algo in ("grpo", "rloo"):
         per_device_train_batch_size = 2,
         gradient_accumulation_steps = 1,
         max_steps = 2,
+        gradient_checkpointing = False,
         learning_rate = 1e-4,
         report_to = "none",
         save_strategy = "no",

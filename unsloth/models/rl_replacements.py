@@ -4214,30 +4214,40 @@ def _unsloth_rank_consistent_image_log(function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
 
 
-def _unsloth_rollout_copy(self, rows):
-    """One copy of world-gathered rows: tensor parallel peers gather duplicates, which shrink batch std."""
-    copies = getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
-    world = self.accelerator.num_processes
-    if (
-        copies == 1
-        or getattr(self, "use_vllm", False)
-        or getattr(self, "rollout_func", None) is not None
-        or rows.dim() != 1
-        or rows.size(0) % world
-    ):
-        return rows
-    return rows.reshape(world // copies, copies, -1)[:, 0].reshape(-1)
-
-
 def _unsloth_rollout_copies(self):
     if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
 
 
+def _unsloth_rollout_copy(self, rows):
+    """One copy of world-gathered rows: tensor parallel peers gather duplicates, which shrink batch std."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies == 1 or rows.dim() != 1 or rows.size(0) % world:
+        return rows
+    return rows.reshape(world // copies, copies, -1)[:, 0].reshape(-1)
+
+
+def _unsloth_rollout_share(self, rows):
+    """Every tensor parallel peer takes its replica's first-rank rewards: a stochastic reward must not give the
+    peers different advantages or leave the one-copy batch std at zero while another copy varies."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies == 1 or rows.dim() == 0 or rows.size(0) % world:
+        return rows
+    one = rows.reshape(world // copies, copies, -1, *rows.shape[1:])[:, :1]
+    return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
+
+
 def grpo_trainer_tp_rollout_statistics(function_name, function):
-    if function_name not in ("_generate", "_generate_and_score_completions"):
+    if function_name not in ("_generate", "_generate_and_score_completions", "_calculate_rewards"):
         return function
+    # The reward gather lives in _calculate_rewards on newer TRL, inline on older TRL.
+    function = function.replace(
+        "rewards_per_func = gather(rewards_per_func)",
+        "rewards_per_func = _unsloth_rollout_share(self, gather(rewards_per_func))",
+    )
     # The logged token counter only: the loss normalizer divides the gathered token sum by the world on purpose.
     function = re.sub(
         r"^([ \t]*self\.state\.num_input_tokens_seen \+= [^\n]*\.item\(\))[ \t]*$",
@@ -4258,8 +4268,9 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
 
 
 for _trainer in ("grpo_trainer", "rloo_trainer"):
-    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copies))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
 
 
