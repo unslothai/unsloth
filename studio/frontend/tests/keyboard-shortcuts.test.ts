@@ -995,6 +995,14 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
+test("Restore defaults also resets the Send message dropdown", async () => {
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*disabled=\{pristine\}/,
+  );
+  assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
+});
+
 test("a cleared chord leaves + and the row's restore control", async () => {
   // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
   assert.match(

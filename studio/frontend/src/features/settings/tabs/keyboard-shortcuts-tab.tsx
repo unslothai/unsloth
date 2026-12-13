@@ -576,6 +576,10 @@ export function KeyboardShortcutsTab() {
     }))
     .filter(({ defs }) => defs.length > 0);
 
+  // The Send message dropdown lives on this page too, so it resets with the chords.
+  const pristine =
+    Object.keys(overrides).length === 0 && sendShortcut === "enter";
+
   const categories: { id: ShortcutGroupId | "all"; label: string }[] = [
     { id: "all", label: t("settings.keyboardShortcuts.all") },
     ...SHORTCUT_GROUPS.map((group) => ({
@@ -714,11 +718,12 @@ export function KeyboardShortcutsTab() {
           type="button"
           variant="outline"
           size="sm"
-          disabled={Object.keys(overrides).length === 0}
+          disabled={pristine}
           onClick={() => {
             stopRecording();
             setJustRecorded(null);
             resetAll();
+            setSendShortcut("enter");
           }}
         >
           {t("settings.keyboardShortcuts.resetAll")}
