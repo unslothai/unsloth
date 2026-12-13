@@ -7995,9 +7995,32 @@ _MMPROJ_OFFLOAD_NEG_ENV_VAR = "LLAMA_ARG_NO_MMPROJ_OFFLOAD"
 # Gemma 4 expects video at up to 1 fps; llama-server defaults to 4.
 _LLAMA_VIDEO_FPS = "1"
 _VIDEO_FPS_ENV_VAR = "LLAMA_ARG_VIDEO_FPS"
+# Studio-side override for the default rate above (#22621): raising it trades
+# prompt size for motion detail, so it stays opt-in rather than the default.
+_VIDEO_FPS_DEFAULT_ENV_VAR = "UNSLOTH_STUDIO_LLAMA_VIDEO_FPS"
+_LLAMA_VIDEO_FPS_MAX = 60.0
 _LLAMA_SERVER_DEFAULT_VIDEO_FPS = 4.0
 _VIDEO_TIMESTAMP_ENV_VAR = "LLAMA_ARG_VIDEO_TIMESTAMP_INTERVAL"
 _VIDEO_FFMPEG_DIR_ENV_VAR = "LLAMA_ARG_VIDEO_FFMPEG_DIR"
+
+
+def _default_video_fps(source: Mapping[str, str]) -> str:
+    """Default --video-fps rate: UNSLOTH_STUDIO_LLAMA_VIDEO_FPS when usable, else 1.
+
+    Unset, unparsable, non-finite, or non-positive values keep the Gemma-4-safe
+    default; usable values clamp to at most 60 fps. Integers render bare.
+    """
+    raw = source.get(_VIDEO_FPS_DEFAULT_ENV_VAR)
+    if raw is None:
+        return _LLAMA_VIDEO_FPS
+    try:
+        rate = float(raw)
+    except (TypeError, ValueError):
+        return _LLAMA_VIDEO_FPS
+    if not math.isfinite(rate) or rate <= 0:
+        return _LLAMA_VIDEO_FPS
+    rate = min(rate, _LLAMA_VIDEO_FPS_MAX)
+    return str(int(rate)) if rate == int(rate) else str(rate)
 
 
 def _video_fps_flags(
@@ -8008,8 +8031,15 @@ def _video_fps_flags(
     """Default --video-fps and timestamp flags unless unsupported or user-set; user extras win."""
     source = os.environ if env is None else env
     flags: list[str] = []
-    if server_caps.get("supports_video_fps") and source.get(_VIDEO_FPS_ENV_VAR) is None:
-        flags += ["--video-fps", _LLAMA_VIDEO_FPS]
+    default_fps = _default_video_fps(source)
+    # A hand-typed --video-fps in the extras already sets the rate; prepending
+    # the default would only add a dead earlier occurrence llama-server ignores.
+    if (
+        server_caps.get("supports_video_fps")
+        and source.get(_VIDEO_FPS_ENV_VAR) is None
+        and not _extra_args_set_any_flag(extra_args, {"--video-fps"})
+    ):
+        flags += ["--video-fps", default_fps]
     if (
         server_caps.get("supports_video_timestamp_interval")
         and source.get(_VIDEO_TIMESTAMP_ENV_VAR) is None
@@ -8020,7 +8050,7 @@ def _video_fps_flags(
         fps = requested_video_fps(extra_args, source)
         if fps is None:
             fps = (
-                float(_LLAMA_VIDEO_FPS)
+                float(default_fps)
                 if server_caps.get("supports_video_fps")
                 else _LLAMA_SERVER_DEFAULT_VIDEO_FPS
             )

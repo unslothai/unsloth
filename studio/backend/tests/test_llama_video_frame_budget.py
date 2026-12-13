@@ -125,6 +125,53 @@ def test_the_flag_helper_reads_the_environment_it_is_given():
     assert _video_fps_flags({}, env = {}) == []
 
 
+def test_the_studio_video_fps_override_raises_the_default_rate():
+    caps = {"supports_video_fps": True}
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}) == [
+        "--video-fps",
+        "4",
+    ]
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "2.5"}) == [
+        "--video-fps",
+        "2.5",
+    ]
+
+
+def test_the_studio_video_fps_override_clamps_and_falls_back_safely():
+    caps = {"supports_video_fps": True}
+    for raw in ("", "abc", "0", "-2", "inf", "nan"):
+        assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": raw}) == [
+            "--video-fps",
+            "1",
+        ], raw
+    assert _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "120"}) == [
+        "--video-fps",
+        "60",
+    ]
+
+
+def test_an_inherited_frame_rate_still_beats_the_studio_override():
+    caps = {"supports_video_fps": True}
+    env = {"LLAMA_ARG_VIDEO_FPS": "2", "UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}
+    assert _video_fps_flags(caps, env = env) == []
+
+
+def test_the_timestamp_interval_follows_the_studio_override_rate():
+    caps = {"supports_video_fps": True, "supports_video_timestamp_interval": True}
+    flags = _video_fps_flags(caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"})
+    assert flags == ["--video-fps", "4", "--video-timestamp-interval", "500"]
+
+
+def test_a_hand_typed_frame_rate_still_beats_the_studio_override():
+    # The helper only returns flags Studio adds: a hand-typed rate rides in the
+    # extras themselves, so Studio must add nothing on top of it.
+    caps = {"supports_video_fps": True}
+    flags = _video_fps_flags(
+        caps, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "4"}, extra_args = ["--video-fps", "2"]
+    )
+    assert flags == []
+
+
 def test_the_probe_reads_the_flag_from_help(monkeypatch, tmp_path):
     with_flag = _probe_with_help(
         monkeypatch,
