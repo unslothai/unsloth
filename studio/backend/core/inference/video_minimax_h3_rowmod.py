@@ -172,6 +172,8 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
+    if type(x) is not torch.Tensor:  # FakeTensor and other subclasses
+        return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
     if rocm_refused(torch) or _rows(x) is None:
@@ -415,8 +417,19 @@ def _launch_failed(x: Any, exc: BaseException) -> None:
         _ERRORED.add(key)
 
 
+def _raw_launch_blind() -> bool:
+    """jit.trace, fake / dispatch or function modes: none of them records the raw kernel launch."""
+    try:
+        from .diffusion_native_w8a8_cuda import eager_traced
+        return eager_traced()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
-    if not (row_mod_enabled() and _eligible(x, idx, *tables)):
+    if not row_mod_enabled() or _raw_launch_blind():
+        return False
+    if not _eligible(x, idx, *tables):
         return False
     v = verdict(x)
     return bool(v and v["use"])

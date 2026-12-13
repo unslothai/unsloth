@@ -263,8 +263,12 @@ def launch(
 def eligible(x: Any, weight: Any, cos: Any, sin: Any, out_dtype: Any) -> bool:
     import torch
 
-    if not torch.is_tensor(x) or not x.is_cuda or x.dim() != 4 or x.numel() == 0:
-        return False
+    if type(x) is not torch.Tensor or not x.is_cuda or x.dim() != 4 or x.numel() == 0:
+        return False  # FakeTensor and other subclasses: no real storage for the raw launch
+    from .diffusion_native_w8a8_cuda import eager_traced
+
+    if eager_traced():
+        return False  # jit.trace, fake / dispatch or function modes never see the raw launch
     if x.dtype not in (torch.float16, torch.bfloat16) or out_dtype != x.dtype:
         return False
     if x.requires_grad and torch.is_grad_enabled():
