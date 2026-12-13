@@ -89,7 +89,10 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
 @pytest.mark.parametrize(
     "change, said",
     [
-        (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
+        # An sm_120 workstation part other than the measured RTX PRO 6000.
+        (dict(name = "NVIDIA RTX PRO 5000 Blackwell"), "GeForce"),
+        (dict(name = "NVIDIA RTX PRO 6000D Blackwell"), "GeForce"),
+        (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb"), "GeForce"),
         # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
         # Same capability as a measured data-center card, but not that card.
@@ -341,6 +344,9 @@ def _moe_model(hidden = 4096):
         ("NVIDIA A100-SXM4-80GB", (8, 0), 2560),
         ("NVIDIA L4", (8, 9), 2048),
         ("NVIDIA L4", (8, 9), 4096),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0), 2560),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", (12, 0), 4096),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", (12, 0), 5120),
     ],
 )
 def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, hidden):
@@ -359,6 +365,19 @@ def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, h
         ("NVIDIA A100-SXM4-40GB", (8, 0), _model(hidden = 2048), "below 2560"),
         ("NVIDIA A100-SXM4-40GB", (8, 0), _moe_model(), "mixture-of-experts"),
         ("NVIDIA L4", (8, 9), _moe_model(), "mixture-of-experts"),
+        # Under the RTX PRO 6000 cutoff (Qwen3-1.7B) the int8 base was not measured faster.
+        (
+            "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+            (12, 0),
+            _model(hidden = 2048),
+            "below 2560",
+        ),
+        (
+            "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+            (12, 0),
+            _moe_model(),
+            "mixture-of-experts",
+        ),
     ],
 )
 def test_datacenter_skips_small_and_moe_models(geforce, capsys, name, cap, model, said):
@@ -419,7 +438,14 @@ def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
 
 
 @pytest.mark.parametrize("family", ["gemma4", "gemma3", "llama", "mistral", "qwen3_vl"])
-@pytest.mark.parametrize("name, cap", [("NVIDIA A100-SXM4-80GB", (8, 0)), ("NVIDIA L4", (8, 9))])
+@pytest.mark.parametrize(
+    "name, cap",
+    [
+        ("NVIDIA A100-SXM4-80GB", (8, 0)),
+        ("NVIDIA L4", (8, 9)),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0)),
+    ],
+)
 def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, name, cap):
     # Gemma-4 measured KLD 0.023-0.027 on L4 (Qwen3-4B 0.0036): only measured families turn on automatically.
     geforce.update(name = name, cap = cap)
