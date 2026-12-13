@@ -8452,9 +8452,12 @@ def _refuse_tp_trainer_args(
         problems.append(
             "evaluation during training with context parallel x tensor parallel (set eval_strategy = 'no')"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     optim = _optim_name(args)
     if (
         any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
@@ -8847,6 +8850,7 @@ def tp_trainer_setup(
         ("_save_optimizer_and_scheduler", _tp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _tp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     sync = None
@@ -9302,6 +9306,15 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt
 
 
+def _load_payload_mapped(path):
+    try:
+        return _resume_torch_load(path, map_location = "cpu", mmap = True)
+    except RuntimeError as e:
+        if "mmap can only be used" not in str(e):
+            raise
+    return _resume_torch_load(path, map_location = "cpu")
+
+
 def _tp_resume_payload(self, checkpoint):
     """This rank's checkpoint state on the saved layout, or _PORTABLE when any rank's layout differs (or has no
     rank file) and the checkpoint has the 1-GPU adapter + optimizer.pt (collective: every rank decides alike)."""
@@ -9326,7 +9339,11 @@ def _tp_resume_payload(self, checkpoint):
         refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
         try:
             # Voted on below, never raised: raising here would leave the peers waiting in the vote.
-            payload = _resume_torch_load(path, map_location = "cpu")
+            if self.__dict__.get("_unsloth_tp_best_load"):
+                # Best model: only the trainables are read; map the file so the optimizer state stays on disk.
+                payload = _load_payload_mapped(path)
+            else:
+                payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
         except Exception as exc:
             payload, got = None, None
@@ -9412,6 +9429,30 @@ def _tp_load_from_checkpoint(
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
+
+
+def _tp_load_best_model(self):
+    import os
+
+    import torch.distributed as dist
+
+    best = self.state.best_model_checkpoint
+    if dist.is_initialized():
+        names = [None] * dist.get_world_size()
+        dist.all_gather_object(names, os.path.basename(os.path.normpath(best)))
+        if len(set(names)) != 1:
+            raise RuntimeError(
+                f"Unsloth: load_best_model_at_end: the ranks picked different best checkpoints {sorted(set(names))} "
+                "(their evaluation metrics differ), so no single checkpoint can be restored. Return the same "
+                "metric on every rank, or set load_best_model_at_end = False."
+            )
+    self.__dict__["_unsloth_tp_best_load"] = True
+    try:
+        self._load_from_checkpoint(best)
+    finally:
+        # No optimizer load follows (unlike a resume) to drop the cached rank payload.
+        self.__dict__.pop("_unsloth_tp_resume", None)
+        self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
