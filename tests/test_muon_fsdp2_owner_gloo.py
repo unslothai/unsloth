@@ -177,8 +177,7 @@ def _worker(rank, world, port, out, case):
                 sharded.step()
             bumped.append(all(p._version > v for p, v in zip(shards, versions)))
             comms.append((comm.get_total_counts(), M._SHARDED_CALLS["rounds"] - before["rounds"]))
-        # 1-D params step with torch AdamW on each local shard: compare against torch AdamW on the same shard, as
-        # torch's own elementwise lerp_/add_ can round a chunk differently from the whole tensor (Windows CPU).
+        # 1-D: oracle is torch AdamW on the same shard; whole-tensor elementwise ops can round differently.
         adamw = next((g for g in sharded.param_groups if not g.get("use_muon")), None)
         local, own = {}, {}
         for i, p in enumerate(shards):
@@ -202,8 +201,6 @@ def _worker(rank, world, port, out, case):
                 ).to_local()
                 opt.step()
             local[i], own[i] = M._local_of(p).detach().clone(), ref.detach().clone()
-        # Muon weights: whether torch's momentum lerp on this rank's shard rounds exactly like on the whole tensor.
-        # Where it does, the sharded weight must be bitwise equal to the single process one.
         chunk_exact = {}
         for i, p in enumerate(shards):
             if p.ndim < 2:
@@ -271,13 +268,11 @@ def _assert_like_one_process(results):
     for r in results:
         for i, (whole, sharded) in enumerate(zip(whole_params, r["sharded"])):
             if whole.ndim < 2:
-                # torch AdamW on a shard: bitwise vs torch AdamW on the same shard, close to the whole tensor step.
                 assert torch.equal(r["local"][i], r["own"][i]), tuple(whole.shape)
                 assert (whole - sharded).norm() <= 1e-6 * whole.norm(), tuple(whole.shape)
             elif all(q["chunk_exact"][i] for q in results):
                 assert torch.equal(whole, sharded), tuple(whole.shape)
             else:
-                # Only torch's own momentum lerp rounds the shard differently: one ulp, carried through 3 steps.
                 assert (whole - sharded).norm() <= 1e-5 * whole.norm(), tuple(whole.shape)
 
 
