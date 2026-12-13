@@ -5415,10 +5415,19 @@ def native_load_optimizer(
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     positional_origins = None
-    if trainer is not None and getattr(inner, "_embedding_numels", ()) and not _is_named(state):
-        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+    if trainer is not None and not _is_named(state):
+        remap = None
+        if getattr(inner, "_embedding_numels", ()) and isinstance(
+            inner, _adamw_4bit().AdamW4bitFromTrainer
+        ):
+            remap = {}
+        elif type(inner) in (torch.optim.Adam, torch.optim.AdamW) and any(
+            isinstance(g, dict) and g.get("optim_bits") == 32 for g in state.get("param_groups", [])
+        ):
+            remap = {"embedding_numels": _adamw_4bit().embedding_numels(trainer.model)}
+        if remap is not None:
             # embedding_bits changed to or from 32: map positions to live groups before naming them.
-            state = _remap_embedding_bits(trainer, inner, state)
+            state = _remap_embedding_bits(trainer, inner, state, **remap)
             positional_origins = inner.__dict__.pop("_unsloth_portable_groups", None)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     positional_packed = {}

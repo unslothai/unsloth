@@ -1404,14 +1404,18 @@ def _remap_embedding_bits(
     inner,
     state_dict,
     split_groups = None,
+    embedding_numels = None,
 ):
+    """embedding_numels: a receiver without its own (torch AdamW), which never splits the embeddings off."""
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
+    numels = inner._embedding_numels if embedding_numels is None else embedding_numels
+    live_32 = embedding_numels is None and inner.embedding_bits == 32
 
     def signature(groups):
         return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
 
-    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+    if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
     if any(
         "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
@@ -1437,7 +1441,7 @@ def _remap_embedding_bits(
     parts = []
     for emb in (False, True):
         for group in plain:
-            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            part = [p for p in group if (p.numel() in numels) == emb]
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
@@ -1451,7 +1455,7 @@ def _remap_embedding_bits(
             ]
 
         plain, parts = split(plain), split(parts)
-    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    before, after = (plain, parts) if live_32 else (parts, plain)
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
             return state_dict

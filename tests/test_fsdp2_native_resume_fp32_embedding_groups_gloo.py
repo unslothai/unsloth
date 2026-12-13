@@ -6,7 +6,8 @@ into their own trailing group, so the saved groups no longer line up with the li
 
 * FSDP2 AdamW4bit (embedding_bits = 32) -> torch AdamW raised KeyError 'param_groups.0.optim_bits'
 * FSDP2 torch AdamW -> AdamW4bit (32 / 8 / 4) raised KeyError 'param_groups.0.amsgrad'
-* one-GPU / DDP AdamW4bit (embedding_bits = 32) -> FSDP2 AdamW4bit 8 / 4 refused the group sizes [7, 6, 2]
+* one-GPU / DDP AdamW4bit (embedding_bits = 32) -> FSDP2 AdamW4bit 8 / 4 or torch AdamW refused the group
+  sizes [7, 6, 2]
 
 Now every group follows the saved schedule and keeps its saved eps / weight decay, float32 moments are
 restored bit for bit, and quantized ones stay within the codec's error of the saved float32 moments."""
@@ -306,7 +307,7 @@ def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
     ddp32 = ["ddp_bits32", "ddp", 32]
     fs32, fs0 = ["fsdp2_bits32", "fsdp2", 32], ["fsdp2_bits0", "fsdp2", 0]
     _run(tmp_path, "ddp", [[32]], {})
-    plan = [[32], [0], [0, fs32], [32, fs0], [8, fs0], [4, fs0], [8, ddp32], [4, ddp32]]
+    plan = [[32], [0], [0, fs32], [32, fs0], [8, fs0], [4, fs0], [8, ddp32], [4, ddp32], [0, ddp32]]
     plan += [[32, fs32], [8, fs32], [0, fs0], [32, ddp32]]  # worked before: unchanged
     results = _run(tmp_path, "fsdp2", plan, {"UNSLOTH_FSDP2": "1", "UNSLOTH_FSDP2_DCP_OPTIM": "0"})
     _check(
@@ -318,6 +319,7 @@ def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
             "fsdp2_fsdp20to4": 2,
             "fsdp2_ddp32to8": 2,
             "fsdp2_ddp32to4": 2,
+            "fsdp2_ddp32to0": 2,
             "fsdp2_fsdp232to32": 3,
             "fsdp2_fsdp232to8": 2,
             "fsdp2_fsdp20to0": 2,
