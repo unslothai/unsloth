@@ -455,9 +455,8 @@ def _headroom(device):
 
 
 def _recompute_trainable(quantizer, w):
-    """Whether a trainable weight's fake quantization is recomputed per row block in backward.
-    auto (default): once the four float32 temporaries torchao saves for backward would not fit in twice
-    over, then for the rest of the run, since the replay costs a second fake quantization per step."""
+    """Recompute a trainable weight's fake quantization per row block in backward? auto: once torchao's four
+    saved float32 temporaries would not fit twice over, then for the rest of the run (the replay costs time)."""
     mode = os.environ.get(_RECOMPUTE_ENV, "auto").strip().lower()
     if mode in ("0", "false", "off"):
         return False
@@ -507,8 +506,7 @@ def _patch_quantizer_class(cls):
         if trainable and not _recompute_trainable(self, w):
             return forward(self, w)
         if trainable:
-            # Full fine-tuning: autograd would keep those float32 temporaries until backward. Recompute them
-            # per row block instead; the gradient through scale, clamp and rounding is the same per row.
+            # Autograd would keep those float32 temporaries until backward: recompute them per row block.
             from copy import copy
             from .tp_native import _torch_checkpoint
 
