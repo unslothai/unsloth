@@ -18,6 +18,7 @@ import core.training.diffusion_train_common as dtc
 from core.training.diffusion_train_common import DiffusionLoraConfig
 
 _RUNTIME_AVAILABLE = speed.torch_compile_runtime_available
+_TRITON_NVIDIA = dtc._triton_has_nvidia_backend
 
 FP16_FAMILIES = ("flux.2-klein", "z-image", "wan2.2-ti2v-5b")
 BASES = {
@@ -39,6 +40,7 @@ def card(monkeypatch):
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: False)
     # The runner's own toolchain (Windows without Triton) must not decide the compile gate.
     monkeypatch.setattr(speed, "torch_compile_runtime_available", lambda: True)
+    monkeypatch.setattr(dtc, "_triton_has_nvidia_backend", lambda: True)
 
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -1338,6 +1340,7 @@ def test_fp16_compile_on_windows_needs_a_usable_nvidia_triton(
     card((7, 5))
     monkeypatch.setattr(speed, "torch_compile_runtime_available", _RUNTIME_AVAILABLE)
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(dtc, "_triton_has_nvidia_backend", _TRITON_NVIDIA)
     _fake_triton(monkeypatch, jit = jit, backends = backends)
     _RUNTIME_AVAILABLE.cache_clear()
     try:
