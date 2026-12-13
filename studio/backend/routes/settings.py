@@ -4963,7 +4963,7 @@ def _chat_memory_response() -> ChatMemoryResponse:
         enabled = agents_md.memory_enabled(),
         text = agents_md.read_memory(),
         path = agents_md._label(agents_md.global_agents_md_path()),
-        max_bytes = agents_md.MAX_AGENTS_MD_BYTES,
+        max_bytes = agents_md.max_agents_md_bytes(),
         locked_by_environment = not agents_md.agents_md_enabled(),
     )
 
