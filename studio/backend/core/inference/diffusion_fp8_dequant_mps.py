@@ -205,6 +205,30 @@ def _self_check() -> Optional[str]:
     return None
 
 
+def _is_oom(exc: BaseException) -> bool:
+    import torch
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
+def _modes() -> bool:
+    """A torch function / dispatch mode is active (DeviceContext aside): the shader write is invisible to it."""
+    import torch
+
+    depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if depth is not None and depth():
+        return True
+    on = getattr(torch._C, "_is_torch_function_mode_enabled", None)
+    if on is None or not on():
+        return False
+    try:
+        from torch.overrides import _get_current_function_mode_stack
+        from torch.utils._device import DeviceContext
+        return any(type(m) is not DeviceContext for m in _get_current_function_mode_stack())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _library() -> Any:
     if _LIB[2]:
         return _LIB[0]
@@ -252,6 +276,14 @@ def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[An
 
     if not eligible(codes, dtype, fmt):
         return None
+    # Traced, fake or mode-wrapped calls take the torch loop: the raw launch records no op for its output.
+    if (
+        torch.jit.is_tracing()
+        or type(codes) is not torch.Tensor
+        or type(scale) is not torch.Tensor
+        or _modes()
+    ):
+        return None
     try:
         if torch.is_grad_enabled() and scale.requires_grad:
             return None
@@ -264,8 +296,7 @@ def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[An
             codes, _table(fmt, codes.device), scale.to(torch.float32).contiguous(), dtype
         )
     except Exception as exc:  # noqa: BLE001 - one failure latches the torch loop for the process
-        oom = getattr(torch, "OutOfMemoryError", None)
-        if (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower():
+        if _is_oom(exc):
             raise
         _FAILED[0] = True
         _log().warning(

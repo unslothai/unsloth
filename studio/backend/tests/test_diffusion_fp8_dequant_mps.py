@@ -281,6 +281,78 @@ def test_launch_failure_latches_and_returns_none(monkeypatch):
     assert mk._FAILED[0] is True
 
 
+class _Recorder:
+    def __init__(self):
+        self.calls = 0
+
+    def __getattr__(self, name):
+        def run(*a, **k):
+            self.calls += 1
+
+        return run
+
+
+@pytest.mark.parametrize("how", ["fake", "function_mode", "dispatch_mode", "jit_trace"])
+def test_traced_fake_or_mode_calls_never_launch(monkeypatch, how):
+    """The shader writes outside the dispatcher: a trace or mode would record an empty tensor."""
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    lib = _Recorder()
+    monkeypatch.setattr(mk, "eligible", lambda *a: True)
+    monkeypatch.setattr(mk, "_LIB", [lib, None, True])
+    monkeypatch.setattr(mk, "_table", lambda fmt, device: torch.zeros(256))
+    codes = _codes("float8_e4m3fn")
+    scale = torch.ones(codes.shape[0])
+    assert mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn") is not None and lib.calls == 1
+
+    class _F(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    class _D(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    got = []
+    if how == "fake":
+        from torch._subclasses.fake_tensor import FakeTensorMode
+
+        mode = FakeTensorMode()
+        fake = mode.from_tensor(codes)
+        got.append(mk.widen(fake, scale, torch.bfloat16, "float8_e4m3fn"))
+        with mode:
+            got.append(mk.widen(fake, mode.from_tensor(scale), torch.bfloat16, "float8_e4m3fn"))
+    elif how == "function_mode":
+        with _F():
+            got.append(mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn"))
+    elif how == "dispatch_mode":
+        with _D():
+            got.append(mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn"))
+    else:
+
+        def fn(c, s):
+            out = mk.widen(c, s, torch.bfloat16, "float8_e4m3fn")
+            got.append(out)
+            return s if out is None else out
+
+        torch.jit.trace(fn, (codes, scale), check_trace = False)
+    assert got and all(o is None for o in got)
+    assert lib.calls == 1
+
+
 def test_no_compiler_declines(monkeypatch):
     monkeypatch.setattr(mk, "eligible", lambda *a: True)
     monkeypatch.delattr(torch.mps, "compile_shader", raising = False)
