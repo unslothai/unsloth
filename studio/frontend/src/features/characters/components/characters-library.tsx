@@ -65,7 +65,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
   useEffect(() => subscribeSort(setSort), []);
-  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
   const tagStrip = useDragScroll<HTMLDivElement>();
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);

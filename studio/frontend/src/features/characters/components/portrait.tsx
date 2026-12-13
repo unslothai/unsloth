@@ -70,6 +70,8 @@ export function Portrait({
         "flex size-full select-none items-center justify-center font-heading font-semibold leading-none text-white/95",
         // Sized by the frame (a container), so a monogram fills a 20px dot and a full card alike.
         variant === "card" ? "text-[30cqw]" : "text-[40cqw]",
+        // Above the card's name and summary, which cover its lower part.
+        emoji && variant === "card" && "pb-[32%]",
       )}
     >
       {emoji ? <span className={cn("leading-none", variant === "card" ? "text-[0.85em]" : "text-[1.2em]")}>{emoji}</span> : initials(name)}

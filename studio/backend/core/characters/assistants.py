@@ -19,16 +19,26 @@ TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "assets" / "assistants"
 TEMPLATES = (
     "teacher",
     "language-tutor",
+    "study-buddy",
     "financial-advisor",
     "budget-coach",
     "health-tracker",
     "fitness-coach",
     "nutrition-coach",
+    "mindfulness-guide",
     "career-coach",
+    "email-writer",
+    "meeting-summarizer",
     "writing-editor",
+    "summarizer",
     "code-reviewer",
-    "travel-planner",
+    "data-analyst",
+    "tech-support",
+    "research-assistant",
+    "brainstorm-partner",
     "daily-planner",
+    "travel-planner",
+    "home-chef",
 )
 # Templates every account also gets in its library, once; seeded in this order, so the last shows first.
 SEEDED = ("health-tracker", "financial-advisor", "teacher")

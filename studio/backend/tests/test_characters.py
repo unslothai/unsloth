@@ -857,11 +857,15 @@ def test_assistant_templates_list_and_add_copies(client):
     assert added.status_code == 201, added.text
     character = added.json()
     assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
-    assert character["assistant"]["starters"] == templates[3]["starters"]
+    budget = next(t for t in templates if t["id"] == "budget-coach")
+    assert character["assistant"]["starters"] == budget["starters"]
     # Adding twice makes two independent copies.
     second = client.post("/api/characters/assistant-templates/budget-coach").json()
     assert second["id"] != character["id"]
     assert client.post("/api/characters/assistant-templates/nope").status_code == 404
+    # A template's chat defaults come along: the researcher starts with web search on.
+    researcher = client.post("/api/characters/assistant-templates/research-assistant").json()
+    assert researcher["assistant"]["webSearch"] is True
     assert client.post("/api/characters/assistant-templates/..%2Fteacher").status_code == 404
 
 

@@ -232,6 +232,8 @@ export function CharacterEditorPage({
           </EditorSection>
           )}
 
+          {/* Few-shot dialogue and keyword lore are roleplay tools; an assistant shows them only when an imported card uses them. */}
+          {assistant && !draft.mesExample.trim() ? null : (
           <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
             <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")} hideLabel={true}>
               <Textarea
@@ -243,6 +245,7 @@ export function CharacterEditorPage({
               />
             </EditorField>
           </EditorSection>
+          )}
 
           <EditorSection
             icon={SourceCodeIcon} title={t("characters.editor.promptSection")}
@@ -285,6 +288,7 @@ export function CharacterEditorPage({
             </EditorField>
           </EditorSection>
 
+          {assistant && !draft.characterBook?.entries.length ? null : (
           <EditorSection icon={BookOpen01Icon} title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
             badge={draft.characterBook?.entries.length
               ? draft.characterBook.entries.length === 1
@@ -294,6 +298,7 @@ export function CharacterEditorPage({
           >
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
           </EditorSection>
+          )}
 
           {assistant ? null : (
           <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")}>
