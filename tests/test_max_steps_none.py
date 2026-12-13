@@ -76,6 +76,7 @@ import torch
 assert not torch.cuda.is_available(), "this check must run on the CPU backend"
 import unsloth
 assert unsloth.__file__.startswith(sys.argv[1]), unsloth.__file__
+assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
 import trl
 from datasets import Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -101,6 +102,15 @@ trainer = trl.SFTTrainer(
     args = trl.SFTConfig(num_train_epochs = 1, per_device_train_batch_size = 2, max_length = 16, **common),
 )
 result["trainer_max_steps"] = trainer.args.max_steps
+# Configs that skip Unsloth's constructors (trl.experimental, dataclass subclasses, setattr overrides).
+late = trl.SFTConfig(num_train_epochs = 1, per_device_train_batch_size = 2, max_length = 16, **common)
+late.max_steps = None
+trainer = trl.SFTTrainer(model = model, processing_class = tokenizer, train_dataset = dataset, args = late)
+result["late_none_max_steps"] = trainer.args.max_steps
+from transformers import Trainer, TrainingArguments
+plain = TrainingArguments(output_dir = out, report_to = "none", use_cpu = True)
+plain.max_steps = None
+result["positional_trainer_max_steps"] = Trainer(model, plain).args.max_steps
 print("RESULT " + json.dumps(result))
 """
 
@@ -109,13 +119,14 @@ def test_cpu_backend_trainer_accepts_max_steps_none(tmp_path):
     from tests._tiny_fixture_revisions import REVISIONS
 
     repo = "hf-internal-testing/tiny-random-LlamaForCausalLM"
-    env = dict(os.environ)
-    env.pop(
-        "UNSLOTH_DISABLE_CPU_FALLBACK", None
-    )  # conftest sets it; this check needs the CPU backend
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_GPU_PATH")
+    }
     env.update(
         CUDA_VISIBLE_DEVICES = "",
-        UNSLOTH_NO_LOCAL_GPU = "1",
+        UNSLOTH_FORCE_CPU = "1",
         PYTHONPATH = str(ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
     )
     process = subprocess.run(
@@ -134,4 +145,6 @@ def test_cpu_backend_trainer_accepts_max_steps_none(tmp_path):
         "dpo_config": -1,
         "unsloth_training_arguments": -1,
         "trainer_max_steps": -1,
+        "late_none_max_steps": -1,
+        "positional_trainer_max_steps": -1,
     }
