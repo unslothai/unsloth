@@ -1554,13 +1554,9 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
-/// How long a finished child's output readers get to drain before the caller moves on.
 pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
 
-/// Join a finished child's output readers, giving up after `grace`. A reader ends only when every
-/// copy of the pipe's write end is closed, and a descendant that inherited it can outlive the child
-/// (#23086: the update finished, the screen stayed on "Updating backend..." forever). False when a
-/// reader was still open; it is left detached.
+/// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
 pub(crate) fn join_output_readers(
     threads: Vec<std::thread::JoinHandle<()>>,
     grace: Duration,
@@ -4395,7 +4391,6 @@ mod output_reader_tests {
         })
     }
 
-    // The child exits at once; the process it starts in the background inherits stdout and keeps it open.
     fn child_leaving_a_pipe_holder() -> Command {
         #[cfg(unix)]
         {

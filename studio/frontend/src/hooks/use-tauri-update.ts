@@ -443,7 +443,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
             resolve(e.payload),
           ).then((u) => cleanups.push(u));
 
-          // The command returns Ok only after emitting update-complete, so its success settles it too.
           invoke("start_backend_update").then(
             () => resolve("complete"),
             (e) => resolve(String(e)),
