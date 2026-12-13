@@ -396,7 +396,6 @@ def _attach_inkling2_lora_targets(model):
 
 
 def _cpu_requested_float32(args, kwargs):
-    """dtype as the caller passed it (third positional, `dtype`, or the `torch_dtype` alias the CPU loader accepts)."""
     dtype = args[2] if len(args) > 2 else kwargs.get("dtype")
     if dtype is None:
         dtype = kwargs.get("torch_dtype")
@@ -439,8 +438,7 @@ def _cpu_from_pretrained(
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
-        # As the GPU loaders: the generated RL / SFT trainers keep an explicit float32 request in float32
-        # instead of picking float16 autocast on a CPU that reports no bfloat16.
+        # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
         model._unsloth_user_float32 = True
     if packed_load is not None:
         _check_cpu_gguf_packed(model)

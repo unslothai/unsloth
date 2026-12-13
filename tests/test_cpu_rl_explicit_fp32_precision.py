@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: dtype = torch.float32 asked explicitly keeps the generated RL trainers in float32.
-
-The CPU loader never recorded the request, so with fp16 = bf16 = False the generated GRPO / RLOO trainers (CPU
-tensor parallel, gloo ranks) took the "no bfloat16" branch and switched on float16 autocast plus a sharded
-gradient scaler, which skips the optimizer step whenever a float16 gradient overflows."""
+"""CPU backend: an explicit float32 dtype keeps the generated RL trainers in float32, not fp16 autocast."""
 
 import importlib.util
 import json
@@ -89,7 +85,6 @@ def test_cpu_tensor_parallel_explicit_float32_keeps_rl_trainers_in_float32(tmp_p
     marks = result["marks"]
     for label in ("positional", "keyword", "torch_dtype", "string"):
         assert marks[label] is True, marks
-    # Automatic and bfloat16 loads are no float32 request: their precision choice is unchanged.
     assert marks["auto"] is None and marks["bfloat16"] is None, marks
     for name in ("grpo", "rloo"):
         trainer = result[name]
