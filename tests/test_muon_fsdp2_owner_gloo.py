@@ -237,8 +237,7 @@ def test_row_shards_step_like_one_process(name):
     for r in results:
         for whole, sharded in zip(first["whole"], r["sharded"]):
             assert torch.equal(whole, sharded)
-    # Owner replies step each row shard through the strides the single-process update uses (tall weights come back
-    # transposed): a contiguous and a strided CPU add may round differently (on Windows CPU builds they do).
+    # A strided and a contiguous CPU add can round differently (Windows CPU builds), so layouts must match.
     for r in results:
         layouts = r["layouts"]
         assert layouts["sharded"] and all(

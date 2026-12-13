@@ -2280,8 +2280,7 @@ class UnslothMuon(torch.optim.Optimizer):
         decay_value = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
         adjust_lr_fn = group["adjust_lr_fn"]
         rounding = sr is not None and any(id(p) in sr_steps for p, _, _ in items)
-        # CPU only: there the update's layout decides the add's rounding, so tall replies step through the strides a
-        # single-process step uses. A CUDA add rounds alike either way and keeps contiguous rows for its fast path.
+        # CPU adds round by layout, so tall replies use the single-process strides; CUDA keeps contiguous rows.
         columns = host.type == "cpu" and device.type == "cpu"
 
         def send_rows(owned):
@@ -3475,8 +3474,7 @@ def _local_of(t):
 
 
 def _reply_rows(flat, rows, m, n, columns):
-    """Reply rows of an m x n weight laid out like a single-process step's update (tall results come back transposed,
-    so a row slice is column-major) when columns: a CPU add rounds a strided and a contiguous update differently."""
+    """Reply rows of an m x n weight, column-major for tall weights when columns (the single-process update layout)."""
     return flat.view(n, rows).mT if columns and m > n else flat.view(rows, n)
 
 
