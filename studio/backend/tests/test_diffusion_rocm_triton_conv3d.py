@@ -110,6 +110,24 @@ def test_default_on_for_gfx1151_and_measured_vaes_only(gpu, monkeypatch):
     assert R.install(_vae()) == 0
 
 
+def test_ltx2_vae_is_default_on_with_its_own_kill_switch(gpu, monkeypatch):
+    assert R.DEFAULT_ON_VAES == ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
+    ltx = type("AutoencoderKLLTX2Video", (torch.nn.Module,), {})
+    wan = type("AutoencoderKLWan", (torch.nn.Module,), {})
+
+    def vae(cls):
+        v = cls()
+        v.conv = torch.nn.Conv3d(8, 8, 3, padding = 1)
+        return v
+
+    assert R.install(vae(ltx)) == 1 and R.install(vae(wan)) == 1
+    monkeypatch.setenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"], "0")
+    assert R.install(vae(ltx)) == 0 and R.install(vae(wan)) == 1
+    monkeypatch.delenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"])
+    monkeypatch.setenv(R.ENABLE_ENV, "0")
+    assert R.install(vae(ltx)) == 0
+
+
 def test_env_on_routes_any_vae_class(gpu, monkeypatch):
     monkeypatch.setenv(R.ENABLE_ENV, "1")
     assert R.install(_vae()) == 2
@@ -368,6 +386,41 @@ def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
     P.clear_conv3d_weight_pack_caches()
 
 
+@pytest.mark.parametrize("same_parameter", [True, False])
+def test_recycled_conv3d_pack_address(monkeypatch, same_parameter):
+    import gc
+    import weakref
+
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import _prepack as pack
+
+    monkeypatch.setattr(pack, "_PACK_CACHE_3D_3X3X3", pack._LRUPackCache())
+    shape = (8, 8, 3, 3, 3)
+    slot = bytearray(8 * 8 * 27 * 4)
+
+    def view():
+        return torch.frombuffer(slot, dtype = torch.float32).view(shape)
+
+    a = torch.nn.Parameter(view(), requires_grad = False)
+    a.data.fill_(1)
+    previous = weakref.ref(a.untyped_storage())
+    first = pack.get_or_make_weight_pack_3x3x3(a)[0]
+    ptr, version = a.data_ptr(), a._version
+    a.data = torch.zeros_like(a)
+    gc.collect()
+    assert previous() is None
+    b = a if same_parameter else torch.nn.Parameter(torch.empty_like(a), requires_grad = False)
+    b.data = view()
+    b.data.fill_(5)
+    assert (b.data_ptr(), b._version) == (ptr, version)
+    got = pack.get_or_make_weight_pack_3x3x3(b)[0]
+    assert not torch.equal(got, first)
+    assert torch.equal(got, pack.prepack_oidhw_to_3x3x3(b)[0])
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is got
+    b.add_(1)
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is not got
+
+
 def test_memory_estimate_counts_winograd_buffers(monkeypatch):
     pytest.importorskip("triton")
     from core.inference.rocm_triton_conv3d import conv3d as real
@@ -566,7 +619,7 @@ def cold(gpu, monkeypatch, tmp_path):
     from core.inference import diffusion_vae_prebuild as VP
 
     monkeypatch.setattr(VP, "_spawn", spawn)
-    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
+    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS, getattr(R, "_REFUSED", set())):
         d.clear()
     R._PB.clear()
     for k in [k for k in R._STATE if isinstance(k, tuple)]:
@@ -574,7 +627,7 @@ def cold(gpu, monkeypatch, tmp_path):
     gpu.kicks = kicks
     yield gpu
     R.cancel_pending()
-    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
+    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS, getattr(R, "_REFUSED", set())):
         d.clear()
     R._PB.clear()
 
@@ -732,6 +785,38 @@ def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
     assert not R._read_manifest(R._manifest_path()).get("keys")
 
 
+def test_a_self_check_out_of_memory_never_exhausts_the_self_check(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    in_child = [False]
+    real = R._selfcheck
+
+    def selfcheck(*a, **k):
+        if in_child[0]:
+            raise torch.OutOfMemoryError("HIP out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "_selfcheck", selfcheck)
+    vae = _vae()
+    R.install(vae)
+    x = _x((1, 8, 3, 6, 6))
+    for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True, f"attempt {attempt + 1}/{MAX} was never handed to a child"
+        job = cold.kicks[-1]
+        assert job["selfcheck"] == ["bfloat16"], job
+        in_child[0] = True
+        try:
+            R._prebuild_child(job)
+            exitcode = 0
+        except Exception:
+            exitcode = 1
+        in_child[0] = False
+        R._child_exit(exitcode)
+    assert not R._read_manifest(R._manifest_path()).get("selfcheck")
+
+
 def test_unload_restores_the_attempt_budget(cold, monkeypatch):
     vae = _cold_variant(cold, monkeypatch)
     x = _x((1, 8, 3, 6, 6))
@@ -847,3 +932,340 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     R._arm_timer()
     VP.cancel_all("video")
     assert not R._PENDING and R._PB.get("timer") is None
+
+
+_LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
+_WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
+_HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
+
+
+def _vendored():
+    pytest.importorskip("triton")
+    cfg = pytest.importorskip("core.inference.rocm_triton_conv3d._config")
+    from core.inference.rocm_triton_conv3d import _utils, conv3d as real
+
+    return cfg, _utils, real
+
+
+@pytest.mark.parametrize(
+    "x, w, stride, padding, ok",
+    [
+        (_WAN_PREPACK_LITERAL, _LTX_CONV_IN[0], (1, 1, 1), (0, 1, 1), False),
+        (
+            (1, 128, 123, 136, 240),
+            (48, 128, 3, 3, 3),
+            (1, 1, 1),
+            (0, 1, 1),
+            True,
+        ),
+        (
+            (1, 1024, 1, 1300, 1700),
+            (512, 1024, 1, 1, 1),
+            (1, 1, 1),
+            (0, 0, 0),
+            False,
+        ),
+        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),  # general, small
+        (
+            (2, 600, 1, 1300, 1400),
+            (8, 600, 1, 3, 3),
+            (1, 1, 1),
+            (0, 1, 1),
+            False,
+        ),
+        (
+            (1, 65, 3, 1, 1),
+            (650000, 65, 3, 3, 3),
+            (1, 1, 1),
+            (0, 1, 1),
+            False,
+        ),
+    ],
+)
+def test_launch_guard_refuses_any_int32_index_overflow_before_allocating(
+    monkeypatch, x, w, stride, padding, ok
+):
+    cfg, U, real = _vendored()
+    monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
+    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
+    monkeypatch.setattr(real, "_validate_conv_devices", lambda *a, **k: None)
+    launched = []
+    for name in (
+        "_launch_1x1x1_3d",
+        "_launch_general_3d",
+        "_launch_3x3x3_cblocked",
+        "_launch_winograd_hw_f4x3",
+    ):
+        monkeypatch.setattr(real, name, lambda *a, _n = name, **k: launched.append(_n))
+    monkeypatch.setattr(
+        real, "prepack_ncdhw_to_cblocked", lambda t, b: (t, -(-t.shape[1] // b) * b)
+    )
+    xt = torch.empty(x, device = "meta", dtype = torch.bfloat16)
+    wt = torch.empty(w, device = "meta", dtype = torch.bfloat16)
+    if ok:
+        real._route_and_run(xt, wt, None, stride, padding, (1, 1, 1), "none", 64, "ncdhw")
+        assert len(launched) == 1
+    else:
+        with pytest.raises(U.Conv3dIndexRangeError, match = "int32"):
+            real._route_and_run(xt, wt, None, stride, padding, (1, 1, 1), "none", 64, "ncdhw")
+        assert not launched
+
+
+def test_router_plan_and_launch_guard_agree_on_every_route(monkeypatch):
+    cfg, U, real = _vendored()
+    monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
+    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
+    k = _Kernels()
+    seen = set()
+    for wino in (False, True):
+        monkeypatch.setattr(real, "ALLOW_WINOGRAD", wino)
+        for w, x in WAN_720 + [(list(_LTX_CONV_IN[0]), list(_WAN_PREPACK_LITERAL))]:
+            for pad in ((0, 0, 0), (0, 1, 1)):
+                if w[3] == 1 and pad != (0, 0, 0):
+                    continue
+                route, _extra, biggest = R.plan(k, tuple(x), tuple(w), 2, (1, 1, 1), pad, (1, 1, 1))
+                OD, P, Q = real._out_dhw(*x[2:], *w[2:], (1, 1, 1), pad, (1, 1, 1))
+                ext = U.launch_extents(route.name, *x, w[0], *w[2:], OD, P, Q, 64)
+                assert biggest == max(ext.values()), (route.name, x, w)
+                seen.add(route.name)
+    assert {"ONE_X_ONE_X_ONE", "GENERAL", "CBLOCKED_NCDHW"} <= seen and any(
+        s.startswith("WINOGRAD") for s in seen
+    )
+
+
+def _ltx_conv_in_vae():
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.ModuleList(
+        [torch.nn.Conv3d(128, 1024, 3, padding = (0, 1, 1), device = "meta", dtype = torch.bfloat16)]
+    )
+    return vae
+
+
+def test_prebuild_never_queues_an_input_the_router_would_refuse(cold, monkeypatch):
+    pytest.importorskip("triton")
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    vae = _ltx_conv_in_vae()
+    assert R.install(vae) == 1
+    assert R.prebuild(vae) > 0
+    mod = R._kernels()
+    for s in cold.kicks[-1]["specs"]:
+        _r, _e, biggest = R.plan(mod, s["x"], s["w"], 2, s["stride"], s["padding"], s["dilation"])
+        assert biggest <= R._INT32_MAX, s["x"]
+    assert list(_WAN_PREPACK_LITERAL) not in [s["x"] for s in cold.kicks[-1]["specs"]]
+
+
+class _FaultingKernels(_Kernels):
+    def __init__(self, bad):
+        super().__init__()
+        self.bad, self.poisoned, self.seen = tuple(bad), False, []
+
+    def conv3d(self, x, w, b, stride, padding, dilation):
+        self.seen.append(tuple(x.shape))
+        if self.poisoned or tuple(x.shape) == self.bad:
+            self.poisoned = True
+            raise RuntimeError(_HIP_700)
+        return super().conv3d(x, w, b, stride, padding, dilation)
+
+
+_W64 = (64, 64, 3, 3, 3)
+_TINY64 = [(1, 64, 1, 1, 1), (1, 64, 1, 1, 3), (1, 64, 1, 4, 4)]
+
+
+def _conv64_vae():
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.ModuleList([torch.nn.Conv3d(64, 64, 3, padding = 1, dtype = torch.bfloat16)])
+    return vae
+
+
+def _job(
+    cold,
+    shapes,
+    w = _W64,
+):
+    pytest.importorskip("triton")
+    path = R._manifest_path()
+    mod = R._kernels()
+    specs = []
+    for x in shapes:
+        s = R._spec(x, w, _O3, _O3, _O3, torch.bfloat16, True, True, 0)
+        s["key"] = R._variant_key(mod, x, w, _O3, _O3, _O3, torch.bfloat16, True, True)
+        specs.append(s)
+    return {
+        "device": 0,
+        "manifest": path,
+        "oom_report": R._oom_report_path(path),
+        "winograd": False,
+        "selfcheck": [],
+        "specs": specs,
+    }
+
+
+def test_child_stops_at_the_first_gpu_fault_and_refuses_that_variant(cold, monkeypatch, capsys):
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    shapes = _TINY64
+    job = _job(cold, shapes)
+    fake = _FaultingKernels(bad = shapes[1])
+    monkeypatch.setitem(R._STATE, "mod", fake)
+    exits = []
+    monkeypatch.setattr(R, "_child_abort", lambda rc: exits.append(rc))
+    keys = [s["key"] for s in job["specs"]]
+    assert len(set(keys)) == len(keys) == 3
+    R._prebuild_child(job)
+    assert fake.seen == shapes[:2], "the child kept launching on a poisoned context"
+    data = R._read_manifest(job["manifest"])
+    assert data["keys"] == [keys[0]]
+    assert list(data.get("refused", {})) == [keys[1]]
+    assert exits and exits[0] != 0
+    err = capsys.readouterr().err
+    for x in shapes[:2]:
+        assert str(list(x)) in err, err
+    assert "700" in err
+
+
+def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_the_culprit(
+    cold, monkeypatch
+):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    monkeypatch.setattr(R, "_child_abort", lambda rc: None)
+    monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
+    vae = _conv64_vae()
+    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
+    assert R.install(vae) == 1
+    n = R.prebuild(vae)
+    assert n == 3
+    job = cold.kicks[-1]
+    specs = job["specs"]
+    bad = specs[1]
+    fake = _FaultingKernels(bad = bad["x"])
+    monkeypatch.setitem(R._STATE, "mod", fake)
+    R._prebuild_child(job)
+    R._child_exit(R.FAULT_EXIT)
+    data = R._read_manifest(R._manifest_path())
+    assert list(data["refused"]) == [bad["key"]] and data["keys"] == [specs[0]["key"]]
+    rest = {s["key"] for s in specs[2:]}
+    assert set(R._PENDING) == rest, "the unreached variants must go to the next child"
+    assert all(R._ATTEMPTS.get(k, 0) == 0 for k in rest)
+    assert R._ATTEMPTS.get(bad["key"]) == 1
+    fake.poisoned, fake.bad = False, ()
+    assert R._kick() is True
+    R._prebuild_child(cold.kicks[-1])
+    R._child_exit(0)
+    data = R._read_manifest(R._manifest_path())
+    assert set(data["keys"]) == {specs[0]["key"]} | rest and not R._PENDING
+    for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
+        d.clear()
+    R._REFUSED.clear()
+    R._PB.clear()
+    cold.kicks.clear()
+    assert R.prebuild(vae) == 0 and not cold.kicks
+
+
+def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
+    vae = _conv64_vae()
+    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
+    R.install(vae)
+    R.prebuild(vae)
+    specs = cold.kicks[-1]["specs"]
+    report = cold.kicks[-1]["oom_report"]
+    R._write_child_report(
+        report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
+    )
+    R._child_exit(-9)
+    assert not R._read_manifest(R._manifest_path()).get("refused")
+    R.cancel_pending()
+    R.prebuild(vae)
+    R._write_child_report(
+        report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
+    )
+    R._child_exit(-11)
+    assert list(R._read_manifest(R._manifest_path())["refused"]) == [specs[1]["key"]]
+    assert {s["key"] for s in specs[2:]} <= set(R._PENDING) and specs[1]["key"] not in R._PENDING
+
+
+def test_hip_runtime_oom_requires_allocation_failure(monkeypatch):
+    for text in (
+        "HIP error: out of memory",
+        "hipErrorOutOfMemory",
+        "Triton Error [HIP]: Code: 2, Messsage: out of memory",
+    ):
+        assert R._hip_oom(RuntimeError(text))
+    assert not R._hip_oom(ValueError("hipErrorOutOfMemory"))
+    for text in (
+        "out of memory",
+        "Triton Error [HIP]: Code: 700, Message: illegal address",
+        "hipErrorIllegalAddress after hipErrorOutOfMemory",
+        "HIP error: launch failure",
+        "Triton Error [HIP]: Code: 702, Message: out of memory",
+    ):
+        assert not R._hip_oom(RuntimeError(text))
+
+
+def test_hip_runtime_oom_keeps_live_conv_retryable(gpu, monkeypatch):
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+        assert torch.equal(vae.conv(x), ref)
+        assert not R._FAILED and R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
+        gpu.fail = None
+        assert torch.equal(vae.conv(x), ref)
+        assert R.COUNTS["routed"] == 1 and R.COUNTS["fallback_error"] == 0
+        gpu.fail = torch.OutOfMemoryError("HIP out of memory")
+        with pytest.raises(torch.OutOfMemoryError):
+            vae.conv(x)
+        gpu.fail = RuntimeError("HIP error: launch failure")
+        vae.conv(x)
+        assert R._FAILED
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_hip_runtime_oom_refunds_conv_child(cold, monkeypatch, check):
+    monkeypatch.setattr(R, "_child_device", lambda *_: torch.device("cpu"))
+    job = _job(cold, _TINY64[:1])
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        job.update(selfcheck = ["bfloat16"], specs = [])
+        key = "selfcheck|" + R._sc_key(cold, torch.bfloat16)
+    else:
+        key = job["specs"][0]["key"]
+    cold.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+    R._ATTEMPTS[key] = 1
+    assert R._prebuild_child_run(job) == 0
+    R._child_exit(0)
+    assert R._ATTEMPTS[key] == 0 and key not in R._REFUSED
+    assert not R._read_manifest(job["manifest"]).get("selfcheck")
+    assert not R._read_manifest(job["manifest"]).get("keys")
+    cold.fail = None
+    assert R._prebuild_child_run(job) == 0
+    data = R._read_manifest(job["manifest"])
+    if check:
+        assert data["selfcheck"][R._sc_key(cold, torch.bfloat16)]
+    else:
+        assert key in data["keys"]
+
+
+def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+    for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+        monkeypatch.delitem(R._STATE, k)
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+        assert torch.equal(vae.conv(x), ref)
+        assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
+        assert R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
+        gpu.fail = None
+        assert torch.equal(vae.conv(x), ref)
+        assert R.COUNTS["routed"] == 1
+    for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+        R._STATE.pop(k)

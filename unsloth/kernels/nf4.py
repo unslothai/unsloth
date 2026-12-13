@@ -18,6 +18,7 @@ import triton.language as tl
 from triton.language.extra import libdevice
 from unsloth_zoo.utils import Version
 
+from ..rocm_build import is_rocm_torch
 from .triton_launch import launch, relaunch, tag_compile_cache
 
 __all__ = [
@@ -27,7 +28,7 @@ __all__ = [
 
 # libdevice mul_rn is never contracted into an FMA (Inductor re-emits kernels with fp fusion on) and
 # flushes subnormals like bitsandbytes. HIP / TRITON_INTERPRET=1 lack it: fusion off, opaque op.
-_HAS_MUL_RN = torch.version.hip is None and os.environ.get("TRITON_INTERPRET", "0") != "1"
+_HAS_MUL_RN = not is_rocm_torch(torch) and os.environ.get("TRITON_INTERPRET", "0") != "1"
 
 
 @triton.jit

@@ -177,6 +177,7 @@ def balance_step_indices(
     world_size = 1,
     cross_rank = True,
     lockstep = True,
+    padded = False,
 ):
     """Reorder one optimizer step's sampler output (`world_size * grad_accum * batch_size` indices).
 
@@ -197,6 +198,8 @@ def balance_step_indices(
         raise ValueError(f"expected {window} indices, got {len(indices)}")
     if ga * ws == 1:
         return list(indices)
+    if padded and bs > 1:
+        return _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep)
     rank_rows = [
         [indices[(g * ws + r) * bs + j] for g in range(ga) for j in range(bs)] for r in range(ws)
     ]
@@ -219,6 +222,55 @@ def balance_step_indices(
             base = (g * ws + r) * bs
             out[base : base + bs] = slot
     return out
+
+
+def _padded_cost(order, lengths, bs, ga, ws, lockstep):
+    cost = [
+        [
+            bs * max(lengths[i] for i in order[(g * ws + r) * bs : (g * ws + r + 1) * bs])
+            for g in range(ga)
+        ]
+        for r in range(ws)
+    ]
+    if lockstep:
+        return sum(max(cost[r][g] for r in range(ws)) for g in range(ga))
+    return max(sum(row) for row in cost)
+
+
+def _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep):
+    if cross_rank and ws > 1:
+        pools = [list(indices)]
+    else:
+        pools = [
+            [indices[(g * ws + r) * bs + j] for g in range(ga) for j in range(bs)]
+            for r in range(ws)
+        ]
+    rank_batches = []
+    for pool in pools:
+        ranked = sorted(pool, key = lambda i: (-lengths[i], i))
+        batches = [ranked[s : s + bs] for s in range(0, len(ranked), bs)]
+        if len(pools) > 1:
+            rank_batches.append(batches)
+            continue
+        costs = [bs * lengths[batch[0]] for batch in batches]
+        if lockstep:
+            groups = karmarkar_karp(costs, ws, equal_size = True)
+        else:
+            groups = equal_size_partition(costs, ws)
+        rank_batches = [
+            sorted((batches[p] for p in group), key = lambda b: (-lengths[b[0]], b))
+            for group in groups
+        ]
+    out = [None] * len(indices)
+    for r, batches in enumerate(rank_batches):
+        for g, batch in enumerate(batches):
+            base = (g * ws + r) * bs
+            out[base : base + bs] = batch
+    if _padded_cost(out, lengths, bs, ga, ws, lockstep) <= _padded_cost(
+        indices, lengths, bs, ga, ws, lockstep
+    ):
+        return out
+    return list(indices)
 
 
 def balance_label_steps(indices, label_counts, step_size):
@@ -247,7 +299,6 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
 
     With `label_counts`, `label_window` consecutive step windows are first regrouped by
     `balance_label_steps`; `balance_lengths` False then leaves each step's rows in that order.
-    `lockstep` is passed to `balance_step_indices`.
     """
 
     def __init__(
@@ -263,6 +314,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
         label_window = 1,
         balance_lengths = True,
         lockstep = True,
+        padded = False,
     ):
         self.sampler = sampler
         self.lengths = lengths
@@ -275,6 +327,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
         self.label_window = max(int(label_window), 1) if label_counts is not None else 1
         self.balance_lengths = bool(balance_lengths)
         self.lockstep = bool(lockstep)
+        self.padded = bool(padded)
 
     def __len__(self):
         return len(self.sampler)
@@ -295,6 +348,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
                     self.world_size,
                     self.cross_rank,
                     self.lockstep,
+                    getattr(self, "padded", False),
                 )
             )
         return out
@@ -344,19 +398,22 @@ def _segments_of(batch, total):
     position_ids = batch.get("position_ids")
     if not isinstance(position_ids, torch.Tensor) or tuple(position_ids.shape) != (1, total):
         return None
-    starts = (position_ids[0] == 0).nonzero(as_tuple = False).flatten().tolist()
+    starts = position_ids[0] == 0
+    attention_mask = batch.get("attention_mask")
+    if isinstance(attention_mask, torch.Tensor) and tuple(attention_mask.shape) == (1, total):
+        # Padding may repeat position 0: only a real token starts a sequence, padding joins the one before.
+        starts = starts & (attention_mask[0] != 0)
+    starts = starts.nonzero(as_tuple = False).flatten().tolist()
     if not starts or starts[0] != 0:
         return None
     return [b - a for a, b in zip(starts, starts[1:] + [total])]
 
 
-def _split_padding_free(batch, budget):
-    input_ids = batch["input_ids"]
-    total = int(input_ids.shape[1])
-    if total <= budget:
-        return None
+def _padding_free_atoms(batch, total):
+    """Packed sequences grouped so each group may end a chunk: a cut is exact only where the dropped
+    next-token target is masked. None when fewer than two groups."""
     segments = _segments_of(batch, total)
-    if segments is None or len(segments) < 2:
+    if segments is None or len(segments) < 2 or min(segments) < 0:
         return None
     for key, value in batch.items():
         if key == "packed_seq_lengths" or not isinstance(value, torch.Tensor):
@@ -366,58 +423,128 @@ def _split_padding_free(batch, budget):
         # A pairwise [1, T, T] mask or bias would need both token axes cut.
         if total in value.shape[2:]:
             return None
-    groups, current, used = [], [], 0
-    for length in segments:
-        if current and used + length > budget:
-            groups.append(current)
-            current, used = [], 0
-        current.append(length)
-        used += length
-    groups.append(current)
-    if len(groups) < 2:
-        return None
-    stops = list(itertools.accumulate(sum(group) for group in groups))
+    starts = list(itertools.accumulate(segments[:-1]))
+    # Empty sequences (packing keeps len(ids) == 0) are never cut points: no empty chunks.
+    cuttable = [length > 0 and 0 < start < total for start, length in zip(starts, segments[1:])]
     labels = batch.get("labels")
     # The last token of a chunk loses its next-token target, exact only when that target is masked.
     # Checked even with shift_labels: Unsloth's fast causal LM path builds its loss from labels.
     if isinstance(labels, torch.Tensor):
-        cuts = torch.tensor(stops[:-1], device = labels.device)
-        if bool((labels[0, cuts] != -100).any()):
+        where = [i for i, ok in enumerate(cuttable) if ok]
+        if where:
+            cuts = torch.tensor([starts[i] for i in where], device = labels.device)
+            for i, ok in zip(
+                where, (labels[0, cuts] == -100).reshape(len(where), -1).all(1).tolist()
+            ):
+                cuttable[i] = ok
+    atoms = [[segments[0]]]
+    for length, ok in zip(segments[1:], cuttable):
+        if ok:
+            atoms.append([length])
+        else:
+            atoms[-1].append(length)
+    return atoms if len(atoms) >= 2 else None
+
+
+# _budget_plan(defer = True) for a packed batch that fits: its cut points need a device read, so they
+# are only found if another rank splits (_same_count_on_every_rank's resolve).
+_DEFERRED = "deferred"
+
+
+def _budget_plan(
+    batch,
+    budget,
+    whole = False,
+    defer = False,
+):
+    """Cut plan for a batch: (packed, atoms, sizes, groups), groups being consecutive atom counts per
+    chunk. packed atoms are lists of sequence lengths, row atoms are single rows. Returns None for a
+    batch that cannot be cut, or (unless whole) one that already fits the budget; with defer, a
+    packed batch that fits returns _DEFERRED."""
+    if not isinstance(batch, Mapping) or budget is None or budget <= 0:
+        return None
+    input_ids = batch.get("input_ids")
+    if not isinstance(input_ids, torch.Tensor) or input_ids.dim() != 2:
+        return None
+    if not _splittable_keys(batch):
+        return None
+    budget = int(budget)
+    if input_ids.shape[0] == 1 and ("packed_seq_lengths" in batch or "position_ids" in batch):
+        total = int(input_ids.shape[1])
+        if 0 < total <= budget and defer:
+            return _DEFERRED
+        if total <= budget and not whole:
             return None
-    chunks, start = [], 0
-    for group, stop in zip(groups, stops):
-        chunk = {}
-        for key, value in batch.items():
-            if key == "packed_seq_lengths":
-                chunk[key] = torch.tensor(group, dtype = value.dtype, device = value.device)
-                # Each chunk's forward reads its lengths from this tuple instead of the device.
-                chunk[key]._unsloth_lengths_tuple = tuple(group)
-            elif isinstance(value, torch.Tensor):
-                chunk[key] = value[:, start:stop]
-            else:
-                chunk[key] = value
-        chunks.append(chunk)
-        start = stop
-    return chunks
-
-
-def _split_rows(batch, budget):
-    input_ids = batch["input_ids"]
+        atoms = _padding_free_atoms(batch, total)
+        if atoms is None:
+            return None
+        sizes = [sum(atom) for atom in atoms]
+        groups, current, used = [], 0, 0
+        for size in sizes:
+            if current and used + size > budget:
+                groups.append(current)
+                current, used = 0, 0
+            current += 1
+            used += size
+        groups.append(current)
+        return True, atoms, sizes, groups
     rows, width = int(input_ids.shape[0]), int(input_ids.shape[1])
     per_chunk = max(1, budget // max(width, 1))
-    if rows <= per_chunk:
+    if (rows <= per_chunk and not whole) or rows < 2:
         return None
     for value in batch.values():
         if isinstance(value, torch.Tensor) and (value.dim() == 0 or value.shape[0] != rows):
             return None
-    chunks = []
-    for start in range(0, rows, per_chunk):
-        chunks.append(
-            {
-                key: value[start : start + per_chunk] if isinstance(value, torch.Tensor) else value
-                for key, value in batch.items()
-            }
-        )
+    groups = [min(per_chunk, rows - start) for start in range(0, rows, per_chunk)]
+    return False, list(range(rows)), [width] * rows, groups
+
+
+def _equalize_plan(plan, count):
+    """Bisects the heaviest chunk at the atom boundary that best halves it until there are count
+    chunks; every cut is an existing exact boundary, so the loss and gradient sums are unchanged."""
+    packed, atoms, sizes, groups = plan
+    groups = list(groups)
+    while len(groups) < count:
+        best, start = None, 0
+        for index, n in enumerate(groups):
+            if n >= 2:
+                weight = sum(sizes[start : start + n])
+                if best is None or weight > best[0]:
+                    best = (weight, index, start, n)
+            start += n
+        if best is None:
+            return None
+        weight, index, start, n = best
+        prefix = list(itertools.accumulate(sizes[start : start + n - 1]))
+        left = 1 + min(range(n - 1), key = lambda k: max(prefix[k], weight - prefix[k]))
+        groups[index : index + 1] = [left, n - left]
+    return packed, atoms, sizes, groups
+
+
+def _plan_chunks(batch, plan):
+    packed, atoms, sizes, groups = plan
+    if len(groups) < 2:
+        return [batch]
+    chunks, atom, start = [], 0, 0
+    for n in groups:
+        stop = start + sum(sizes[atom : atom + n])
+        if packed:
+            lengths = [length for part in atoms[atom : atom + n] for length in part]
+        chunk = {}
+        for key, value in batch.items():
+            if packed and key == "packed_seq_lengths" and isinstance(value, torch.Tensor):
+                chunk[key] = torch.tensor(lengths, dtype = value.dtype, device = value.device)
+                # Each chunk's forward reads its lengths from this tuple instead of the device.
+                chunk[key]._unsloth_lengths_tuple = tuple(lengths)
+            elif not isinstance(value, torch.Tensor):
+                chunk[key] = value
+            elif packed:
+                chunk[key] = value[:, start:stop]
+            else:
+                chunk[key] = value[atom : atom + n]
+        chunks.append(chunk)
+        atom += n
+        start = stop
     return chunks
 
 
@@ -448,18 +575,8 @@ def _splittable_keys(batch):
 
 def split_batch_by_token_budget(batch, budget):
     """Splits to at most budget tokens: [1, T] between sequences, [B, L] by rows; else unsplit."""
-    if not isinstance(batch, Mapping) or budget is None or budget <= 0:
-        return [batch]
-    input_ids = batch.get("input_ids")
-    if not isinstance(input_ids, torch.Tensor) or input_ids.dim() != 2:
-        return [batch]
-    if not _splittable_keys(batch):
-        return [batch]
-    if input_ids.shape[0] == 1 and ("packed_seq_lengths" in batch or "position_ids" in batch):
-        chunks = _split_padding_free(batch, int(budget))
-    else:
-        chunks = _split_rows(batch, int(budget))
-    return chunks or [batch]
+    plan = _budget_plan(batch, budget)
+    return [batch] if plan is None else _plan_chunks(batch, plan)
 
 
 def _env_int(name):
@@ -506,6 +623,201 @@ def _dataset_lengths(dataset):
             lengths.extend(len(ids) for ids in rows["input_ids"])
         return lengths
     return [len(ids) for ids in dataset["input_ids"]]
+
+
+class _ImageExtent:
+    __slots__ = ("size",)
+
+    def __init__(self, size):
+        self.size = (int(size[0]), int(size[1]))
+
+    def resize(self, size, *args, **kwargs):
+        return _ImageExtent(size)
+
+
+def _image_extent(image):
+    size = getattr(image, "size", None)
+    if hasattr(image, "getpixel") and isinstance(size, tuple) and len(size) == 2:
+        return size
+    if isinstance(image, Mapping):
+        image = image.get("bytes") or image.get("path")
+    if isinstance(image, bytearray):
+        image = bytes(image)
+    if isinstance(image, str) and (image.startswith("file://") or not os.path.isfile(image)):
+        return None
+    if not isinstance(image, (str, bytes)):
+        return None
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(image) if isinstance(image, bytes) else image) as opened:
+            return tuple(opened.size)
+    except Exception:
+        return None
+
+
+def _vision_collator(trainer):
+    collator = getattr(trainer, "data_collator", None)
+    processor = getattr(collator, "processor", None)
+    if processor is None or not callable(getattr(processor, "_get_num_multimodal_tokens", None)):
+        return None
+    for name in ("_apply_chat_template", "_resize_images_inplace", "_select_messages_or_raw"):
+        if not callable(getattr(collator, name, None)):
+            return None
+    return collator
+
+
+def _collator_module_attr(collator, name):
+    import sys
+    for cls in type(collator).__mro__:
+        value = getattr(sys.modules.get(cls.__module__), name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _vision_row_parts(collator, example, smart_resize):
+    if getattr(collator, "formatting_func", None) is not None:
+        example = collator.formatting_func(example)
+    if not isinstance(example, Mapping) or ("prompt" in example and "completion" in example):
+        return None
+    if example.get("audio") is not None or example.get("videos") is not None:
+        return None
+    messages = collator._select_messages_or_raw(example)
+    if not isinstance(messages, (list, tuple)):
+        return None
+    if len(messages) != 0:
+        for name in (
+            "_validate_and_normalize_first_message",
+            "_collapse_assistant_content"
+            if getattr(collator, "assistant_single_content", False)
+            else None,
+            "_clean_none_keys",
+        ):
+            if name is not None and callable(getattr(collator, name, None)):
+                messages = getattr(collator, name)(messages)
+    text = collator._apply_chat_template(
+        messages, example = example, tokenize = False, add_generation_prompt = False
+    )
+    if not isinstance(text, str):
+        return None
+    extents = []
+    if example.get("images") is not None:
+        # Message images are snapped like process_vision_info's fetch_image (below); column images are not.
+        for image in example["images"]:
+            if image is None:
+                continue
+            extent = _image_extent(image)
+            if extent is None:
+                return None
+            extents.append(_ImageExtent(extent))
+    else:
+        factor = int(getattr(collator, "patch_size", 14)) * 2
+        for message in messages:
+            content = message.get("content") if isinstance(message, Mapping) else None
+            if not isinstance(content, (list, tuple)):
+                continue
+            for element in content:
+                kind = element.get("type") if isinstance(element, Mapping) else None
+                if kind == "video" or kind in ("audio", "input_audio"):
+                    return None
+                if kind not in ("image", "image_url"):
+                    continue
+                if "resized_height" in element and "resized_width" in element:
+                    height, width = element["resized_height"], element["resized_width"]
+                else:
+                    image = element.get("image", element.get("image_url"))
+                    if isinstance(image, Mapping) and "url" in image:
+                        image = image["url"]
+                    extent = _image_extent(image)
+                    if extent is None:
+                        return None
+                    width, height = extent
+                height, width = smart_resize(
+                    height,
+                    width,
+                    factor = factor,
+                    **{k: element[k] for k in ("min_pixels", "max_pixels") if k in element},
+                )
+                extents.append(_ImageExtent((width, height)))
+    extents = collator._resize_images_inplace(extents) or []
+    return text, [(extent.size[1], extent.size[0]) for extent in extents]
+
+
+_VISION_CALIBRATION_ROWS = 4
+
+
+def _estimated_vision_lengths(collator, dataset):
+    smart_resize = _collator_module_attr(collator, "smart_resize")
+    processor = collator.processor
+    tokenizer = getattr(processor, "tokenizer", processor)
+    if smart_resize is None or not callable(tokenizer):
+        return None
+    try:
+        rows = dataset
+        features = getattr(dataset, "features", None)
+        if isinstance(features, Mapping) and hasattr(dataset, "cast_column"):
+            for name, feature in features.items():
+                if type(feature).__name__ == "Image" and getattr(feature, "decode", False):
+                    rows = rows.cast_column(name, type(feature)(decode = False))
+        texts, sizes = [], []
+        for example in rows:
+            parts = _vision_row_parts(collator, example, smart_resize)
+            if parts is None:
+                return None
+            texts.append(parts[0])
+            sizes.append(parts[1])
+        if len(texts) != len(dataset):
+            return None
+        lengths = []
+        for start in range(0, len(texts), 1024):
+            encoded = tokenizer(texts[start : start + 1024], add_special_tokens = False)["input_ids"]
+            lengths.extend(len(ids) for ids in encoded)
+        counts = {}
+        unique = sorted({size for row in sizes for size in row})
+        if unique:
+            tokens = processor._get_num_multimodal_tokens(image_sizes = [list(s) for s in unique])
+            tokens = getattr(tokens, "num_image_tokens", None)
+            if tokens is None or len(tokens) != len(unique):
+                return None
+            counts = dict(zip(unique, (int(t) for t in tokens)))
+        raw = [n + sum(counts[size] for size in row) for n, row in zip(lengths, sizes)]
+    except Exception:
+        return None
+    max_length = getattr(collator, "max_seq_length", None)
+    truncate = bool(getattr(collator, "truncation", False)) and isinstance(max_length, int)
+    per_image = _vision_placeholder_offset(
+        collator, dataset, raw, sizes, max_length if truncate else None
+    )
+    estimates = [n + per_image * len(row) for n, row in zip(raw, sizes)]
+    if truncate and max_length > 0:
+        estimates = [min(n, max_length) for n in estimates]
+    return [max(int(n), 1) for n in estimates]
+
+
+def _vision_placeholder_offset(collator, dataset, raw, sizes, max_length):
+    offsets = []
+    for i in sorted(range(len(sizes)), key = lambda i: (raw[i], i)):
+        row = sizes[i]
+        if len(offsets) >= _VISION_CALIBRATION_ROWS:
+            break
+        if not row or (max_length is not None and raw[i] + 64 * len(row) >= max_length):
+            continue
+        try:
+            batch = (
+                collator._collate([dataset[i]])
+                if hasattr(collator, "_collate")
+                else collator([dataset[i]])
+            )
+            mask = batch.get("attention_mask")
+            exact = int(mask.sum()) if mask is not None else int(batch["input_ids"].shape[-1])
+        except Exception:
+            continue
+        offsets.append((exact - raw[i]) / len(row))
+    if not offsets:
+        return 0
+    offsets.sort()
+    return int(round(offsets[len(offsets) // 2]))
 
 
 def _supervised_count(
@@ -726,9 +1038,14 @@ def _balance_dataloader(
     ):
         # DeepSpeed / accelerate FSDP stay opt-in.
         return False
-    # The labels mode regroups rows across steps (a data order change), so it does not need the
-    # within-step exactness guards; it then length-balances inside each step only when they pass.
-    balance_lengths = _exactness_blocker(trainer) is None and not _padded_batches(trainer)
+    # Vision collators pad every micro-batch, so those steps balance padded cost.
+    vision = _vision_collator(trainer)
+    padded = (
+        not getattr(vision, "padding_free", False)
+        if vision is not None
+        else _padded_batches(trainer)
+    )
+    balance_lengths = _exactness_blocker(trainer) is None and (not padded or vision is not None)
     if not labels_mode and not balance_lengths:
         return False
     # accelerate's DataLoaderDispatcher deals successive inner batches to ranks behind a plain BatchSampler.
@@ -757,12 +1074,17 @@ def _balance_dataloader(
     ):
         # group_by_length / batch_rebalance already pick their own order.
         return False
+    args = trainer.args
+    # Moving rows between ranks keeps the loss exact only when the token count is global.
+    cross_rank = world_size > 1 and bool(getattr(args, "average_tokens_across_devices", False))
+    if auto and not cross_rank:
+        return False
     dataset = getattr(dataloader, "dataset", None)
     lengths = _dataset_lengths(dataset)
-    if lengths is None:
-        return False
+    if lengths is None and vision is not None and balance_lengths and not labels_mode:
+        lengths = _estimated_vision_lengths(vision, dataset)
     label_counts = None
-    if labels_mode:
+    if lengths is not None and labels_mode:
         # TRL's collator applies completion_mask only with completion_only_loss; others are assumed to apply it.
         collator = getattr(trainer, "data_collator", None)
         label_counts = _dataset_label_counts(
@@ -770,14 +1092,14 @@ def _balance_dataloader(
             completion_only_loss = getattr(collator, "completion_only_loss", True) is not False,
         )
         if label_counts is None or len(label_counts) != len(lengths):
-            return False
+            lengths = None
+    # A length probe failing on one rank only would make the shards overlap (rows repeated and dropped).
+    if world_size > 1 and not _ranks_agree(lengths, label_counts):
+        return False
+    if lengths is None:
+        return False
     if keep_first_window and len(sampler) % (world_size * batch_sampler.batch_size) == 0:
         keep_first_window = False
-    args = trainer.args
-    # Moving rows between ranks keeps the loss exact only when the token count is global.
-    cross_rank = world_size > 1 and bool(getattr(args, "average_tokens_across_devices", False))
-    if auto and not cross_rank:
-        return False
     batch_sampler.sampler = TokenBalancedSampler(
         sampler,
         lengths,
@@ -790,8 +1112,32 @@ def _balance_dataloader(
         label_window = _label_window() if labels_mode else 1,
         balance_lengths = balance_lengths,
         lockstep = _lockstep_ranks(trainer),
+        padded = padded and vision is not None,
     )
     return True
+
+
+def _ranks_agree(lengths, label_counts):
+    """True when every process computed the same lengths (and label counts); also True outside torch.distributed."""
+    import hashlib
+
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() <= 1:
+        return True
+    if lengths is None:
+        mine = None
+    else:
+        digest = hashlib.sha256()
+        for values in (lengths, label_counts):
+            if values is not None:
+                values = torch.as_tensor(list(values), dtype = torch.int64, device = "cpu")
+                digest.update(values.numpy().tobytes())
+            digest.update(b"|")
+        mine = (len(lengths), digest.hexdigest())
+    everyone = [None] * dist.get_world_size()
+    dist.all_gather_object(everyone, mine)
+    return mine is not None and all(other == mine for other in everyone)
 
 
 def _lockstep_ranks(trainer):
@@ -821,19 +1167,44 @@ def _same_count_on_every_rank(
     count,
     accelerator,
     flag = None,
+    capacity = None,
+    resolve = None,
 ):
-    """True if all ranks match; flag rides the same collective, so guarded calls stay in step."""
-    if accelerator is None or getattr(accelerator, "num_processes", 1) <= 1:
-        return True if flag is None else (True, bool(flag))
+    """True if all ranks match; flag rides the same collective, so guarded calls stay in step.
+    With capacity (most chunks this rank can be cut into), returns the chunk count every rank can
+    reach instead: the largest count when no rank's capacity is below it, else None. A rank whose
+    capacity is only an upper bound passes resolve; it is called only when some rank splits, and a
+    second collective then checks the exact capacities."""
+    if (
+        accelerator is None
+        or getattr(accelerator, "num_processes", 1) <= 1
+        or not _process_group_ready()
+    ):
+        same = True if capacity is None else count
+        return same if flag is None else (same, bool(flag))
     import torch.distributed as dist
 
-    if not (dist.is_available() and dist.is_initialized()):
-        return True if flag is None else (True, bool(flag))
     values = [count, -count] + ([] if flag is None else [0 if flag else 1])
+    if capacity is not None:
+        values += [-capacity, 0 if resolve is None else 1]
     bounds = torch.tensor(values, dtype = torch.int64, device = accelerator.device)
     dist.all_reduce(bounds, op = dist.ReduceOp.MAX)
-    same = int(bounds[0]) == -int(bounds[1])
-    return same if flag is None else (same, int(bounds[2]) == 0)
+    bounds = bounds.tolist()
+    same = bounds[0] == -bounds[1]
+    if capacity is not None:
+        same = bounds[0] if bounds[0] <= -bounds[-2] else None
+        if same is not None and same > 1 and bounds[-1]:
+            # Every rank sees the same bounds, so all of them join this second collective.
+            exact = capacity if resolve is None else resolve()
+            exact = torch.tensor([-exact], dtype = torch.int64, device = accelerator.device)
+            dist.all_reduce(exact, op = dist.ReduceOp.MAX)
+            same = same if same <= -int(exact.item()) else None
+    return same if flag is None else (same, bounds[2] == 0)
+
+
+def _process_group_ready():
+    import torch.distributed as dist
+    return dist.is_available() and dist.is_initialized()
 
 
 def _label_count(chunk):
@@ -1057,27 +1428,55 @@ def install_token_budget(trainer):
             if reason is not None:
                 _note_once(trainer, f"Unsloth: UNSLOTH_TOKEN_BUDGET not splitting: {reason}.")
                 return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
-            chunks = split_batch_by_token_budget(inputs, budget)
+            # Several ranks: also plan batches that fit, so a lighter rank can cut its batch into as
+            # many chunks as the heaviest rank needs instead of every rank running its step whole.
+            multi = _is_multi_process(accelerator) and _process_group_ready()
+            # A packed batch that fits is deferred: its cut points (a device read) are only found if
+            # another rank splits, so steps where every rank fits stay one collective as before.
+            plan = _budget_plan(inputs, budget, whole = multi, defer = multi)
+            deferred = plan is _DEFERRED
+            count = 1 if plan is None or deferred else len(plan[3])
             # Folding metrics across ranks adds a collective, so every rank must agree to fold.
             metrics, lengths = (
                 _metric_lengths(trainer)
-                if len(chunks) > 1 and _can_merge_metrics(trainer, model, chunks, accelerator)
+                if (count > 1 or (multi and plan is not None))
+                and _can_merge_metrics(trainer, model, [inputs], accelerator)
                 else (None, None)
             )
-            same_count, merge = _same_count_on_every_rank(
-                len(chunks), accelerator, flag = metrics is not None
+
+            def resolve():
+                nonlocal plan
+                plan = _budget_plan(inputs, budget, whole = True)
+                return 1 if plan is None else len(plan[1])
+
+            if plan is None:
+                capacity = 1
+            elif deferred:
+                # Upper bound: every atom holds at least one token.
+                capacity = int(inputs["input_ids"].shape[1])
+            else:
+                capacity = len(plan[1])
+            target, merge = _same_count_on_every_rank(
+                count,
+                accelerator,
+                flag = metrics is not None,
+                capacity = capacity,
+                resolve = resolve if deferred else None,
             )
             if not merge:
                 metrics, lengths = None, None
-            if not same_count:
+            if target is None:
                 # Different chunk counts per rank mean mismatched collectives and a hang.
                 _note_once(
                     trainer,
                     "Unsloth: UNSLOTH_TOKEN_BUDGET not splitting steps whose ranks need different chunk counts.",
                 )
                 return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
-            if len(chunks) == 1:
+            if target == 1:
                 return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
+            if target > count:
+                plan = _equalize_plan(plan, target)
+            chunks = _plan_chunks(inputs, plan)
             trainer._unsloth_token_budget_splits += 1
             total = None
             try:

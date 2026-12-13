@@ -27,6 +27,7 @@ const none = {
   material: false,
   timeFormat: false,
   spellcheck: false,
+  globalSystemPrompt: false,
 };
 
 test("an unconfirmed preference edit survives a reload until the server takes it", () => {
@@ -52,6 +53,17 @@ test("one tab's pending flags survive another tab marking or clearing its own", 
   assert.deepEqual(readPending(), { ...none, chat: true, scale: true });
   markPending(["scale"], false);
   assert.deepEqual(readPending(), { ...none, chat: true });
+  markPending(["chat"], false);
+  assert.equal(store.size, 0);
+});
+
+test("field edits from two tabs add up, and a whole-section edit covers them", () => {
+  writePending(none);
+  markPending(["chat"], ["sendShortcut"]);
+  markPending(["chat"], ["showReplyTimes"]);
+  assert.deepEqual(readPending().chat, ["sendShortcut", "showReplyTimes"]);
+  markPending(["chat"], true);
+  assert.equal(readPending().chat, true);
   markPending(["chat"], false);
   assert.equal(store.size, 0);
 });

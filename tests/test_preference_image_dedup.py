@@ -209,10 +209,16 @@ def _tower(model):
 def _logps(model, kwargs, mask):
     import torch
 
-    logits = model(**kwargs, use_cache = False).logits[:, :-1].float()
-    target = kwargs["input_ids"][:, 1:]
+    # Only the completion tail is scored: tiny Gemma3 keeps the real 262k vocab, so full [2N, T, V] logits
+    # (and their log_softmax and grads, twice per step) took ~7 GB and OOM-killed the 16 GB CPU runners.
+    T = kwargs["input_ids"].shape[1]
+    first = int(mask[:, 1:].any(0).nonzero()[0])
+    keep = T - first
+    assert keep < T, "the completion tail must exclude the image-heavy prompt"
+    logits = model(**kwargs, use_cache = False, logits_to_keep = keep).logits[:, :-1].float()
+    target = kwargs["input_ids"][:, first + 1 :]
     lp = torch.log_softmax(logits, -1).gather(-1, target.unsqueeze(-1)).squeeze(-1)
-    return (lp * mask[:, 1:]).sum(-1)
+    return (lp * mask[:, first + 1 :]).sum(-1)
 
 
 def _dpo_step(

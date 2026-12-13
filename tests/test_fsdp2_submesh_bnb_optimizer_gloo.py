@@ -139,7 +139,9 @@ def _worker(rank, world, port, outdir):
     )
     import torch.distributed as dist
 
-    torch.set_num_threads(2)
+    # The two pairs train independently and are compared byte for byte: with 2 intra-op threads the
+    # CPU bf16 forward is not bit-reproducible under load, so the pairs' Adam states drift by ~1e-3.
+    torch.set_num_threads(1)
     dist.init_process_group(
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 150)
     )

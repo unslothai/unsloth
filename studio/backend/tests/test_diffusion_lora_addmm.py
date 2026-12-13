@@ -50,7 +50,11 @@ def _stock(m, x):
 
 @pytest.fixture(autouse = True)
 def _installed(monkeypatch):
+    from peft.tuners.lora import layer as lora_layer
+
     monkeypatch.delenv(la.LORA_ADDMM_ENV, raising = False)
+    # install() patches the PEFT class for the process; undo it so later files in this worker get PEFT's forward.
+    monkeypatch.setattr(lora_layer.Linear, "forward", lora_layer.Linear.forward)
     assert la.install()
     la.CALLS[:] = [0, 0]
 
@@ -156,7 +160,7 @@ def test_install_idempotent():
 
 @pytest.mark.parametrize("scale_as_tensor", [False, True])
 def test_compiled_forward_compiles_once(scale_as_tensor):
-    # Both paths (epilogue, and PEFT for a tensor scale as baked loads pin) must not recompile on every call.
+    # Float and pinned (0-d tensor) scales must not recompile on every call.
     from torch._dynamo.testing import CompileCounter
 
     m = _model(adapters = ("a", "b"))
@@ -244,3 +248,100 @@ def test_narrower_base_output_keeps_its_dtype():
         got = layer(x)
     assert want.dtype == torch.bfloat16 and got.dtype == torch.bfloat16
     torch.testing.assert_close(got, want)
+
+
+def _pin(m):
+    # what diffusion._pin_baked_lora_scales does on a resident denoiser
+    m[0].scaling = {k: torch.tensor(float(v)) for k, v in m[0].scaling.items()}
+    return m
+
+
+@pytest.mark.parametrize("adapters", [("a",), ("a", "b")])
+def test_pinned_tensor_scales_take_the_epilogue(adapters):
+    m = _pin(_model(adapters = adapters))
+    x = torch.randn(3, 5, 64)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0]
+    torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
+
+
+def test_pinned_scale_change_keeps_the_compiled_graph():
+    from torch._dynamo.testing import CompileCounter
+
+    m = _pin(_model())
+    x = torch.randn(4, 64)
+    torch._dynamo.reset()
+    counter = CompileCounter()
+    compiled = torch.compile(m, backend = counter)
+    with torch.no_grad():
+        for w in (1.0, 0.75, 0.5, 0.0, 0.85):
+            m[0].scaling["a"].fill_(2.0 * w)
+            torch.testing.assert_close(compiled(x), _stock(m, x), rtol = 1e-5, atol = 1e-5)
+    assert counter.frame_count == 1
+    torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
+    m = _model(dtype = torch.bfloat16, adapters = ("a", "b", "c"))
+    if pinned:
+        _pin(m)
+    x = torch.randn(6, 64, dtype = torch.bfloat16)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        exact = m[0].base_layer(x).float()
+        for name in ("a", "b", "c"):
+            a = m[0].lora_A[name].weight.float()
+            b = m[0].lora_B[name].weight.float()
+            exact += (x.float() @ a.t()) @ b.t() * float(m[0].scaling[name])
+    calls = []
+    real = torch.addmm
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "addmm", counting)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0] and out.dtype == torch.bfloat16
+    assert len(calls) == 1
+    err = float((out.float() - exact).norm() / exact.norm())
+    peft_err = float((ref.float() - exact).norm() / exact.norm())
+    # bf16 intermediates, one rounding of the summed delta: no further from the fp32 sum than PEFT's per-adapter adds
+    assert err < 2**-8 and err <= peft_err, (err, peft_err)
+
+
+@pytest.mark.parametrize("case", ["vector", "meta", "grad", "int"])
+def test_other_tensor_scales_run_peft(case):
+    m = _model()
+    s = float(m[0].scaling["a"])
+    m[0].scaling["a"] = {
+        "vector": torch.tensor([s]),
+        "meta": torch.tensor(s, device = "meta"),
+        "grad": torch.tensor(s, requires_grad = True),
+        "int": torch.tensor(2),
+    }[case]
+    assert la._plain_adapters(m[0], torch.randn(4, 64)) is None
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
+    # x @ A^T fits fp16 and so does the scaled delta, but x @ A^T times the scale does not
+    m = _model(dtype = torch.float16, adapters = ("a", "b"))
+    with torch.no_grad():
+        for name in ("a", "b"):
+            m[0].lora_A[name].weight.fill_(0.5)
+            m[0].lora_B[name].weight.fill_(2**-10)
+            m[0].scaling[name] = 8.0
+    if pinned:
+        _pin(m)
+    x = torch.full((2, 64), 1500.0, dtype = torch.float16)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0]
+    assert torch.isfinite(ref).all() and torch.isfinite(out).all()
+    torch.testing.assert_close(out.float(), ref.float(), rtol = 2**-8, atol = 1.0)

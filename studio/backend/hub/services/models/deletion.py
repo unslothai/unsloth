@@ -10,6 +10,8 @@ from hub.services.models import account_access
 import asyncio
 import errno
 import inspect
+import os
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -632,6 +634,36 @@ def _delete_gguf_variant_from_repos(
     return {"status": "deleted", "repo_id": repo_id, "variant": variant}
 
 
+def _is_superseded_snapshot_file(
+    snap: Path,
+    repo_dir: Path,
+    commit: str,
+    published_revision: Optional[str],
+    keep_main_hashes: frozenset[str],
+) -> bool:
+    if not published_revision or not _is_own_snapshot_entry(snap, repo_dir):
+        return False
+    snapshots = repo_dir / "snapshots"
+    replacement = snapshots / published_revision / snap.relative_to(snapshots / commit)
+    try:
+        old = os.lstat(snap)
+        new = os.stat(replacement)
+    except OSError:
+        return False
+    if not stat.S_ISREG(old.st_mode) or os.path.samestat(old, new):
+        return False
+    if old.st_size != new.st_size:
+        return True
+    from hub.utils.snapshot_reuse import cached_file_digest, digest_kind
+
+    kinds = {kind for value in keep_main_hashes if (kind := digest_kind(value))}
+    for kind in sorted(kinds):
+        digest, _ = cached_file_digest(snap, kind)
+        if digest is None or digest in keep_main_hashes:
+            return False
+    return bool(kinds)
+
+
 def _has_unprotected_snapshot(
     hub_cache: Path, repo_id: str, protected_revisions: frozenset[str]
 ) -> bool:
@@ -669,12 +701,9 @@ def reclaim_replaced_gguf_variant(
     *,
     hub_cache: Optional[str | Path] = None,
     protected_revisions: frozenset[str] = frozenset(),
+    published_revision: Optional[str] = None,
 ) -> dict:
-    """Prune stale main-GGUF files for a variant after a replacement verified. Intentionally narrower than user-driven delete: it removes only same-variant main files whose local blob hash is not in *keep_main_hashes*, then unlinks their blobs only if no remaining snapshot references them. Shared companions and sibling variants are left intact.
-
-    A publication-protocol caller holds its lock throughout this call and passes
-    the published and in-flight commits as ``protected_revisions``.
-    """
+    """Prune superseded weights for one GGUF variant under the caller's publication lock."""
     if not keep_main_hashes:
         logger.info(
             "Skipping stale GGUF reclaim for %s [%s]: current main hashes unresolved",
@@ -793,9 +822,14 @@ def reclaim_replaced_gguf_variant(
                 continue
             if commit in protected_revisions:
                 continue
-            # prune confirmed stale blobs only; non-symlink snapshot files lack identifiable hashes.
             own = _own_blob_link(blob, repo_dir)
-            blob_hash = _blob_hash_from_path(own) if own is not None else None
+            if own is None:
+                if _is_superseded_snapshot_file(
+                    snap, repo_dir, commit, published_revision, keep_main_hashes
+                ):
+                    stale_matches.append((snap, None, name))
+                continue
+            blob_hash = _blob_hash_from_path(own)
             if blob_hash is None or blob_hash in keep_main_hashes:
                 continue
             stale_matches.append((snap, own, name))

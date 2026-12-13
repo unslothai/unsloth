@@ -91,13 +91,13 @@ def _gguf_load_path(info, on_disk: Path, load_dir: Path) -> str:
 
 def _loader_can_open(load_path: str, filename: str) -> bool:
     """A split checkpoint needs its whole shard set beside it, or the load fails after evicting."""
-    from utils.models.model_config import colocated_split_shards
+    from utils.models.model_config import split_set_is_loadable
 
     root = Path(load_path)
     if not root.is_dir():
         # Cached repo id skips containment but needs a whole split set; uncached is the download guard's.
         cached = _cached_repo_file(load_path, filename)
-        return True if cached is None else bool(colocated_split_shards(cached)[1])
+        return cached is None or split_set_is_loadable(cached)
     from core.inference.diffusion_families import resolve_local_gguf_child
 
     try:
@@ -105,7 +105,7 @@ def _loader_can_open(load_path: str, filename: str) -> bool:
     except Exception:  # noqa: BLE001 -- whatever the loader refuses, the index does not advertise
         return False
     # a split checkpoint opens its siblings implicitly, so an incomplete set fails at load time
-    return bool(colocated_split_shards(child)[1])
+    return split_set_is_loadable(child)
 
 
 def _cached_repo_file(repo_id: str, filename: str) -> Optional[Path]:
@@ -261,47 +261,131 @@ def _loadable_directory(load_dir: Path) -> bool:
     return sole is not None and _loader_can_open(str(load_dir), sole)
 
 
+def _pull_is_incomplete(info) -> bool:
+    """An HF repo by its download state, as before the shared scan: the Model Hub also flags layouts it lists for
+    its own reasons (a lone checkpoint, an artifact mirror), and _loadable_directory judges those."""
+    if getattr(info, "source", None) != "hf_cache" or not getattr(info, "model_id", None):
+        return bool(getattr(info, "partial", False))
+    from hub.utils.inventory_scan import repo_partial_verdicts
+
+    path = Path(info.path)
+    repo_dir = path.parent.parent if path.parent.name == "snapshots" else path
+    return any(repo_partial_verdicts(info.model_id, repo_dir))
+
+
 @in_scan_memo
 def _build_index(task: str) -> dict[str, MediaModelPick]:
     """Map every name a downloaded *task* model answers to onto its load spec."""
+    return _task_picks(_scan_rows(), task)
+
+
+@dataclass(frozen = True)
+class _Row:
+    info: Any
+    active: bool
+    folded: bool
+    task: Optional[str]
+
+
+@in_scan_memo
+def _scan_rows() -> list[_Row]:
+    """Must not depend on the task: the image and video indexes share this walk."""
+    from core.inference.local_model_resolver import _is_symlink_alias
+    from hub.utils.gguf import local_path_physical_identity
     from routes.models import _local_model_task, collect_local_models
 
-    index: dict[str, MediaModelPick] = {}
+    folded_copies = {}
     try:
-        candidates = collect_local_models(Path("./models").resolve())
+        folded = []
+        candidates = collect_local_models(Path("./models").resolve(), folded = folded)
+        if folded:
+            custom_paths = {
+                (local_path_physical_identity(row.path), row.model_format): row.path
+                for row in candidates
+                if row.source == "custom"
+            }
+            for row in folded:
+                # The Hub may fold a loadable active-cache copy as partial; the checks below judge it.
+                if row.source == "hf_cache" and getattr(row, "active_cache", None) is True:
+                    candidates.append(row)
+                    continue
+                if row.source == "custom" and _is_symlink_alias(row):
+                    folded_copies[id(row)] = row
+                    continue
+                if row.source not in ("lmstudio", "omlx") or not row.model_id:
+                    continue
+                path = custom_paths.get((local_path_physical_identity(row.path), row.model_format))
+                if path is not None:
+                    candidates.append(row.model_copy(update = {"path": path}))
+                else:
+                    folded_copies[id(row)] = row
     except Exception as exc:  # noqa: BLE001 -- a failed scan must not 500 the generation
         logger.debug("media auto-switch: local model scan failed: %s", exc)
-        return index
-    for info in candidates:
+        return []
+
+    def is_active_cache(info) -> bool:
+        return info.source == "hf_cache" and getattr(info, "active_cache", None) is True
+
+    rows: list[_Row] = []
+    listed = sorted(candidates, key = lambda row: not is_active_cache(row))
+    for info in (*listed, *folded_copies.values()):
         try:
-            # a cancelled or incomplete pull still lists, and loading it fails predictably
-            if getattr(info, "partial", False):
+            active = is_active_cache(info)
+            if _pull_is_incomplete(info):
                 continue
-            if _local_model_task(info) != task:
+            rows.append(_Row(info, active, id(info) in folded_copies, _local_model_task(info)))
+        except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
+            logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
+    return rows
+
+
+def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
+    index: dict[str, MediaModelPick] = {}
+    active_picks: dict[str, MediaModelPick] = {}
+    folded_picks: dict[str, MediaModelPick] = {}
+    for row in rows:
+        if row.task != task:
+            continue
+        info, active = row.info, row.active
+        try:
+            if (
+                not active
+                and info.source == "hf_cache"
+                and info.model_id
+                and info.model_id.strip().lower() in active_picks
+            ):
                 continue
+            if row.folded:
+                picks = folded_picks
+            else:
+                picks = active_picks if active else index
             keys = _name_keys(info)
             if not keys:
                 continue
             # an hf cache repo keeps its weights, and its model_index.json, under snapshots/<sha>
             on_disk = Path(info.path).expanduser()
             load_dir = _resolve_load_dir(on_disk)
-            if _add_gguf_picks(index, info, keys, on_disk, load_dir):
+            if _add_gguf_picks(picks, info, keys, on_disk, load_dir):
                 continue
             if load_dir.is_file():
                 if load_dir.suffix.lower() == ".safetensors" and _loader_can_open(
                     str(load_dir.parent), load_dir.name
                 ):
                     _register(
-                        index,
+                        picks,
                         keys,
                         MediaModelPick(keys[0], str(load_dir.parent), load_dir.name, "single_file"),
                     )
                 continue
             if not _loadable_directory(load_dir):
                 continue
-            _register(index, keys, MediaModelPick(keys[0], str(load_dir)))
+            _register(picks, keys, MediaModelPick(keys[0], str(load_dir)))
         except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
+    for name, pick in active_picks.items():
+        _register(index, (name,), pick)
+    for name, pick in folded_picks.items():
+        index.setdefault(name, pick)
     return index
 
 
@@ -357,6 +441,8 @@ class _Build:
 
 _building: dict[tuple[str, str], _Build] = {}
 _invalidations = 0
+_scans: dict[str, tuple[float, tuple[int, Optional[int]], list[_Row]]] = {}
+_scan_building: dict[str, _Build] = {}
 
 
 def _hf_cache_epoch() -> Optional[int]:
@@ -368,9 +454,52 @@ def _hf_cache_epoch() -> Optional[int]:
         return None
 
 
+def _cached_rows(account: str) -> tuple[float, list[_Row]]:
+    while True:
+        now = time.monotonic()
+        cache_epoch = _hf_cache_epoch()
+        with _index_lock:
+            epoch = (_invalidations, cache_epoch)
+            hit = _scans.get(account)
+            # unlike an index hit, a walk from before a download is never reused for a fresh build
+            if hit is not None and hit[1] == epoch and now - hit[0] < _INDEX_TTL_S:
+                return hit[0], hit[2]
+            build = _scan_building.get(account)
+            if build is None or build.epoch != epoch or build.owner == threading.get_ident():
+                build = _Build(epoch)
+                _scan_building[account] = build
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            if not build.done.wait(_JOIN_TIMEOUT_S):
+                rows = _scan_rows()
+                return time.monotonic(), rows
+            if build.result is not None:
+                return build.result
+            continue
+        try:
+            rows = _scan_rows()
+            stamp = time.monotonic()
+            cache_epoch = _hf_cache_epoch()
+            with _index_lock:
+                if (_invalidations, cache_epoch) == build.epoch:
+                    _scans[account] = (stamp, build.epoch, rows)
+            build.result = (stamp, rows)
+            return build.result
+        finally:
+            with _index_lock:
+                if _scan_building.get(account) is build:
+                    del _scan_building[account]
+            build.done.set()
+
+
 def _cached_index(task: str) -> dict[str, MediaModelPick]:
     from utils.account_context import current_account_id
-    key = (current_account_id(), task)
+    from utils.scan_memo import scan_memo
+
+    account = current_account_id()
+    key = (account, task)
     while True:
         now = time.monotonic()
         cache_epoch = _hf_cache_epoch()
@@ -395,13 +524,18 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
                 return build.result
             continue  # that build raised
         try:
-            built = _mark_ambiguous_builds(_build_index(task))
+            asked = time.monotonic()
+            with scan_memo():
+                stamp, rows = _cached_rows(account)
+                built = _mark_ambiguous_builds(_task_picks(rows, task))
+            if stamp >= asked:
+                # a walk taken for this call: restamp after the picks, or slow picks would expire it
+                stamp = time.monotonic()
             cache_epoch = _hf_cache_epoch()
             with _index_lock:
                 # Overtaken by an invalidation: its waiters still get it, the cache keeps the fresher scan.
                 if (_invalidations, cache_epoch) == build.epoch:
-                    # stamped after the scan, so one slower than the ttl is not already expired
-                    _index[key] = (time.monotonic(), built)
+                    _index[key] = (stamp, built)
             build.result = built
             return built
         finally:
@@ -416,6 +550,7 @@ def invalidate_index() -> None:
     global _invalidations
     with _index_lock:
         _index.clear()
+        _scans.clear()
         _invalidations += 1
 
 

@@ -167,7 +167,8 @@ def test_small_context_keeps_passages_when_both_catalogs_fill(research_home, mon
 
     prompt = _synthesis_prompt(monkeypatch, distinct_chunks, context_length = 8_192, max_sources = 40)
 
-    assert all(f"web-{step}-0" in prompt for step in range(STEPS))
+    assert all(f"web-{step}-0" in prompt for step in range(8))
+    assert not any(f"web-{step}-0" in prompt for step in range(8, STEPS))
     assert "https://example.test/0/0" in prompt
     assert "Chunk ID: 00000000-1111-4222-8333-444455556666" in prompt
 

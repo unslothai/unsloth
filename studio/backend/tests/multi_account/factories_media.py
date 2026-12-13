@@ -320,6 +320,16 @@ def seed_monitor(account) -> dict[str, str]:
     return {"entry_id": entry_id}
 
 
+@seeder("media-monitor-finished")
+def seed_finished_monitor(account) -> dict[str, str]:
+    from core.inference.api_monitor import api_monitor
+    from utils.account_context import run_as
+
+    params = seed_monitor(account)
+    run_as(account, api_monitor.finish, params["entry_id"])
+    return params
+
+
 @seeder("media-model")
 def seed_model(account) -> dict[str, str]:
     import struct
@@ -484,6 +494,9 @@ FACTORIES = {
         "media-search-image", fragment = SENTINEL
     ),
     "routes.inference:GET:/monitor/{entry_id}": Factory("media-monitor", fragment = SENTINEL),
+    "routes.inference:DELETE:/monitor/{entry_id}": Factory(
+        "media-monitor-finished", fragment = '"removed":true'
+    ),
     "routes.inference:GET:/models/{model_id:path}": Factory("media-model", fragment = MODEL_ID),
     "routes.inference:GET:/sandbox/{session_id}": Factory(
         "media-sandbox",

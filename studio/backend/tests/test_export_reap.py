@@ -387,14 +387,52 @@ def test_probe_keys_cover_core():
     for name in ("_NUM_EXPERTS_KEYS", "_TOP_K_KEYS"):
         assert set(consts[name]) <= set(getattr(reap_mod, name))
     # HunYuan-A13B and Ernie 4.5 as their config.json files spell them.
-    assert reap_mod.moe_info_from_config({"num_experts": 64, "moe_topk": [8] * 32})["top_k"] == 8
-    assert reap_mod.moe_info_from_config({"moe_num_experts": 64, "moe_k": 6})["top_k"] == 6
+    hunyuan = {"model_type": "hunyuan_v1_moe", "num_experts": 64, "moe_topk": [8] * 32}
+    ernie = {"model_type": "ernie4_5_moe", "moe_num_experts": 64, "moe_k": 6}
+    if reap_mod._core_reads_alias("hunyuan_v1_moe", "moe_topk"):
+        assert reap_mod.moe_info_from_config(hunyuan)["top_k"] == 8
+    else:
+        assert reap_mod.moe_info_from_config(hunyuan) is None
+    assert reap_mod.moe_info_from_config(ernie)["top_k"] == 6
+
+
+def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
+    """transformers < 5 has no HunYuan attribute_map, so Core finds no top-k and refuses; the probe must too."""
+    pytest.importorskip("transformers")
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+    hunyuan = {"model_type": "hunyuan_v1_moe", "num_experts": 64, "moe_topk": [8] * 32}
+    try:
+        config_class = CONFIG_MAPPING["hunyuan_v1_moe"]
+    except KeyError:
+        pytest.skip(reason = "this transformers has no HunYuan MoE config to patch")
+    reap_mod._core_reads_alias.cache_clear()
+    monkeypatch.setattr(config_class, "attribute_map", {})
+    try:
+        assert reap_mod.moe_info_from_config(hunyuan) is None
+        monkeypatch.setattr(config_class, "attribute_map", {"num_experts_per_tok": "moe_topk"})
+        reap_mod._core_reads_alias.cache_clear()
+        assert reap_mod.moe_info_from_config(hunyuan)["top_k"] == 8
+        # A config.json without a model_type gives no attribute_map to trust.
+        assert reap_mod.moe_info_from_config({"num_experts": 64, "moe_topk": 8}) is None
+        # A model_type this transformers lacks runs on a newer sidecar: the alias stays offered.
+        unknown = {"model_type": "not_in_this_transformers_moe", "num_experts": 64, "moe_topk": 8}
+        assert reap_mod.moe_info_from_config(unknown)["top_k"] == 8
+        # Core's own keys never need a mapping.
+        assert (
+            reap_mod.moe_info_from_config({"num_experts": 64, "num_experts_per_tok": 8})["top_k"]
+            == 8
+        )
+    finally:
+        reap_mod._core_reads_alias.cache_clear()
 
 
 def test_probe_extra_keys_are_raw_names_core_reads():
     # Studio may only add raw config.json names that a transformers config maps onto a Core key
     # (Core reads them through attribute_map); anything else would advertise a model Core refuses.
-    pytest.importorskip("transformers")
+    transformers = pytest.importorskip("transformers")
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(f"transformers {transformers.__version__} predates the 5.x attribute maps")
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
     consts = _core_keys()

@@ -94,6 +94,7 @@ export async function confirmTrainingTransformersUpgrade({
     };
   }
   const requiresTrustRemoteCode = Boolean(check.requiresTrustRemoteCode);
+  const customCodeFallback = check.customCodeFallback ?? requiresTrustRemoteCode;
   if (!check.upgrade) {
     return {
       proceed: true,
@@ -105,7 +106,7 @@ export async function confirmTrainingTransformersUpgrade({
   const installable = upgradeInstallVersion(check.upgrade) !== null;
   if (check.installBreaksExactResume) {
     // The latest sidecar is a persistent overlay that refuses this checkpoint's 4-bit load.
-    if (check.requiresTrustRemoteCode) {
+    if (customCodeFallback) {
       // The custom-code gate loads this on the current transformers in 4-bit. Nothing to offer.
       return {
         proceed: true,
@@ -131,7 +132,7 @@ export async function confirmTrainingTransformersUpgrade({
     modelName,
     upgrade: check.upgrade,
     // With no installable release, custom code can still go through the trust_remote_code gate.
-    trustRemoteCodeFallback: requiresTrustRemoteCode,
+    trustRemoteCodeFallback: customCodeFallback,
     // No forceCancelActive: training has no "stop N chats" answer, so the install refuses instead.
   });
   const installRan = useTransformersUpgradeDialogStore.getState().installRan;

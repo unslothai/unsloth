@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import http.client
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -15,7 +16,6 @@ import sys
 import tarfile
 import tempfile
 from typing import Callable
-import urllib.error
 import urllib.request
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -30,21 +30,70 @@ class MxcInstallError(RuntimeError):
     pass
 
 
-def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
-    request = urllib.request.Request(
-        pin.url,
-        headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout = 60) as response, destination.open("wb") as out:
-            shutil.copyfileobj(response, out, length = 1024 * 1024)
+def _verify_archive(archive: Path, pin: mxc_runtime.MxcPin) -> None:
+    actual_size = archive.stat().st_size
+    if actual_size != pin.archive_size:
+        raise MxcInstallError(
+            f"MXC {pin.version} release size mismatch: "
+            f"expected {pin.archive_size}, got {actual_size}"
+        )
+    actual_digest = mxc_runtime._sha256_file(archive)
+    if actual_digest != pin.archive_sha256:
+        raise MxcInstallError(
+            f"MXC {pin.version} release checksum mismatch: "
+            f"expected {pin.archive_sha256}, got {actual_digest}"
+        )
+
+
+def _redacted(text: str, url: str) -> str:
+    """Hide a registry's user:password (urllib echoes it in InvalidURL) without parsing the URL."""
+    netloc = url.split("://", 1)[-1].split("/", 1)[0]
+    if "@" not in netloc:
+        return text
+    userinfo = netloc.rsplit("@", 1)[0]
+    for secret in sorted({userinfo, userinfo.partition(":")[2]} - {""}, key = len, reverse = True):
+        text = text.replace(secret, "***")
+    return text
+
+
+# A mirror with the public registry behind it gets less time per socket operation: a mirror
+# that drops packets must not stall setup for long before the fallback.
+_MIRROR_TIMEOUT_S = 20
+_LAST_SOURCE_TIMEOUT_S = 60
+
+
+def _download(destination: Path, url: str, size: int, timeout: float) -> None:
+    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"})
+    with urllib.request.urlopen(request, timeout = timeout) as response:
+        announced = response.headers.get("Content-Length")
+        if announced is not None and announced.strip() != str(size):
+            raise MxcInstallError(f"served {announced} bytes, expected {size}")
+        with destination.open("wb") as out:
+            # One byte past the pin is enough to reject an oversized body without reading it all.
+            remaining = size + 1
+            while remaining and (chunk := response.read(min(1024 * 1024, remaining))):
+                out.write(chunk)
+                remaining -= len(chunk)
             out.flush()
             os.fsync(out.fileno())
-    except (OSError, urllib.error.URLError) as exc:
-        destination.unlink(missing_ok = True)
-        raise MxcInstallError(
-            f"could not download the pinned Microsoft MXC package: {exc}"
-        ) from exc
+
+
+def _download_verified(destination: Path, pin: mxc_runtime.MxcPin) -> None:
+    urls = pin.urls
+    failures = []
+    for index, url in enumerate(urls):
+        timeout = _LAST_SOURCE_TIMEOUT_S if index == len(urls) - 1 else _MIRROR_TIMEOUT_S
+        try:
+            _download(destination, url, pin.archive_size, timeout)
+            _verify_archive(destination, pin)
+            return
+        # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
+        except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
+            destination.unlink(missing_ok = True)
+            failures.append(_redacted(f"{url.split('@microsoft/')[0]}: {exc}", url))
+    raise MxcInstallError(
+        f"could not download the pinned Microsoft MXC package: {'; '.join(failures)}"
+    )
 
 
 def _approved_members(pin: mxc_runtime.MxcPin) -> dict[str, tuple[str, int]]:
@@ -259,19 +308,7 @@ def install_mxc_release(
         stage = Path(tempfile.mkdtemp(prefix = f".{install_dir.name}-", dir = install_dir.parent))
         try:
             archive = stage / ".mxc-sdk.tgz"
-            _download(archive, pin)
-            actual_size = archive.stat().st_size
-            if actual_size != pin.archive_size:
-                raise MxcInstallError(
-                    f"MXC {pin.version} release size mismatch: "
-                    f"expected {pin.archive_size}, got {actual_size}"
-                )
-            actual_digest = mxc_runtime._sha256_file(archive)
-            if actual_digest != pin.archive_sha256:
-                raise MxcInstallError(
-                    f"MXC {pin.version} release checksum mismatch: "
-                    f"expected {pin.archive_sha256}, got {actual_digest}"
-                )
+            _download_verified(archive, pin)
             try:
                 with tarfile.open(archive, "r:gz") as bundle:
                     for target, entry in _validate_archive_entries(bundle, pin).items():

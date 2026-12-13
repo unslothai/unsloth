@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention in Triton, for cards the CUDA kernel cannot reach: ROCm (only gfx1151 has a config) and NVIDIA
+"""INT8 attention in Triton, for cards the CUDA kernel cannot reach: ROCm (gfx1151 and gfx1201 have a config) and NVIDIA
 cards where the CUDA kernel cannot be built or loaded (no NVRTC, a failed compile or module load), sm80 and newer.
 
 Same quantisation as ``diffusion_int8_attention`` (written from scratch, ideas from QuaRot arXiv 2404.00456,
@@ -29,6 +29,7 @@ import contextlib
 import math
 import types
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LOG2E = 1.4426950408889634
 QUANT_ROWS = 64
@@ -1055,7 +1056,7 @@ def _on_card(t: Any) -> Any:
     d = t.device
     if d.type != "cuda" or d.index is None or d.index == torch.cuda.current_device():
         return _NO_SCOPE
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return _NO_SCOPE
     return torch.cuda.device(d.index)
 

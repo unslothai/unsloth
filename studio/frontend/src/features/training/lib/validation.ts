@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
+import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
 import { isAdapterMethod } from "@/types/training";
 import type { TrainingConfigState } from "../types/config";
@@ -191,10 +192,12 @@ export function validateTrainingConfig(
       errorKey: "studio.modelPicker.reasonInvalidHubId",
     };
   }
-  if (isUntrainableModelFormat(config.modelFormat)) {
-    if (config.modelFormat === "gguf") {
-      return { ok: false, errorKey: "studio.modelPicker.reasonGguf" };
+  if (config.modelFormat === "gguf") {
+    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
+    if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
+      return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
     }
+  } else if (isUntrainableModelFormat(config.modelFormat)) {
     // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
     // Decision and embedding runs build a fresh adapter, so they need a base.
     // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.
@@ -241,6 +244,22 @@ export function validateTrainingConfig(
     return {
       ok: false,
       errorKey: "studio.training.validation.embeddingLearningRateRange",
+    };
+  }
+  if (
+    config.trainingMethod === "cpt" &&
+    config.modelFormat !== "adapter" &&
+    !config.isEmbeddingModel &&
+    config.modelType !== "embeddings" &&
+    config.targetModules.every((module) =>
+      CPT_EMBEDDING_MODULES.some(
+        (embeddingModule) => embeddingModule === module.split(".").pop(),
+      ),
+    )
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.cptLoraTargetRequired",
     };
   }
 

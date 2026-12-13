@@ -124,6 +124,25 @@ test("a model shipping its own code keeps the custom-code way out", async () => 
   assert.equal(stub.calls[1]?.args[0].forceCancelActive, undefined);
 });
 
+test("a tokenizer-only auto_map offers no custom-code way out but keeps the consent", async () => {
+  stub.resetStub();
+  stub.state.checkResult = {
+    upgrade: UPGRADE,
+    requiresTrustRemoteCode: true,
+    customCodeFallback: false,
+    latestTierActive: false,
+    forces16Bit: true,
+  };
+  stub.state.consentResult = true;
+  stub.state.installRan = true;
+
+  const outcome = await confirmTrainingTransformersUpgrade({ modelName: MODEL });
+
+  assert.equal(stub.calls[1]?.args[0].trustRemoteCodeFallback, false);
+  assert.equal(outcome.requiresTrustRemoteCode, true);
+  assert.equal(outcome.forces16Bit, true);
+});
+
 test("a resolved custom-code fallback still loads 4-bit", async () => {
   stub.resetStub();
   stub.state.checkResult = {

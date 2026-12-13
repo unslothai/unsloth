@@ -97,6 +97,56 @@ def _case_fp16_clip(rank, world, tmp, max_norm):
     }
 
 
+def _case_bf16_clip_transient(
+    rank,
+    world,
+    tmp,
+    norm_type,
+    dtype = torch.bfloat16,
+):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    epn = _epn()
+    tpn = epn._tpn()
+    tpn._SQUARE_SUM_CHUNK = 1 << 12
+    g = torch.Generator().manual_seed(20 + rank)
+    expert = _tagged(epn, torch.zeros(7, 5000, dtype = dtype))
+    if rank == 0:
+        expert.grad = torch.randn(expert.shape, generator = g).to(dtype)
+    shared = torch.nn.Parameter(torch.zeros(9000, dtype = dtype))
+    shared.grad = torch.randn(9000, generator = torch.Generator().manual_seed(99)).to(dtype)
+    before = (
+        None if expert.grad is None else expert.grad.double().clone(),
+        shared.grad.double().clone(),
+    )
+    largest = [0]
+
+    class Track(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor) and t.dtype == torch.float32:
+                    largest[0] = max(largest[0], t.numel())
+            return out
+
+    with Track():
+        norm = float(epn.ep_clip_grad_norm_([expert, shared], 1.0, norm_type = norm_type))
+    return {
+        "norm": norm,
+        "before": before,
+        "after": (None if expert.grad is None else expert.grad.double(), shared.grad.double()),
+        "largest_fp32": largest[0],
+        "numel": (expert.numel(), shared.numel()),
+        "file": epn.__file__,
+    }
+
+
 def _ep_shard(epn, world, rank, E, H):
     import torch.distributed as dist
 
@@ -522,3 +572,32 @@ def test_ep_wrappers_keep_the_wrapped_signature():
     want = inspect.signature(block.forward)
     epn._guard_bypass(block, types.SimpleNamespace(calls = 0))
     assert inspect.signature(block.forward) == want
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
+@pytest.mark.parametrize("norm_type", [2.0, 3.0, float("inf")])
+def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type, dtype):
+    results = _spawn(
+        "_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type, dtype = dtype
+    )
+    _ok(results)
+    expert0, shared = results[0]["before"]
+    assert results[1]["before"][0] is None
+    if norm_type == float("inf"):
+        total = max(float(expert0.abs().max()), float(shared.abs().max()))
+    else:
+        total = float(
+            (expert0.abs().pow(norm_type).sum() + shared.abs().pow(norm_type).sum())
+            ** (1.0 / norm_type)
+        )
+    coef = min(1.0, 1.0 / (total + 1e-6))
+    for r in results:
+        assert r["norm"] == pytest.approx(total, rel = 1e-5), (r["norm"], total)
+        for before, after in zip(r["before"], r["after"]):
+            if before is not None:
+                torch.testing.assert_close(
+                    after, (before * coef).to(dtype).double(), rtol = 1e-2, atol = 0
+                )
+    if norm_type == 2.0 and dtype == torch.bfloat16:
+        for r in results:
+            assert r["largest_fp32"] <= 1 << 12, (r["largest_fp32"], r["numel"])

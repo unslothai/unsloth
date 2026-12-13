@@ -41,8 +41,8 @@ import {
   readAttachmentText,
   truncateAttachmentPreviewText,
 } from "@/features/chat";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import {
-  ConfirmDeleteDialog,
   addLibraryItemToProject,
   uploadLibraryFiles,
   useLibraryFavorite,
@@ -65,7 +65,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type TextPreviewState =
   | { status: "loading" }
@@ -362,7 +362,7 @@ const SentImageDialog: FC<PropsWithChildren<{ source: AttachmentSource; src: str
       >
         {children}
       </ImageGalleryDialog>
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={deleting !== null}
         title={t("library.dialog.deleteTitle", { name: deleting?.name || t("imageViewer.title") })}
         description={t("library.dialog.deleteAttachment")}

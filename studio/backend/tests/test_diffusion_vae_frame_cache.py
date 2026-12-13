@@ -218,7 +218,7 @@ def test_other_vae_untouched():
 
 
 def test_image_loader_installs_it():
-    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text()
+    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
     noclone = src.index("install_vae_noclone(pipe, logger)")
     assert "install_vae_frame_cache(pipe, logger)" in src[noclone : noclone + 400]
 

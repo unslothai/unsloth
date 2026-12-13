@@ -467,6 +467,47 @@ def _case_optimizer_round_trip(rank, world, tmp):
     }
 
 
+def _case_incomplete_checkpoint(rank, world, tmp):
+    """A rank state that lacks a trainable tensor of this model, or holds one it does not: refused before any copy."""
+    build, tpn, epn = _modules()
+    mesh = _flat_mesh(world)
+    directory = os.path.join(tmp, "ckpt")
+    epn._save_rank_state(_ep_model(build, epn, mesh), None, directory)
+    path = epn._rank_path(directory)
+    full = torch.load(path, weights_only = False)
+    names = sorted(full["weights"])
+    expert = next(n for n in names if "experts" in n and "lora_B" in n)
+
+    def load(edit):
+        payload = torch.load(path, weights_only = False)
+        edit(payload["weights"])
+        where = os.path.join(tmp, f"edited_{len(os.listdir(tmp))}")
+        os.makedirs(os.path.dirname(epn._rank_path(where)), exist_ok = True)
+        torch.save(payload, epn._rank_path(where))
+        fresh = _ep_model(build, epn, mesh, seed = 1)
+        before = {n: p.detach().clone() for n, p in fresh.named_parameters() if p.requires_grad}
+        try:
+            epn._load_rank_weights(fresh, where)
+            error = None
+        except ValueError as exc:
+            error = str(exc)
+        changed = sorted(
+            n for n, p in fresh.named_parameters() if n in before and not torch.equal(p, before[n])
+        )
+        return {"error": error, "changed": changed}
+
+    def rename_last(w):
+        # A same-shaped tensor under another name, sorted after names that would already have been copied.
+        w[names[-1] + ".renamed"] = w.pop(names[-1])
+
+    return {
+        "error": None,
+        "expert": expert,
+        "missing": load(lambda w: w.pop(expert)),
+        "renamed": load(rename_last),
+    }
+
+
 def _all_names(model):
     import torch.distributed as dist
 
@@ -655,3 +696,15 @@ def test_optimizer_checkpoint_round_trip_from_the_rank_state():
         assert r["optim"] and r["scheduler"], r
         # rank 0's state lives in its rank file; optimizer.pt is the 1-GPU form (portable_resume.py)
         assert r["portable_names"] == r["trainable_names"], r
+
+
+def test_incomplete_rank_state_is_refused_before_any_copy():
+    results = _spawn("_case_incomplete_checkpoint")
+    assert all(r is not None and r["error"] is None for r in results), results
+    for r in results:
+        # A missing expert LoRA tensor would leave this run's fresh init in place, silently.
+        assert r["missing"]["error"] is not None and "missing" in r["missing"]["error"], r
+        assert r["expert"] in r["missing"]["error"], r
+        assert r["missing"]["changed"] == [], r
+        # A renamed tensor was refused only after the tensors before it had been overwritten.
+        assert r["renamed"]["error"] is not None and r["renamed"]["changed"] == [], r

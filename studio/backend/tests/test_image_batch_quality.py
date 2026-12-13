@@ -184,10 +184,13 @@ def test_b_exact_allows_only_the_same_shape_noise_floor():
 
 def test_seeded_joins_need_the_batch_exact_check():
     won = {"promoted": True, "neighbour_exact": True, "replay_exact": True}
-    assert race.seeded_join_ok(won) is True  # a verdict from before the check
-    assert race.seeded_join_ok(dict(won, b_exact = False)) is False
-    assert race.seeded_join_ok(dict(won, replay_exact = False, b_exact = True)) is True
-    assert race.seeded_join_ok(dict(won, neighbour_exact = False, b_exact = True)) is False
+    assert race.seeded_join_ok(won) is False
+    assert race.seeded_join_ok(dict(won, b_exact = True)) is False
+    every_row = dict(won, b_exact = True, rows_exact = True)
+    assert race.seeded_join_ok(every_row) is True
+    assert race.seeded_join_ok(dict(every_row, b_exact = False)) is False
+    assert race.seeded_join_ok(dict(every_row, replay_exact = False)) is True
+    assert race.seeded_join_ok(dict(every_row, neighbour_exact = False)) is False
 
 
 # ------------------------------------------------------------------------------------------- review fixes
@@ -223,7 +226,8 @@ def test_a_held_back_win_keeps_a_compiled_size(monkeypatch):
 
 def test_the_race_persists_the_path_it_ran_and_the_gate_reads_it(monkeypatch):
     """Without graph handles the race has only the ``batched`` arm, and that arm runs eager: the verdict says so, and
-    only an eager (or any) G2c verdict may let it serve."""
+    only an eager (or any) G2c verdict may let it serve; the fake rows are bit-exact, so that admission is off."""
+    monkeypatch.setenv(quality.BIT_EXACT_ENV, "0")
     stored = {}
     monkeypatch.setattr(
         race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v

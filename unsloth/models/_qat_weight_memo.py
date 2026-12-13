@@ -81,6 +81,8 @@ _STATE = {
     "quadratic": False,
 }
 _MEMOS = weakref.WeakSet()
+# Set on non-adapter weight quantizers only: activation quantizers of the same class keep autocast.
+_BASE_WEIGHT = "_unsloth_qat_base_weight"
 _MARGIN_MIN = 512 * 1024 * 1024
 _MARGIN_FRACTION = 0.05
 _PLAIN_TENSOR_TYPES = (torch.Tensor, torch.nn.Parameter)
@@ -440,11 +442,48 @@ def _patch_quantizer_class(cls):
     forward = None if owner is None else owner.__dict__["forward"]
     if forward is None or getattr(forward, "_unsloth_qat_weight_memo", False):
         return
+    from ._qat_lora_merged import _no_autocast
+
+    # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
+    # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
+    def weight_forward(self, w):
+        if (
+            type(w) not in _PLAIN_TENSOR_TYPES
+            or w.requires_grad
+            or w.ndim != 2
+            or w.shape[0] < 32768
+            or w.numel() < 1 << 23
+            or w.is_meta
+            or not w.is_contiguous()
+            or not getattr(self, "enabled", True)  # torchao < 0.18 has no `enabled`
+        ):
+            return forward(self, w)
+        try:
+            from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+        except ImportError:
+            return forward(self, w)
+        if (
+            type(self) is not Int4WeightFakeQuantizer
+            or getattr(self.config, "activation_dtype", None) != torch.bfloat16
+        ):
+            return forward(self, w)
+        rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        out = torch.empty_like(w)
+        for start in range(0, w.shape[0], rows):
+            part = slice(start, start + rows)
+            out[part].copy_(forward(self, w[part]))
+        return out
 
     def memo_forward(self, w):
-        if torch.compiler.is_compiling():
-            return forward(self, w)
-        return _memo_forward(self, w, forward)
+        if not self.__dict__.get(_BASE_WEIGHT, False):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
+        # As the export: fp16 autocast runs torchao's reciprocal in fp32, one int step off on some weights.
+        with _no_autocast(w):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, weight_forward)
 
     memo_forward._unsloth_qat_weight_memo = True
     memo_forward.__wrapped__ = forward
@@ -509,9 +548,9 @@ def _patch_peft_merge():
 
 
 def install_qat_weight_memo(model):
-    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one. Idempotent."""
-    if _mode() in ("0", "false", "off"):
-        return 0
+    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one, and
+    quantize those weights with autocast off (also with the cache off). Idempotent."""
+    memo_on = _mode() not in ("0", "false", "off")
     try:
         from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
     except Exception:
@@ -522,10 +561,15 @@ def install_qat_weight_memo(model):
         if not isinstance(quantizer, FakeQuantizerBase) or _is_adapter_name(name):
             continue
         _patch_quantizer_class(type(quantizer))
+        quantizer.__dict__[_BASE_WEIGHT] = True
+        if not memo_on:
+            continue
         if not isinstance(quantizer.__dict__.get("_unsloth_qat_weight_memo"), _WeightMemo):
             quantizer.__dict__["_unsloth_qat_weight_memo"] = _WeightMemo()
             new += 1
         count += 1
+    if not memo_on:
+        return 0
     if new:
         _rearm_for_new_model()
     if count:

@@ -290,6 +290,9 @@ def test_resident_ltx2_decodes_untiled_when_it_fits(monkeypatch):
     import types
 
     monkeypatch.delenv(U.UNTILED_ENV, raising = False)
+    monkeypatch.setenv(
+        U.STICKY_PLAN_ENV, "0"
+    )  # the gate itself, per call (a kept plan would repeat the first)
     z = torch.zeros(1, 128, 16, 22, 38)
     need = U.untiled_decode_bytes("ltx-2", tuple(z.shape), itemsize = 2)
     vae = _FakeLTX()

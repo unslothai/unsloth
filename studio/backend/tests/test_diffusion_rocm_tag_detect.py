@@ -85,7 +85,6 @@ def test_nvidia_only_paths_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monke
     from core.inference import (
         diffusion_compile_config,
         diffusion_flux2_rope,
-        diffusion_flux3_rope,
         diffusion_nvfp4_install,
         diffusion_render_thread,
         video_nvenc,
@@ -95,10 +94,20 @@ def test_nvidia_only_paths_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monke
     assert video_nvenc.nvenc_gpu() is None
     assert diffusion_compile_config._device_capability() is None
     assert diffusion_flux2_rope.wanted(torch.float16, "cuda") is False
-    assert diffusion_flux3_rope.wanted("cuda") is False
     reason = diffusion_nvfp4_install._host_refusal("cuda")
     assert reason is not None and "ROCm" in reason
     assert diffusion_render_thread.enabled() is False
+
+
+def test_flux3_rope_runs_on_a_tag_only_rocm_wheel_under_the_rocm_switch(amd_sdk_wheel, monkeypatch):
+    """FLUX.3's eager RoPE kernel runs on ROCm like FLUX.1 / FLUX.2 (diffusion_rocm_fused), off with its switch."""
+    from core.inference import diffusion_flux3_rope
+
+    monkeypatch.setattr(diffusion_flux3_rope, "_kernel", lambda: (lambda x, cos, sin: None))
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FUSED_ROPE", raising = False)
+    assert diffusion_flux3_rope.wanted("cuda") is True
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FUSED_ROPE", "0")
+    assert diffusion_flux3_rope.wanted("cuda") is False
 
 
 def test_cuda_build_keeps_the_nvidia_answers(monkeypatch):
@@ -211,9 +220,21 @@ def test_the_detector_sees_every_spelling_of_a_hip_read(tmp_path):
     assert _raw_hip_reads(src) == [2, 4, 6]
 
 
-def test_fp16_wan_fused_kernels_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monkeypatch):
+@pytest.mark.parametrize("arch, want", [("gfx1100", False), ("gfx1151", True)])
+def test_fp16_wan_fused_kernels_take_the_rocm_gate_on_a_tag_only_rocm_wheel(
+    amd_sdk_wheel, monkeypatch, arch, want
+):
+    # a tag-only wheel is ROCm: only the measured gfx1151 + Triton 3.6 / 3.8+ stack fuses, independent of the host GPU
     from core.inference import video_wan_fused
 
     monkeypatch.setattr(video_wan_fused, "_kernels", lambda: {"stub": True})
     monkeypatch.setattr(video_wan_fused, "disabled", lambda: False)
-    assert video_wan_fused.wanted(torch.float16, "cuda") is False
+    monkeypatch.setattr(video_wan_fused, "_gfx_arch", lambda *_a: arch)
+    monkeypatch.setattr(video_wan_fused, "_device_index", lambda _d: 0)
+    monkeypatch.setattr(video_wan_fused, "_triton_version", lambda: (3, 8))
+    monkeypatch.delenv(video_wan_fused.WAN_FUSED_ROCM_ENV, raising = False)
+    video_wan_fused._rocm_card_ok.cache_clear()
+    try:
+        assert video_wan_fused.wanted(torch.float16, "cuda") is want
+    finally:
+        video_wan_fused._rocm_card_ok.cache_clear()

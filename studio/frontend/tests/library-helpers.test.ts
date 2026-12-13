@@ -13,13 +13,15 @@ import {
   streamsPreview,
   uniqueFileNames,
 } from "../src/features/library/file-name.ts";
+import { bytesOnDisk } from "../src/features/library/storage-bytes.ts";
 import { formatCardTime } from "../src/features/library/format.ts";
 import { decodeNote, encodeNote } from "../src/features/library/note-text.ts";
 import {
   acquireObjectUrl,
   cachedObjectUrlCount,
   clearCachedObjectUrls,
-} from "../src/features/library/object-url-cache.ts";
+  peekObjectUrl,
+} from "../src/lib/object-url-cache.ts";
 import { parentFolder } from "../src/features/library/paths.ts";
 import { isLoopbackHost, revealLabelFor } from "../src/features/library/reveal-label.ts";
 import {
@@ -248,7 +250,8 @@ table("the folder picker starts in the folder above, drive and share roots inclu
 ]);
 
 const hidden = { ...DEFAULT_LIBRARY_SETTINGS, showChatAttachments: false, showFineTunes: false };
-const included = (id: string, more?: Partial<typeof hidden>) => includedBySettings(id, { ...hidden, ...more });
+const included = (id: string, more?: Partial<typeof hidden>, fromChat?: boolean) =>
+  includedBySettings(id, { ...hidden, ...more }, fromChat);
 
 table("sources hidden in settings drop out, Library uploads always stay", included, [
   [["upload:abc"], true],
@@ -256,6 +259,9 @@ table("sources hidden in settings drop out, Library uploads always stay", includ
   [["model:training:/runs/x"], false],
   [["sandbox:t:out.csv"], true],
   [["image:1", { showGeneratedMedia: false }], false],
+  [["image:1", { showGeneratedMedia: false }, true], true],
+  [["video:1", { showGeneratedMedia: false, showChatToolFiles: false }, true], false],
+  [["attachment:m:a", {}, true], false],
 ]);
 
 const sortable = [
@@ -349,4 +355,25 @@ test("a moved folder's files are read again by the galleries and the Library", (
   const move = /async function move\([\s\S]*?\n {2}\}\n/.exec(readSrc("features/settings/tabs/library-tab.tsx"))?.[0] ?? "";
   assert.match(move, /notifyGalleryChanged\(location\.key\)/);
   assert.match(move, /useLibraryStore\.getState\(\)[\s\S]*\.refresh\(\)/);
+});
+
+test("a loaded object URL can be read back at once for a reader that is remounting", async () => {
+  clearCachedObjectUrls();
+  assert.equal(peekObjectUrl("peek-key"), undefined);
+  const held = acquireObjectUrl("peek-key", async () => new Blob(["x"]));
+  const url = await held.url;
+  assert.equal(peekObjectUrl("peek-key"), url);
+  held.release();
+  clearCachedObjectUrls();
+  assert.equal(peekObjectUrl("peek-key"), undefined);
+});
+
+
+test("merged media counts each copy on its source disk", () => {
+  const item = { id: "image:a", sizeBytes: 100, storageBytes: 210, sandboxBytes: 100 };
+  assert.equal(bytesOnDisk(item, new Set(["image"])), 110);
+  assert.equal(bytesOnDisk(item, new Set(["sandbox"])), 100);
+  assert.equal(bytesOnDisk(item, new Set(["image", "sandbox"])), 210);
+  assert.equal(bytesOnDisk(item, new Set()), 0);
+  assert.equal(bytesOnDisk(item, null), 210);
 });

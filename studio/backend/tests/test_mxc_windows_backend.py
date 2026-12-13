@@ -19,6 +19,8 @@ from core.inference import mxc_read_grants, mxc_runtime, os_sandbox, tools
 
 @pytest.fixture(autouse = True)
 def _dacl_journal_outside_grants(monkeypatch, tmp_path):
+    # The live CI leg opts the runner into the DACL tier; these assert the default policy.
+    monkeypatch.delenv("UNSLOTH_MXC_ALLOW_DACL_FALLBACK", raising = False)
     # A venv at the checkout root puts tmp_path under the sys.prefix grant, which the guard refuses.
     outside = Path(os.path.abspath(os.sep)) / "unsloth-test-dacl-journal-never-created"
     monkeypatch.setattr(mxc_runtime, "dacl_state_path", lambda: outside)
@@ -523,6 +525,43 @@ def test_incomplete_workdir_scan_is_named_on_the_execution_record(monkeypatch, t
     prepared = sandbox_windows_mxc.prepare(plan, capability)
     assert prepared.launch_limitations == (os_sandbox.WORKDIR_SCAN_INCOMPLETE,)
     assert os_sandbox.WORKDIR_SCAN_INCOMPLETE in prepared.execution_record.limitations
+
+
+def test_a_project_launch_gets_its_own_temp_dir_removed_at_cleanup(monkeypatch, tmp_path):
+    from core.inference import sandbox_windows_mxc
+
+    shared = tmp_path / "studio-temp" / "project-tool-shared"
+    shared.mkdir(parents = True)
+    host_file = tmp_path / "host.txt"
+    host_file.write_text("host")
+    os.link(host_file, shared / "alias.txt")
+    built = []
+    monkeypatch.setattr(
+        sandbox_windows_mxc.mxc_policy,
+        "build_launch_request",
+        lambda plan, **_kw: built.append(plan) or {"policyHash": "sha256:controlled"},
+    )
+    capability = os_sandbox.SandboxCapability(
+        backend = "mxc-processcontainer",
+        available = True,
+        reason = "qualified",
+        environment = "win32",
+        profile_id = mxc_runtime.PROFILE_ID,
+    )
+    plan = replace(
+        _plan(tmp_path),
+        private_temp_dir = str(shared),
+        env = {"PATH": "trusted", **{key: str(shared) for key in ("TEMP", "TMP", "TMPDIR")}},
+    )
+    prepared = sandbox_windows_mxc.prepare(plan, capability)
+    call_temp = built[0].private_temp_dir
+    assert Path(call_temp).parent == shared.parent and Path(call_temp).is_dir()
+    assert list(Path(call_temp).iterdir()) == []
+    assert {built[0].env[key] for key in ("TEMP", "TMP", "TMPDIR")} == {call_temp}
+    assert prepared.env["TEMP"] == call_temp
+    prepared.cleanup()
+    assert not os.path.exists(call_temp)
+    assert (shared / "alias.txt").exists()
 
 
 def test_registered_model_folders_are_granted_read_only(monkeypatch, tmp_path):

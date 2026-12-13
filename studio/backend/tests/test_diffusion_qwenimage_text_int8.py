@@ -74,20 +74,50 @@ def test_streamed_scope_does_not_leak_into_other_threads():
     assert seen == [()]
 
 
+def _scoped_calls(tree):
+    """Names of the calls made inside a `with` that enters int8_text_stream_scope(not keeps_resident),
+    alone or next to other context managers (#22360 added quantise_host_linears_on beside it)."""
+    import ast
+
+    def is_scope(item):
+        call = item.context_expr
+        return (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "int8_text_stream_scope"
+            and len(call.args) == 1
+            and ast.unparse(call.args[0]) == "not keeps_resident"
+        )
+
+    scopes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With) and any(is_scope(item) for item in node.items)
+    ]
+    names = set()
+    for scope in scopes:
+        for node in ast.walk(scope):
+            if isinstance(node, ast.Call):
+                names.add(ast.unparse(node.func))
+    return scopes, names
+
+
 def test_load_wraps_lookup_build_and_write_in_the_placement_scope():
+    import ast
     import inspect
+    import textwrap
 
     from core.inference import diffusion
 
-    src = inspect.getsource(diffusion.DiffusionBackend)
-    assert src.count("with int8_text_stream_scope(not keeps_resident):") == 3
+    tree = ast.parse(textwrap.dedent(inspect.getsource(diffusion.DiffusionBackend)))
+    scopes, names = _scoped_calls(tree)
+    assert len(scopes) == 3, f"expected the lookup, build and write scopes, found {len(scopes)}"
     for call in (
-        "self._pipeline_quant_from_cache(",
-        "quantize_transformer(",
-        "self._save_pipeline_quant_to_cache(",
+        "self._pipeline_quant_from_cache",
+        "quantize_transformer",
+        "self._save_pipeline_quant_to_cache",
     ):
-        i = src.index(call, src.index("with int8_text_stream_scope(not keeps_resident):"))
-        assert "with int8_text_stream_scope(not keeps_resident):" in src[max(0, i - 400) : i], call
+        assert call in names, f"{call} runs outside int8_text_stream_scope(not keeps_resident)"
 
 
 def test_hosted_seed_load_runs_in_the_placement_scope():
