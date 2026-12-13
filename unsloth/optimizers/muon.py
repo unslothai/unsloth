@@ -949,8 +949,7 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
 
 
 def _owned_view(flat, count, m, n):
-    """A shared Newton-Schulz result laid out like the local one (tall stacks come back transposed): the update
-    must step the weights through the same strides, since a strided and a contiguous add may round differently."""
+    # Same strides as the local result (tall stacks are transposed): strided and contiguous adds may round differently.
     return flat.view(count, n, m).mT if m > n else flat.view(count, m, n)
 
 

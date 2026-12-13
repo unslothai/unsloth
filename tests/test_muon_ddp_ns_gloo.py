@@ -307,8 +307,7 @@ def test_owned_newton_schulz_matches_single_process(world, ns_dtype, stack_bytes
     assert all(len(c) > 0 for c in per_rank)
     assert max(sum(c) for c in per_rank) < sum(single)
     assert all(r["live"] == 0 for r in rows), [(r["rank"], r["live"]) for r in rows]
-    # A shared result steps the weights through the local strides (tall stacks transposed): a contiguous and a
-    # strided add may round differently (on Windows CPU builds they do), breaking the bitwise match above.
+    # Strided vs contiguous adds round differently on Windows CPU builds, breaking the bitwise match above.
     assert all(r["owned_layouts"] == r["local_layouts"] for r in rows), rows
 
 
