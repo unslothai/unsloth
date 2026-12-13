@@ -207,6 +207,26 @@ def test_qwen4_snapshot_restores_compression_tail(host, model, monkeypatch):
     )
 
 
+@host_only
+def test_qwen4_cache_with_compressed_streams_is_not_kept(host, model):
+    # A kept cache makes the next call's prefill take the allocated-stream branch of the indexer update, a
+    # Dynamo recompile of the compiled attention; the call ends without keeping graphs or cache.
+    from transformers import StaticCache
+
+    cache = StaticCache(config = model.config, max_cache_len = 32)
+    ids, mask = _ids(1)
+    with torch.inference_mode():
+        model(input_ids = ids, attention_mask = mask, past_key_values = cache, use_cache = True)
+    model.__dict__.pop(GG._ATTR, None)
+    state = GG._state(model)
+    state.graphs["key"] = object()
+    state.cache_sig = (id(cache),)
+    model.__dict__["_unsloth_generic_call_cache"] = cache
+    GG.end(model, keep = True)
+    assert state.kept is None and not state.graphs
+    model.__dict__.pop(GG._ATTR, None)
+
+
 def _host_table(model, host, monkeypatch):
     """Stands the PLE n-gram table in for one kept in host RAM: its lookup cannot be recorded (as a real
     capture refuses the host copy), and only it counts as a host parameter."""

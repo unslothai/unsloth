@@ -947,6 +947,7 @@ def end(model, keep = False):
         or cache is None
         or state.cache_sig is None
         or state.cache_sig[0] != id(cache)
+        or _holds_compressed_streams(cache)
     ):
         state.clear()
         return
@@ -954,6 +955,16 @@ def end(model, keep = False):
     state.kept_calls += 1
     if state.hook is None:
         state.hook = model.register_forward_pre_hook(_release_if_training)
+
+
+def _holds_compressed_streams(cache):
+    """Qwen4's indexer streams: a kept cache's prefill takes the allocated-stream branch, which recompiles the
+    compiled attention (seconds) on the next call; capturing again costs a few ms per call instead."""
+    try:
+        layers = _self_attention_cache(cache).layers
+    except Exception:
+        return False
+    return any(_compressed_states(layer) for layer in layers)
 
 
 def _release_if_training(module, args):
