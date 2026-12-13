@@ -6727,6 +6727,7 @@ def race_checkpoint_attention(
     *,
     kernel: bool = False,
     device: Any = None,
+    kernel_pair: bool = False,
 ) -> Optional[dict]:
     """Time one resident DiT block's attention module with the engaged INT8 backend against the backend it had
     (which keeps Studio's strided layout and fused q/k norm + RoPE); ``keep`` when INT8 is more than 2% faster.
@@ -6815,6 +6816,12 @@ def race_checkpoint_attention(
             torch.cuda.device(device),
             _weights_on(attn, device) if stage is not None else contextlib.nullcontext(),
         ):
+            if kernel_pair:
+                # Only the 2K bucket, no SageAttention. Do not time native twice or compile a short case.
+                if not kernel:
+                    return None
+                times = timed(_RACE_ROWS[0], (variants[0], variants[2]))
+                return {"ms": [_median(t) for t in times], "ratio": _paired_ratio(times, 1, 0)}
             rows = {
                 image: timed(image, variants)
                 for image in (_KERNEL_RACE_IMAGES if kernel else _RACE_ROWS[:1])
@@ -6846,6 +6853,37 @@ def race_checkpoint_attention(
     return found
 
 
+GFX1151_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1151_RACE"
+
+
+def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -> bool:
+    """Linux Strix Halo (gfx1151) W8A8 checkpoint with its strided processors: Auto races Studio's INT8 attention
+    kernel on a resident block. ``UNSLOTH_H3_IMAGE_GFX1151_RACE=0`` turns the race off."""
+    if sys.platform != "linux" or os.environ.get(GFX1151_RACE_ENV, "").strip() == "0":
+        return False
+    import torch
+    from . import diffusion_int8_attention as i8
+    from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
+
+    try:
+        device = torch.device(dev)
+        return (
+            dtype == torch.bfloat16
+            and device.type == "cuda"
+            and i8._is_rocm()
+            and i8._gfx_arch(i8._device_index(device)) == "gfx1151"
+            and rdna_native_qkv(transformer)
+            and all(
+                m.heads == 56
+                and i8._head_dim(m) == 128
+                and getattr(m.processor, "_unsloth_stock_dispatch", False)
+                for m in modules
+            )
+        )
+    except Exception:  # noqa: BLE001 - keep the checkpoint route
+        return False
+
+
 def _race_int8_kernel(
     transformer: Any,
     block_modules: list,
@@ -6868,10 +6906,11 @@ def _race_int8_kernel(
     from . import diffusion_int8_attention as int8_attention
 
     setting = int8_attention.mode(policy)
-    if (
-        not block_modules
-        or setting == "off"
-        or (setting != "force" and (forced or not KERNEL_AUTO))
+    if not block_modules or setting == "off" or (setting != "force" and forced):
+        return 0, None
+    rdna = setting != "force" and not KERNEL_AUTO
+    if rdna and (
+        sage is not False or not _gfx1151_image_race(transformer, dev, dtype, block_modules)
     ):
         return 0, None
     started = time.perf_counter()
@@ -6897,6 +6936,30 @@ def _race_int8_kernel(
             return ready, None
         for m in block_modules:
             m.processor._unsloth_int8 = False
+        if rdna:
+            if ready == len(block_modules) and impls == {"triton"}:
+                race = race_checkpoint_attention(
+                    transformer, saved, dtype, kernel = True, kernel_pair = True
+                )
+            # Require a resident block and a substantial win. No synthetic attention-only fallback.
+            if race is None:
+                record["blocks"] = 0
+                return 0, None
+            wins = race["ratio"] < 0.90
+            routed = len(block_modules) if wins else 0
+            record.update(blocks = routed, timed = "block", ms = {"4096": race["ms"]})
+            log.info(
+                "diffusion.minimax_h3_image: gfx1151 attention %.2f ms vs %.2f ms native, %d blocks",
+                race["ms"][1],
+                race["ms"][0],
+                routed,
+            )
+            if wins:
+                for m in block_modules:
+                    m.processor._unsloth_int8_min_tokens = _RACE_ROWS[0]
+                    m.processor._unsloth_int8_image_2k = True
+                    m.processor._unsloth_int8 = True
+            return routed, race
         race = race_checkpoint_attention(transformer, saved, dtype, kernel = True)
         if race is None or "kernel" not in race:
             # no block on the card to time (a streamed DiT): the attention-only race on synthetic q, k, v decides
@@ -7005,6 +7068,8 @@ def remove_checkpoint_attention(pipe: Any) -> int:
     saved, tag = entry
     for m, backend in saved.items():
         m.processor._attention_backend = backend
+        if getattr(m.processor, "_unsloth_int8_image_2k", False):
+            m.processor._unsloth_int8_image_2k = False
     transformer = getattr(pipe, "transformer", None)
     if transformer is not None:
         setattr(transformer, ATTENTION_BACKEND_ATTR, tag)
