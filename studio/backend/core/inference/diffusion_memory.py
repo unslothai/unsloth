@@ -11223,6 +11223,87 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
         return False
 
 
+def _rocm_klein_stream_pins(pipe: Any, device: Any) -> bool:
+    """Linux RX 9060 XT, dense FLUX.2 klein 4B with the Qwen3 encoder."""
+    import torch
+    from .diffusion_pinned_arena import pin_arena_enabled
+    from .rocm_bf16 import _device_gfx_arch
+
+    return (
+        sys.platform.startswith("linux")
+        and is_rocm_torch(torch)
+        and not _env_off("UNSLOTH_ROCM_KLEIN_STREAM_PINS")
+        and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        and not _env_off(PARTIAL_RESIDENT_ENV)
+        and pin_arena_enabled()
+        and _device_gfx_arch(torch, device.index) == "gfx1200"
+        and type(pipe.transformer).__name__ == "Flux2Transformer2DModel"
+        and getattr(pipe.transformer, "inner_dim", None) == 3072
+        and _denoiser_is_dense_bf16(pipe)
+        and type(getattr(pipe, "text_encoder", None)).__name__ == "Qwen3ForCausalLM"
+        and getattr(pipe.text_encoder, "dtype", None) == torch.bfloat16
+        and not _torchao_weight_classes(pipe.text_encoder)
+        and not _holds_fp8_stored(pipe.text_encoder)
+    )
+
+
+def _pin_rocm_klein_groups(
+    dit: list,
+    encoder: list,
+    cap: int,
+    logger: Any = None,
+) -> None:
+    """Spend the DiT pin allowance after placement. The streamed blocks upload every step, the
+    streamed encoder every new prompt. Decode releases resident encoder groups in reverse order."""
+    import torch
+    from .diffusion_pinned_arena import PinnedArena, arena_reserved_bytes, packable_bytes
+
+    try:
+        groups = [g for g in dit + encoder if not getattr(g, "_unsloth_resident", False)]
+        groups.extend(g for g in reversed(encoder) if getattr(g, "_unsloth_resident", False))
+        # The streamless top group has its own pin and budget. Keep no extra references to the
+        # mapped sources as the slab views replace them.
+        rows = [
+            (g.cpu_param_dict, t)
+            for g in groups
+            if getattr(g, "stream", None) is not None
+            for t, src in g.cpu_param_dict.items()
+            if type(src) is torch.Tensor
+            and src.device.type == "cpu"
+            and src.is_contiguous()
+            and src.numel()
+            and not src.dtype.is_complex
+            and not src.is_pinned()
+        ]
+        # Price the prefix in copy order, including slab rounding and tail fragmentation.
+        lo, hi = 0, len(rows)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if arena_reserved_bytes(cpu[t] for cpu, t in rows[:mid]) <= cap:
+                lo = mid
+            else:
+                hi = mid - 1
+        rows = rows[:lo]
+        arena = PinnedArena(expected_bytes = packable_bytes(cpu[t] for cpu, t in rows))
+        for cpu, t in rows:
+            src = cpu[t]
+            pinned = arena.pin_plain(src)
+            cpu[t] = pinned
+            if t.device.type == "cpu" and t.data_ptr() == src.data_ptr():
+                t.data = pinned
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: ROCm klein streamed weights first, %d MiB pinned in %d MiB of slabs",
+                arena.payload_bytes >> 20,
+                arena.reserved_bytes >> 20,
+            )
+    except Exception as exc:  # noqa: BLE001 - low_cpu_mem_usage pins the remainder on demand
+        if logger is not None:
+            logger.warning(
+                "diffusion.memory: ROCm klein pin stopped (%s), rest pins at upload", exc
+            )
+
+
 def _apply_group_offload(
     pipe: Any,
     device: str,
@@ -11373,6 +11454,20 @@ def _apply_group_offload(
         if small_host and "low_cpu_mem_usage" in _params:
             # pinning would copy the small-host route's memory-mapped bytes back into host RAM
             pin_streamed = (False, False)
+            gkwargs["low_cpu_mem_usage"] = True
+        klein_pins = (
+            pin_streamed == (True, False)
+            and use_stream
+            and not defer
+            and not encoders_defer
+            and parked is None
+            and resident_transformer_mib
+            and resident_text_encoder_mib
+            and list(streamed) == ["transformer"]
+            and list(streamed_encoders) == ["text_encoder"]
+            and _rocm_klein_stream_pins(pipe, onload)
+        )
+        if klein_pins:
             gkwargs["low_cpu_mem_usage"] = True
         encoder_cap_mib = 0
         late_prefix = (
@@ -11591,6 +11686,15 @@ def _apply_group_offload(
                 _remove_group_offload_hooks(module)
                 _drop_deferred_pinning(pipe, module)
                 module.to(onload)
+        if klein_pins:
+            # Recheck free host RAM after placement, charging the separate top group only once.
+            cap_mib = min(dit_pin_mib - pinned_mib[0], _pin_budget_mib() or 0)
+            _pin_rocm_klein_groups(
+                _offload_groups(transformer),
+                _offload_groups(pipe.text_encoder),
+                max(0, cap_mib) << 20,
+                logger,
+            )
         for name, module in companions.items():
             if not companions_pinned:
                 # host RAM short: resident, as before (streaming them unpinned costs more than it frees here)
