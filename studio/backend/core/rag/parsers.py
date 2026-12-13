@@ -329,11 +329,21 @@ class _Stripper(HTMLParser):
             for point in _MATH_HTML_POINTS
         )
 
+    def _track_mathml(self, tag: str, attrs, index: int) -> None:
+        if tag == "semantics" and self._in_mathml():
+            self._semantics_started[index] = False
+        elif (
+            tag == "annotation-xml"
+            and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
+            and self._in_mathml()
+        ):
+            self._html_annotation_positions.append(index)
+
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
             tag = self._open_tags.pop()
             self._tag_positions[tag].pop()
-            if tag == "semantics":
+            if self._semantics_started and tag == "semantics":
                 self._semantics_started.pop(len(self._open_tags), None)
         while self._html_annotation_positions and self._html_annotation_positions[-1] >= index:
             self._html_annotation_positions.pop()
@@ -362,10 +372,12 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
-        parent = len(self._open_tags) - 1
-        alternate = tag in _MATH_ANNOTATIONS and self._semantics_started.get(parent, False)
-        if parent in self._semantics_started:
-            self._semantics_started[parent] = True
+        alternate = False
+        if self._semantics_started:
+            parent = len(self._open_tags) - 1
+            if parent in self._semantics_started:
+                alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]
+                self._semantics_started[parent] = True
         # markup inside raw text is literal text, even where older HTMLParsers parse it
         hidden = (_html_hidden(tag, attrs) or tag in _HTML_UNRENDERED or alternate) and not any(
             self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
@@ -375,14 +387,8 @@ class _Stripper(HTMLParser):
             index = len(self._open_tags)
             self._tag_positions.setdefault(tag, []).append(index)
             self._open_tags.append(tag)
-            if tag == "semantics" and self._in_mathml():
-                self._semantics_started[index] = False
-            elif (
-                tag == "annotation-xml"
-                and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
-                and self._in_mathml()
-            ):
-                self._html_annotation_positions.append(index)
+            if tag in _MATH_ANNOTATIONS or tag == "semantics":
+                self._track_mathml(tag, attrs, index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
         if self._hidden_at is not None or hidden:
