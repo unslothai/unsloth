@@ -511,3 +511,18 @@ def test_delete_supersedes_a_model_still_warming(host):
     assert client.post("/v1/delete", json = {"model_name": model}).status_code == 200
     assert child.wait(timeout = 10) is not None
     assert serving.generation != generation
+
+
+def test_export_ids_survive_sibling_removal_and_preserve_the_original_slot(tmp_path):
+    cache = tmp_path / "cache"
+    first = tmp_path / "alpha-Q4_0.gguf"
+    first.write_bytes(b"GGUF")
+    original = gx.derive_repo_name(first)
+    manifest = gx.register_in_geniex(first, original, "Q4_0", cache)
+    assert gx._export_repo(cache, first, "Q4_0") == original
+    second = tmp_path / "beta-Q4_0.gguf"
+    third = tmp_path / "gamma-Q8_0.gguf"
+    sibling = gx._export_repo(cache, second, "Q4_0")
+    assert len({sibling, original, gx._export_repo(cache, third, "Q8_0")}) == 3
+    manifest.unlink()
+    assert gx._export_repo(cache, second, "Q4_0") == sibling

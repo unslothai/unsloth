@@ -406,6 +406,7 @@ class Serving:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.respawn_lock = threading.Lock()
+        self.model_lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
         self.starting: Optional[subprocess.Popen] = None
         self.model_id: Optional[str] = None
@@ -1053,22 +1054,25 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return None, None, err
 
         def _load(self, body: dict[str, Any]) -> None:
-            geniex.invalidate_cache()
-            name = str(body.get("model_name") or "")
-            try:
-                row = find(name)
-            except Exception as exc:  # noqa: BLE001
-                self._error(404, str(exc))
-                return
+            # Keep catalog lookup and reservation atomic with removal, without
+            # holding the lock during warmup (delete must still be able to cancel it).
+            with serving.model_lock:
+                geniex.invalidate_cache()
+                name = str(body.get("model_name") or "")
+                try:
+                    row = find(name)
+                except Exception as exc:  # noqa: BLE001
+                    self._error(404, str(exc))
+                    return
 
-            requested_ctx = (
-                body.get("ctx_size")
-                if isinstance(body.get("ctx_size"), int) and body.get("ctx_size") > 0
-                else (row.get("max_context_window") or 8192)
-            )
-            with serving.lock:
-                generation = serving.supersede()
-                serving.loading_id = row["id"]
+                requested_ctx = (
+                    body.get("ctx_size")
+                    if isinstance(body.get("ctx_size"), int) and body.get("ctx_size") > 0
+                    else (row.get("max_context_window") or 8192)
+                )
+                with serving.lock:
+                    generation = serving.supersede()
+                    serving.loading_id = row["id"]
             result, last_error = self._start_serving(
                 row,
                 int(requested_ctx),
@@ -1091,6 +1095,10 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             self._json(200, {"status": "success"})
 
         def _delete(self, body: dict[str, Any]) -> None:
+            with serving.model_lock:
+                self._remove_model(body)
+
+        def _remove_model(self, body: dict[str, Any]) -> None:
             try:
                 row = find(str(body.get("model_name") or ""))
             except Exception as exc:  # noqa: BLE001
@@ -1326,7 +1334,10 @@ def exit_with_parent(parent_pid: int, serving: Serving) -> None:
     kernel32.CloseHandle.restype = wintypes.BOOL
     handle = kernel32.OpenProcess(0x00100000, False, parent_pid)
     if not handle:
-        log(f"Parent monitor unavailable (Windows error {ctypes.get_last_error()})")
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER: the parent PID no longer exists.
+            raise SystemExit(0)
+        log(f"Parent monitor unavailable (Windows error {error})")
         return
 
     def wait() -> None:

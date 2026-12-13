@@ -81,16 +81,16 @@ def derive_repo_name(source_path: Path) -> str:
 
 
 def _export_repo(cache: Path, src: Path, quant: str) -> str:
-    # Preserve the original id for existing exports. Split only a conflicting slot.
+    # Keep an existing slot only when its manifest identifies this exact file.
+    # New ids are independent of scan order, sibling files and deleted manifests.
     repo = derive_repo_name(src)
     manifest = cache / "models" / repo / "geniex.json"
     try:
         files = json.loads(manifest.read_text(encoding = "utf-8"))["ModelFile"]
-        current = files[quant]["Name"]
+        if os.path.normcase(files[quant]["Name"]) == os.path.normcase(src.name):
+            return repo
     except (OSError, ValueError, TypeError, KeyError):
-        return repo
-    if os.path.normcase(str(current)) == os.path.normcase(src.name):
-        return repo
+        pass
     digest = hashlib.sha256(os.path.normcase(src.name).encode("utf-8")).hexdigest()[:10]
     return f"{repo}-{digest}"
 
@@ -218,7 +218,10 @@ def scan_studio_exports(geniex_cache: Path) -> int:
             repo = _export_repo(geniex_cache, src, quant)
             try:
                 stat = src.stat()
-                if removed.get(f"{repo}:{quant}") == [stat.st_size, stat.st_mtime_ns]:
+                if any(
+                    removed.get(f"{key}:{quant}") == [stat.st_size, stat.st_mtime_ns]
+                    for key in (repo, derive_repo_name(src))
+                ):
                     continue
                 register_in_geniex(src, repo, quant, geniex_cache)
                 count += 1
