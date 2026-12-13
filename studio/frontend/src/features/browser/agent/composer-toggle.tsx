@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -23,11 +23,12 @@ export function BrowserAgentMenuItem() {
   const disabled = useBrowserAgentDisabled();
   const enabled = useBrowserAgentStore((state) => state.enabled);
   const on = enabled && !disabled;
+  const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
       disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
-      onSelect={() => useBrowserAgentStore.getState().setEnabled(!enabled)}
+      onSelect={() => useBrowserAgentStore.getState().setEnabled(toggle(enabled))}
     >
       <HugeiconsIcon icon={CursorInWindowIcon} strokeWidth={2} />
       <PlusItemText label="Browser use" description={PLUS_ITEM_DESCRIPTIONS.browserUse} />

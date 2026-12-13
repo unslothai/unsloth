@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Cursor02Icon } from "@hugeicons/core-free-icons";
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { parseExternalModelId } from "@/features/chat/external-providers";
@@ -36,6 +36,7 @@ export function ComputerUseMenuItem() {
   const status = useComputerUseStatus();
   const enabled = useComputerUseStore((state) => state.enabled);
   const problem = useModelProblem();
+  const toggle = usePlusToggle();
   // Unavailable offers nothing; switched off sends the owner to the switch.
   if (!status?.available) return null;
   const ready = computerUseReady(status);
@@ -49,7 +50,7 @@ export function ComputerUseMenuItem() {
           useSettingsDialogStore.getState().openDialog("computer-use");
           return;
         }
-        useComputerUseStore.getState().setEnabled(!enabled);
+        useComputerUseStore.getState().setEnabled(toggle(enabled));
       }}
     >
       <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} />

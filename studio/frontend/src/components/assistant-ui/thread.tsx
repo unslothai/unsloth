@@ -540,9 +540,13 @@ import {
   PLUS_ITEM_LABELS,
   PlusItemText,
   PlusMenuFooter,
+  PlusMenuNoResults,
+  PlusMenuQueryContext,
   PlusMenuSection,
+  matchesPlusQuery,
   plusMoreDescription,
   usePlusMenuPlacement,
+  usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -7420,11 +7424,20 @@ const ComposerToolsMenu: FC<{
   }, []);
 
   const [plusOpen, setPlusOpen] = useState(false);
+  const search = usePlusMenuSearch(
+    plusOpen,
+    () => aui.composer().getState().text,
+    (next) => aui.composer().setText(next),
+  );
+  // A pick from a search means "use this": it switches a toggle on, never off.
+  const searchOn = (on: boolean) => search.query !== "" || !on;
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
       finishPlusMenuHint();
       void refreshRecentPrompts();
+    } else {
+      search.reset();
     }
   };
   const hintState = usePlusMenuHintState();
@@ -7522,7 +7535,7 @@ const ComposerToolsMenu: FC<{
             ? "text-primary font-medium"
             : undefined
         }
-        onSelect={() => setDeepResearchEnabled(!deepResearchEnabled)}
+        onSelect={() => setDeepResearchEnabled(searchOn(deepResearchEnabled))}
       >
         <HugeiconsIcon icon={Telescope02Icon} strokeWidth={2} />
         <PlusItemText
@@ -7559,7 +7572,7 @@ const ComposerToolsMenu: FC<{
             setRagPanelHidden(false);
             return;
           }
-          setRagEnabled(!ragEnabled);
+          setRagEnabled(searchOn(ragEnabled));
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
@@ -7577,7 +7590,7 @@ const ComposerToolsMenu: FC<{
             ? "text-primary font-medium"
             : undefined
         }
-        onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
+        onSelect={() => setMcpEnabledForChat(searchOn(mcpEnabledForChat))}
       >
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
         <PlusItemText
@@ -7592,7 +7605,7 @@ const ComposerToolsMenu: FC<{
     skills: (
       <DropdownMenuItem
         className={skillsOn ? "text-primary font-medium" : undefined}
-        onSelect={() => setSkillsOn(!skillsOn)}
+        onSelect={() => setSkillsOn(searchOn(skillsOn))}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
         <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
@@ -7735,6 +7748,21 @@ const ComposerToolsMenu: FC<{
   const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
   const attachShortcut = useShortcutLabel("attachFiles");
+  const { query } = search;
+  const itemLabel = (id: PlusMenuItemId) =>
+    id === "characters" ? t("characters.plusMenu") : undefined;
+  const shows = (key: string, label?: string) =>
+    !query || matchesPlusQuery(key, query, label);
+  // Searching lifts the More items into the list, so every feature is one Enter away.
+  const listedPlusItems = (query ? [...pinnedPlusItems, ...overflowPlusItems] : pinnedPlusItems)
+    .filter((id) => id !== "deepResearch" && plusMenuNodes[id] != null && shows(id, itemLabel(id)));
+  const noResults =
+    !!query &&
+    listedPlusItems.length === 0 &&
+    !["addFiles", "library", "webSearch", "tools"].some((key) => shows(key)) &&
+    !(deepResearchWithTools && shows("deepResearch")) &&
+    !(imageToolShown && shows("images")) &&
+    !(isDictating && shows("permissions"));
 
   return (
     <>
@@ -7779,6 +7807,8 @@ const ComposerToolsMenu: FC<{
         avoidCollisions={!placement}
         style={placement ? { width: placement.width } : undefined}
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+        ref={search.contentRef}
+        onKeyDown={search.onKeyDown}
         // Don't refocus the + on close; restored focus showed a stray ring.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -7788,7 +7818,10 @@ const ComposerToolsMenu: FC<{
           }
         }}
       >
-        <PlusMenuSection>Add</PlusMenuSection>
+        <PlusMenuQueryContext.Provider value={query}>
+        {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
+        {noResults ? <PlusMenuNoResults query={query} /> : null}
+        {shows("addFiles") ? (
         <DropdownMenuItem
           disabled={!composerCanAddAttachments}
           onSelect={() => pickAttachment()}
@@ -7797,6 +7830,8 @@ const ComposerToolsMenu: FC<{
           <PlusItemText label="Add photos & files" description={PLUS_ITEM_DESCRIPTIONS.addFiles} />
           {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
         </DropdownMenuItem>
+        ) : null}
+        {shows("library") ? (
         <DropdownMenuItem
           disabled={!composerCanAddAttachments}
           onSelect={() => { libraryPickerRequested.current = true; }}
@@ -7804,7 +7839,9 @@ const ComposerToolsMenu: FC<{
           <HugeiconsIcon icon={FolderAttachmentIcon} strokeWidth={2} />
           <PlusItemText label="Attach from Library" description={PLUS_ITEM_DESCRIPTIONS.library} />
         </DropdownMenuItem>
-        <PlusMenuSection>Tools</PlusMenuSection>
+        ) : null}
+        {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
+        {shows("webSearch") ? (
         <DropdownMenuItem
           disabled={searchDisabled}
           className={
@@ -7813,7 +7850,7 @@ const ComposerToolsMenu: FC<{
               : undefined
           }
           onSelect={() => {
-            const next = !toolsEnabled;
+            const next = searchOn(toolsEnabled);
             setToolsEnabled(next);
             // Mirror the Search pill: Kimi forbids search + thinking together.
             if (isKimiExternal) {
@@ -7835,6 +7872,8 @@ const ComposerToolsMenu: FC<{
             />
           ) : null}
         </DropdownMenuItem>
+        ) : null}
+        {shows("tools") ? (
         <DropdownMenuItem
           disabled={codeDisabled}
           className={
@@ -7842,7 +7881,7 @@ const ComposerToolsMenu: FC<{
               ? "text-primary font-medium"
               : undefined
           }
-          onSelect={() => setCodeToolsEnabled(!codeToolsEnabled)}
+          onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
         >
           {/* Scale, not width: an oversized box pushed the label out of line. */}
           <HugeiconsIcon
@@ -7862,8 +7901,9 @@ const ComposerToolsMenu: FC<{
             />
           ) : null}
         </DropdownMenuItem>
-        {deepResearchWithTools ? plusMenuNodes.deepResearch : null}
-        {imageToolShown && (
+        ) : null}
+        {deepResearchWithTools && shows("deepResearch") ? plusMenuNodes.deepResearch : null}
+        {imageToolShown && shows("images") && (
           <DropdownMenuItem
             disabled={imageDisabled}
             className={
@@ -7871,7 +7911,7 @@ const ComposerToolsMenu: FC<{
                 ? "text-primary font-medium"
                 : undefined
             }
-            onSelect={() => setImageToolsEnabled(!imageToolsEnabled)}
+            onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
           >
             <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
             <PlusItemText
@@ -7887,13 +7927,11 @@ const ComposerToolsMenu: FC<{
             ) : null}
           </DropdownMenuItem>
         )}
-        {isDictating ? <BypassPermissionsMenuItem /> : null}
-        {pinnedPlusItems
-          .filter((id) => id !== "deepResearch")
-          .map((id) => (
-            <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-          ))}
-        {overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
+        {isDictating && shows("permissions") ? <BypassPermissionsMenuItem /> : null}
+        {listedPlusItems.map((id) => (
+          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+        ))}
+        {!query && overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
@@ -7916,6 +7954,7 @@ const ComposerToolsMenu: FC<{
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         ) : null}
+        </PlusMenuQueryContext.Provider>
         <PlusMenuFooter />
       </DropdownMenuContent>
     </DropdownMenu>

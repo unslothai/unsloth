@@ -106,10 +106,10 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
 test("a pinned Deep research sits right under Tools, not with the other pinned items", () => {
   const src = readSrc("components/assistant-ui/thread.tsx");
   const tools = src.indexOf('label="Tools"');
-  const research = src.indexOf("{deepResearchWithTools ? plusMenuNodes.deepResearch : null}");
-  const images = src.indexOf("{imageToolShown && (", tools);
+  const research = src.indexOf('{deepResearchWithTools && shows("deepResearch") ? plusMenuNodes.deepResearch : null}');
+  const images = src.indexOf('{imageToolShown && shows("images") && (', tools);
   assert.ok(tools > 0 && research > tools && research < images, "Deep research is not between Tools and Images");
-  assert.match(src, /pinnedPlusItems\s*\.filter\(\(id\) => id !== "deepResearch"\)/);
+  assert.match(src, /\.filter\(\(id\) => id !== "deepResearch" && /);
 });
 
 test("Settings shows Deep research under Tools with a switch and no drag handle", () => {
@@ -191,4 +191,25 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
   }
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /closest<HTMLElement>\(COMPOSER_SURFACE\)/);
+});
+
+test("typing in the + panel searches it, and a pick takes the query back out of the draft", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  // Default prevented skips Radix's typeahead, so letters build a query instead of jumping rows.
+  assert.match(parts, /event\.preventDefault\(\);\s*write\(query \+ event\.key\);/);
+  // The draft comes back in the capture phase, before the picked item's own onSelect runs.
+  assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
+  assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
+  // Descriptions stay out of matching; labels and keywords only.
+  assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /onKeyDown=\{search\.onKeyDown\}/);
+    assert.match(src, /ref=\{search\.contentRef\}/);
+    assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
+    // Searching lists the More items inline and hides the More row.
+    assert.match(src, /query \? \[\.\.\.pinnedPlusItems, \.\.\.overflowPlusItems\] : pinnedPlusItems/);
+    assert.match(src, /\{!query && overflowPlusItems\.some/);
+    assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
+  }
 });

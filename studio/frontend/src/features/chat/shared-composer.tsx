@@ -42,9 +42,13 @@ import {
   PLUS_ITEM_LABELS,
   PlusItemText,
   PlusMenuFooter,
+  PlusMenuNoResults,
+  PlusMenuQueryContext,
   PlusMenuSection,
+  matchesPlusQuery,
   plusMoreDescription,
   usePlusMenuPlacement,
+  usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 
@@ -2524,9 +2528,13 @@ export function SharedComposer({
   );
   const [plusOpen, setPlusOpen] = useState(false);
   const plusRef = useRef<HTMLButtonElement>(null);
+  const search = usePlusMenuSearch(plusOpen, () => textRef.current, setCurrentText);
+  // A pick from a search means "use this": it switches a toggle on, never off.
+  const searchOn = (on: boolean) => search.query !== "" || !on;
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) void refreshRecentPrompts();
+    else search.reset();
   };
   useShortcut(
     "openComposerMenu",
@@ -2632,7 +2640,7 @@ export function SharedComposer({
             setRagPanelHidden(false);
             return;
           }
-          setRagEnabled(!ragEnabled);
+          setRagEnabled(searchOn(ragEnabled));
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
@@ -2646,7 +2654,7 @@ export function SharedComposer({
       <DropdownMenuItem
         disabled={!supportsTools}
         className={mcpEnabledForChat ? "text-primary font-medium" : undefined}
-        onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
+        onSelect={() => setMcpEnabledForChat(searchOn(mcpEnabledForChat))}
       >
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
         <PlusItemText
@@ -2661,7 +2669,7 @@ export function SharedComposer({
     skills: (
       <DropdownMenuItem
         className={skillsOn ? "text-primary font-medium" : undefined}
-        onSelect={() => setSkillsOn(!skillsOn)}
+        onSelect={() => setSkillsOn(searchOn(skillsOn))}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
         <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
@@ -2790,6 +2798,17 @@ export function SharedComposer({
     splitPlusMenuItems(plusOrder, plusPins);
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const attachShortcut = useShortcutLabel("attachFiles");
+  const { query } = search;
+  const shows = (key: string) => !query || matchesPlusQuery(key, query);
+  // Searching lifts the More items into the list, so every feature is one Enter away.
+  const listedPlusItems = (query ? [...pinnedPlusItems, ...overflowPlusItems] : pinnedPlusItems)
+    .filter((id) => plusMenuNodes[id] != null && shows(id));
+  const noResults =
+    !!query &&
+    listedPlusItems.length === 0 &&
+    !["addFiles", "webSearch", "tools"].some(shows) &&
+    !(activeModel?.hasAudioInput && shows("uploadAudio")) &&
+    !(showImagePill && shows("images"));
 
   return (
     <div
@@ -2943,15 +2962,21 @@ export function SharedComposer({
                 avoidCollisions={!placement}
                 style={placement ? { width: placement.width } : undefined}
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+                ref={search.contentRef}
+                onKeyDown={search.onKeyDown}
                 onCloseAutoFocus={(event) => event.preventDefault()}
               >
-                <PlusMenuSection>Add</PlusMenuSection>
+                <PlusMenuQueryContext.Provider value={query}>
+                {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
+                {noResults ? <PlusMenuNoResults query={query} /> : null}
+                {shows("addFiles") ? (
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                   <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
                   <PlusItemText label="Add photos & files" description={PLUS_ITEM_DESCRIPTIONS.addFiles} />
                   {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
                 </DropdownMenuItem>
-                {activeModel?.hasAudioInput && (
+                ) : null}
+                {activeModel?.hasAudioInput && shows("uploadAudio") && (
                   <DropdownMenuItem
                     onSelect={() => audioInputRef.current?.click()}
                   >
@@ -2959,7 +2984,8 @@ export function SharedComposer({
                     <PlusItemText label="Upload audio" description={PLUS_ITEM_DESCRIPTIONS.uploadAudio} />
                   </DropdownMenuItem>
                 )}
-                <PlusMenuSection>Tools</PlusMenuSection>
+                {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
+                {shows("webSearch") ? (
                 <DropdownMenuItem
                   disabled={searchDisabled}
                   className={
@@ -2968,7 +2994,7 @@ export function SharedComposer({
                       : undefined
                   }
                   onSelect={() => {
-                    const next = !toolsEnabled;
+                    const next = searchOn(toolsEnabled);
                     setToolsEnabled(next);
                     syncKimiPaneThinking(next);
                     // Mirror the Search pill: Kimi forbids search + thinking together.
@@ -2991,6 +3017,8 @@ export function SharedComposer({
                     />
                   ) : null}
                 </DropdownMenuItem>
+                ) : null}
+                {shows("tools") ? (
                 <DropdownMenuItem
                   disabled={codeDisabled}
                   className={
@@ -2998,7 +3026,7 @@ export function SharedComposer({
                       ? "text-primary font-medium"
                       : undefined
                   }
-                  onSelect={() => setCodeToolsEnabled(!codeToolsEnabled)}
+                  onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
                 >
                   {/* Scale, not width: an oversized box pushed the label out of line. */}
                   <HugeiconsIcon
@@ -3018,7 +3046,8 @@ export function SharedComposer({
                     />
                   ) : null}
                 </DropdownMenuItem>
-                {showImagePill && (
+                ) : null}
+                {showImagePill && shows("images") && (
                   <DropdownMenuItem
                     disabled={imageDisabled}
                     className={
@@ -3026,7 +3055,7 @@ export function SharedComposer({
                         ? "text-primary font-medium"
                         : undefined
                     }
-                    onSelect={() => setImageToolsEnabled(!imageToolsEnabled)}
+                    onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
                   >
                     <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
                     <PlusItemText
@@ -3043,10 +3072,10 @@ export function SharedComposer({
                   </DropdownMenuItem>
                 )}
                 {/* Browser use sits right under Chat with files, or leads this section without it. */}
-                {pinnedPlusItems.map((id) => (
+                {listedPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
+                {!query && overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>
                       <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
@@ -3069,6 +3098,7 @@ export function SharedComposer({
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 ) : null}
+                </PlusMenuQueryContext.Provider>
                 <PlusMenuFooter />
               </DropdownMenuContent>
             </DropdownMenu>

@@ -38,7 +38,9 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   assert.equal(skillsSwitchedOn(false, 2), false);
   assert.match(PILL, /role="button"[\s\S]*?setSkillsOn\(false\);[\s\S]*?<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/);
   for (const source of [THREAD, SHARED]) {
-    assert.match(source, /onSelect=\{\(\) => setSkillsOn\(!skillsOn\)\}/);
+    // A plain pick flips it; a pick from a + menu search only switches it on.
+    assert.match(source, /onSelect=\{\(\) => setSkillsOn\(searchOn\(skillsOn\)\)\}/);
+    assert.match(source, /const searchOn = \(on: boolean\) => search\.query !== "" \|\| !on;/);
   }
 });
 

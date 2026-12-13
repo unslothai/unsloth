@@ -12,11 +12,17 @@ import { useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  createContext,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  useEffect,
   useLayoutEffect,
+  useRef,
+  useContext,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 /** Label with ChatGPT's muted inline description after it. */
 export function PlusItemText({
@@ -36,6 +42,10 @@ export function PlusItemText({
 
 export function PlusMenuSection({ children }: { children: ReactNode }) {
   return <DropdownMenuLabel className="plus-menu-section">{children}</DropdownMenuLabel>;
+}
+
+export function PlusMenuNoResults({ query }: { query: string }) {
+  return <div className="plus-menu-empty">No features match "{query}"</div>;
 }
 
 export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
@@ -77,6 +87,135 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   permissions: "Sandbox and approval mode",
 } as const;
 
+const SEARCH_LABELS: Record<string, string> = {
+  ...PLUS_ITEM_LABELS,
+  addFiles: "Add photos & files",
+  uploadAudio: "Upload audio",
+  library: "Attach from Library",
+  webSearch: "Web search",
+  tools: "Tools",
+  images: "Images",
+  characters: "Chat with a character",
+  permissions: "Tool permissions",
+};
+
+const SEARCH_KEYWORDS: Record<string, string> = {
+  addFiles: "attach upload image photo pdf document file",
+  uploadAudio: "voice sound mp3 wav transcribe",
+  library: "attach saved generated",
+  webSearch: "internet browse google online",
+  tools: "code python terminal run execute",
+  images: "picture image generate draw art",
+  deepResearch: "research report sources",
+  chatWithFiles: "rag documents pdf knowledge",
+  browserUse: "browser web agent click",
+  computerUse: "desktop screen mouse agent",
+  mcp: "servers connectors integrations",
+  skills: "agent skills",
+  memory: "remember",
+  enhancePrompt: "rewrite improve rephrase",
+  savedPrompts: "prompt library template list",
+  compareChat: "side by side two models",
+  exportChat: "download jsonl csv markdown html pdf sharegpt",
+  projects: "folder workspace",
+  characters: "persona roleplay character",
+  permissions: "sandbox approve access",
+};
+
+/** Whether a row's label or keywords contain every typed word. Descriptions are left out: their
+ *  incidental words ("Upload from your computer") pulled unrelated rows into short queries. */
+export function matchesPlusQuery(key: string, query: string, label?: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]]
+    .join(" ")
+    .toLowerCase();
+  return words.every((word) => hay.includes(word));
+}
+
+/** The panel's live query, so a toggle picked from a search turns on rather than flipping off. */
+export const PlusMenuQueryContext = createContext("");
+
+/** A toggle's next state: a search pick means "use this", so it only ever switches on. */
+export function usePlusToggle(): (on: boolean) => boolean {
+  const searching = useContext(PlusMenuQueryContext) !== "";
+  return (on) => searching || !on;
+}
+
+const ITEM_SELECT = "menu.itemSelect";
+const FIRST_RESULT =
+  '[role="menuitem"]:not([data-disabled]):not(.plus-menu-footer-item)';
+
+/** Typing with the panel open searches it, the query showing in the composer as ChatGPT's does.
+ *  Picking a result takes the query back out; closing without one leaves it there as typed. */
+export function usePlusMenuSearch(
+  open: boolean,
+  getText: () => string,
+  setText: (text: string) => void,
+) {
+  const [query, setQuery] = useState("");
+  const base = useRef<string | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  const write = (next: string) => {
+    if (base.current === null) base.current = getText();
+    const before = base.current;
+    const gap = before && next && !/\s$/.test(before) ? " " : "";
+    setText(`${before}${gap}${next}`);
+    setQuery(next);
+  };
+
+  const reset = () => {
+    base.current = null;
+    setQuery("");
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+    // Keys inside a submenu or a field there (Enhance prompt) are theirs.
+    if (!contentRef.current?.contains(event.target as Node)) return;
+    if ((event.target as HTMLElement).closest("input, textarea")) return;
+    if (event.key === "Backspace") {
+      if (!query) return;
+      event.preventDefault();
+      write(query.slice(0, -1));
+      return;
+    }
+    // Space with nothing typed still picks the highlighted row.
+    if (event.key.length !== 1 || (event.key === " " && !query)) return;
+    // Default prevented also skips Radix's typeahead, which would jump rows instead.
+    event.preventDefault();
+    write(query + event.key);
+  };
+
+  // Item selection is a bubbling custom event, from this panel or any submenu it opened. Capture runs
+  // before the item's own onSelect, so a saved prompt inserts into the draft without the query in it.
+  const setTextRef = useRef(setText);
+  setTextRef.current = setText;
+  useEffect(() => {
+    if (!open) return;
+    const onPick = () => {
+      const before = base.current;
+      if (before === null) return;
+      base.current = null;
+      // The query stays until close: clearing it now would unmount the row mid-select.
+      flushSync(() => setTextRef.current(before));
+    };
+    document.addEventListener(ITEM_SELECT, onPick, true);
+    return () => document.removeEventListener(ITEM_SELECT, onPick, true);
+  }, [open]);
+
+  // Highlight the best match, so Enter takes it.
+  useLayoutEffect(() => {
+    if (!query) return;
+    const content = contentRef.current;
+    const first = content?.querySelector<HTMLElement>(FIRST_RESULT);
+    (first ?? content)?.focus();
+  }, [query]);
+
+  return { query, onKeyDown, reset, contentRef };
+}
+
 /** What sits under More, so the row says what it hides. */
 export function plusMoreDescription(labels: readonly string[]): string {
   if (labels.length === 0) return "Library, settings and more";
@@ -84,7 +223,7 @@ export function plusMoreDescription(labels: readonly string[]): string {
 }
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
-const PANEL_GAP = 8;
+const PANEL_GAP = 5;
 
 export interface PlusMenuPlacement {
   width: number;
@@ -160,6 +299,7 @@ export function PlusMenuFooter() {
         {t("composerSettings.settings")}
       </DropdownMenuItem>
       <span className="plus-menu-hints" aria-hidden="true">
+        <span>Type to search</span>
         <span>
           <ShortcutKbd>↑↓</ShortcutKbd> Select
         </span>

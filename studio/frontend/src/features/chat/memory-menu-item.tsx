@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   type LearnedMemory,
@@ -36,12 +36,13 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
     };
   }, [query, incognito]);
   const on = !incognito && Boolean(memory?.enabled && memory.thread_enabled);
+  const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
       disabled={incognito || !memory}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
-        if (!memory) return;
+        if (!memory || (on && toggle(on))) return;
         // Unsaved chats read thread_enabled as true, so it is never sent for one.
         const patch = on
           ? { enabled: false }
