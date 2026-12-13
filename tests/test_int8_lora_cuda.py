@@ -618,3 +618,250 @@ def test_compiled_fused_lora_runtime_scale(fullgraph):
         assert torch.equal(out, eager), alpha
     assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
     IL.clear_int8_lora_cache()
+
+
+def _dgrad_lora_inputs(
+    M,
+    N,
+    K,
+    R,
+    dtype,
+    seed = 0,
+):
+    _, w, dy = _inputs(M, N, K, dtype, seed = seed)
+    g = torch.Generator(device = "cuda").manual_seed(seed + 2)
+    B = torch.randn((N, R), device = "cuda", generator = g) * 0.05
+    A = torch.randn((R, K), device = "cuda", generator = g) * 0.02
+    L = dy @ B.to(dtype)  # dY @ B [M, R], contiguous as the fused backward forms it
+    Rm = A.to(dtype)  # A rows [R, K]
+    return w, dy, L, Rm
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    "R, alpha", [(8, 2.0), (16, 1.0), (32, 2.0), (48, 0.75), (64, 2.0), (128, 0.5), (384, 2.0)]
+)
+def test_fused_dgrad_lora_matches_fp64(monkeypatch, dtype, R, alpha):
+    """dgrad_lora adds the LoRA input gradient inside the int8 dgrad: no less accurate than the separate term."""
+    M, N, K = 2048, 1152, 1024
+    w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, R, dtype)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = dtype).requires_grad_(False)
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    H = _h(dy.device)
+    dyq, dys = IL.quantize_rows_scaled(dy, state.ws)
+    rot = (dyq.double() @ state.wq.double()) * dys.double()[:, None]
+    ref = (rot.view(M, K // IL.GROUP, IL.GROUP) @ H.t()).view(M, K) + alpha * (
+        L.double() @ Rm.double()
+    )
+    IL.reset_int8_lora_stats()
+    fused = state.dgrad_lora(dy, lin.weight, L, Rm, alpha)
+    assert fused is not None and IL.INT8_LORA_STATS["dgrad_fused_lora"] == 1
+    # The split path: the 16-bit LoRA term, then the int8 dgrad adding it in its epilogue (main's order).
+    split = state.dgrad_accum(
+        dy, lin.weight, torch.addmm(L.new_zeros(1), L, Rm, beta = 0, alpha = alpha)
+    )
+    assert fused.dtype == split.dtype == dtype and fused.shape == split.shape == (M, K)
+    err_fused = (fused.double() - ref).abs()
+    err_split = (split.double() - ref).abs()
+    ulp = torch.finfo(dtype).eps * ref.abs().clamp_min(torch.finfo(dtype).tiny)
+    # The fp32 epilogue leaves the final 16-bit rounding plus fp32 accumulation error (the 128-wide un-rotation
+    # sums terms larger than the result): half an ulp plus a slack far below one 16-bit ulp of the largest output.
+    slack = 2.0**-16 * ref.abs().max()
+    bound = ulp * 0.5 + slack
+    assert bool((err_fused <= bound).all()), float((err_fused / bound).max())
+    assert err_fused.mean() <= err_split.mean() * 1.001, (err_fused.mean(), err_split.mean())
+    # Strided A rows (A.t() of a [K, R] view, as the single projection backward passes it) give the same bits.
+    strided = state.dgrad_lora(dy, lin.weight, L, Rm.t().contiguous().t(), alpha)
+    assert torch.equal(strided, fused)
+    # Negative control: a perturbed LoRA operand must be caught by the same bound.
+    bad = state.dgrad_lora(dy, lin.weight, L, Rm * (1 + 2**-6), alpha)
+    assert not bool(((bad.double() - ref).abs() <= bound).all())
+
+
+def test_fused_dgrad_lora_gates(monkeypatch):
+    M, N, K = 2048, 256, 512
+    w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    assert IL._fused_dgrad_lora_ok(dy, L, Rm, 2.0)
+    # Kill switch, rank cap, alpha 0 / non-finite, dtype mismatches and a strided L are refused.
+    monkeypatch.setattr(IL, "_FUSED_DGRAD_LORA_MAX_RANK", 0)
+    assert state.dgrad_lora(dy, lin.weight, L, Rm, 2.0) is None
+    monkeypatch.setattr(IL, "_FUSED_DGRAD_LORA_MAX_RANK", 8)
+    assert not IL._fused_dgrad_lora_ok(dy, L, Rm, 2.0)
+    monkeypatch.setattr(IL, "_FUSED_DGRAD_LORA_MAX_RANK", 512)
+    for alpha in (0.0, float("nan"), float("inf")):
+        assert not IL._fused_dgrad_lora_ok(dy, L, Rm, alpha)
+    assert not IL._fused_dgrad_lora_ok(dy, L.float(), Rm.float(), 2.0)
+    assert not IL._fused_dgrad_lora_ok(dy, L, Rm.half(), 2.0)
+    assert not IL._fused_dgrad_lora_ok(dy, L.t().contiguous().t(), Rm, 2.0)
+    assert not IL._fused_dgrad_lora_ok(dy[:1024], L, Rm, 2.0)
+    assert not IL._fused_dgrad_lora_ok(dy, L, Rm, torch.tensor(2.0))
+    # Too few rows for the int8 dgrad: None, the caller keeps the 16-bit order.
+    assert state.dgrad_lora(dy[:8], lin.weight, L[:8], Rm, 2.0) is None
+    # sm_75 (cuBLAS int8) keeps the separate term.
+    monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for((7, 5)))
+    assert not IL._fused_dgrad_lora_ok(dy, L, Rm, 2.0)
+    IL.clear_int8_lora_cache()
+
+
+def test_compiled_fused_dgrad_lora_is_one_opaque_gemm():
+    from torch._dynamo.utils import counters
+    from unsloth import precision as P
+
+    torch._dynamo.reset()
+    M, N, K = 4096, 1024, 2048
+    w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, 48, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    W = lin.weight
+
+    def run(dy, L, Rm):
+        return state.dgrad_lora(dy, W, L, Rm, 2.0)
+
+    eager = run(dy, L, Rm)
+    counters.clear()
+    compiled = torch.compile(run, fullgraph = True)
+    out = compiled(dy, L, Rm)
+    assert sum(counters["graph_break"].values()) == 0
+    assert torch.equal(out, eager)
+    with P.count_lowp_gemms() as counts:
+        compiled(dy, L, Rm)
+    assert (
+        counts["unsloth::int8_lora_dgrad_lora"] == 1 and counts["unsloth::int8_lora_dgrad"] == 0
+    ), dict(counts)
+    IL.clear_int8_lora_cache()
+
+
+def _int8_linear(out_f, in_f, seed):
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    lin = torch.nn.Linear(in_f, out_f, bias = False, device = "cuda", dtype = torch.bfloat16)
+    lin.requires_grad_(False)
+    lin.weight.copy_(torch.randn((out_f, in_f), device = "cuda", generator = g) * in_f**-0.5)
+    return lin.weight, IL.attach_int8_lora_base(lin, offload = False)
+
+
+def _lora_ab(out_f, in_f, r, seed):
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    A = torch.randn((r, in_f), device = "cuda", generator = g) * in_f**-0.5
+    B = torch.randn((out_f, r), device = "cuda", generator = g) * 0.05
+    return A.to(torch.bfloat16).requires_grad_(True), B.to(torch.bfloat16).requires_grad_(True)
+
+
+@pytest.mark.parametrize("r", [16, 64])
+def test_fused_lora_backward_adds_the_lora_dx_in_the_dgrad(monkeypatch, r):
+    """LoRA_QKV / LoRA_MLP / LoRA_W backward on int8 bases: the first base dgrad of each shared X computes the
+    LoRA input gradient in its epilogue. dA / dB are bitwise the separate path's; dX matches it to rounding."""
+    from unsloth.kernels import fast_lora as FL
+    from unsloth.kernels.swiglu import swiglu_DWf_DW_dfg_kernel, swiglu_fg_kernel
+
+    D, Hd, Q, KV = 1024, 2816, 1024, 256
+    S = 2.0
+    qkv = [(*_int8_linear(o, D, i), *_lora_ab(o, D, r, 10 + i)) for i, o in enumerate((Q, KV, KV))]
+    mlp = [
+        (*_int8_linear(o, i_, 20 + j), *_lora_ab(o, i_, r, 30 + j))
+        for j, (o, i_) in enumerate(((Hd, D), (Hd, D), (D, Hd)))
+    ]
+    o_proj = (*_int8_linear(D, Q, 40), *_lora_ab(D, Q, r, 41))
+    g = torch.Generator(device = "cuda").manual_seed(1)
+    X0 = torch.randn((2, 1024, D), device = "cuda", generator = g).to(torch.bfloat16)
+
+    def run():
+        for t in (*qkv, *mlp, o_proj):
+            t[2].grad = t[3].grad = None
+        X = X0.clone().requires_grad_(True)
+        args = [X]
+        for W, st, A, B in qkv:
+            args += [W, st, A, B, S]
+        q, k, v = FL.LoRA_QKV.apply(*args, False)
+        args = [X]
+        for W, st, A, B in mlp:
+            args += [W, st, A, B, S]
+        m = FL.LoRA_MLP.apply(*args, swiglu_fg_kernel, swiglu_DWf_DW_dfg_kernel, False)
+        W, st, A, B = o_proj
+        o = FL.LoRA_W.apply(q.detach().requires_grad_(True), W, st, A, B, S)
+        loss = (
+            o.float().square().mean()
+            + m.float().square().mean()
+            + (q.float().sum() + k.float().sum() + v.float().sum()) * 1e-3
+        )
+        IL.reset_int8_lora_stats()
+        loss.backward()
+        grads = [X.grad] + [p.grad for t in (*qkv, *mlp, o_proj) for p in (t[2], t[3])]
+        return [t.clone() for t in grads], dict(IL.INT8_LORA_STATS)
+
+    fused, stats = run()
+    # q (shared q / k / v X), up (shared gate / up X), down (dY @ W.T in matmul_lora), o.
+    assert stats["dgrad_fused_lora"] == 4, stats
+    monkeypatch.setattr(IL, "_FUSED_DGRAD_LORA_MAX_RANK", 0)
+    split, stats_off = run()
+    assert stats_off["dgrad_fused_lora"] == 0 and stats_off["dgrad"] == stats["dgrad"], stats_off
+    # The A / B gradients of q / k / v, down and o read only their own dY: bitwise the separate path's. Gate / up
+    # read the down projection's input gradient, and dX: both differ by the dropped 16-bit rounding of the LoRA term.
+    for i in (1, 2, 3, 4, 5, 6, 11, 12, 13, 14):
+        assert torch.equal(fused[i], split[i]), i
+    for i in (0, 7, 8, 9, 10):
+        rel = float((fused[i].double() - split[i].double()).norm() / split[i].double().norm())
+        assert rel < 1e-2, (i, rel)
+    IL.clear_int8_lora_cache()
+
+
+def test_fused_dgrad_lora_negative_view_and_one_binary_per_scale():
+    M, N, K = 2048, 256, 512
+    w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, 32, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    # A negative-bit view reads +storage through a raw pointer: the fused path must see the logical values.
+    neg = torch._neg_view(Rm.t().contiguous().neg()).t()
+    assert neg.is_neg() and torch.equal(neg.resolve_neg(), Rm)
+    IL.reset_int8_lora_stats()
+    out_neg = state.dgrad_lora(dy, lin.weight, L, neg, 2.0)
+    out_pos = state.dgrad_lora(dy, lin.weight, L, Rm, 2.0)
+    assert IL.INT8_LORA_STATS["dgrad_fused_lora"] == 2
+    assert torch.equal(out_neg, out_pos)
+    # A K mismatch with the base refuses the fused path.
+    assert state.dgrad_lora(dy, lin.weight, L, Rm[:, : K // 2], 2.0) is None
+    # The LoRA scale is a runtime argument: new scales reuse the compiled kernel.
+    kernel = IL._int8_dgrad_kernel
+    before = sum(len(c[0]) for c in kernel.device_caches.values())
+    for alpha in (0.5, -1.0, 0.25, 3.0):
+        state.dgrad_lora(dy, lin.weight, L, Rm, alpha)
+    after = sum(len(c[0]) for c in kernel.device_caches.values())
+    assert after == before, (before, after)
+
+
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_compiled_fused_dgrad_lora_runtime_scale(fullgraph):
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    M, N, K = 2048, 512, 1024
+    w, dy, L, Rm = _dgrad_lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    W = lin.weight
+
+    def run(dy, L, Rm, alpha):
+        return state.dgrad_lora(dy, W, L, Rm, alpha)
+
+    compiled = torch.compile(run, fullgraph = fullgraph, dynamic = True)
+    counters.clear()
+    for alpha in (2.0, 1.0, 0.5):
+        eager = run(dy, L, Rm, alpha)
+        out = compiled(dy, L, Rm, alpha)
+        assert torch.equal(out, eager), alpha
+    assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+    IL.clear_int8_lora_cache()
