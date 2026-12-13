@@ -792,6 +792,49 @@ def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatc
         torch.compiler.set_stance("default")
 
 
+def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(monkeypatch):
+    """With the stance left off (another backend compiling in the background), the batch still runs eager on its own
+    thread: a batch shape the warm load never saw would otherwise compile on the request."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    torch._dynamo.reset()
+    dit = _Dit()
+    dit.compile(backend = counting)
+    pipe = types.SimpleNamespace(transformer = dit)
+    try:
+        dit(torch.ones(1, 2))
+        warm = len(graphs)
+        assert warm == 1
+        monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+        torch.compiler.set_stance("default")
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+            out = dit(torch.ones(4, 3, 2))
+            assert len(graphs) == warm  # no request-time compile
+            assert diffusion_bg_compile.eager_forced()
+        assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+        assert not diffusion_bg_compile.eager_forced()
+        # The gate is gone after the batch: the compiled slot serves the next call again.
+        dit(torch.ones(1, 2))
+        assert len(graphs) == warm
+    finally:
+        torch.compiler.set_stance("default")
+        torch._dynamo.reset()
+
+
 def test_any_compiling_sees_every_armed_background_compile():
     pytest.importorskip("torch")
     from core.inference import diffusion_bg_compile
