@@ -5982,7 +5982,6 @@ def _dcp_export(optimizer):
 
 
 def _decode_dcp_adamw4bit(root, state):
-    """Torch Adam reads dense moments: decode AdamW4bit's packed 4-bit and raw 8-bit entries with the saved eps."""
     entries = state.get("state", {})
     if not any(
         isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
@@ -6005,14 +6004,14 @@ def _decode_dcp_adamw4bit(root, state):
             if p is None:
                 continue
             if _is_q4_entry(entry) and entry["m_codes"].dim() == 2:
-                # Saved from a sharded weight: each saved row span keeps its own column scales.
+                # Sharded save: each row span keeps its own column scales.
                 entry = AdamW4bit._import_packed(p, entry, eps, codebook)
                 if not _is_dtensor(p) and "m_codes" in entry:
                     entry = float_moments(entry, p.shape, eps)
             elif _is_q4_entry(entry):
                 entry = float_moments(entry, p.shape, eps)
             elif _is_q8_blockwise_entry(entry):
-                # Saved from a replicated weight; a target shaped like the weight reads its codes sharded.
+                # Replicated save: a sharded target reads these codes as DTensors; gather them first.
                 entry = {k: v.full_tensor() if _is_dtensor(v) else v for k, v in entry.items()}
                 entry = _q8_blockwise_dense(entry, p.shape)
             else:
@@ -6034,8 +6033,7 @@ def _decode_dcp_adamw4bit(root, state):
 
 
 def _fill_amsgrad_max(state):
-    """AdamW4bit saves no AMSGrad maximum (nor an amsgrad group key, so the live True stays); torch indexes
-    max_exp_avg_sq once the state is non-empty."""
+    """AdamW4bit saves no AMSGrad max, which torch indexes when amsgrad is on: seed it from exp_avg_sq."""
     entries = state.get("state", {})
     for group in state.get("param_groups", []):
         if not group.get("amsgrad"):
@@ -6233,7 +6231,6 @@ def _match_saved_optimizer_keys(
                 and size[0] == like.shape[0]
                 and all(p.is_replicate() or p.is_shard(0) for p in like.placements)
             ):
-                # Packed codes and scales have fewer columns but the same row partition.
                 from torch.distributed.tensor import empty as dtensor_empty
                 entry[name] = dtensor_empty(
                     size, dtype = dtype, device_mesh = like.device_mesh, placements = like.placements
