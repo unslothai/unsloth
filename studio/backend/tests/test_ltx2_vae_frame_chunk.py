@@ -122,6 +122,35 @@ def test_ltx_upsampler_chunks_match_stock(stride, causal, tiny_chunks):
     assert torch.equal(out, ref)
 
 
+@pytest.mark.parametrize("child", ["conv", "conv.conv"])
+@pytest.mark.parametrize("kind", ["forward", "pre"])
+def test_ltx_upsampler_keeps_a_hooked_child_conv(child, kind, tiny_chunks):
+    torch.manual_seed(0)
+    up = mod.LTX2VideoUpsampler3d(8, stride = (2, 2, 2), upscale_factor = 2).eval()
+    target = up.get_submodule(child)
+    calls = []
+    if kind == "forward":
+        handle = target.register_forward_hook(lambda m, a, o: calls.append(1) or o + 1)
+    else:
+        handle = target.register_forward_pre_hook(
+            lambda m, a: calls.append(1) or (a[0] * 2, *a[1:])
+        )
+    x = _x(8, 7, seed = 2)
+    with torch.inference_mode():
+        ref = up(x, causal = True)
+        calls.clear()
+        out = F._fast_ltx_upsampler(up)(x, causal = True)
+    assert calls, "the fused path skipped the child's hook"
+    assert F.ENGAGED.get("ltx2_upsample_chunk", 0) == 0
+    assert torch.equal(out, ref)
+    handle.remove()
+    with torch.inference_mode():
+        out = F._fast_ltx_upsampler(up)(x, causal = True)
+        ref = up(x, causal = True)
+    assert F.ENGAGED.get("ltx2_upsample_chunk", 0) == 1
+    assert torch.equal(out, ref)
+
+
 def _tiny_decoder(causal):
     torch.manual_seed(0)
     dec = mod.LTX2VideoDecoder3d(
