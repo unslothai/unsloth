@@ -1995,6 +1995,9 @@ def _gguf_dynamic_params(layer = None):
         active = layer.__dict__.get("_unsloth_gguf_shared_graph", False) or layer.__dict__.get(
             "_unsloth_gguf_dynamic_experts", False
         )
+        if not active and "_unsloth_gguf_int8_linears" in layer.__dict__:
+            gguf = sys.modules.get(_GGUF_MODULE)
+            active = gguf is not None and gguf.int8_layer_dynamic(layer)
     else:
         gguf = sys.modules.get(_GGUF_MODULE)
         active = gguf is not None and getattr(gguf, "SHARED_GRAPH_ACTIVE", (False,))[0]
