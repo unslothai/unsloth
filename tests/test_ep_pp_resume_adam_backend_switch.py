@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert and pipeline parallel resume across a torch AdamW <-> bitsandbytes AdamW switch (on CPU,
-UNSLOTH_CPU_8BIT_OPTIMIZER picks one or the other for optim="adamw_8bit"): the rank loaders convert the saved
-moments instead of handing the receiver a state it fails on at its first step (KeyError 'state1' /
-'exp_avg'). A same-backend resume still loads the state unchanged."""
 
 from __future__ import annotations
 
@@ -34,14 +30,14 @@ pytestmark = pytest.mark.skipif(
     not _bnb_cpu_optim(), reason = "bitsandbytes without CPU optimizers (needs >= 0.50)"
 )
 
-N = 256 * 20 + 17  # above bitsandbytes' 4096 element threshold: 8-bit blocks, plus a partial block
+N = 256 * 20 + 17  # above bnb's 4096-element 8-bit threshold; the +17 leaves a partial block
 
 
 def _model():
     torch.manual_seed(0)
     model = torch.nn.Module()
-    model.w = torch.nn.Parameter(torch.randn(N))  # 8-bit state
-    model.b = torch.nn.Parameter(torch.randn(64))  # 32-bit state (small)
+    model.w = torch.nn.Parameter(torch.randn(N))
+    model.b = torch.nn.Parameter(torch.randn(64))
     return model
 
 
@@ -79,7 +75,6 @@ def _ep_load(model, opt, saved):
 
 
 def _pp_load(model, opt, saved):
-    # A pipeline stage holds plain parameters: the TP rank loader with no DTensor slots.
     tp = load_models_module("tp_native")
     tp._load_optimizer_local_state(opt, dict(saved, dtensor = []))
 
@@ -113,7 +108,6 @@ def test_rank_resume_across_adam_backends(loader, source_bnb, dest_bnb):
         newly_quantized = dest_bnb and not source_bnb and p is model.w
         for a, b in zip(got, want[name]):
             if newly_quantized:
-                # torch's float32 moments requantized into the receiver's own 8-bit blocks
                 assert float((a - b).norm() / b.norm()) < 0.03, name
             else:
                 assert torch.equal(a, b), name
@@ -124,7 +118,7 @@ def test_rank_resume_across_adam_backends(loader, source_bnb, dest_bnb):
     for p in model.parameters():
         p.grad = torch.randn_like(p)
     before = [p.detach().clone() for p in model.parameters()]
-    dst.step()  # main: KeyError 'state1' (torch -> bitsandbytes) / 'exp_avg' (bitsandbytes -> torch)
+    dst.step()  # without the conversion: KeyError 'state1' (torch -> bnb) / 'exp_avg' (bnb -> torch)
     for p, old in zip(model.parameters(), before):
         assert float(dst.state[p]["step"]) == 3.0
         assert torch.isfinite(p).all() and not torch.equal(p.detach(), old)

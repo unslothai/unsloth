@@ -9306,8 +9306,7 @@ def _load_optimizer_local_state(optimizer, saved):
     from .portable_resume import _adam_backend_switch
 
     if not wrap and _is_bnb(inner) and _adam_backend_switch(inner, loaded):
-        # torch Adam moments into a stock bitsandbytes Adam (a pipeline stage or expert parallel rank's plain
-        # parameters): its own loader would keep exp_avg / exp_avg_sq and fail at the first step without state1.
+        # Plain-param (PP/EP) stock bnb Adam: its own loader keeps exp_avg/exp_avg_sq and fails at step() without state1.
         from .fsdp2_bnb_optim import _align_param_group_keys
         from .portable_resume import _bnb_import
 
