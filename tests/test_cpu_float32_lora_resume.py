@@ -114,7 +114,9 @@ def test_float32_lora_checkpoint_resumes_exactly(tmp_path):
     result = json.loads(lines[-1][7:])
     print(result)
     if result["adapter_dtypes"] != ["torch.bfloat16"]:
-        pytest.skip(f"this CPU keeps float32 adapters for lora_dtype = torch.bfloat16: {result}")
+        pytest.skip(
+            f"CPU without bfloat16 support refuses lora_dtype = torch.bfloat16, so the bug cannot occur: {result}"
+        )
     assert result["saved_dtypes"] == ["torch.float32"], result
     assert result["restore_n"] == 4, result
     assert result["restore_max"] == 0.0, result
