@@ -253,6 +253,7 @@ from utils.lan_access_settings import (
 )
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
+    acknowledge_remote_access_restart,
     remote_access_status,
     set_remote_access_auto_start,
     restart_remote_access,
@@ -4551,6 +4552,10 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessRestartAckPayload(BaseModel):
+    url: str
+
+
 class RemoteAccessResponse(BaseModel):
     state: Literal["off", "starting", "online", "stopping", "error"]
     url: Optional[str] = None
@@ -4612,6 +4617,18 @@ def restart_remote_access_route(
         "settings.remote_access_restart_requested subject=%s url=%s", current_subject, response.url
     )
     return response
+
+
+# The old connector carried the Restart response; this lets it close once the tab has the new URL.
+@_owner_settings_router.post("/remote-access/restart/ack", response_model = RemoteAccessResponse)
+def acknowledge_remote_access_restart_route(
+    request: Request,
+    payload: RemoteAccessRestartAckPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    acknowledge_remote_access_restart(payload.url)
+    return _remote_access_response(request)
 
 
 @_owner_settings_router.post("/remote-access/stop", response_model = RemoteAccessResponse)

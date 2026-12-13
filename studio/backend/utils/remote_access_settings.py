@@ -401,6 +401,7 @@ def _restart_remote_access(app_state) -> dict:
         capture_studio_tunnel_start_admission,
         get_studio_tunnel_control_token,
         handoff_studio_tunnel,
+        studio_tunnel_handoff_pending,
     )
 
     status = remote_access_status(app_state)
@@ -408,6 +409,10 @@ def _restart_remote_access(app_state) -> dict:
     if status["block_reason"] is not None:
         raise RuntimeError(status["block_reason"])
     if status["can_stop"] and status["state"] == "online" and status.get("url"):
+        # A second handoff would replace the URL, and close, the connector still carrying the
+        # first restart's response; with a 20s grace that window is long enough to hit.
+        if studio_tunnel_handoff_pending():
+            raise RuntimeError("operation_in_progress")
         admission = capture_studio_tunnel_start_admission()
         if admission is None:
             raise RuntimeError("server_shutting_down")
@@ -443,6 +448,13 @@ def _restart_remote_access(app_state) -> dict:
     start_remote_access(app_state)
     _wait_until_remote_access(app_state, "online", "error")
     return remote_access_status(app_state)
+
+
+def acknowledge_remote_access_restart(url: str) -> bool:
+    """The tab received the Restart's new URL, so the old connector need not wait out its grace."""
+    from cloudflare_tunnel import acknowledge_studio_tunnel_handoff
+
+    return acknowledge_studio_tunnel_handoff(url)
 
 
 def _wait_until_remote_access(

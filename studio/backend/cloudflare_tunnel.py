@@ -28,8 +28,9 @@ _REGISTERED_MARKER = "Registered tunnel connection"
 _RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
 _READY_TIMEOUT = 15.0
-# The Restart response still travels over the old connector.
-_HANDOFF_CLOSE_GRACE = 2.0
+# The Restart response still travels over the old connector, and a browser can take seconds to read
+# it, so the old connector waits for the tab to acknowledge the new URL, at most this long.
+_HANDOFF_CLOSE_GRACE = 20.0
 # No URL means the trycloudflare.com request failed; cloudflared exits at once or on its own 15s timeout.
 _NO_URL_RETRY_DELAYS = (2.0, 5.0)
 # run.py starts the tunnel before the CLI banner, so no-URL retries only start if they end within this.
@@ -650,6 +651,8 @@ _tunnel_runtime_count = 0
 _tunnels_pending_stop = set()
 _detached_tunnels: list = []
 _retiring_tunnels: list = []
+# retiring connector -> (URL it handed off to, event an acknowledgement sets to close it early)
+_retiring_releases: dict = {}
 _TUNNEL_OWNERS = frozenset({"launch", "settings", "colab"})
 
 
@@ -998,6 +1001,10 @@ def _handoff_tunnels_locked() -> tuple:
     found = tuple(dict.fromkeys(tuple(_detached_tunnels) + tuple(_retiring_tunnels)))
     _detached_tunnels.clear()
     _retiring_tunnels.clear()
+    # the caller stops them; wake their close threads, which then find nothing to claim
+    for _replacement, released in _retiring_releases.values():
+        released.set()
+    _retiring_releases.clear()
     return found
 
 
@@ -1009,7 +1016,8 @@ def handoff_studio_tunnel(
     admission: Optional[Tuple[int, int]] = None,
     origin_host: str = "localhost",
 ) -> Optional[str]:
-    """Start a replacement tunnel, then retire the old one after a grace; None restores the old one."""
+    """Start a replacement tunnel, then retire the old one once the tab acknowledges the new URL or a
+    bounded grace passes; None restores the old one."""
     global _active_tunnel
 
     with _active_lock:
@@ -1040,7 +1048,7 @@ def handoff_studio_tunnel(
     if prior is None:
         return url
     if url:
-        _schedule_handoff_close(prior)
+        _schedule_handoff_close(prior, replacement_url = url)
         return url
     _restore_displaced_tunnel(prior)
     return None
@@ -1095,7 +1103,13 @@ def _restore_displaced_tunnel(tunnel) -> None:
         _active_tunnel_exited(tunnel)
 
 
-def _schedule_handoff_close(tunnel, *, from_detached: bool = True) -> None:
+def _schedule_handoff_close(
+    tunnel,
+    *,
+    from_detached: bool = True,
+    replacement_url: Optional[str] = None,
+) -> None:
+    released = threading.Event()
     with _active_lock:
         if from_detached:
             if tunnel not in _detached_tunnels:
@@ -1104,18 +1118,47 @@ def _schedule_handoff_close(tunnel, *, from_detached: bool = True) -> None:
             _detached_tunnels.remove(tunnel)
         if tunnel not in _retiring_tunnels:
             _retiring_tunnels.append(tunnel)
+        _retiring_releases[tunnel] = (replacement_url, released)
     grace = _HANDOFF_CLOSE_GRACE
 
     def _close() -> None:
-        time.sleep(grace)
+        # an acknowledgement of the replacement URL ends the wait early
+        released.wait(grace)
         # claimed under the lock: CloudflareTunnel.stop() is not safe against a concurrent Stop
         with _active_lock:
+            if _retiring_releases.get(tunnel, (None, None))[1] is released:
+                del _retiring_releases[tunnel]
             if tunnel not in _retiring_tunnels:
                 return
             _retiring_tunnels.remove(tunnel)
         tunnel.stop()
 
     threading.Thread(target = _close, name = "cloudflared-handoff-close", daemon = True).start()
+
+
+def studio_tunnel_handoff_pending() -> bool:
+    """True while a Restart's old connector still waits for the tab to acknowledge the new URL."""
+    with _active_lock:
+        return any(
+            replacement is not None and tunnel in _retiring_tunnels
+            for tunnel, (replacement, _event) in _retiring_releases.items()
+        )
+
+
+def acknowledge_studio_tunnel_handoff(url: str) -> bool:
+    """Close the connectors a Restart retired for url early, once a tab confirms it received url."""
+    with _active_lock:
+        # only the published URL counts, so a stale ack cannot close a later handoff's old connector
+        if not url or _tunnel_state != "online" or url != _tunnel_url:
+            return False
+        released = [
+            event
+            for tunnel, (replacement, event) in _retiring_releases.items()
+            if replacement == url and tunnel in _retiring_tunnels
+        ]
+        for event in released:
+            event.set()
+    return bool(released)
 
 
 def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:

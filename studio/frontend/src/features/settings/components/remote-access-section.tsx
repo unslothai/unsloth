@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
+  acknowledgeRemoteAccessRestart,
   loadRemoteAccess,
   restartRemoteAccess,
   startRemoteAccess,
@@ -26,6 +27,7 @@ import {
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
   remoteAccessPollDelay,
+  remoteAccessRestartAckUrl,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
@@ -289,7 +291,7 @@ export function RemoteAccessSection() {
       applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
-        // The old connector answers for a short grace after a restart, so a poll would
+        // The old connector answers until the ack below or its grace ends, so a poll would
         // clear the expected disconnect and then keep polling a dead origin.
         originRetired = operation === "restart" && next.url !== status?.url;
       }
@@ -316,19 +318,26 @@ export function RemoteAccessSection() {
     setHighlightNewUrl(false);
     return perform("stop", stopRemoteAccess, disconnectsThisOrigin);
   };
-  const restart = () => {
+  const restart = async () => {
     setHighlightNewUrl(false);
-    return perform(
+    const previousUrl = status?.url ?? null;
+    const ack: { url: string | null } = { url: null };
+    await perform(
       "restart",
       async () => {
         const next = await restartRemoteAccess();
         if (next.url) {
           setHighlightNewUrl(true);
         }
+        ack.url = remoteAccessRestartAckUrl(previousUrl, next);
         return next;
       },
       disconnectsThisOrigin,
     );
+    // Only after the new URL is applied: the ack lets the backend close the old connector.
+    if (ack.url) {
+      void acknowledgeRemoteAccessRestart(ack.url);
+    }
   };
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
