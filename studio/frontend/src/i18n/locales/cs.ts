@@ -800,7 +800,7 @@ export const cs = {
     strataAuto: "Automaticky",
     strataOn: "Zapnuto",
     strataOff: "Vypnuto",
-    strataMtpHelp: "Odhaduje několik tokenů dopředu, takže odpovědi přicházejí rychleji. Vypnuto využívá asi o 1 GB méně paměti GPU; po vypnutí ji jednou zapněte, aby se vrátila.",
+    strataMtpHelp: "Odhaduje několik tokenů dopředu, takže odpovědi přicházejí rychleji. Vypnuto využívá asi o 1 GB méně paměti GPU.",
     strataParallel: "Paralelní požadavky",
     strataParallelHelp: "Kolik požadavků Strata zpracovává najednou. Automaticky je přizpůsobí GPU. Některé modely odpovídají vždy jen na jeden.",
     default: "Výchozí",

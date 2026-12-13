@@ -731,7 +731,7 @@ export const de = {
     strataAuto: "Automatisch",
     strataOn: "An",
     strataOff: "Aus",
-    strataMtpHelp: "Errät mehrere Token im Voraus, damit Antworten schneller kommen. Aus belegt etwa 1 GB weniger GPU-Speicher; nach Aus einmal An wählen, um sie zurückzuholen.",
+    strataMtpHelp: "Errät mehrere Token im Voraus, damit Antworten schneller kommen. Aus belegt etwa 1 GB weniger GPU-Speicher.",
     strataParallel: "Parallele Anfragen",
     strataParallelHelp: "Wie viele Anfragen Strata gleichzeitig beantwortet. Automatisch passt den Wert an die GPU an. Manche Modelle antworten nur auf eine Anfrage zur Zeit.",
     default: "Standard",

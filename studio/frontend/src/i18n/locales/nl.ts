@@ -805,7 +805,7 @@ export const nl = {
     strataAuto: "Automatisch",
     strataOn: "Aan",
     strataOff: "Uit",
-    strataMtpHelp: "Raadt meerdere tokens vooruit zodat antwoorden sneller komen. Uit gebruikt ongeveer 1 GB minder GPU-geheugen; kies daarna één keer Aan om hem terug te krijgen.",
+    strataMtpHelp: "Raadt meerdere tokens vooruit zodat antwoorden sneller komen. Uit gebruikt ongeveer 1 GB minder GPU-geheugen.",
     strataParallel: "Parallelle verzoeken",
     strataParallelHelp: "Hoeveel verzoeken Strata tegelijk beantwoordt. Automatisch stemt dit af op de GPU. Sommige modellen beantwoorden één verzoek tegelijk.",
     default: "Standaard",

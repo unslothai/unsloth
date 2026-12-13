@@ -801,7 +801,7 @@ export const id = {
     strataAuto: "Otomatis",
     strataOn: "Aktif",
     strataOff: "Nonaktif",
-    strataMtpHelp: "Menebak beberapa token lebih dulu agar balasan datang lebih cepat. Nonaktif memakai sekitar 1 GB memori GPU lebih sedikit; setelah itu, pilih Aktif sekali untuk mengembalikannya.",
+    strataMtpHelp: "Menebak beberapa token lebih dulu agar balasan datang lebih cepat. Nonaktif memakai sekitar 1 GB memori GPU lebih sedikit.",
     strataParallel: "Permintaan paralel",
     strataParallelHelp: "Berapa banyak permintaan yang dijawab Strata sekaligus. Otomatis menyesuaikannya dengan GPU. Beberapa model menjawab satu per satu.",
     default: "Default",

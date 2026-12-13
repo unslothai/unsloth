@@ -763,7 +763,7 @@ export const sv = {
     strataAuto: "Automatisk",
     strataOn: "På",
     strataOff: "Av",
-    strataMtpHelp: "Gissar flera token i förväg så att svaren kommer snabbare. Av använder ungefär 1 GB mindre GPU-minne; välj sedan På en gång för att få tillbaka det.",
+    strataMtpHelp: "Gissar flera token i förväg så att svaren kommer snabbare. Av använder ungefär 1 GB mindre GPU-minne.",
     strataParallel: "Parallella förfrågningar",
     strataParallelHelp: "Hur många förfrågningar Strata besvarar samtidigt. Automatiskt anpassar det efter GPU:n. Vissa modeller svarar på en förfrågan i taget.",
     default: "Standard",

@@ -802,7 +802,7 @@ export const vi = {
     strataAuto: "Tự động",
     strataOn: "Bật",
     strataOff: "Tắt",
-    strataMtpHelp: "Đoán trước vài token để câu trả lời đến nhanh hơn. Tắt sẽ dùng ít hơn khoảng 1 GB bộ nhớ GPU; sau đó chọn Bật một lần để lấy lại.",
+    strataMtpHelp: "Đoán trước vài token để câu trả lời đến nhanh hơn. Tắt sẽ dùng ít hơn khoảng 1 GB bộ nhớ GPU.",
     strataParallel: "Yêu cầu song song",
     strataParallelHelp: "Số yêu cầu Strata trả lời cùng lúc. Tự động sẽ chọn theo GPU. Một số mô hình chỉ trả lời từng yêu cầu một.",
     default: "Mặc định",

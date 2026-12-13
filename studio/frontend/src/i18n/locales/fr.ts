@@ -731,7 +731,7 @@ export const fr = {
     strataAuto: "Automatique",
     strataOn: "Activé",
     strataOff: "Désactivé",
-    strataMtpHelp: "Devine plusieurs jetons à l'avance pour que les réponses arrivent plus vite. Désactivé utilise environ 1 Go de mémoire GPU en moins ; ensuite, choisissez Activé une fois pour la rétablir.",
+    strataMtpHelp: "Devine plusieurs jetons à l'avance pour que les réponses arrivent plus vite. Désactivé utilise environ 1 Go de mémoire GPU en moins.",
     strataParallel: "Requêtes en parallèle",
     strataParallelHelp: "Le nombre de requêtes auxquelles Strata répond en même temps. Automatique l'adapte au GPU. Certains modèles répondent à une seule requête à la fois.",
     default: "Par défaut",

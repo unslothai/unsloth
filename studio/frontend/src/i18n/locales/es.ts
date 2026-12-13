@@ -731,7 +731,7 @@ export const es = {
     strataAuto: "Automático",
     strataOn: "Activado",
     strataOff: "Desactivado",
-    strataMtpHelp: "Adivina varios tokens por adelantado para que las respuestas lleguen más rápido. Desactivado usa unos 1 GB menos de memoria de GPU; después, elige Activado una vez para recuperarla.",
+    strataMtpHelp: "Adivina varios tokens por adelantado para que las respuestas lleguen más rápido. Desactivado usa unos 1 GB menos de memoria de GPU.",
     strataParallel: "Solicitudes en paralelo",
     strataParallelHelp: "Cuántas solicitudes responde Strata a la vez. Automático lo ajusta a la GPU. Algunos modelos responden una a la vez.",
     default: "Predeterminado",

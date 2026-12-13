@@ -729,7 +729,7 @@ export const en = {
     strataAuto: "Automatic",
     strataOn: "On",
     strataOff: "Off",
-    strataMtpHelp: "Guesses several tokens ahead so replies come faster. Off uses about 1 GB less GPU memory; after Off, pick On once to bring it back.",
+    strataMtpHelp: "Guesses several tokens ahead so replies come faster. Off uses about 1 GB less GPU memory.",
     strataParallel: "Parallel requests",
     strataParallelHelp: "How many requests Strata answers at once. Automatic fits it to the GPU. Some models answer one at a time.",
     default: "Default",

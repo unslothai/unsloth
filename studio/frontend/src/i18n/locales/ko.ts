@@ -731,7 +731,7 @@ export const ko = {
     strataAuto: "자동",
     strataOn: "켜기",
     strataOff: "끄기",
-    strataMtpHelp: "여러 토큰을 미리 추측해 답변이 더 빨리 옵니다. 끄면 GPU 메모리를 약 1 GB 덜 씁니다. 끈 뒤 되돌리려면 한 번 켜기를 선택하세요.",
+    strataMtpHelp: "여러 토큰을 미리 추측해 답변이 더 빨리 옵니다. 끄면 GPU 메모리를 약 1 GB 덜 씁니다.",
     strataParallel: "병렬 요청",
     strataParallelHelp: "Strata가 동시에 응답하는 요청 수입니다. 자동은 GPU에 맞춰 정합니다. 일부 모델은 한 번에 하나씩만 응답합니다.",
     default: "기본값",

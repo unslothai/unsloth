@@ -771,7 +771,7 @@ export const zhTW = {
     strataAuto: "自動",
     strataOn: "開啟",
     strataOff: "關閉",
-    strataMtpHelp: "預先猜測多個 token，讓回覆更快。關閉後約少用 1 GB 顯示記憶體；關閉後要恢復，請選一次「開啟」。",
+    strataMtpHelp: "預先猜測多個 token，讓回覆更快。關閉後約少用 1 GB 顯示記憶體。",
     strataParallel: "並行請求",
     strataParallelHelp: "Strata 同時處理的請求數。自動會依 GPU 調整。部分模型一次只處理一個請求。",
     default: "預設",

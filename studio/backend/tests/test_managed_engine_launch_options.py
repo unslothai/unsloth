@@ -298,6 +298,10 @@ def test_strata_launches_with_the_draft_layer_and_parallel_requests_picked(
 ):
     default = _strata_argv(tmp_path, monkeypatch, system, {})
     assert "--mtp" not in default and "--parallel" not in default
+    assert _strata_argv(tmp_path, monkeypatch, system, {"mtp": "auto"})[len(default) :] == [
+        "--mtp",
+        "auto",
+    ]
     for mtp, parallel in (("off", 4), ("on", 1), ("auto", 64)):
         argv = _strata_argv(
             tmp_path, monkeypatch, system, {"mtp": mtp, "parallel_requests": parallel}
@@ -320,7 +324,7 @@ def test_strata_options_reach_only_strata_and_only_when_set(tmp_path):
         is_vision = False,
     )
     options = validate_model(config, engine = "strata")
-    assert not {"mtp", "parallel_requests"} & set(options)
+    assert options["mtp"] == "auto" and "parallel_requests" not in options
     options = validate_model(config, engine = "strata", mtp = "off", parallel_requests = 4)
     assert (options["mtp"], options["parallel_requests"]) == ("off", 4)
     options = validate_model(_config(tmp_path), engine = "vllm", mtp = "off", parallel_requests = 4)
