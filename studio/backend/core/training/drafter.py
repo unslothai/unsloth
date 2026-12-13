@@ -854,7 +854,7 @@ def run_drafter_phase(
                 target_layer_ids = dspark_target_layer_ids(n_target),
                 mask_token_id = dspark_mask_token_id(text_config, tokenizer),
                 num_draft_layers = DSPARK_DRAFT_LAYERS,
-                # Slot j predicts token a+j+1, so a block drafts `steps` tokens after its anchor.
+                # Slot j predicts token a+j+1; llama.cpp caps the block's drafts at spec_draft_n_max = steps.
                 block_size = steps + 1,
             )
             args = _training_args(DSparkTrainingArguments, ckpt_dir, cfg, strategy, seed, {})
