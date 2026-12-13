@@ -9898,11 +9898,17 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
+_QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
 def _moe_short_cpu_env(
-    env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
+    env: Mapping[str, str],
+    switch_env: Optional[Mapping[str, str]] = None,
+    *,
+    thin: bool = False,
 ) -> Optional[dict]:
+    if thin and _moe_switch(_QWEN4_THIN_SHORT_CPU_ENV, switch_env) == "off":
+        return None
     if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
         return None
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
@@ -31169,6 +31175,7 @@ class LlamaCppBackend:
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
             _weak_link_cpu_experts = False
+            _thin_cache_cpu_experts = False
             _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
@@ -40920,6 +40927,7 @@ class LlamaCppBackend:
                     )
                 ):
                     _moe_cache_candidate = False
+                    _thin_cache_cpu_experts = True
                     logger.info(
                         "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
                         "(set %s=0 to keep the expert cache).",
@@ -42453,7 +42461,7 @@ class LlamaCppBackend:
                         self._follow_swapped_cache_ram(run_cmd)
                         _attempt_env = env
                         if (
-                            _weak_link_cpu_experts
+                            (_weak_link_cpu_experts or _thin_cache_cpu_experts)
                             and not label
                             and not _spawn_attempt
                             and not extra_args
@@ -42470,7 +42478,10 @@ class LlamaCppBackend:
                             in (["--spec-type", "none"], ["--spec-type", "ngram-mod"])
                             and "--moe-cache-mib" not in run_cmd
                             and _argv_loads_pinned(run_cmd, env)
-                            and (_short_env := _moe_short_cpu_env(env)) is not None
+                            and (
+                                _short_env := _moe_short_cpu_env(env, thin = _thin_cache_cpu_experts)
+                            )
+                            is not None
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
