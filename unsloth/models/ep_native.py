@@ -2127,21 +2127,29 @@ def _load_rank_weights(
     payload = None,
 ):
     """`payload`: rank state already checked on every rank; None reads and checks it for this rank only."""
+    collective = payload is not None
     if payload is None:
         payload = _read_rank_state(model, directory)
         _check_rank_weights(model, directory, payload)
-    _float32_lora_for(model, payload["weights"])
+    _float32_lora_for(model, payload["weights"], collective = collective)
     params = dict(model.named_parameters())
     with torch.no_grad():
         for name, value in payload["weights"].items():
             params[name].copy_(value.to(params[name].device))
 
 
-def _float32_lora_for(model, weights):
+def _float32_lora_for(
+    model,
+    weights,
+    collective = True,
+):
     """CPU lora_dtype = bfloat16 runs train (and save) float32 adapters when the optimizer cannot round to bf16;
     loading those into the freshly built bf16 adapters would round the updates away. As the CPU Trainer resume
     does for a 1-GPU checkpoint (_cpu_init), upcast the adapters first (in place, same Parameter objects).
-    `weights`: the saved tensors by parameter name (this rank's state, or the resharded 1-GPU adapter)."""
+    `weights`: the saved tensors by parameter name (this rank's state, or the resharded 1-GPU adapter);
+    `collective`: every rank calls this together (votes on the upcast)."""
+    if any(p.device.type != "cpu" for p in model.parameters()):
+        return  # the marker is only set by the CPU backend (and the vote below runs on CPU tensors)
     marked = any(
         vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
         for c in (model, getattr(model, "base_model", None))
@@ -2161,8 +2169,8 @@ def _float32_lora_for(model, weights):
     # Collective on every rank whatever its marker (the CPU trainer clears it on a rank with no bf16 adapter, such
     # as one holding no experts of an expert-only LoRA): a rank loading no float32 tensor still upcasts its
     # replicated adapters with the others, or data parallel sees mismatched dtypes.
-    if dist.is_available() and dist.is_initialized():
-        flag = torch.tensor([int(upcast)], device = _group_device(None))
+    if collective and dist.is_available() and dist.is_initialized():
+        flag = torch.tensor([int(upcast)])
         dist.all_reduce(flag, op = dist.ReduceOp.MAX)
         upcast = bool(flag.item())
     if not upcast:

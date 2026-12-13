@@ -1001,6 +1001,9 @@ def gather_list_state(
     return merged
 
 
+_LOSSLESS_FLOATS = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
 def _live_dtypes(model, group, adapter):
     """Per container: ({(global expert, name): dtype} of every expert, {(slot j, name): dtype} the slot is sent
     as). The meta template keeps sharding-time dtypes, but an in place cast afterwards (the CPU trainer's float32
@@ -1041,15 +1044,14 @@ def _live_dtypes(model, group, adapter):
         for (e, n), dtype in actual.items():
             key = (e % shard.per_rank, n)
             if key in slots and slots[key] != dtype:
-                try:
-                    dtype = torch.promote_types(slots[key], dtype)
-                except (
-                    RuntimeError
-                ):  # float8 promotes to nothing; every rank sees the same map, so all raise
+                # Only a lossless upcast between float dtypes (no float8, no integers); every rank sees the same
+                # map, so all refuse together.
+                if not all(d in _LOSSLESS_FLOATS for d in (slots[key], dtype)):
                     raise NotImplementedError(
                         f"Unsloth: save_pretrained under expert parallel cannot gather the expert tensor {n} "
                         f"stored as both {slots[key]} and {dtype} across experts; save the adapter instead."
-                    ) from None
+                    )
+                dtype = torch.promote_types(slots[key], dtype)
             slots[key] = dtype
         out.append((actual, slots))
     return out
