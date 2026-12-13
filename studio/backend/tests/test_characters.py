@@ -971,9 +971,7 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
 
 
-def test_assistant_chat_starts_at_the_closest_level_the_loaded_model_has(client, monkeypatch):
-    from routes import characters as characters_route
-
+def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
     deep = client.post(
         "/api/characters",
         json = {
@@ -984,8 +982,8 @@ def test_assistant_chat_starts_at_the_closest_level_the_loaded_model_has(client,
     ).json()
 
     def start(levels):
-        monkeypatch.setattr(characters_route, "_loaded_reasoning_levels", lambda: levels)
-        chat = client.post("/api/characters/chats", json = {"characterIds": [deep["id"]]}).json()
+        body = {"characterIds": [deep["id"]], "reasoningLevels": levels}
+        chat = client.post("/api/characters/chats", json = body).json()
         return studio_db.get_chat_thread(chat["threadId"])["settings"]["reasoningEffort"]
 
     assert start(None) == "xhigh"

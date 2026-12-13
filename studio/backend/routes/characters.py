@@ -161,6 +161,10 @@ class CharacterChatCreate(BaseModel):
     userName: ShortText = ""
     projectId: Optional[str] = Field(default = None, max_length = 128)
     settings: Optional[SceneSettings] = None
+    # The thinking levels of the model the chat will use; an assistant's level starts at the closest one.
+    reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
+        default = None, max_length = 16
+    )
     # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
     # the client (its clock and locale).
     greetings: Optional[
@@ -514,21 +518,6 @@ def delete_persona_avatar(persona_id: str):
     return updated
 
 
-def _loaded_reasoning_levels() -> Optional[list[str]]:
-    try:
-        from routes.inference import _serving_reasoning_flags
-        flags = _serving_reasoning_flags()
-    except Exception:
-        return None
-    if (
-        not flags
-        or not flags.get("supports_reasoning")
-        or flags.get("reasoning_style") == "enable_thinking"
-    ):
-        return None
-    return list(flags.get("reasoning_effort_levels") or ("low", "medium", "high"))
-
-
 @chats_router.post("", status_code = 201)
 def create_character_chat(payload: CharacterChatCreate):
     if payload.projectId and studio_db.get_chat_project(payload.projectId) is None:
@@ -541,7 +530,7 @@ def create_character_chat(payload: CharacterChatCreate):
             project_id = payload.projectId,
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
-            reasoning_levels = _loaded_reasoning_levels(),
+            reasoning_levels = payload.reasoningLevels,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None

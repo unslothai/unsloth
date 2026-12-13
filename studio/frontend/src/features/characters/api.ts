@@ -244,6 +244,7 @@ export async function createCharacterChat(input: {
   userName?: string;
   projectId?: string | null;
   settings?: SceneSettings;
+  reasoningLevels?: string[];
   /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
   greetings?: Record<string, string[]>;
 }): Promise<CreatedCharacterChat> {
