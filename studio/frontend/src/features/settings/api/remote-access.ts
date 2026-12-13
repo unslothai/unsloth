@@ -30,15 +30,6 @@ export const stopRemoteAccess = () =>
   requestRemoteAccess("/stop", { method: "POST" });
 export const restartRemoteAccess = () =>
   requestRemoteAccess("/restart", { method: "POST" });
-export const acknowledgeRemoteAccessRestart = (url: string): Promise<void> =>
-  requestRemoteAccess("/restart/ack", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
-  }).then(
-    () => undefined,
-    () => undefined,
-  );
 export const updateRemoteAccessAutoStart = (enabled: boolean) =>
   requestRemoteAccess("/auto-start", {
     method: "PUT",

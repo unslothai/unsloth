@@ -7,7 +7,6 @@ import ast
 import asyncio
 import sys
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -300,7 +299,6 @@ def test_management_rejects_api_keys():
         "update_remote_access_auto_start",
         "update_remote_access_allow",
         "restart_remote_access_route",
-        "acknowledge_remote_access_restart_route",
     } <= gated.keys()
     assert all(
         gated.values()
@@ -520,416 +518,9 @@ def test_streaming_is_not_advertised_while_a_quick_tunnel_carries_the_traffic(mo
     assert remote_access.remote_access_status(_state())["streaming_supported"] is False
 
 
-def _status_from(states):
-    def status(_app_state):
-        return {
-            "state": states["current"],
-            "can_stop": states["can_stop"],
-            "can_start": states["can_start"],
-            "url": states["url"],
-            "block_reason": states.get("block_reason"),
-            "error": None,
-            "managed_by": "settings" if states["current"] != "off" else None,
-            "auto_start": False,
-            "available": True,
-            "password_pending": False,
-            "streaming_supported": states["url"] is None,
-        }
-
-    return status
-
-
-def test_restart_remote_access_publishes_the_new_url_before_closing_the_old_tunnel(monkeypatch):
-    states = {
-        "current": "online",
-        "can_stop": True,
-        "can_start": False,
-        "url": "https://old.example.trycloudflare.com",
-    }
-    calls = []
-
-    def handoff(*_args, **_kwargs):
-        calls.append("handoff")
-        states.update(
-            current = "online",
-            can_stop = True,
-            can_start = False,
-            url = "https://new.example.trycloudflare.com",
-        )
-        return states["url"]
-
-    def stop(_app_state):
-        calls.append("stop")
-
-    def start(_app_state):
-        calls.append("start")
-
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", handoff)
-    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
-    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
-    monkeypatch.setattr(remote_access, "stop_remote_access", stop)
-    monkeypatch.setattr(remote_access, "start_remote_access", start)
-    monkeypatch.setattr(
-        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
-    )
-
-    result = remote_access.restart_remote_access(_state())
-    assert calls == ["handoff"]
-    assert result["state"] == "online"
-    assert result["url"] == "https://new.example.trycloudflare.com"
-
-
-def test_a_failed_handoff_does_not_stop_the_tunnel_that_is_still_up(monkeypatch):
-    states = {
-        "current": "online",
-        "can_stop": True,
-        "can_start": False,
-        "url": "https://old.example.trycloudflare.com",
-    }
-    calls = []
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", lambda *_a, **_k: None)
-    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
-    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
-    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
-    monkeypatch.setattr(remote_access, "start_remote_access", lambda _state: calls.append("start"))
-    monkeypatch.setattr(
-        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
-    )
-
-    with pytest.raises(RuntimeError, match = "cloudflared did not produce a URL"):
-        remote_access.restart_remote_access(_state())
-    assert calls == []
-
-
-def test_a_stop_during_a_handoff_is_not_undone_by_the_restart(monkeypatch):
-    states = {
-        "current": "online",
-        "can_stop": True,
-        "can_start": False,
-        "url": "https://old.example.trycloudflare.com",
-    }
-    calls = []
-
-    def stopped_meanwhile(*_a, **_k):
-        states.update(current = "off", can_stop = False, can_start = True, url = None)
-        return None
-
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", stopped_meanwhile)
-    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
-    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
-    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
-    monkeypatch.setattr(remote_access, "start_remote_access", lambda _state: calls.append("start"))
-    monkeypatch.setattr(
-        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
-    )
-
-    assert remote_access.restart_remote_access(_state())["state"] == "off"
-    assert calls == []
-
-
-def test_restart_refuses_a_blocked_tunnel_instead_of_publishing_a_new_url(monkeypatch):
-    states = {
-        "current": "online",
-        "can_stop": True,
-        "can_start": False,
-        "url": "https://old.example.trycloudflare.com",
-        "block_reason": "admin_password_change_required",
-    }
-    calls = []
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(
-        cloudflare_tunnel, "handoff_studio_tunnel", lambda *_a, **_k: calls.append("handoff")
-    )
-    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
-
-    with pytest.raises(RuntimeError, match = "admin_password_change_required"):
-        remote_access.restart_remote_access(_state())
-    assert calls == []
-
-
-def test_restart_still_stops_then_starts_when_nothing_is_online(monkeypatch):
-    states = {
-        "current": "error",
-        "can_stop": False,
-        "can_start": True,
-        "url": None,
-    }
-    calls = []
-
-    def stop(_app_state):
-        calls.append("stop")
-
-    def start(_app_state):
-        calls.append("start")
-        states.update(current = "online", can_stop = True, can_start = False, url = "https://new.example")
-
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(remote_access, "stop_remote_access", stop)
-    monkeypatch.setattr(remote_access, "start_remote_access", start)
-
-    result = remote_access.restart_remote_access(_state())
-    assert calls == ["start"]
-    assert result["url"] == "https://new.example"
-
-
-def test_handoff_keeps_the_serving_connector_until_the_response_can_flush(monkeypatch):
-    closed = []
-
-    class Connector:
-        def __init__(self, url):
-            self.url = url
-
-        def stop(self):
-            closed.append(self.url)
-            return True
-
-    old = Connector("http://old")
-    new = Connector("http://new")
-    saved = {
-        "active": cloudflare_tunnel._active_tunnel,
-        "state": cloudflare_tunnel._tunnel_state,
-        "url": cloudflare_tunnel._tunnel_url,
-        "owner": cloudflare_tunnel._tunnel_owner,
-        "shutdown": cloudflare_tunnel._shutdown_requested,
-        "detached": list(cloudflare_tunnel._detached_tunnels),
-        "retiring": list(cloudflare_tunnel._retiring_tunnels),
-    }
-    cloudflare_tunnel._active_tunnel = old
-    cloudflare_tunnel._tunnel_state = "online"
-    cloudflare_tunnel._tunnel_url = old.url
-    cloudflare_tunnel._tunnel_owner = "settings"
-    cloudflare_tunnel._shutdown_requested = False
-    cloudflare_tunnel._detached_tunnels.clear()
-    cloudflare_tunnel._retiring_tunnels.clear()
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.2)
-
-    def start(*_args, **_kwargs):
-        cloudflare_tunnel._active_tunnel = new
-        cloudflare_tunnel._tunnel_state = "online"
-        cloudflare_tunnel._tunnel_url = new.url
-        cloudflare_tunnel._tunnel_owner = "settings"
-        return new.url
-
-    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
-    try:
-        found = cloudflare_tunnel.handoff_studio_tunnel(
-            9, managed_by = "settings", origin_host = "127.0.0.1"
-        )
-        assert found == new.url
-        assert closed == []
-        assert cloudflare_tunnel.get_studio_tunnel_status()["url"] == new.url
-        deadline = time.monotonic() + 2
-        while old.url not in closed and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert closed == [old.url]
-    finally:
-        cloudflare_tunnel._active_tunnel = saved["active"]
-        cloudflare_tunnel._tunnel_state = saved["state"]
-        cloudflare_tunnel._tunnel_url = saved["url"]
-        cloudflare_tunnel._tunnel_owner = saved["owner"]
-        cloudflare_tunnel._shutdown_requested = saved["shutdown"]
-        cloudflare_tunnel._detached_tunnels[:] = saved["detached"]
-        cloudflare_tunnel._retiring_tunnels[:] = saved["retiring"]
-
-
-def test_handoff_uses_the_real_start_and_does_not_stop_the_serving_connector_first(monkeypatch):
-    created = []
-
-    class Connector:
-        def __init__(
-            self,
-            port,
-            binary,
-            protocol = None,
-            origin_host = "localhost",
-        ):
-            self.port = port
-            self.origin_host = origin_host
-            self.url = f"http://127.0.0.1/{len(created) + 1}"
-            self.stopped = False
-            created.append(self)
-
-        def start(self):
-            return None
-
-        def wait_for_ready(self, timeout = 15):
-            return self.url
-
-        def stop(self):
-            self.stopped = True
-            return True
-
-        def is_running(self):
-            return not self.stopped
-
-    monkeypatch.setattr(cloudflare_tunnel, "CloudflareTunnel", Connector)
-    monkeypatch.setattr(cloudflare_tunnel, "ensure_cloudflared", lambda: "fake-cloudflared")
-    monkeypatch.setattr(cloudflare_tunnel, "verify_public_url", lambda url: True)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    keys = (
-        "_active_tunnel",
-        "_tunnel_state",
-        "_tunnel_url",
-        "_tunnel_owner",
-        "_tunnel_error",
-        "_tunnel_port",
-        "_shutdown_requested",
-        "_tunnel_generation",
-        "_accepting_starts",
-    )
-    saved = {key: getattr(cloudflare_tunnel, key) for key in keys}
-    detached = list(cloudflare_tunnel._detached_tunnels)
-    retiring = list(cloudflare_tunnel._retiring_tunnels)
-    cloudflare_tunnel._detached_tunnels.clear()
-    cloudflare_tunnel._retiring_tunnels.clear()
-    cloudflare_tunnel._active_tunnel = None
-    cloudflare_tunnel._tunnel_state = "off"
-    cloudflare_tunnel._tunnel_url = None
-    cloudflare_tunnel._shutdown_requested = False
-    cloudflare_tunnel._accepting_starts = True
-    try:
-        first = cloudflare_tunnel.start_studio_tunnel(
-            9, managed_by = "settings", origin_host = "127.0.0.1"
-        )
-        assert first == "http://127.0.0.1/1"
-        assert created[0].stopped is False
-        second = cloudflare_tunnel.handoff_studio_tunnel(
-            9, managed_by = "settings", origin_host = "127.0.0.1"
-        )
-        assert second == "http://127.0.0.1/2"
-        assert created[0].stopped is False
-        assert created[1].stopped is False
-        assert cloudflare_tunnel.get_studio_tunnel_status()["url"] == second
-    finally:
-        for connector in created:
-            connector.stopped = True
-        for key, value in saved.items():
-            setattr(cloudflare_tunnel, key, value)
-        cloudflare_tunnel._detached_tunnels[:] = detached
-        cloudflare_tunnel._retiring_tunnels[:] = retiring
-        cloudflare_tunnel._cancel_retry.clear()
-
-
-def test_a_failed_replacement_puts_the_serving_connector_back(monkeypatch):
-    closed = []
-
-    class Connector:
-        def __init__(self, url):
-            self.url = url
-
-        def stop(self):
-            closed.append(self.url)
-            return True
-
-    old = Connector("http://old")
-    saved = {
-        "active": cloudflare_tunnel._active_tunnel,
-        "state": cloudflare_tunnel._tunnel_state,
-        "url": cloudflare_tunnel._tunnel_url,
-        "owner": cloudflare_tunnel._tunnel_owner,
-        "error": cloudflare_tunnel._tunnel_error,
-        "shutdown": cloudflare_tunnel._shutdown_requested,
-        "detached": list(cloudflare_tunnel._detached_tunnels),
-        "retiring": list(cloudflare_tunnel._retiring_tunnels),
-    }
-    cloudflare_tunnel._active_tunnel = old
-    cloudflare_tunnel._tunnel_state = "online"
-    cloudflare_tunnel._tunnel_url = old.url
-    cloudflare_tunnel._tunnel_owner = "settings"
-    cloudflare_tunnel._shutdown_requested = False
-    cloudflare_tunnel._detached_tunnels.clear()
-    cloudflare_tunnel._retiring_tunnels.clear()
-
-    def start(*_args, **_kwargs):
-        cloudflare_tunnel._active_tunnel = None
-        cloudflare_tunnel._tunnel_state = "error"
-        cloudflare_tunnel._tunnel_url = None
-        cloudflare_tunnel._tunnel_error = "cloudflared did not produce a URL"
-        return None
-
-    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
-    try:
-        assert cloudflare_tunnel.handoff_studio_tunnel(9, managed_by = "settings") is None
-        assert cloudflare_tunnel._active_tunnel is old
-        assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "online"
-        assert cloudflare_tunnel.get_studio_tunnel_status()["url"] == old.url
-        assert closed == []
-        assert cloudflare_tunnel.get_studio_tunnel_status()["error"] == (
-            "cloudflared did not produce a URL"
-        )
-    finally:
-        cloudflare_tunnel._active_tunnel = saved["active"]
-        cloudflare_tunnel._tunnel_state = saved["state"]
-        cloudflare_tunnel._tunnel_url = saved["url"]
-        cloudflare_tunnel._tunnel_owner = saved["owner"]
-        cloudflare_tunnel._tunnel_error = saved["error"]
-        cloudflare_tunnel._shutdown_requested = saved["shutdown"]
-        cloudflare_tunnel._detached_tunnels[:] = saved["detached"]
-        cloudflare_tunnel._retiring_tunnels[:] = saved["retiring"]
-
-
-def test_a_connector_that_died_during_a_failed_handoff_is_not_put_back_online(monkeypatch):
-    closed = threading.Event()
-
-    class DeadConnector:
-        url = "http://old"
-
-        def _publish_if_running(self, callback):
-            return False
-
-        def stop(self):
-            closed.set()
-            return True
-
-    old = DeadConnector()
-    saved = {
-        name: getattr(cloudflare_tunnel, name)
-        for name in (
-            "_active_tunnel",
-            "_tunnel_state",
-            "_tunnel_url",
-            "_tunnel_owner",
-            "_tunnel_error",
-            "_shutdown_requested",
-        )
-    }
-    detached = list(cloudflare_tunnel._detached_tunnels)
-    retiring = list(cloudflare_tunnel._retiring_tunnels)
-    cloudflare_tunnel._active_tunnel = old
-    cloudflare_tunnel._tunnel_state = "online"
-    cloudflare_tunnel._tunnel_url = old.url
-    cloudflare_tunnel._tunnel_owner = "settings"
-    cloudflare_tunnel._shutdown_requested = False
-    cloudflare_tunnel._detached_tunnels.clear()
-    cloudflare_tunnel._retiring_tunnels.clear()
-
-    def start(*_args, **_kwargs):
-        cloudflare_tunnel._active_tunnel = None
-        cloudflare_tunnel._tunnel_state = "error"
-        cloudflare_tunnel._tunnel_url = None
-        cloudflare_tunnel._tunnel_error = "cloudflared did not produce a URL"
-        return None
-
-    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.0)
-    try:
-        assert cloudflare_tunnel.handoff_studio_tunnel(9, managed_by = "settings") is None
-        assert cloudflare_tunnel._active_tunnel is None
-        assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "error"
-        assert closed.wait(5)
-    finally:
-        for name, value in saved.items():
-            setattr(cloudflare_tunnel, name, value)
-        cloudflare_tunnel._detached_tunnels[:] = detached
-        cloudflare_tunnel._retiring_tunnels[:] = retiring
-
-
 @pytest.fixture
-def tunnel_globals():
-    names = (
+def tunnel_globals(monkeypatch):
+    for name in (
         "_active_tunnel",
         "_tunnel_state",
         "_tunnel_url",
@@ -937,36 +528,17 @@ def tunnel_globals():
         "_tunnel_error",
         "_shutdown_requested",
         "_tunnel_generation",
-        "_tunnel_lifecycle",
         "_accepting_starts",
-    )
-    saved = {name: getattr(cloudflare_tunnel, name) for name in names}
-    detached = list(cloudflare_tunnel._detached_tunnels)
-    retiring = list(cloudflare_tunnel._retiring_tunnels)
-    releases = dict(cloudflare_tunnel._retiring_releases)
-    cloudflare_tunnel._detached_tunnels.clear()
-    cloudflare_tunnel._retiring_tunnels.clear()
-    cloudflare_tunnel._retiring_releases.clear()
-    yield
-    for name, value in saved.items():
-        setattr(cloudflare_tunnel, name, value)
-    cloudflare_tunnel._detached_tunnels[:] = detached
-    cloudflare_tunnel._retiring_tunnels.clear()
-    for _url, released in list(cloudflare_tunnel._retiring_releases.values()):
-        released.set()
-    cloudflare_tunnel._retiring_tunnels[:] = retiring
-    cloudflare_tunnel._retiring_releases.clear()
-    cloudflare_tunnel._retiring_releases.update(releases)
+    ):
+        monkeypatch.setattr(cloudflare_tunnel, name, getattr(cloudflare_tunnel, name))
+    monkeypatch.setattr(cloudflare_tunnel, "_detached_tunnels", [])
+    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.05)
 
 
-class _LiveConnector:
+class _Connector:
     def __init__(self, url):
         self.url = url
         self.stopped = threading.Event()
-
-    def _publish_if_running(self, callback):
-        callback()
-        return True
 
     def is_running(self):
         return not self.stopped.is_set()
@@ -986,326 +558,110 @@ def _online(connector):
     cloudflare_tunnel._accepting_starts = True
 
 
-def test_a_stale_restart_leaves_the_newer_tunnel_alone(tunnel_globals, monkeypatch):
-    live = _LiveConnector("http://new")
-    _online(live)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.0)
-    stale = (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation - 1)
-
-    assert cloudflare_tunnel.handoff_studio_tunnel(9, admission = stale) is None
-    assert cloudflare_tunnel._active_tunnel is live
-    assert not live.stopped.wait(0.2)
+def _admission():
+    return (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation)
 
 
-def test_a_start_that_refuses_untouched_puts_the_connector_back(tunnel_globals, monkeypatch):
-    live = _LiveConnector("http://old")
-    _online(live)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.0)
-    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: None)
-
-    assert cloudflare_tunnel.handoff_studio_tunnel(9) is None
-    assert cloudflare_tunnel._active_tunnel is live
-    assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "online"
-    assert not live.stopped.wait(0.2)
-
-
-def test_a_stop_while_stopping_also_stops_a_connector_set_aside_by_a_handoff(tunnel_globals):
-    aside = _LiveConnector("http://old")
-    cloudflare_tunnel._active_tunnel = None
-    cloudflare_tunnel._tunnel_state = "stopping"
-    cloudflare_tunnel._detached_tunnels.append(aside)
-
-    cloudflare_tunnel.stop_studio_tunnel()
-    assert aside.stopped.is_set()
-    assert cloudflare_tunnel._detached_tunnels == []
-
-
-def test_a_stop_that_claimed_a_retiring_connector_is_the_only_one_to_stop_it(
+def test_handoff_publishes_the_new_url_and_closes_the_old_connector_after_the_grace(
     tunnel_globals, monkeypatch
 ):
-    calls = []
+    old, new = _Connector("http://old"), _Connector("http://new")
+    _online(old)
 
-    class Connector(_LiveConnector):
-        def stop(self):
-            calls.append(self.url)
-            return super().stop()
-
-    retiring = Connector("http://old")
-    cloudflare_tunnel._active_tunnel = None
-    cloudflare_tunnel._tunnel_state = "off"
-    cloudflare_tunnel._detached_tunnels.append(retiring)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.3)
-    cloudflare_tunnel._schedule_handoff_close(retiring)
-    cloudflare_tunnel.stop_studio_tunnel()
-    time.sleep(0.6)
-    assert calls == ["http://old"]
-
-
-def test_a_second_restart_during_a_handoff_is_refused(monkeypatch):
-    states = {
-        "current": "online",
-        "can_stop": True,
-        "can_start": False,
-        "url": "https://old.example.trycloudflare.com",
-    }
-    entered, release = threading.Event(), threading.Event()
-    calls = []
-
-    def slow_handoff(*_a, **_k):
-        states.update(current = "starting", url = None)
-        entered.set()
-        release.wait(5)
-        states.update(current = "online", url = "https://new.example.trycloudflare.com")
-        return states["url"]
-
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", slow_handoff)
-    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
-    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
-    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
-    monkeypatch.setattr(remote_access, "start_remote_access", lambda _state: calls.append("start"))
-    monkeypatch.setattr(
-        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
-    )
-    first = threading.Thread(target = remote_access.restart_remote_access, args = (_state(),))
-    first.start()
-    assert entered.wait(5)
-    with pytest.raises(RuntimeError, match = "operation_in_progress"):
-        remote_access.restart_remote_access(_state())
-    release.set()
-    first.join(5)
-    assert calls == []
-
-
-class _CountingConnector(_LiveConnector):
-    def __init__(self, url):
-        super().__init__(url)
-        self.stops = 0
-
-    def stop(self):
-        self.stops += 1
-        return super().stop()
-
-
-def _handoff_to(new, monkeypatch):
-    def start(*_args, **_kwargs):
-        cloudflare_tunnel._active_tunnel = new
-        cloudflare_tunnel._tunnel_state = "online"
-        cloudflare_tunnel._tunnel_url = new.url
-        cloudflare_tunnel._tunnel_owner = "settings"
+    def start(*_a, **_k):
+        # the serving connector must still be up, or the Restart response has no way back
+        assert not old.stopped.is_set() and cloudflare_tunnel._active_tunnel is None
+        _online(new)
         return new.url
 
     monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
-    assert cloudflare_tunnel.handoff_studio_tunnel(9, managed_by = "settings") == new.url
-
-
-def test_the_old_connector_outlives_a_slow_restart_response(tunnel_globals, monkeypatch):
-    # WebKit has been seen taking 2.6s to deliver the Restart response over the old connector.
-    assert cloudflare_tunnel._HANDOFF_CLOSE_GRACE > 2.6
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
-    _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.8)
-
-    class _RecordingEvent(threading.Event):
-        def __init__(self):
-            super().__init__()
-            self.timeouts = []
-
-        def wait(self, timeout = None):
-            self.timeouts.append(timeout)
-            return super().wait(timeout)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(threading, "Event", _RecordingEvent)
-        _handoff_to(new, monkeypatch)
-    released = cloudflare_tunnel._retiring_releases[old][1]
-
-    assert not old.stopped.wait(0.4)
-    assert old.stopped.wait(5)
-    assert released.timeouts == [0.8]
-    assert old.stops == 1
-    assert not new.stopped.is_set()
-    assert cloudflare_tunnel._retiring_tunnels == []
-    assert cloudflare_tunnel._retiring_releases == {}
-
-
-def test_acknowledging_the_new_url_closes_the_old_connector_at_once(tunnel_globals, monkeypatch):
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
-    _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(new, monkeypatch)
-    assert not old.stopped.wait(0.2)
-
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(new.url) is True
+    url = cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h")
+    assert url == "http://new" and not old.stopped.is_set()
     assert old.stopped.wait(2)
-    assert old.stops == 1
-    assert not new.stopped.is_set()
-    assert cloudflare_tunnel._active_tunnel is new
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(new.url) is False
-    assert old.stops == 1
+    assert cloudflare_tunnel._active_tunnel is new and not new.stopped.is_set()
 
 
-@pytest.mark.parametrize("url", ["http://old", "http://other", ""])
-def test_an_ack_for_another_url_keeps_the_old_connector(tunnel_globals, monkeypatch, url):
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
+@pytest.mark.parametrize("touched", [False, True])
+def test_a_failed_replacement_puts_the_serving_connector_back(tunnel_globals, monkeypatch, touched):
+    old = _Connector("http://old")
     _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(new, monkeypatch)
 
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(url) is False
-    assert not old.stopped.wait(0.3)
-    assert cloudflare_tunnel._retiring_tunnels == [old]
+    def start(*_a, **_k):
+        if touched:
+            cloudflare_tunnel._tunnel_state = "error"
+            cloudflare_tunnel._tunnel_url = None
+            cloudflare_tunnel._tunnel_error = "cloudflared did not produce a URL"
 
-
-def test_a_stale_ack_cannot_close_a_later_handoffs_old_connector(tunnel_globals, monkeypatch):
-    first, second, third = (_CountingConnector(f"http://{n}") for n in ("a", "b", "c"))
-    _online(first)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(second, monkeypatch)
-    _handoff_to(third, monkeypatch)
-
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(second.url) is False
-    assert not first.stopped.wait(0.2)
-    assert not second.stopped.is_set()
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(third.url) is True
-    assert second.stopped.wait(2)
-    assert not first.stopped.wait(0.2)
-    assert not third.stopped.is_set()
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
+    assert (
+        cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None
+    )
+    status = cloudflare_tunnel.get_studio_tunnel_status()
+    assert cloudflare_tunnel._active_tunnel is old and status["state"] == "online"
+    assert status["url"] == "http://old" and not old.stopped.is_set()
 
 
-def test_an_ack_with_nothing_retiring_is_a_no_op(tunnel_globals):
-    live = _CountingConnector("http://live")
+def test_a_connector_that_died_during_a_failed_handoff_is_not_put_back(tunnel_globals, monkeypatch):
+    old = _Connector("http://old")
+    _online(old)
+    monkeypatch.setattr(
+        cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: old.stopped.set()
+    )
+
+    assert (
+        cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None
+    )
+    assert cloudflare_tunnel._active_tunnel is None
+    assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "error"
+
+
+def test_a_stale_restart_leaves_the_newer_tunnel_alone(tunnel_globals, monkeypatch):
+    live = _Connector("http://new")
     _online(live)
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: pytest.fail())
+    stale = (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation - 1)
 
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(live.url) is False
-    cloudflare_tunnel._tunnel_state = "off"
-    cloudflare_tunnel._tunnel_url = None
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff("http://live") is False
-    assert live.stops == 0
+    assert cloudflare_tunnel.handoff_studio_tunnel(9, admission = stale, origin_host = "h") is None
+    assert cloudflare_tunnel._active_tunnel is live and not live.stopped.is_set()
 
 
-def test_a_stop_while_the_old_connector_awaits_its_ack_stops_it_once(tunnel_globals, monkeypatch):
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
-    _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(new, monkeypatch)
+@pytest.mark.parametrize("state", ["online", "stopping"])
+def test_stop_also_stops_a_connector_a_restart_set_aside(tunnel_globals, state):
+    aside = _Connector("http://old")
+    cloudflare_tunnel._active_tunnel = None
+    cloudflare_tunnel._tunnel_state = state
+    cloudflare_tunnel._detached_tunnels.append(aside)
 
     cloudflare_tunnel.stop_studio_tunnel()
-    assert old.stopped.is_set() and new.stopped.is_set()
-    assert cloudflare_tunnel._retiring_tunnels == []
-    assert cloudflare_tunnel._retiring_releases == {}
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(new.url) is False
-    time.sleep(0.2)
-    assert old.stops == 1
+    assert aside.stopped.wait(2)
+    assert cloudflare_tunnel._detached_tunnels == []
 
 
-def test_restart_after_an_ack_hands_off_again(tunnel_globals, monkeypatch):
-    first, second, third = (_CountingConnector(f"http://{n}") for n in ("a", "b", "c"))
-    _online(first)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(second, monkeypatch)
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(second.url) is True
-    assert first.stopped.wait(2)
-
-    _handoff_to(third, monkeypatch)
-    assert not second.stopped.wait(0.2)
-    assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(third.url) is True
-    assert second.stopped.wait(2)
-    assert not third.stopped.is_set()
-    assert cloudflare_tunnel._active_tunnel is third
-    assert (first.stops, second.stops, third.stops) == (1, 1, 0)
-
-
-def _patch_restart(monkeypatch, states):
-    calls = []
-
-    def handoff(*_args, **_kwargs):
-        calls.append("handoff")
-        return states["url"]
-
-    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
-    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", handoff)
+def test_restart_only_hands_off_an_online_unblocked_tunnel(monkeypatch):
+    status = {"state": "online", "can_stop": True, "block_reason": None, "error": None, "url": "u"}
+    handoffs = []
+    monkeypatch.setattr(remote_access, "remote_access_status", lambda _s: dict(status))
     monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
-    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
-    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
-    monkeypatch.setattr(remote_access, "start_remote_access", lambda _state: calls.append("start"))
-    monkeypatch.setattr(
-        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
-    )
-    monkeypatch.setattr(remote_access, "_wait_until_remote_access", lambda *_a, **_k: None)
-    return calls
-
-
-@pytest.mark.parametrize("release", ["ack", "stop"])
-def test_restart_is_refused_while_the_old_connector_awaits_its_ack(
-    tunnel_globals, monkeypatch, release
-):
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
-    _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(new, monkeypatch)
-    assert cloudflare_tunnel.studio_tunnel_handoff_pending() is True
-
-    states = {"current": "online", "can_stop": True, "can_start": False, "url": new.url}
-    calls = _patch_restart(monkeypatch, states)
-    with pytest.raises(RuntimeError, match = "operation_in_progress"):
-        remote_access.restart_remote_access(_state())
-    assert calls == []
-    assert not old.stopped.is_set()
-
-    if release == "ack":
-        assert cloudflare_tunnel.acknowledge_studio_tunnel_handoff(new.url) is True
-    else:
-        cloudflare_tunnel.stop_studio_tunnel()
-    assert old.stopped.wait(2)
-    assert cloudflare_tunnel.studio_tunnel_handoff_pending() is False
-    remote_access.restart_remote_access(_state())
-    assert calls == ["handoff"]
-
-
-def test_a_pending_ack_does_not_block_restart_by_stop_then_start(tunnel_globals, monkeypatch):
-    old, new = _CountingConnector("http://old"), _CountingConnector("http://new")
-    _online(old)
-    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 30.0)
-    _handoff_to(new, monkeypatch)
-    assert cloudflare_tunnel.studio_tunnel_handoff_pending() is True
-
-    states = {"current": "error", "can_stop": True, "can_start": True, "url": None}
-    calls = _patch_restart(monkeypatch, states)
-    remote_access.restart_remote_access(_state())
-    assert calls == ["stop", "start"]
-
-
-def test_restart_ack_route_passes_the_url_and_returns_the_status(monkeypatch):
-    acked = []
-    status = {
-        "state": "online",
-        "url": "https://new.example.trycloudflare.com",
-        "error": None,
-        "auto_start": False,
-        "available": True,
-        "managed_by": "settings",
-        "can_start": False,
-        "can_stop": True,
-        "block_reason": None,
-        "streaming_supported": False,
-    }
-    monkeypatch.setattr(routes, "acknowledge_remote_access_restart", acked.append)
-    monkeypatch.setattr(routes, "remote_access_status", lambda _state: dict(status))
-    request = SimpleNamespace(app = SimpleNamespace(state = _state()))
-    payload = routes.RemoteAccessRestartAckPayload(url = status["url"])
-
-    response = routes.acknowledge_remote_access_restart_route(request, payload, "admin", None)
-    assert acked == [status["url"]]
-    assert response.url == status["url"] and response.state == "online"
-
-
-def test_restart_ack_reaches_the_tunnel(monkeypatch):
-    acked = []
+    monkeypatch.setattr(remote_access, "_settings_tunnel_origin", lambda _s: (8888, "127.0.0.1"))
     monkeypatch.setattr(
         cloudflare_tunnel,
-        "acknowledge_studio_tunnel_handoff",
-        lambda url: acked.append(url) or True,
+        "handoff_studio_tunnel",
+        lambda port, **kw: handoffs.append((port, kw)) or "https://new",
     )
-    assert remote_access.acknowledge_remote_access_restart("https://new.example") is True
-    assert acked == ["https://new.example"]
+
+    assert remote_access.restart_remote_access(_state())["state"] == "online"
+    assert handoffs == [(8888, {"admission": (1, 1), "origin_host": "127.0.0.1"})]
+
+    for change, error in (
+        ({"block_reason": "admin_password_change_required"}, "admin_password_change_required"),
+        ({"state": "error", "can_stop": False}, "not_online"),
+    ):
+        status.update(change)
+        with pytest.raises(RuntimeError, match = error):
+            remote_access.restart_remote_access(_state())
+        status.update(state = "online", can_stop = True, block_reason = None)
+    assert len(handoffs) == 1
+
+    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match = "restart_failed"):
+        remote_access.restart_remote_access(_state())

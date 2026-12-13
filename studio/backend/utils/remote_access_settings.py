@@ -293,6 +293,21 @@ def remote_access_status(app_state) -> dict:
     }
 
 
+def _settings_tunnel_origin(app_state) -> tuple[int, str]:
+    port = getattr(app_state, "remote_access_port", None)
+    if not isinstance(port, int) or port <= 0:
+        raise RuntimeError("server_port_unavailable")
+    origin_host = getattr(app_state, "server_request_host", None)
+    if not isinstance(origin_host, str) or not origin_host:
+        raise RuntimeError("server_address_unavailable")
+    from utils.studio_tls import loopback_http_port
+
+    # cloudflared dials the origin over plain HTTP, so a TLS launch hands it the loopback self-call listener
+    if loopback_http_port(app_state) is not None:
+        return loopback_http_port(app_state), "127.0.0.1"
+    return port, origin_host
+
+
 def start_remote_access(app_state) -> dict:
     """Schedule a settings-owned start. Repeated requests are idempotent."""
     global _start_worker, _start_worker_admission
@@ -313,17 +328,7 @@ def start_remote_access(app_state) -> dict:
     if not status["can_start"]:
         raise RuntimeError(status["block_reason"] or "operation_in_progress")
 
-    port = getattr(app_state, "remote_access_port", None)
-    if not isinstance(port, int) or port <= 0:
-        raise RuntimeError("server_port_unavailable")
-    origin_host = getattr(app_state, "server_request_host", None)
-    if not isinstance(origin_host, str) or not origin_host:
-        raise RuntimeError("server_address_unavailable")
-    from utils.studio_tls import loopback_http_port
-
-    # cloudflared dials the origin over plain HTTP, so a TLS launch hands it the loopback self-call listener
-    if loopback_http_port(app_state) is not None:
-        port, origin_host = loopback_http_port(app_state), "127.0.0.1"
+    port, origin_host = _settings_tunnel_origin(app_state)
     if get_studio_tunnel_control_token() != admission:
         raise RuntimeError("server_lifecycle_changed")
 
@@ -422,98 +427,22 @@ def maybe_auto_start_remote_access(app_state) -> bool:
     return True
 
 
-def _settings_tunnel_origin(app_state) -> tuple[int, str]:
-    port = getattr(app_state, "remote_access_port", None)
-    if not isinstance(port, int) or port <= 0:
-        raise RuntimeError("server_port_unavailable")
-    origin_host = getattr(app_state, "server_request_host", None)
-    if not isinstance(origin_host, str) or not origin_host:
-        raise RuntimeError("server_address_unavailable")
-    from utils.studio_tls import loopback_http_port
-
-    loopback = loopback_http_port(app_state)
-    if loopback is not None:
-        return loopback, "127.0.0.1"
-    return port, origin_host
-
-
-_restart_lock = threading.Lock()
-
-
 def restart_remote_access(app_state) -> dict:
-    if not _restart_lock.acquire(blocking = False):
-        raise RuntimeError("operation_in_progress")
-    try:
-        return _restart_remote_access(app_state)
-    finally:
-        _restart_lock.release()
-
-
-def _restart_remote_access(app_state) -> dict:
-    from cloudflare_tunnel import (
-        capture_studio_tunnel_start_admission,
-        get_studio_tunnel_control_token,
-        handoff_studio_tunnel,
-        studio_tunnel_handoff_pending,
-    )
+    """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
+    from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)
     if status["block_reason"] is not None:
         raise RuntimeError(status["block_reason"])
-    if status["can_stop"] and status["state"] == "online" and status.get("url"):
-        if studio_tunnel_handoff_pending():
-            raise RuntimeError("operation_in_progress")
-        admission = capture_studio_tunnel_start_admission()
-        if admission is None:
-            raise RuntimeError("server_shutting_down")
-        if get_studio_tunnel_control_token()[0] != admission[0]:
-            raise RuntimeError("server_lifecycle_changed")
-        port, origin_host = _settings_tunnel_origin(app_state)
-        if get_studio_tunnel_control_token() != admission:
-            raise RuntimeError("server_lifecycle_changed")
-        _open_remote_access_stop_response_admission()
-        url = handoff_studio_tunnel(
-            port,
-            managed_by = "settings",
-            admission = admission,
-            origin_host = origin_host,
-        )
-        if url:
-            logger.info("Secure link access via Cloudflare: %s", url)
-            return remote_access_status(app_state)
-        # Never fall through to stop/start: the old connector may still carry this request.
-        status = remote_access_status(app_state)
-        if status["state"] in {"online", "error"}:
-            raise RuntimeError(status["error"] or "cloudflared did not produce a URL")
-        return status
-    if status["can_stop"]:
-        stop_remote_access(app_state)
-        _wait_until_remote_access(app_state, "off", "error")
-        status = remote_access_status(app_state)
-    if not status["can_start"]:
-        if status["state"] in {"starting", "online"}:
-            return status
-        raise RuntimeError(status["block_reason"] or "operation_in_progress")
-    start_remote_access(app_state)
-    _wait_until_remote_access(app_state, "online", "error")
+    if not (status["can_stop"] and status["state"] == "online"):
+        raise RuntimeError("not_online")
+    admission = capture_studio_tunnel_start_admission()
+    if admission is None:
+        raise RuntimeError("server_shutting_down")
+    port, origin_host = _settings_tunnel_origin(app_state)
+    _open_remote_access_stop_response_admission()
+    url = handoff_studio_tunnel(port, admission = admission, origin_host = origin_host)
+    if not url:
+        raise RuntimeError(remote_access_status(app_state)["error"] or "restart_failed")
+    logger.info("Secure link access via Cloudflare: %s", url)
     return remote_access_status(app_state)
-
-
-def acknowledge_remote_access_restart(url: str) -> bool:
-    from cloudflare_tunnel import acknowledge_studio_tunnel_handoff
-    return acknowledge_studio_tunnel_handoff(url)
-
-
-def _wait_until_remote_access(
-    app_state,
-    *states: str,
-    timeout: float = 20.0,
-) -> dict:
-    deadline = time.monotonic() + timeout
-    status = remote_access_status(app_state)
-    while time.monotonic() < deadline:
-        if status["state"] in states:
-            return status
-        time.sleep(0.05)
-        status = remote_access_status(app_state)
-    return status

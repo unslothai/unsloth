@@ -14,7 +14,6 @@ import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
-  acknowledgeRemoteAccessRestart,
   loadRemoteAccess,
   restartRemoteAccess,
   startRemoteAccess,
@@ -28,7 +27,6 @@ import {
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
   remoteAccessPollDelay,
-  remoteAccessRestartAckUrl,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
@@ -228,7 +226,7 @@ export function RemoteAccessSection({
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
-  const [highlightNewUrl, setHighlightNewUrl] = useState(false);
+  const [restartedUrl, setRestartedUrl] = useState<string | null>(null);
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
@@ -331,38 +329,22 @@ export function RemoteAccessSection({
     }
   };
 
-  const start = () => {
-    setHighlightNewUrl(false);
-    return perform("start", startRemoteAccess);
-  };
+  const start = () => perform("start", startRemoteAccess);
   const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
     status?.url ?? null,
     typeof window === "undefined" ? "" : window.location.origin,
   );
-  const stop = () => {
-    setHighlightNewUrl(false);
-    return perform("stop", stopRemoteAccess, disconnectsThisOrigin);
-  };
-  const restart = async () => {
-    setHighlightNewUrl(false);
-    const previousUrl = status?.url ?? null;
-    const ack: { url: string | null } = { url: null };
-    await perform(
+  const stop = () => perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  const restart = () =>
+    perform(
       "restart",
       async () => {
         const next = await restartRemoteAccess();
-        if (next.url) {
-          setHighlightNewUrl(true);
-        }
-        ack.url = remoteAccessRestartAckUrl(previousUrl, next);
+        setRestartedUrl(next.url);
         return next;
       },
       disconnectsThisOrigin,
     );
-    if (ack.url) {
-      void acknowledgeRemoteAccessRestart(ack.url);
-    }
-  };
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
   const setAllow = (allow: { tools?: boolean; mcp?: boolean }) =>
@@ -415,7 +397,7 @@ export function RemoteAccessSection({
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
-      {stopAction ? (
+      {status?.state === "online" ? (
         <Button
           type="button"
           size="sm"
@@ -441,7 +423,7 @@ export function RemoteAccessSection({
         busy={busy !== null}
         onAllow={setAllow}
         compact={inline}
-        highlight={highlightNewUrl}
+        highlight={status?.url != null && status.url === restartedUrl}
       />
     </>
   );

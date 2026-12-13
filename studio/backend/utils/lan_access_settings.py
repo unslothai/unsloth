@@ -622,37 +622,31 @@ def _server_loop(app_state):
     return loop
 
 
-def start_lan_access(app) -> dict:
+def start_lan_access(app, prefer_port: int | None = None) -> dict:
     """Bring the LAN listener up for this launch. Repeated requests are idempotent."""
-    with _management_lock:
-        status = _start_lan_access_locked(app)
-        _ensure_address_poller_locked(app)
-    return status
-
-
-def _start_lan_access_locked(app, prefer_port: int | None = None) -> dict:
     from lan_access import start_lan_listener
+    with _management_lock:
+        status = lan_access_status(app)
+        if status["state"] == "online":
+            return status
+        if not status["can_start"]:
+            raise RuntimeError(status["block_reason"] or "operation_in_progress")
 
-    status = lan_access_status(app)
-    if status["state"] == "online":
-        return status
-    if not status["can_start"]:
-        raise RuntimeError(status["block_reason"] or "operation_in_progress")
-
-    ports = lan_access_port_candidates()
-    # the first port that binds any address wins, so a refresh from 8888 could keep only the new address
-    if prefer_port in ports:
-        ports = (prefer_port, *(p for p in ports if p != prefer_port))
-    selected = _read_lan_access_addresses(strict = True)
-    addresses = start_lan_listener(
-        app,
-        _server_loop(app.state),
-        ports[0],
-        ports[1:],
-        selected,
-    )
-    logger.info("LAN access started on %s", ", ".join(addresses))
-    return lan_access_status(app)
+        ports = lan_access_port_candidates()
+        # the first port that binds any address wins, so a refresh from 8888 could keep only the new address
+        if prefer_port in ports:
+            ports = (prefer_port, *(p for p in ports if p != prefer_port))
+        selected = _read_lan_access_addresses(strict = True)
+        addresses = start_lan_listener(
+            app,
+            _server_loop(app.state),
+            ports[0],
+            ports[1:],
+            selected,
+        )
+        logger.info("LAN access started on %s", ", ".join(addresses))
+        _ensure_address_poller_locked(app)
+        return lan_access_status(app)
 
 
 def stop_lan_access(app) -> dict:
@@ -664,6 +658,7 @@ def stop_lan_access(app) -> dict:
         raise RuntimeError("launch_managed")
     with _management_lock:
         _stop_address_poller_locked()
+        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
         if stop_lan_listener():
             clear_lan_listener_error()
         return lan_access_status(app)
@@ -682,33 +677,24 @@ def maybe_auto_start_lan_access(app) -> bool:
     return True
 
 
-def restart_lan_access(app) -> dict:
-    with _management_lock:
-        status = _restart_lan_access_locked(app)
-        _ensure_address_poller_locked(app)
-    return status
-
-
-def _restart_lan_access_locked(app, prefer_port: int | None = None) -> dict:
+def restart_lan_access(app, prefer_port: int | None = None) -> dict:
     from lan_access import clear_lan_listener_error, stop_lan_listener
-
-    status = lan_access_status(app)
-    if status["managed_by"] == "launch":
-        raise RuntimeError("launch_managed")
-    if status["block_reason"] is not None:
-        raise RuntimeError(status["block_reason"])
-    if not status["can_stop"] and not status["can_start"]:
-        raise RuntimeError("operation_in_progress")
-    if status["can_stop"]:
-        if not stop_lan_listener():
-            raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
-        clear_lan_listener_error()
     from utils.process_lifetime import is_process_shutting_down
-
-    # the shutdown hook closes the listener without this lock, and must not be undone
-    if is_process_shutting_down():
-        raise RuntimeError("server_shutting_down")
-    return _start_lan_access_locked(app, prefer_port)
+    with _management_lock:
+        status = lan_access_status(app)
+        if status["managed_by"] == "launch":
+            raise RuntimeError("launch_managed")
+        # can_stop ignores blocks, so check first rather than stop and then refuse to start
+        if status["block_reason"] is not None:
+            raise RuntimeError(status["block_reason"])
+        if status["can_stop"]:
+            if not stop_lan_listener():
+                raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
+            clear_lan_listener_error()
+        # the shutdown hook closes the listener without this lock, and must not be undone
+        if is_process_shutting_down():
+            raise RuntimeError("server_shutting_down")
+        return start_lan_access(app, prefer_port)
 
 
 # Binds each detected address, not 0.0.0.0 (collides with loopback); new addresses need a restart.
@@ -790,7 +776,7 @@ def refresh_automatic_lan_access(app, stop: threading.Event | None = None) -> bo
             "LAN access found new addresses after start (%s); restarting to bind them",
             ", ".join(bindable),
         )
-        _restart_lan_access_locked(app, prefer_port = port)
+        restart_lan_access(app, prefer_port = port)
         now_bound = set(lan_listener_status().get("addresses") or [])
     _unbindable_addresses.update(a for a in bindable if a not in now_bound)
     return True

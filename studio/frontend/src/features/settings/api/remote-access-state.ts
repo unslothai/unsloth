@@ -139,15 +139,6 @@ export function remoteAccessSelfStopPoll(
   return { expectingDisconnect: true, apply: next.state !== "stopping" };
 }
 
-export function remoteAccessRestartAckUrl(
-  previousUrl: string | null,
-  next: RemoteAccessStatus,
-): string | null {
-  return next.state === "online" && next.url && next.url !== previousUrl
-    ? next.url
-    : null;
-}
-
 export function remoteAccessErrorMessage(
   error: string | null | undefined,
 ): string | null {

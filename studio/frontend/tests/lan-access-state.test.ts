@@ -661,10 +661,6 @@ test("the LAN section exposes a Restart action that posts to /restart", () => {
   assert.match(SECTION_SOURCE, /restartLanAccess/);
   assert.match(
     SECTION_SOURCE,
-    /\{busy === "restart" \? "Restarting…" : "Restart"\}/,
-  );
-  assert.match(
-    SECTION_SOURCE,
     /picks up new ones \(for example a VPN that connects later\)/,
   );
   const apiSource = readSrc("features/settings/api/lan-access.ts");

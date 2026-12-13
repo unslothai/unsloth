@@ -371,11 +371,15 @@ export function LanAccessSection() {
   };
 
   const start = () => perform("start", startLanAccess);
-  const disconnectsThisOrigin = lanAccessStopDisconnectsOrigin(
-    status?.urls ?? [],
-    typeof window === "undefined" ? "" : window.location.origin,
-  );
-  const stop = () => perform("stop", stopLanAccess, disconnectsThisOrigin);
+  const stop = () =>
+    perform(
+      "stop",
+      stopLanAccess,
+      lanAccessStopDisconnectsOrigin(
+        status?.urls ?? [],
+        typeof window === "undefined" ? "" : window.location.origin,
+      ),
+    );
   const restart = () => perform("restart", restartLanAccess);
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateLanAccessAutoStart(enabled));
@@ -444,7 +448,7 @@ export function LanAccessSection() {
         description="Use Unsloth and its APIs from devices on your Wi-Fi or wired network."
       >
         <div className="flex shrink-0 items-center gap-2">
-          {stopAction ? (
+          {status?.state === "online" ? (
             <Button
               type="button"
               size="sm"
@@ -464,13 +468,17 @@ export function LanAccessSection() {
             disabled={actionDisabled}
           >
             {stopAction ? (
-              <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+              <HugeiconsIcon
+                icon={StopIcon}
+                className="size-3.5 fill-current"
+              />
             ) : null}
             {actionLabel}
             {stopAction ? null : (
               <HugeiconsIcon
                 icon={ChevronRightStandardIcon}
                 strokeWidth={2}
+                // Trims the glyph's ~5px side bearing.
                 className="-mx-1 size-3.5"
               />
             )}

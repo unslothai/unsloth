@@ -14,7 +14,6 @@ import {
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
   remoteAccessPollDelay,
-  remoteAccessRestartAckUrl,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
   remoteApiOrigin,
@@ -370,74 +369,15 @@ test("every connector error the backend reports gets a next step", () => {
   );
 });
 
-const REMOTE_SECTION_SOURCE = readSrc(
-  "features/settings/components/remote-access-section.tsx",
-);
-
-test("the Remote section exposes a Restart action and labels a new URL after it", () => {
-  assert.match(REMOTE_SECTION_SOURCE, /restartRemoteAccess/);
+test("the Remote section offers Restart and labels the URL it returns", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  assert.match(section, /restartRemoteAccess/);
+  assert.match(section, /New remote URL/);
   assert.match(
-    REMOTE_SECTION_SOURCE,
-    /\{busy === "restart" \? "Restarting…" : "Restart"\}/,
-  );
-  assert.match(REMOTE_SECTION_SOURCE, /New remote URL/);
-  const apiSource = readSrc("features/settings/api/remote-access.ts");
-  assert.match(apiSource, /requestRemoteAccess\("\/restart"/);
-});
-
-test("a Restart from the old remote URL stops polling once the URL moves", () => {
-  assert.match(
-    REMOTE_SECTION_SOURCE,
-    /originRetired = operation === "restart" && next\.url !== status\?\.url;/,
-  );
-  assert.match(REMOTE_SECTION_SOURCE, /setPollEnabled\(!originRetired\)/);
-});
-
-test("a Restart acks only a new, online URL", () => {
-  const online = normalizeRemoteAccessStatus(
-    apiStatus({ state: "online", url: TUNNEL }),
-  );
-  const old = "https://old-otter-review.trycloudflare.com";
-  assert.equal(remoteAccessRestartAckUrl(old, online), TUNNEL);
-  assert.equal(remoteAccessRestartAckUrl(null, online), TUNNEL);
-  assert.equal(remoteAccessRestartAckUrl(TUNNEL, online), null);
-  for (const state of ["starting", "error", "off", "stopping"] as const) {
-    assert.equal(
-      remoteAccessRestartAckUrl(
-        old,
-        normalizeRemoteAccessStatus(apiStatus({ state, url: TUNNEL })),
-      ),
-      null,
-    );
-  }
-  assert.equal(
-    remoteAccessRestartAckUrl(
-      old,
-      normalizeRemoteAccessStatus(apiStatus({ state: "online", url: null })),
-    ),
-    null,
-  );
-});
-
-test("a Restart acks the new URL after applying it, without holding the busy state", () => {
-  const apiSource = readSrc("features/settings/api/remote-access.ts");
-  assert.match(apiSource, /requestRemoteAccess\("\/restart\/ack"/);
-  assert.match(apiSource, /JSON\.stringify\(\{ url \}\)/);
-  assert.match(
-    apiSource,
-    /requestRemoteAccess\("\/restart\/ack", \{\s*method: "POST"/,
-  );
-  assert.match(apiSource, /\(\) => undefined,\s*\(\) => undefined,/);
-  const afterPerform = REMOTE_SECTION_SOURCE.slice(
-    REMOTE_SECTION_SOURCE.indexOf("const restart = async"),
-  );
-  assert.match(
-    afterPerform,
-    /ack\.url = remoteAccessRestartAckUrl\(previousUrl, next\);/,
-  );
-  assert.match(
-    afterPerform,
-    /await perform\([\s\S]*\);\s*if \(ack\.url\) \{\s*void acknowledgeRemoteAccessRestart\(ack\.url\);/,
+    readSrc("features/settings/api/remote-access.ts"),
+    /requestRemoteAccess\("\/restart"/,
   );
 });
 

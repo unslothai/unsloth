@@ -253,7 +253,6 @@ from utils.lan_access_settings import (
 )
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
-    acknowledge_remote_access_restart,
     remote_access_status,
     set_remote_access_allowed,
     set_remote_access_auto_start,
@@ -4557,10 +4556,6 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
-class RemoteAccessRestartAckPayload(BaseModel):
-    url: str
-
-
 class RemoteAccessAllowPayload(BaseModel):
     tools: Optional[StrictBool] = None
     mcp: Optional[StrictBool] = None
@@ -4627,21 +4622,8 @@ def restart_remote_access_route(
         response = RemoteAccessResponse(**restart_remote_access(request.app.state))
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    logger.info(
-        "settings.remote_access_restart_requested subject=%s url=%s", current_subject, response.url
-    )
+    logger.info("settings.remote_access_restart_requested subject=%s", current_subject)
     return response
-
-
-@_owner_settings_router.post("/remote-access/restart/ack", response_model = RemoteAccessResponse)
-def acknowledge_remote_access_restart_route(
-    request: Request,
-    payload: RemoteAccessRestartAckPayload,
-    current_subject: str = Depends(get_current_subject),
-    _ui_session: None = Depends(_require_ui_session),
-) -> RemoteAccessResponse:
-    acknowledge_remote_access_restart(payload.url)
-    return _remote_access_response(request)
 
 
 @_owner_settings_router.post("/remote-access/stop", response_model = RemoteAccessResponse)
