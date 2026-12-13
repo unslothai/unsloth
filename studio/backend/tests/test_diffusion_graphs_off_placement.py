@@ -438,3 +438,18 @@ def test_an_unguided_graph_free_record_never_displaces_a_guided_split_peak(pipe,
     assert not _planned(pipe)
     monkeypatch.setenv(GRAPHS_OFF_ENV, "0")
     assert placed.resident_transformer_mib == _place(pipe).resident_transformer_mib
+
+
+def test_a_graph_free_peak_too_large_for_any_group_never_adds_residency(pipe):
+    # streamed, so graphs stay off: a graph-free peak that leaves no room for a resident group must not keep the
+    # envelope's groups, sized from the smaller graph peak (a larger learned peak never adds residency)
+    _prime("step", 2488)
+    _prime("off", 4100)
+    below = _place(pipe)
+    assert _planned(pipe) and below.resident_transformer_mib
+    _prime("off", 4800)
+    starved = _place(pipe)
+    assert _planned(pipe)
+    assert not starved.resident_transformer_mib
+    assert pipe._unsloth_peak_identity[1].endswith("|graphs:off")
+    assert not hasattr(pipe, "_unsloth_starved_headroom")
