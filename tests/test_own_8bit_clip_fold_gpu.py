@@ -202,6 +202,10 @@ def _train(
 
     S = _shim()
     os.environ["UNSLOTH_DEFER_GRAD_CLIP"] = "1" if defer else "0"
+    # TrainingArguments(fp16 = True) leaves ACCELERATE_MIXED_PRECISION=fp16 in the process environment, which a later
+    # fp16 = False run would inherit (a GradScaler it did not ask for, unscaled twice by an inner clip)
+    mixed_env = os.environ.get("ACCELERATE_MIXED_PRECISION")
+    os.environ["ACCELERATE_MIXED_PRECISION"] = "fp16" if fp16 else "no"
     torch.manual_seed(0)
 
     class Tiny(torch.nn.Module):
@@ -284,8 +288,18 @@ def _train(
 
     SKIPPED.clear()
     callbacks = list(callbacks or []) + [SkipLog()]
-    trainer = cls(model = model, args = args, train_dataset = ds, callbacks = callbacks)
-    trainer.train()
+    try:
+        trainer = cls(model = model, args = args, train_dataset = ds, callbacks = callbacks)
+        assert (trainer.accelerator.scaler is not None) == fp16, (
+            fp16,
+            trainer.accelerator.mixed_precision,
+        )
+        trainer.train()
+    finally:
+        if mixed_env is None:
+            os.environ.pop("ACCELERATE_MIXED_PRECISION", None)
+        else:
+            os.environ["ACCELERATE_MIXED_PRECISION"] = mixed_env
     torch.cuda.synchronize()
     out = [p.detach().clone() for p in model.parameters()]
     opt = trainer.optimizer.optimizer
@@ -475,9 +489,9 @@ def _fake_trainer(optimizer):
 
 def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
     from accelerate.optimizer import AcceleratedOptimizer
+    from accelerate.state import PartialState
 
-    import sys
-
+    PartialState()  # accelerate's wrapper needs its state, also when this test runs alone
     params, opt = _build(torch.float32, 0)
     S = _stand_in_of(opt)
     for p, g in zip(params, _grads(params, 0, False)):
@@ -494,6 +508,21 @@ def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
     wrapped.__dict__["_optimizer_step_pre_hooks"] = {0: lambda *a: None}
     assert S._defer_target(_fake_trainer(wrapped), params, norm) is None
     del wrapped.__dict__["_optimizer_step_pre_hooks"]
+    # transformers 5.x builds the LR scheduler on accelerate's wrapper: torch's step counter sits on it
+    torch.optim.lr_scheduler.LambdaLR(wrapped, lambda step: 1.0)
+    assert getattr(vars(wrapped).get("step"), "_wrapped_by_lr_sched", False)
+    assert S._defer_target(_fake_trainer(wrapped), params, norm) is not None
+    # any other step set on the wrapper may read the gradients first, even one dressed as the counter
+    counter = vars(wrapped)["step"]
+
+    def own_step(*a, **k):
+        return AcceleratedOptimizer.step(wrapped, *a, **k)
+
+    own_step._wrapped_by_lr_sched = True
+    own_step.__wrapped__ = AcceleratedOptimizer.step
+    wrapped.step = own_step
+    assert S._defer_target(_fake_trainer(wrapped), params, norm) is None
+    wrapped.step = counter
 
     class Wrapper(torch.optim.Optimizer):
         def __init__(self, inner):

@@ -361,6 +361,20 @@ def _unwrapped(fn):
     return False
 
 
+def _lr_counter_or_none(own, step):
+    """No instance-level step, or only torch's LR scheduler step counter around the class's own `step` (transformers
+    5.x builds the scheduler on accelerate's wrapper, so the counter sits there): it calls `step` unchanged."""
+    if own is None:
+        return True
+    code = getattr(own, "__code__", None)
+    return (
+        getattr(own, "_wrapped_by_lr_sched", False) is True
+        and getattr(own, "__wrapped__", None) is step
+        and code is not None
+        and code.co_filename.startswith(os.path.dirname(torch.__file__) + os.sep)
+    )
+
+
 def _codes(fn):
     codes = set()
     for _ in range(8):
@@ -475,7 +489,7 @@ def _defer_target(trainer, params, total_norm):
         if (
             wrapper_type is None
             or type(optimizer) is not wrapper_type
-            or "step" in vars(optimizer)
+            or not _lr_counter_or_none(vars(optimizer).get("step"), wrapper_type.step)
             or _has_step_hooks(optimizer)
         ):
             return None
