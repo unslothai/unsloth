@@ -279,3 +279,104 @@ def test_the_first_run_wizard_reads_the_rocm_card(chat_only_rocm_host, monkeypat
     [card] = body["gpus"]
     assert card["name"] == "AMD Radeon RX 9070 XT"
     assert body["llama_cpp"] == "b13042-mix"
+
+
+R9700 = "AMD Radeon AI PRO R9700 (32624 MiB, 32400 MiB free)"
+
+
+def _windows_counters(monkeypatch, records, useds, *, util = None, temp = None):
+    """A torch-free Windows host: DirectX records by LUID, Dedicated Usage counters by LUID."""
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw.sys, "platform", "win32")
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_live_adapter_names", lambda: None)
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: records)
+    monkeypatch.setattr(
+        hw,
+        "_rocm_windows_perf_counter_vram_by_adapter",
+        lambda *_a, **_k: [(f"luid_0x00000000_0x{luid:08x}_phys_0", used) for luid, used in useds],
+    )
+    monkeypatch.setattr(
+        hw, "_rocm_windows_perf_counter_gpu_util_pct", lambda luid: (util or {}).get(luid)
+    )
+    monkeypatch.setattr(
+        hw, "_rocm_windows_d3dkmt_temperature_c", lambda luid: (temp or {}).get(luid)
+    )
+    return hw
+
+
+def test_two_same_model_cards_keep_per_card_usage_unknown(chat_only_rocm_host, monkeypatch):
+    """Dual R9700: nothing ties ROCm0/ROCm1 to a LUID, so only the aggregate is known (#7452)."""
+    chat_only_rocm_host["rows"] = [("ROCm0", R9700), ("ROCm1", R9700)]
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10: {"name": "AMD Radeon AI PRO R9700"}, 0x20: {"name": "AMD Radeon AI PRO R9700"}},
+        [(0x10, 20 * gib), (0x20, 2 * gib)],
+        util = {0x10: 90.0, 0x20: 1.0},
+        temp = {0x10: 70.0, 0x20: 35.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    for card in info["devices"]:
+        assert card.get("vram_used_gb") is None
+        assert "gpu_utilization_pct" not in card
+        assert "temperature_c" not in card
+    assert info["vram_used_gb_aggregate"] == 22.0
+
+
+def test_trademark_spelling_still_joins_the_card(chat_only_rocm_host, monkeypatch):
+    """DirectX takes the INF description ("Radeon(TM)"), HIP the ASIC name: same card."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x42: {"name": "AMD Radeon(TM) RX 9070 XT"}},
+        [(0x42, 4 * gib)],
+        util = {0x42: 50.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["gpu_utilization_pct"] == 50.0
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+def test_an_igpu_beside_the_card_does_not_blank_it(chat_only_rocm_host, monkeypatch):
+    """A Ryzen iGPU is an AMD adapter llama-server does not list; its counter is not the card's."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x42: {"name": "AMD Radeon RX 9070 XT"}, 0x7: {"name": "AMD Radeon(TM) Graphics"}},
+        [(0x42, 4 * gib), (0x7, 1 * gib)],
+        temp = {0x42: 60.0, 0x7: 45.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["temperature_c"] == 60.0
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+def test_a_stale_record_of_the_same_model_does_not_take_the_card(chat_only_rocm_host, monkeypatch):
+    """A swapped-out card leaves its registry record but no live counter."""
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10: {"name": "AMD Radeon RX 9070 XT"}, 0x42: {"name": "AMD Radeon RX 9070 XT"}},
+        [(0x42, 4 * gib)],
+        temp = {0x10: 99.0, 0x42: 60.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["temperature_c"] == 60.0
