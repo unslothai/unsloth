@@ -457,7 +457,7 @@ def _patch_quantizer_class(cls):
             or w.numel() < 1 << 23
             or w.is_meta
             or not w.is_contiguous()
-            or not getattr(self, "enabled", False)
+            or not getattr(self, "enabled", True)  # torchao < 0.18 has no `enabled`
         ):
             return forward(self, w)
         try:
