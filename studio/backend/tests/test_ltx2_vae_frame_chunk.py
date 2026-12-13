@@ -305,9 +305,8 @@ def test_cuda_ltx2_vae_chunked_decode_matches_one_pass(monkeypatch):
         monkeypatch.setenv(F.LTX2_FRAME_CHUNK_ENV, "0")
         one = vae.decode(z, return_dict = False)[0].float()
     assert not any(getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules())
-    mse = (out - one).pow(2).mean().item()
-    psnr = float("inf") if mse == 0 else 10 * torch.log10(torch.tensor(4.0 / mse)).item()
-    assert torch.equal(out, one) or psnr > 60, psnr
+    # measured bit-identical on a T4 (3 seeds, max abs diff 0.0), so any drift is a regression
+    assert torch.equal(out, one), (out - one).abs().max().item()
 
 
 @pytest.mark.parametrize("causal", [False, True])
