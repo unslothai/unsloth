@@ -73,7 +73,6 @@ from .import_fixes import fix_peft_stale_torchao_import_error
 fix_peft_stale_torchao_import_error()
 del fix_peft_stale_torchao_import_error
 
-# torchao 0.18 removed a class peft <= 0.18 imports for every plain LoRA layer.
 from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 
 fix_peft_torchao_missing_tensor_subclass()
