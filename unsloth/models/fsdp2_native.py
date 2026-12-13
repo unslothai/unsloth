@@ -5982,7 +5982,6 @@ def _dcp_export(optimizer):
 
 
 def _decode_dcp_adamw4bit(root, state):
-    """Decode packed AdamW4bit moments to dense ones for torch Adam, using the eps saved in the checkpoint."""
     entries = state.get("state", {})
     if not any("m_codes" in entry for entry in entries.values()):
         return
