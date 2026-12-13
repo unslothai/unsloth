@@ -1578,7 +1578,7 @@ def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
     err = RuntimeError("hipErrorOutOfMemory")
     kernel = object.__new__(tc.CompiledKernel)
     kernel._run = kernel.module = kernel.function = None
-    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1)
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
     kernel.metadata_group, kernel.hash = {}, "hash"
     kernel.src, kernel.name, kernel.kernel = None, "fake", b""
     loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
