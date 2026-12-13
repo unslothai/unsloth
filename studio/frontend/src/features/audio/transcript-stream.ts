@@ -28,7 +28,7 @@ export interface TranscriptProgress {
   phase?: "loading" | "downloading_aligner" | "transcribing";
 }
 
-/** Return measured audio progress when the transcription engine reports a duration. */
+// Floor so a running job never reads 100% before its last window.
 export function transcriptProgressPercent(
   progress: TranscriptProgress | null | undefined,
 ): number | null {
@@ -44,7 +44,7 @@ export function transcriptProgressPercent(
   ) {
     return null;
   }
-  return Math.round(Math.min(1, processed / duration) * 100);
+  return Math.floor(Math.min(1, processed / duration) * 100);
 }
 
 export interface TranscriptResult extends TranscriptTiming {

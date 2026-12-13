@@ -84,6 +84,10 @@ test("measured transcription progress is converted to a safe percentage", () => 
     100,
   );
   assert.equal(
+    transcriptProgressPercent({ text: "", processed_seconds: 119.9, duration: 120 }),
+    99,
+  );
+  assert.equal(
     transcriptProgressPercent({ text: "", processed_seconds: 1, duration: 0 }),
     null,
   );
