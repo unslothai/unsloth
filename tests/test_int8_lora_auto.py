@@ -520,3 +520,29 @@ def test_per_block_block_swap_leaves_an_explicit_int8_request_alone(geforce, mon
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     model = _per_block_swapped(_model())
     assert f8t.int8_lora_from_env(model) == "int8_lora_rotated"
+
+
+def test_master_bytes_charge_the_pinned_block(monkeypatch):
+    # 17408 x 5120 bf16 (a Qwen3-14B MLP weight) pins a 256 MiB block, not its 170 MiB.
+    from unsloth.optimizers import state_offload
+
+    model = torch.nn.Sequential(
+        torch.nn.Linear(5120, 17408, bias = False, device = "meta", dtype = torch.bfloat16)
+    )
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: 1 << (n - 1).bit_length())
+    assert f8t._linear_master_bytes(model) == 256 << 20
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: n)
+    assert f8t._linear_master_bytes(model) == 17408 * 5120 * 2
+
+
+def test_host_ram_gate_counts_rounded_masters(geforce, monkeypatch):
+    from unsloth.optimizers import state_offload
+
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: 1 << (n - 1).bit_length())
+    model = _model()
+    model[0] = torch.nn.Linear(5120, 17408, bias = False, device = "meta", dtype = torch.bfloat16)
+    # Fits the raw 170 MiB master plus the margin, not the 256 MiB pinned block.
+    geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (200 << 20)
+    assert "host RAM" in f8t.int8_lora_auto_reason(model)
+    geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (300 << 20)
+    assert f8t.int8_lora_auto_reason(model) is None

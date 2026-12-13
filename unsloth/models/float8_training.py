@@ -792,6 +792,12 @@ def _int8_attach_peak_bytes(model, from_fp8 = False):
     return peak
 
 
+def _pinned_size(nbytes):
+    # Each master is pinned on its own: the host allocator rounds it up like an offloaded optimizer state.
+    from ..optimizers.state_offload import _pinned_size as pinned_size
+    return pinned_size(nbytes)
+
+
 def _linear_master_bytes(model, from_fp8 = False):
     head = None
     try:
@@ -804,9 +810,9 @@ def _linear_master_bytes(model, from_fp8 = False):
             continue
         weight = getattr(module, "weight", None)
         if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
-            total += weight.numel() * weight.element_size()
+            total += _pinned_size(weight.numel() * weight.element_size())
         elif from_fp8 and _fp8_block_linear(module):
-            total += weight.numel() * 2
+            total += _pinned_size(weight.numel() * 2)
     return total
 
 
@@ -859,7 +865,9 @@ def _nf4_base_convertible(model) -> bool:
 
 def _nf4_master_bytes(model) -> int:
     return sum(
-        m.weight.numel() * m.weight.element_size() for m in model.modules() if _nf4_linear(m)
+        _pinned_size(m.weight.numel() * m.weight.element_size())
+        for m in model.modules()
+        if _nf4_linear(m)
     )
 
 
@@ -1006,6 +1014,9 @@ def _int8_auto_family(config):
 _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
 _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
 _INT8_LORA_AUTO_REFERENCE_SMS = 128  # RTX 4090; wider cards keep its floor
+# Full-rate bf16 moves the crossover up: RTX PRO 6000 Qwen3-4B 1 x 768 0.95x, Qwen3-8B 1 x 512 0.96x, 1 x 1024
+# 1.00x, while 2048 tokens won at both (1.06x, 1.17x).
+_INT8_LORA_AUTO_CARD_MIN_TOKENS = {"PRO 6000": 2048}
 
 
 def _multiprocessor_count(device):
@@ -1015,9 +1026,14 @@ def _multiprocessor_count(device):
         return None
 
 
-def int8_lora_auto_min_tokens(hidden, sms = None):
-    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size
-    and the GPU's SM count (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
+def int8_lora_auto_min_tokens(
+    hidden,
+    sms = None,
+    device = None,
+):
+    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size,
+    the GPU's SM count and, for a measured data-center card, its own floor (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS
+    overrides, 0 keeps int8 at any batch)."""
     import os
 
     override = os.environ.get("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "").strip()
@@ -1033,7 +1049,20 @@ def int8_lora_auto_min_tokens(hidden, sms = None):
     )
     if isinstance(sms, int) and sms > 0:
         floor *= min(1.0, sms / _INT8_LORA_AUTO_REFERENCE_SMS)
-    return int(floor)
+    return max(int(floor), _card_min_tokens(device))
+
+
+def _card_min_tokens(device):
+    if not isinstance(device, torch.device) or device.type != "cuda":
+        return 0
+    try:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        if _is_geforce(index):
+            return 0
+        entry = _datacenter_entry(index, tuple(torch.cuda.get_device_capability(index)))
+    except Exception:
+        return 0
+    return _INT8_LORA_AUTO_CARD_MIN_TOKENS.get(entry[0], 0) if entry else 0
 
 
 def _micro_batch_tokens(inputs):
@@ -1158,7 +1187,7 @@ def settle_int8_lora_auto(model, inputs):
     device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None)
     is_cuda = isinstance(device, torch.device) and device.type == "cuda"
     sms = _multiprocessor_count(device) if is_cuda else None
-    floor = int8_lora_auto_min_tokens(hidden, sms)
+    floor = int8_lora_auto_min_tokens(hidden, sms, device if is_cuda else None)
     if tokens >= floor:
         return "int8"
     reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
