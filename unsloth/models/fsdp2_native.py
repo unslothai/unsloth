@@ -6343,6 +6343,16 @@ def _match_saved_optimizer_keys(
             dtype = getattr(getattr(md, "properties", None), "dtype", None)
             if not isinstance(value, torch.Tensor) and size is not None and dtype is not None:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
+            elif (
+                name in ("state1", "state2")
+                and dtype == torch.uint8
+                and isinstance(value, torch.Tensor)
+                and value.dtype != torch.uint8
+                and size is not None
+            ):
+                # Saved 8-bit codes into a float placeholder (local-shard bitsandbytes) would be cast to code
+                # values; read them as bytes so the decoder dequantizes them.
+                entry[name] = torch.empty(tuple(size), dtype = torch.uint8)
         if not entry:
             del per_param[fqn]
             unstepped.append(fqn)

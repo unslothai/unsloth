@@ -6,7 +6,9 @@
    AdamW4bit / AdamW8bit, must restore the same moments as the dense export of the same state (bitsandbytes
    used to keep the step and zero both moments; torchao raised KeyError 'exp_avg' on the next step).
 2. A torchao AdamW4bit directory read by torchao AdamW8bit, and the reverse, must load (dcp.load used to
-   fail copying one torchao subclass into the other) and hold the saved moments requantized."""
+   fail copying one torchao subclass into the other) and hold the saved moments requantized.
+3. A mixed AdamW4bit directory (a replicated weight's 8-bit codes beside packed shards) read by bitsandbytes:
+   the 8-bit codes must be decoded, not cast to floats and requantized as moments."""
 
 from __future__ import annotations
 
@@ -189,7 +191,44 @@ def torchao_switch():
     result["same"] = compare(moments(opt, new), moments(src, net))
 
 
-{"packed": packed_receivers, "switch": torchao_switch}[section]()
+def mixed():
+    # 3. AdamW4bit with a replicated 8-bit weight (FSDP2 ignored_params) beside a packed sharded one.
+    def net_for(plain):
+        torch.manual_seed(4)
+        net = torch.nn.Sequential(torch.nn.Linear(128, 128, bias = False), torch.nn.Linear(128, 256, bias = False))
+        fully_shard(net, ignored_params = {net[0].weight} if plain else set())
+        return net
+
+    net = net_for(True)
+    p, q = net.parameters()
+    src = a.AdamW4bitFromTrainer([dict(params = [p]), dict(params = [q])], token_row_ids = {id(p)},
+        embedding_bits = 8, lr = 1e-3, eps = 1e-6)
+    train(net, src)
+    st = src.state[p]
+    want = [a._dequantize_8bit(st["state" + i], st["absmax" + i], st["qmap" + i]).float().reshape(-1) for i in "12"]
+    # The ignored weight is not synchronized here, so each rank's state differs; DCP keeps one rank's copy of each key.
+    wants = [[torch.empty_like(w) for w in want] for _ in range(2)]
+    for i in range(2):
+        dist.all_gather([wants[r][i] for r in range(2)], want[i])
+    f.native_save_optimizer_sharded(net, src, out / "mixed")
+    for plain in (True, False):
+        row = {}
+        try:
+            new = net_for(plain)
+            opt = receiver("bnb", new)
+            f.native_load_optimizer_sharded(new, opt, out / "mixed")
+            got = moments(opt, new)[0]
+            refs = [w if plain else [x.reshape(128, 128).chunk(2)[rank].reshape(-1) for x in w] for w in wants]
+            # DCP may keep each moment from a different rank.
+            row["vs_source"] = max(min(compare([[g]], [[ref[i]]])[0] for ref in refs) for i, g in enumerate(got))
+            train(new, opt, 1)
+            row["stepped"] = True
+        except Exception as exc:
+            row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+        result["bnb_" + ("replicated" if plain else "sharded")] = row
+
+
+{"packed": packed_receivers, "switch": torchao_switch, "mixed": mixed}[section]()
 (out / f"result{rank}.json").write_text(json.dumps(result))
 dist.destroy_process_group()
 """
@@ -274,3 +313,13 @@ def test_torchao_dcp_resumes_across_4bit_and_8bit(tmp_path):
             assert row["vs_source"] < (0.25 if pair.endswith("ao4") else 0.05), (rank, pair, row)
         # Same class: the saved codes are copied as they are.
         assert result["same"][1], (rank, result["same"])
+
+
+@_skips
+def test_mixed_adamw4bit_dcp_resumes_into_bnb(tmp_path):
+    for rank, result in enumerate(_run(tmp_path, "mixed")):
+        for kind in ("bnb_replicated", "bnb_sharded"):
+            row = result[kind]
+            assert "error" not in row and row.get("stepped"), (rank, kind, row)
+            # Requantized by bitsandbytes: close to the saved 8-bit moments, not code values cast to floats.
+            assert row["vs_source"] < 0.05, (rank, kind, row)
