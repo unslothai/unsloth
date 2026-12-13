@@ -523,6 +523,11 @@ def to_sharegpt(*args, **kwargs):
     return _to_sharegpt(*args, **kwargs)
 
 
+def add_new_tokens(*args, **kwargs):
+    from unsloth_zoo.tokenizer_utils import add_new_tokens as _add_new_tokens
+    return _add_new_tokens(*args, **kwargs)
+
+
 def PatchDPOTrainer():
     """No-op like the GPU route: TRL's DPO / ORPO / CPO trainers run as is on CPU."""
 
@@ -1115,6 +1120,7 @@ __all__ = [
     "train_on_responses_only",
     "check_dataset",
     "to_sharegpt",
+    "add_new_tokens",
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "UnslothTrainer",

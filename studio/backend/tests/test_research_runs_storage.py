@@ -1639,6 +1639,49 @@ def test_retry_route_validates_and_applies_the_sent_settings(research_home):
     assert config["websitePolicy"] == {"allowedDomains": [], "blockedDomains": ["example.com"]}
 
 
+def test_retry_route_runs_on_the_model_loaded_now(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        response = client.post(
+            "/runs/run-1/retry",
+            json = {
+                "inferenceRequest": {
+                    "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                    "temperature": 0.6,
+                    "enableThinking": False,
+                }
+            },
+        )
+    assert response.status_code == 200, response.text
+    retried = research_db.get_run("run-1")
+    assert retried["config"]["model"] == "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"
+    assert retried["config"]["inferenceRequest"] == {
+        "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        "temperature": 0.6,
+        "enableThinking": False,
+    }
+    assert [step["title"] for step in retried["steps"]] == ["Saved"]
+
+
+def test_retry_route_refuses_a_bad_model_request_without_spending_a_retry(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        for request in (
+            {"model": "m", "apiKey": "sk-secret"},
+            {"model": "m", "baseUrl": "https://elsewhere.example"},
+            {"model": "m", "seed": 1},
+            {"model": "m", "temperature": 9},
+        ):
+            refused = client.post("/runs/run-1/retry", json = {"inferenceRequest": request})
+            assert refused.status_code == 400, request
+    run = research_db.get_run("run-1")
+    assert run["status"] == "failed"
+    assert run["retryCount"] == 0
+    assert run["config"]["inferenceRequest"] == {"model": "local-model"}
+
+
 def test_retry_after_a_timed_out_report_continues_without_redoing_research(
     research_home, monkeypatch
 ):
