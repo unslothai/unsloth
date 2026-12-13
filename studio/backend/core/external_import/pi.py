@@ -141,6 +141,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     turns = []
     calls: dict[str, dict] = {}
     reread: set[str] = set()
+    shells = 0
     branch = _active_branch(entries)
     forks = _forks(entries, branch)
     inherited = 0
@@ -168,15 +169,17 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 )
             continue
         if role == "bashExecution":
-            message_id = str(entry.get("id") or len(turns))
+            # v1 entries have no ids: keep the positional ids the old reader gave the other turns.
+            message_id = str(entry.get("id") or f"bash{index}")
             turns.append((message_id, "user", _bash_parts(message), stamp))
             reread.add(stable_id("pi", session_id, message_id, length = 16))
+            shells += 1
             continue
         if role not in ("user", "assistant"):
             continue
         parts = _parts(message)
         calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
-        turns.append((str(entry.get("id") or len(turns)), role, parts, stamp))
+        turns.append((str(entry.get("id") or len(turns) - shells), role, parts, stamp))
     transcript = linear_transcript(
         "pi",
         session_id,

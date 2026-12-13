@@ -282,33 +282,35 @@ def test_pi_imports_shell_executions(monkeypatch, tmp_path):
     ]
 
 
-def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path):
+@pytest.mark.parametrize("version", [1, 3])
+def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path, version):
     path = _pi_session(monkeypatch, tmp_path)
     shell = {
-        "type": "message",
-        "id": "e2",
-        "parentId": "e1",
-        "message": {
-            "role": "bashExecution",
-            "command": "printf ok",
-            "output": "ok",
-            "exitCode": 0,
-        },
+        "role": "bashExecution",
+        "command": "printf ok",
+        "output": "ok",
+        "exitCode": 0,
+        "timestamp": 1774089172000,
     }
-    _write(
-        path,
-        [_PI_HEAD, _pi("e1", None, "user", "Run it"), shell, _pi("e3", "e2", "assistant", "Done")],
-    )
+    entries = [
+        _pi("e1", None, "user", "Run it", timestamp = 1774089171000),
+        {"type": "message", "id": "e2", "parentId": "e1", "message": shell},
+        _pi("e3", "e2", "assistant", "Done", timestamp = 1774089173000),
+    ]
+    if version == 1:
+        entries = [{"type": "message", "message": entry["message"]} for entry in entries]
+    _write(path, [{**_PI_HEAD, "version": version}, *entries])
 
     def old_reader(path, thread_id, session_id):
-        transcript = pi.read_transcript(path, thread_id, session_id)
-        transcript.messages = [transcript.messages[0], transcript.messages[2]]
-        transcript.messages[1] = {
-            **transcript.messages[1],
-            "parentId": transcript.messages[0]["id"],
-        }
+        # The old reader skipped shell entries as if they were not messages.
+        bare = tmp_path / "bare.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if record.get("message", {}).get("role") == "bashExecution":
+                record["type"] = "skipped"
+        _write(bare, records)
+        transcript = pi.read_transcript(bare, thread_id, session_id)
         transcript.revision = transcript.revision.partition(":")[0]
-        transcript.reread = frozenset()
         return transcript
 
     run_import(replace(pi.SOURCE, read_transcript = old_reader))
