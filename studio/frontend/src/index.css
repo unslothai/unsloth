@@ -5602,10 +5602,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--plus-bg) 85%, transparent));
 	pointer-events: none;
 }
-.unsloth-plus-menu.composer-plus-menu .plus-menu-dock [data-slot="dropdown-menu-item"].plus-customize-btn {
+/* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot] {
+	position: relative;
+}
+.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
 	position: absolute;
-	right: calc(4px * var(--ui-space-scale, 1));
-	bottom: calc(10px * var(--ui-space-scale, 1));
+	z-index: 3;
+	right: calc(6px * var(--ui-space-scale, 1));
+	bottom: calc(6px * var(--ui-space-scale, 1));
 	justify-content: center;
 	width: calc(28px * var(--ui-space-scale, 1));
 	min-height: calc(28px * var(--ui-space-scale, 1));
@@ -5615,9 +5620,29 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	color: var(--muted-foreground);
 	background-color: color-mix(in oklab, var(--foreground) 6%, var(--plus-bg));
 }
-.unsloth-plus-menu.composer-plus-menu .plus-menu-dock .plus-customize-btn > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
+.unsloth-plus-menu.composer-plus-menu .plus-customize-btn > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
+}
+/* ChatGPT's scrollbar: a 7px pill, 10px in from the panel's edge and 11px clear of its ends, always
+   shown. The bar is 17px wide with a transparent 10px right border, so the thumb sits off the edge. */
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
+	padding-right: calc(4px * var(--ui-space-scale, 1));
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
+	width: calc(17px * var(--ui-space-scale, 1));
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+	margin-block: calc(11px * var(--ui-space-scale, 1));
+	background: transparent;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	border-right: calc(10px * var(--ui-space-scale, 1)) solid transparent;
+	border-radius: 9999px;
+	background: rgb(0 0 0 / 0.18) padding-box;
+}
+.dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	background: rgb(255 255 255 / 0.14) padding-box;
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {

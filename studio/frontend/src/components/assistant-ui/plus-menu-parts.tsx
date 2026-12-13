@@ -38,26 +38,42 @@ export function PlusItemText({
   return (
     <span className="plus-item-text">
       <span className="plus-item-label">{label}</span>
-      {description ? <span className="plus-item-desc">{description}</span> : null}
+      {description ? (
+        <span className="plus-item-desc">{description}</span>
+      ) : null}
     </span>
   );
 }
 
 export function PlusMenuSection({ children }: { children: ReactNode }) {
-  return <DropdownMenuLabel className="plus-menu-section">{children}</DropdownMenuLabel>;
+  return (
+    <DropdownMenuLabel className="plus-menu-section">
+      {children}
+    </DropdownMenuLabel>
+  );
 }
 
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
-export function PlusSubContent({ style, className, ...props }: ComponentProps<typeof DropdownMenuSubContent>) {
+export function PlusSubContent({
+  style,
+  className,
+  ...props
+}: ComponentProps<typeof DropdownMenuSubContent>) {
   const [offset, setOffset] = useState<number | null>(null);
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element?.id) return;
-    const trigger = document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(element.id)}"]`);
+    const trigger = document.querySelector<HTMLElement>(
+      `[aria-controls="${CSS.escape(element.id)}"]`,
+    );
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     const next =
       trigger && chevron
-        ? Math.round(chevron.getBoundingClientRect().right - trigger.getBoundingClientRect().right + 6)
+        ? Math.round(
+            chevron.getBoundingClientRect().right -
+              trigger.getBoundingClientRect().right +
+              16,
+          )
         : 0;
     setOffset((prev) => (prev === next ? prev : next));
   }, []);
@@ -65,7 +81,10 @@ export function PlusSubContent({ style, className, ...props }: ComponentProps<ty
     <DropdownMenuSubContent
       ref={ref}
       // Styled like the chat list's right-click menu; callers pass only a width.
-      className={cn("unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub", className)}
+      className={cn(
+        "unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub",
+        className,
+      )}
       sideOffset={offset ?? 0}
       // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}
@@ -158,7 +177,11 @@ const SEARCH_KEYWORDS: Record<string, string> = {
 
 /** Whether a row's label or keywords contain every typed word. Descriptions are left out: their
  *  incidental words ("Upload from your computer") pulled unrelated rows into short queries. */
-export function matchesPlusQuery(key: string, query: string, label?: string): boolean {
+export function matchesPlusQuery(
+  key: string,
+  query: string,
+  label?: string,
+): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
   const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]]
@@ -197,7 +220,8 @@ export function usePlusMenuSearch(
   onCloseRef.current = onClose;
   const contentRef = useRef<HTMLDivElement>(null);
   if (!open) base.current = null;
-  else if (base.current === null || !text.startsWith(base.current)) base.current = text;
+  else if (base.current === null || !text.startsWith(base.current))
+    base.current = text;
   const query = open ? text.slice(base.current?.length ?? 0).trim() : "";
 
   const textRef = useRef(text);
@@ -214,11 +238,15 @@ export function usePlusMenuSearch(
   }, [inputRef]);
 
   const rows = useCallback(
-    () => [...(contentRef.current?.querySelectorAll<HTMLElement>(RESULT_ROWS) ?? [])],
+    () => [
+      ...(contentRef.current?.querySelectorAll<HTMLElement>(RESULT_ROWS) ?? []),
+    ],
     [],
   );
   const setActive = useCallback((row: HTMLElement | null) => {
-    for (const el of contentRef.current?.querySelectorAll("[data-plus-active]") ?? []) {
+    for (const el of contentRef.current?.querySelectorAll(
+      "[data-plus-active]",
+    ) ?? []) {
       el.removeAttribute("data-plus-active");
     }
     if (!row) return;
@@ -226,7 +254,9 @@ export function usePlusMenuSearch(
     row.scrollIntoView({ block: "nearest" });
   }, []);
   const active = useCallback(
-    () => contentRef.current?.querySelector<HTMLElement>("[data-plus-active]") ?? null,
+    () =>
+      contentRef.current?.querySelector<HTMLElement>("[data-plus-active]") ??
+      null,
     [],
   );
 
@@ -249,7 +279,13 @@ export function usePlusMenuSearch(
 
   // After hovering a row, focus sits in the panel: letters and Backspace still go to the composer.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.nativeEvent.isComposing
+    )
+      return;
     if (!contentRef.current?.contains(event.target as Node)) return;
     if ((event.target as HTMLElement).closest("input, textarea")) return;
     const current = textRef.current;
@@ -280,11 +316,19 @@ export function usePlusMenuSearch(
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         if (list.length === 0) return;
         const step = event.key === "ArrowDown" ? 1 : -1;
-        const next = index < 0 ? (step > 0 ? 0 : list.length - 1) : (index + step + list.length) % list.length;
+        const next =
+          index < 0
+            ? step > 0
+              ? 0
+              : list.length - 1
+            : (index + step + list.length) % list.length;
         setActive(list[next]);
       } else if (event.key === "Enter" && !event.shiftKey) {
         (current ?? (query ? list[0] : undefined))?.click();
-      } else if (event.key === "ArrowRight" && current?.getAttribute("data-slot") === "dropdown-menu-sub-trigger") {
+      } else if (
+        event.key === "ArrowRight" &&
+        current?.getAttribute("data-slot") === "dropdown-menu-sub-trigger"
+      ) {
         current.click();
       } else if (event.key === "Escape") {
         // The composer has its own Escape handling, which would otherwise keep the panel up.
@@ -320,7 +364,11 @@ export function usePlusMenuSearch(
     setActive(query ? (rows()[0] ?? null) : null);
     const reclaim = () => {
       const focused = document.activeElement;
-      if (focused && contentRef.current?.contains(focused) && !focused.closest("input, textarea")) {
+      if (
+        focused &&
+        contentRef.current?.contains(focused) &&
+        !focused.closest("input, textarea")
+      ) {
         focusInput();
       }
     };
@@ -338,20 +386,32 @@ export function usePlusMenuSearch(
     // The portaled content mounts a frame after `open`, so wait for it.
     const attach = () => {
       const content = contentRef.current;
-      const viewport = content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-viewport"]');
+      const viewport = content?.querySelector<HTMLElement>(
+        '[data-slot="dropdown-menu-viewport"]',
+      );
       if (!content || !viewport) {
         frame = requestAnimationFrame(attach);
         return;
       }
       const update = () => {
-        const below = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 1;
+        const below =
+          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight >
+          1;
         content.toggleAttribute("data-more-below", below);
+        // Only an overflowing list draws the scrollbar, so only then do rows make room for it.
+        content.toggleAttribute(
+          "data-scrollable",
+          viewport.scrollHeight > viewport.clientHeight + 1,
+        );
         // A heading is stuck once rows have scrolled under it; only then does it cast a fade.
         const top = viewport.getBoundingClientRect().top;
-        for (const heading of viewport.querySelectorAll<HTMLElement>(".plus-menu-section")) {
+        for (const heading of viewport.querySelectorAll<HTMLElement>(
+          ".plus-menu-section",
+        )) {
           heading.toggleAttribute(
             "data-stuck",
-            viewport.scrollTop > 0 && heading.getBoundingClientRect().top <= top + 1,
+            viewport.scrollTop > 0 &&
+              heading.getBoundingClientRect().top <= top + 1,
           );
         }
       };
@@ -451,20 +511,19 @@ export function PlusMenuFooter() {
       <div className="plus-menu-footer" aria-hidden="true">
         Type to search features
       </div>
-      <div className="plus-menu-dock">
-        <DropdownMenuItem
-          className="plus-customize-btn"
-          aria-label={label}
-          title={label}
-          onSelect={() =>
-            useSettingsDialogStore.getState().openDialog("chat", {
-              scrollTarget: "chat-menu",
-            })
-          }
-        >
-          <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-        </DropdownMenuItem>
-      </div>
+      <div className="plus-menu-dock" />
+      <DropdownMenuItem
+        className="plus-customize-btn"
+        aria-label={label}
+        title={label}
+        onSelect={() =>
+          useSettingsDialogStore.getState().openDialog("chat", {
+            scrollTarget: "chat-menu",
+          })
+        }
+      >
+        <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+      </DropdownMenuItem>
     </>
   );
 }
