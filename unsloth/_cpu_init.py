@@ -848,6 +848,20 @@ def _install_cpu_parallel_resume_guard():
                 "count, or save there with UNSLOTH_PORTABLE_RESUME=1. To start a new run from these "
                 "weights, load the checkpoint with from_pretrained and train without resume_from_checkpoint."
             )
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not self.__dict__.get("_unsloth_portable_resume")
+            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
+        ):
+            # The GPU Trainer installs the layout-portable loader in __init__ (models/_utils.py); the CPU Trainer
+            # did not, so a tensor parallel checkpoint's name-keyed optimizer.pt (its groups split by tensor type)
+            # failed torch's positional group check, and AdamW4bit's packed 4-bit moments reached torch Adam /
+            # AdamW as codes (KeyError: 'exp_avg' on the first step). Install it here, lazily, and dispatch again.
+            # Expert parallel checkpoints keep the stock positional load.
+            portable = _import_without_triton("models.portable_resume")
+            if portable.install_portable_resume(self):
+                return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
         return original(self, checkpoint, *args, **kwargs)
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
