@@ -689,10 +689,14 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      // A successful refresh is authoritative even when the gateway now publishes
-      // no reasoning models: caching the empty result replaces a stale ladder
-      // instead of letting it survive past the TTL. Failures keep stale data.
-      setProviderModelCatalog(catalogKey, models);
+      // A successful empty refresh clears stale capabilities for THIS connection's
+      // scoped catalog (Custom gateways, non-default OpenRouter URLs). The shared
+      // default-URL OpenRouter key is different: one credential's empty response
+      // (e.g. only an unlisted alias) must not mark the shared catalog fresh and
+      // block other connections from populating it for 24h. Failures keep stale data.
+      if (models.length > 0 || catalogKey !== providerType) {
+        setProviderModelCatalog(catalogKey, models);
+      }
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }

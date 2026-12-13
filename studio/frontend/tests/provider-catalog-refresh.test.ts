@@ -147,3 +147,33 @@ test("a successful empty refresh replaces stale Custom capabilities", async () =
   assert.ok(catalog.providerModelCatalogFetchedAt(catalogKey) != null);
   catalog.clearProviderModelCatalog(catalogKey);
 });
+
+test("an empty shared OpenRouter result does not block other connections", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { provider_id: providerId } = JSON.parse(String(init?.body));
+    asked.push(providerId);
+    // First connection sees only an unlisted alias: empty. Second has capabilities.
+    return providerId === "alias-only"
+      ? Response.json([])
+      : Response.json([{ id: "acme/fresh", reasoning: { supported_efforts: ["low", "high"] } }]);
+  }) as typeof fetch;
+  try {
+    await refreshProviderModelCatalogs([
+      { id: "alias-only", providerType: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+      { id: "working-key", providerType: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  // The empty first result must not mark the shared catalog fresh and skip the second.
+  assert.deepEqual(asked, ["alias-only", "working-key"]);
+  assert.deepEqual(catalog.resolveModelCatalogEntry("openrouter", "acme/fresh")?.efforts, ["low", "high"]);
+  catalog.clearProviderModelCatalog("openrouter");
+});
