@@ -1961,3 +1961,45 @@ def test_an_evicted_turn_is_archived_without_its_kept_block(sticky, monkeypatch)
 
     assert plain[3] in archived_turns
     assert all("<recalled_conversation>" not in _text(m) for m in archived_turns)
+
+
+def test_one_kept_copy_of_a_repeated_turn_stands_for_one_occurrence():
+    def turn(role, text):
+        return {"role": role, "content": text}
+
+    branch = [
+        turn("user", "write a story"),
+        turn("assistant", "part 1"),
+        turn("user", "continue"),
+        turn("assistant", "part 2"),
+        turn("user", "continue"),
+        turn("assistant", "part 3"),
+        turn("user", "continue"),
+        turn("assistant", "part 4"),
+        turn("user", "newest"),
+    ]
+    block = tools_mod._RECALL_BLOCK.format(text = "earlier")
+    fitted = [llama_cpp._prefix_user_text(branch[6], block), *branch[7:]]
+
+    assert llama_cpp._branch_boundary(fitted, branch) == 6
+    assert llama_cpp._branch_boundary_anchor(fitted, branch) == "continue"
+
+
+def test_kept_blocks_never_shrink_the_newest_lookup(sticky, monkeypatch):
+    first = sticky(_summarised(("user", "q1")))["conversation"]
+    assert "passage about q1" in _text(first[-1])
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda thread_id, query, top_k = None, **_kwargs: (
+            "\n".join(f"passage {i} about {query} " + "x" * 480 for i in range(top_k or 1)),
+            [{"id": str(i)} for i in range(top_k or 1)],
+        ),
+    )
+
+    sent = sticky(_summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")), budget = 2_300)[
+        "conversation"
+    ]
+
+    assert "passage 3 about q2" in _text(sent[-1])
+    assert _text(sent[3]) == "q1"

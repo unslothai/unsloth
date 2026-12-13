@@ -1733,8 +1733,8 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
         default = max(0, len(messages) - 1),
     )
+    is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
-    is_live = _live_test(conversation)
     count = 0
     for message in messages:
         if message.get("role") in ("system", "developer"):
@@ -1754,8 +1754,9 @@ def _user_text(message: dict) -> str:
     return ""
 
 
-def _live_test(conversation: list[dict]) -> Callable[[dict], bool]:
+def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict], bool]:
     # A turn sent with a recall block in front is a copy, so identity alone would count it evicted.
+    # Each copy stands for one occurrence, newest first: a repeated "continue" is not all kept.
     from core.inference.tools import _RECALL_BLOCK
 
     opener, closer = _RECALL_BLOCK.split("{text}")
@@ -1765,21 +1766,21 @@ def _live_test(conversation: list[dict]) -> Callable[[dict], bool]:
         for message in conversation
         if message.get("role") == "user" and (text := _user_text(message)).startswith(opener)
     ]
-
-    def is_live(message: dict) -> bool:
-        if id(message) in live:
-            return True
-        if not recalled or message.get("role") != "user":
-            return False
+    for message in reversed(branch):
+        if not recalled:
+            break
+        if id(message) in live or message.get("role") != "user":
+            continue
         own = _user_text(message)
-        return any(
-            text.endswith(closer + own)
-            and _prefix_user_text(message, text[: len(text) - len(own)])["content"]
-            == copy.get("content")
-            for copy, text in recalled
-        )
+        for index, (copy, text) in enumerate(recalled):
+            if text.endswith(closer + own) and _prefix_user_text(
+                message, text[: len(text) - len(own)]
+            )["content"] == copy.get("content"):
+                live.add(id(message))
+                del recalled[index]
+                break
 
-    return is_live
+    return lambda message: id(message) in live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -1846,7 +1847,7 @@ def _branch_non_system(branch: Optional[list[dict]]) -> list[dict]:
 def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict]]) -> str:
     """Text, not id or index, taken after the last eviction (first survivor may be a pin). Only moves the boundary shallower; a stale anchor never evicts live turns."""
     messages = _branch_non_system(branch)
-    is_live = _live_test(conversation)
+    is_live = _live_test(conversation, messages)
     last_dropped = max(
         (index for index, message in enumerate(messages) if not is_live(message)),
         default = -1,
@@ -2465,21 +2466,29 @@ def _archive_and_recall(
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
                 if reused is not None and reused["cost"] <= room:
-                    found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
+                    found = (
+                        _inject_recall(conversation, reused, "inline"),
+                        reused,
+                        reused["cost"],
+                        False,
+                    )
                 elif force_recall:
                     # Every kept block stays while a full lookup still fits beside them; once one
                     # does not, start over once rather than break at the previous turn every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
                     if not earlier or _recall_top_k(left) >= _recall_top_k(budget):
                         found = lookup(left if earlier else budget)
-                    if found is None and earlier:
+                    if earlier and (found is None or found[3]):
+                        # Kept passages never cost the newest question evidence its own lookup fits.
                         fresh = lookup(budget)
-                        if fresh is not None:
+                        if fresh is not None and (
+                            found is None or fresh[1].get("sources", 0) > found[1].get("sources", 0)
+                        ):
                             found, earlier = fresh, []
             kept = {}
             updated = conversation
             if found is not None:
-                candidate, recall, cost = found
+                candidate, recall, cost, _ = found
                 updated = candidate["conversation"]
                 room -= cost or 0
                 if recall.get("prefix") and cost is not None:
@@ -2512,7 +2521,7 @@ def _archive_and_recall(
         _remember_recall(thread_id, head, kept)
         result["conversation"] = updated
         if found is not None:
-            candidate, recall, _ = found
+            candidate, recall, _, _ = found
             result["events"] = candidate["events"]
             result["anchored"] = candidate["anchored"]
             result["recalled"] = True
@@ -2540,7 +2549,7 @@ def _search_recall(
     count_tokens: Optional[Callable[[list[dict]], int]],
     branch_messages: Optional[list[dict]],
     query_messages: Optional[list[dict]],
-) -> Optional[tuple[dict, dict, Optional[int]]]:
+) -> Optional[tuple[dict, dict, Optional[int], bool]]:
     from core.inference.tools import build_conversation_recall
     from core.rag import conversation_archive
     from core.rag.retrieval import query_vector_memo
@@ -2593,7 +2602,7 @@ def _search_recall(
                     continue
                 logger.info("conversation_recall.dropped_over_budget budget=%s", budget_tokens)
                 return None
-            return candidate, recall, grew
+            return candidate, recall, grew, index > 0
     return None
 
 
