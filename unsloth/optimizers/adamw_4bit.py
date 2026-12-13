@@ -706,8 +706,9 @@ class AdamW4bit(torch.optim.Optimizer):
         return 4 if quantized else 32
 
     def _token_row_locals(self):
-        # By position, not id: accelerate's FSDP2 prepare swaps the parameters after construction.
-        groups = self.param_groups
+        # Positions in the list the optimizer was built with: accelerate's FSDP2 prepare swaps the parameters
+        # inside it, while in-backward subset steps assign a temporary param_groups list.
+        groups = self.__dict__.get("_token_row_groups", self.param_groups)
         return {
             id(_local(groups[i]["params"][j]))
             for i, j in self._token_row_slots
@@ -1385,6 +1386,8 @@ class AdamW4bit(torch.optim.Optimizer):
             # an unset live precision keeps the saved one, as torch does for every group option
             if value is not None:
                 group["optim_bits"] = value
+        if "_token_row_groups" in self.__dict__:
+            self._token_row_groups = self.param_groups  # torch rebuilt the list
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
         slots = self._slots()
         count = max(len(self.__dict__.get("_param_order", {})), len(slots))
@@ -1563,6 +1566,7 @@ class AdamW4bitFromTrainer(AdamW4bit):
                 for j, p in enumerate(group["params"])
                 if id(p) in token_row_ids
             )
+            self._token_row_groups = self.param_groups
 
 
 def _patch_trainer_get_optimizer_cls_and_kwargs():

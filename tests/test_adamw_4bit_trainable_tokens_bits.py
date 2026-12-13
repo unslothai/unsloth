@@ -190,3 +190,22 @@ def test_parallel_auto_prices_promoted_rows(monkeypatch):
     assert P._adamw_4bit_row_bytes(args, model, "adamw_8bit") == {}
     args4, _, _, _ = _build(model, "embedding_bits=4")
     assert P._adamw_4bit_row_bytes(args4, model, "adamw_4bit_unsloth") == {}
+
+
+def test_rows_keep_their_bits_in_subset_steps(monkeypatch):
+    # auto_fit's in-backward tier steps one batch at a time through a temporary one-group param_groups.
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    model = _model()
+    _, rows, others, optimizer = _build(model, "embedding_bits=8")
+    for p in rows + others:
+        p.grad = torch.randn_like(p)
+    groups = optimizer.param_groups
+    try:
+        for gi, batch in ((1, rows[::-1]), (0, others[::-1])):
+            optimizer.param_groups = [dict(groups[gi], params = batch)]
+            optimizer.step()
+    finally:
+        optimizer.param_groups = groups
+    assert all(_state_bits(optimizer, p) == 8 for p in rows)
+    lora = [p for p in others if p.numel() == ROWS * HIDDEN]
+    assert lora and all(_state_bits(optimizer, p) == 4 for p in lora)
