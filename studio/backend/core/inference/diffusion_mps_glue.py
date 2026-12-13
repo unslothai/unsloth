@@ -7,6 +7,7 @@ import inspect
 import logging
 import os
 import threading
+import weakref
 from typing import Any, Callable, Optional
 
 from .diffusion_autoopt.patches import source_digest
@@ -784,7 +785,14 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     except RuntimeError:
         # Inference tensors have no version counter but can change in place: recast each call, don't cache
         return 2, weight.detach().to(torch.float32).contiguous()
-    key = (weight.data_ptr(), version, weight.dtype)
+    # A swapped-in storage can land on the old address with the same version: key on the source and its storage too.
+    key = (
+        id(weight),
+        weakref.ref(weight.untyped_storage()),
+        weight.data_ptr(),
+        version,
+        weight.dtype,
+    )
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
     if cached is None or cached[0] != key:
         cached = (key, weight.detach().to(torch.float32).contiguous())

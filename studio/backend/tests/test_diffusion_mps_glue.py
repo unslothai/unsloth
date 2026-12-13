@@ -608,6 +608,39 @@ def test_q21_weight_cast_is_cached(engaged):
     assert block.attn.norm_q.__dict__["_unsloth_mps_glue_w32"][1] is not first
 
 
+def test_q21_weight_cast_misses_a_recycled_address(engaged):
+    import gc
+    import weakref
+
+    block = _q21_block(torch.bfloat16)
+    inputs = _q21_inputs(torch.bfloat16)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    norm = block.attn.norm_q
+    slot = bytearray(norm.weight.numel() * 2)
+
+    def view():
+        return torch.frombuffer(slot, dtype = torch.bfloat16)
+
+    norm.weight.data = view()
+    with torch.no_grad():
+        norm.weight.fill_(1)
+    _run_q21(block, inputs)
+    ptr, version = norm.weight.data_ptr(), norm.weight._version
+    previous = weakref.ref(norm.weight.untyped_storage())
+    norm.weight.data = torch.zeros_like(norm.weight)
+    gc.collect()
+    assert previous() is None
+    norm.weight.data = view()  # new storage at the old address, same version
+    norm.weight.data.fill_(5)
+    assert (norm.weight.data_ptr(), norm.weight._version) == (ptr, version)
+    got = _run_q21(block, inputs)
+    norm.__dict__.pop("_unsloth_mps_glue_w32")
+    fresh = _run_q21(block, inputs)
+    assert G.STATS["qk_norm_rope"] == 6
+    for a, b in zip(got, fresh):
+        assert torch.equal(a, b)
+
+
 def test_launch_failure_latches_to_stock(engaged):
     def boom(*a, **k):
         raise RuntimeError("command buffer error")
