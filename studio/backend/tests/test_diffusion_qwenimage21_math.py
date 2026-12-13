@@ -307,6 +307,7 @@ def test_int8_routed_decode_is_not_split_below_the_route_floor(monkeypatch, rout
 
     from core.inference import diffusion_qwenimage21_rocm as R
 
+    monkeypatch.delenv(R.INT8_FULL_QUERY_ENV, raising = False)
     monkeypatch.setattr(D, "_on_card", lambda x, r: True)
     monkeypatch.setattr(R, "_kernel_runs", lambda *a: True)
     D._DECISIONS.clear()

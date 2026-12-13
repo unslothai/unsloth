@@ -224,6 +224,7 @@ def _qkv(rows, keys = None):
 
 
 def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_route):
+    monkeypatch.delenv(chunks.INT8_FULL_QUERY_ENV, raising = False)
     assert int8_route == "native"
     calls = []
     dispatch = _routed(calls)
@@ -263,6 +264,8 @@ def test_processor_sends_int8_routed_query_whole(monkeypatch, route_kind):
     patched._attention_backend = "native" if route_kind == "native" else route
     if route_kind == "kill":
         monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
+    else:
+        monkeypatch.delenv(chunks.INT8_FULL_QUERY_ENV, raising = False)
     monkeypatch.setattr(D, "_on_card", lambda x, r: True)
     monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
     D._DECISIONS.clear()
