@@ -233,6 +233,9 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             restore_account_jobs(account_id)
             restore_account_clients(account_id)
             active_generations.lift_fence(account_id)
+            from core.memory.dreaming import resume_account
+
+            resume_account(account_id)
         else:
             from core.scheduled_tasks.scheduler import cancel_account_runs
             from routes.inference import retire_account_loads
@@ -243,6 +246,9 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             from core.inference.tool_tasks import stop_account
 
             stop_account(account_id)
+            from core.memory.dreaming import stop_worker as stop_memory_worker
+
+            stop_memory_worker(account_id)
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)

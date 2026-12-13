@@ -6,9 +6,11 @@
 import asyncio
 import functools
 import hashlib
+import json
 import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any, Literal, Optional, Union, get_args
 from urllib.parse import unquote, urlsplit
@@ -6801,6 +6803,8 @@ class LearnedMemoryPatch(BaseModel):
     key: Optional[str] = None
     value: Optional[str] = None
     revision: Optional[StrictInt] = None
+    profile: Optional[StrictStr] = None
+    expected_account: Optional[StrictStr] = None
     clear: StrictBool = False
 
 
@@ -6814,6 +6818,7 @@ def get_learned_memory(
     from storage import studio_db
     return {
         **chat_memory.read(project_id, thread_id),
+        "account_id": current_account().account_id,
         "enabled": chat_memory.enabled(),
         "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
         if thread_id
@@ -6830,14 +6835,19 @@ def put_learned_memory(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core import chat_memory
+    from core.memory import dreaming
     from storage import studio_db
 
+    if payload.expected_account is not None and payload.expected_account != current_account().account_id:
+        raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
     try:
         if payload.key is not None or payload.clear:
             if payload.revision is None:
                 raise ValueError("Read memory before editing it.")
             if payload.clear:
-                chat_memory.clear(project_id, payload.revision, thread_id)
+                chat_memory.clear(
+                    project_id, payload.revision, thread_id, expected_profile = payload.profile
+                )
             else:
                 if "value" not in payload.model_fields_set:
                     raise ValueError("Provide a fact, or null to forget it.")
@@ -6847,12 +6857,14 @@ def put_learned_memory(
                     payload.value,
                     payload.revision,
                     thread_id,
+                    expected_profile = payload.profile,
                     user_edit = True,
                 )
         if payload.enabled is not None:
             studio_db.upsert_app_settings(
                 {"learned_memory_enabled": payload.enabled}, read_back = False
             )
+            dreaming.resume()
         if payload.thread_enabled is not None:
             if not thread_id or not studio_db.get_chat_thread(thread_id):
                 raise ValueError("A saved chat is required.")
@@ -6882,6 +6894,7 @@ class MemoryRecordPatch(BaseModel):
 class MemoryActionPatch(BaseModel):
     model_config = ConfigDict(extra = "forbid")
     action: Literal["pin", "unpin", "archive", "restore"]
+    revision: Optional[StrictInt] = None
 
 
 class MemoryClearPatch(BaseModel):
@@ -6895,6 +6908,7 @@ class MemorySummaryPatch(BaseModel):
     text: StrictStr
     scope: Literal["personal", "project"] = "personal"
     project_id: Optional[str] = None
+    updated_at: Optional[StrictInt | str] = None
 
 
 class MemorySettingsPatch(BaseModel):
@@ -6923,37 +6937,100 @@ def _memory_scopes(project_id: Optional[str]) -> list[tuple[str, Optional[str]]]
     return [("personal", None)] + ([("project", project_id)] if project_id else [])
 
 
-def _memory_profile(
-    conn, *, thread_id: Optional[str], requested: Optional[str]
-) -> tuple[str, bool]:
+def _memory_target(
+    conn,
+    *,
+    thread_id: Optional[str],
+    requested: Optional[str],
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
+    write: bool = False,
+) -> tuple[str, bool, int]:
+    """The profile an operation reads or changes, from one connection snapshot.
+
+    A thread binding wins. Otherwise the requested profile, else the active
+    one. A change must name the profile the caller displayed (``requested``)
+    and is refused when the binding moved since that read. Call inside the
+    writer transaction for changes.
+    """
     from core.memory import store
 
-    settings = store.settings()
-    profile = requested or settings.get("profile") or store.DEFAULT_PROFILE
-    can_write = True
-    if thread_id:
-        binding = store.get_binding(conn, subject_type = "thread", subject_id = thread_id)
-        if binding:
-            # The backend owns profile selection: a request cannot switch it.
-            profile = binding["profile_id"]
-            can_write = bool(binding["can_write"])
-    return profile, can_write
+    binding = (
+        conn.execute(
+            "SELECT profile_id, can_write, updated_at FROM memory_bindings "
+            "WHERE subject_type='thread' AND subject_id=?",
+            (thread_id,),
+        ).fetchone()
+        if thread_id
+        else None
+    )
+    if binding is not None:
+        profile, can_write, version = binding[0], bool(binding[1]), int(binding[2])
+    else:
+        row = conn.execute(
+            "SELECT value_json FROM app_settings WHERE key='memory_active_profile'"
+        ).fetchone()
+        active = json.loads(row[0]) if row else None
+        profile = requested or (active if isinstance(active, str) and active else None)
+        profile = profile or store.DEFAULT_PROFILE
+        can_write, version = True, 0
+    if write:
+        if expected_account is not None and expected_account != current_account().account_id:
+            raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
+        if not can_write:
+            raise HTTPException(status_code = 403, detail = "This chat's memory profile is read-only.")
+        if requested is None:
+            raise HTTPException(status_code = 409, detail = "Reload memory before changing it.")
+        if profile != requested or (binding_version is not None and binding_version != version):
+            raise HTTPException(
+                status_code = 409, detail = "The memory profile changed. Reload and try again."
+            )
+    return profile, can_write, version
 
 
-def _memory_can_write(can_write: bool) -> None:
-    if not can_write:
-        raise HTTPException(status_code = 403, detail = "This chat's memory profile is read-only.")
-
-
-def _memory_record_or_404(conn, record_id: str, *, profile: str) -> dict:
+def _memory_record_or_404(
+    conn, record_id: str, *, profile: str, project_id: Optional[str] = None,
+    revision: Optional[int],
+) -> dict:
     from core.memory import store
 
     row = conn.execute("SELECT * FROM memory_records WHERE id=?", (record_id,)).fetchone()
     # A record id is account-global; it must not be mutated through a request
-    # for another persona. Scopes are a UI filter, the profile is the owner.
-    if row is None or row["profile"] != profile:
+    # for another persona, or for a project other than the one shown.
+    if (
+        row is None
+        or row["profile"] != profile
+        or (row["scope"] == "project" and row["project_id"] != project_id)
+    ):
         raise HTTPException(status_code = 404, detail = "Memory not found.")
+    # Every change names the revision it was made against.
+    if revision is None or int(row["revision"]) != int(revision):
+        raise HTTPException(status_code = 409, detail = "Memory changed. Reload before editing it.")
     return store._row_to_record(row)
+
+
+@contextmanager
+def _memory_writer():
+    """One connection: schema set up and committed, then a writer transaction."""
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.commit()
+        except ValueError as exc:
+            conn.rollback()
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
 
 
 @_account_settings_router.get("/memory/records")
@@ -6977,7 +7054,12 @@ def get_memory_records(
     conn = studio_db.get_connection()
     try:
         store.ensure_schema(conn)
-        active_profile, _ = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        conn.commit()
+        # One read snapshot, so the records match the profile reported back.
+        conn.execute("BEGIN")
+        active_profile, can_write, binding_version = _memory_target(
+            conn, thread_id = thread_id, requested = profile
+        )
         scopes = _memory_scopes(project_id)
         records = store.list_records(
             conn,
@@ -6996,23 +7078,27 @@ def get_memory_records(
             project_id = project_id,
             profile = active_profile,
         )
-        last_dream = conn.execute(
-            "SELECT value FROM memory_meta WHERE key='last_dream_at'"
-        ).fetchone()
         return dict(
             records = records,
             profile = active_profile,
+            can_write = can_write,
+            # JS numbers cannot represent nanosecond timestamps exactly.
+            binding_version = str(binding_version),
+            account_id = current_account().account_id,
+            thread_id = thread_id,
+            project_id = project_id,
             profiles = store.list_profiles(conn),
-            summary = summary,
+            summary = {**summary, "updated_at": str(summary["updated_at"])},
             conflicts = store.list_conflicts(conn, profile = active_profile, scopes = scopes),
             status = store.status(conn),
             maintenance = dict(
-                last_dream_at = int(last_dream[0]) if last_dream else None,
+                last_dream_at = int(meta) if (meta := store._meta_get(conn, "last_dream_at")) else None,
                 worker_running = dreaming.worker_running(),
             ),
             settings = store.settings(),
         )
     finally:
+        conn.rollback()
         conn.close()
 
 
@@ -7021,24 +7107,24 @@ def put_memory_record(
     payload: MemoryRecordPatch,
     thread_id: Optional[str] = None,
     profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
     project_id = _memory_project_id(payload.project_id)
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
         if payload.id:
-            if payload.revision is None:
-                raise ValueError("Reload the memory before editing it.")
-            previous = _memory_record_or_404(conn, payload.id, profile = active_profile)
+            previous = _memory_record_or_404(
+                conn, payload.id, profile = active_profile, project_id = project_id,
+                revision = payload.revision,
+            )
             patch = {
                 key: value
                 for key, value in dict(
@@ -7076,19 +7162,11 @@ def put_memory_record(
                 allow_forgotten = True,
                 actor = "user",
             )
-            store.semantic_store(conn, record["id"], record["fact"])
         # The legacy blob feeds the old settings view and the fallback path.
         store.mirror_legacy_record(conn, record)
-        conn.commit()
-        return record
-    except ValueError as exc:
-        conn.rollback()
-        raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    # Best effort and after commit: the fact is saved whether or not it embeds.
+    store.semantic_store_committed(record)
+    return record
 
 
 @_account_settings_router.delete("/memory/records/{record_id}")
@@ -7096,26 +7174,26 @@ def delete_memory_record(
     record_id: str,
     thread_id: Optional[str] = None,
     profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
+    project_id: Optional[str] = None,
+    revision: Optional[int] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
-        _memory_record_or_404(conn, record_id, profile = active_profile)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
+        _memory_record_or_404(
+            conn, record_id, profile = active_profile, project_id = project_id, revision = revision
+        )
         if not store.forget_record(conn, record_id, permanent = True, actor = "user"):
             raise HTTPException(status_code = 404, detail = "Memory not found.")
-        conn.commit()
-        return dict(deleted = True)
-    finally:
-        conn.close()
+    return dict(deleted = True)
 
 
 @_account_settings_router.post("/memory/clear")
@@ -7123,23 +7201,24 @@ def clear_memory_scope(
     payload: MemoryClearPatch,
     thread_id: Optional[str] = None,
     profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
     project_id = _memory_project_id(payload.project_id)
     if payload.scope == "project" and not project_id:
         raise HTTPException(status_code = 400, detail = "Choose a project to clear.")
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
         if payload.scope == "all":
+            # Every scope of this one profile in this account; other profiles
+            # and user-edited summaries keep their own data.
             removed = store.clear_scope(conn, scope = "personal", profile = active_profile)
             projects = [row[0] for row in conn.execute("SELECT id FROM chat_projects")]
             for saved_project in projects:
@@ -7153,10 +7232,7 @@ def clear_memory_scope(
                 project_id = project_id if payload.scope == "project" else None,
                 profile = active_profile,
             )
-        conn.commit()
-        return dict(deleted = removed)
-    finally:
-        conn.close()
+    return dict(deleted = removed, profile = active_profile)
 
 
 @_account_settings_router.post("/memory/records/{record_id}/action")
@@ -7165,20 +7241,23 @@ def memory_record_action(
     payload: MemoryActionPatch,
     thread_id: Optional[str] = None,
     profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
+    project_id: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
-        _memory_record_or_404(conn, record_id, profile = active_profile)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
+        _memory_record_or_404(
+            conn, record_id, profile = active_profile, project_id = project_id,
+            revision = payload.revision,
+        )
         if payload.action in ("pin", "unpin"):
             record = store.set_pinned(conn, record_id, payload.action == "pin", actor = "user")
         elif payload.action == "archive":
@@ -7186,13 +7265,7 @@ def memory_record_action(
         else:
             record = store.restore_record(conn, record_id, actor = "user")
         store.mirror_legacy_record(conn, record)
-        conn.commit()
-        return record
-    except ValueError as exc:
-        conn.rollback()
-        raise HTTPException(status_code = 404, detail = str(exc)) from exc
-    finally:
-        conn.close()
+    return record
 
 
 @_account_settings_router.get("/memory/summary")
@@ -7209,7 +7282,9 @@ def get_memory_summary(
     project_id = _memory_project_id(project_id)
     conn = studio_db.get_connection()
     try:
-        active_profile, _ = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        store.ensure_schema(conn)
+        conn.commit()
+        active_profile, _, _ = _memory_target(conn, thread_id = thread_id, requested = profile)
         return store.summary(
             conn,
             scope = "project" if project_id else "personal",
@@ -7225,34 +7300,33 @@ def put_memory_summary(
     payload: MemorySummaryPatch,
     profile: Optional[str] = None,
     thread_id: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
     project_id = _memory_project_id(payload.project_id)
-    conn = studio_db.get_connection()
-    try:
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
-        store.ensure_schema(conn)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        summary = store.set_summary(
+    if payload.updated_at is None or not re.fullmatch(r"[0-9]{1,19}", str(payload.updated_at)):
+        raise HTTPException(status_code = 409, detail = "Reload the summary before editing it.")
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
+        current = store.summary(
+            conn, scope = payload.scope, project_id = project_id, profile = active_profile
+        )
+        if int(current["updated_at"]) != int(payload.updated_at):
+            raise ValueError("The summary changed. Reload before editing it.")
+        return store.set_summary(
             conn,
             scope = payload.scope,
             project_id = project_id,
             text = payload.text,
             profile = active_profile,
         )
-        conn.commit()
-        return summary
-    except ValueError as exc:
-        conn.rollback()
-        raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    finally:
-        conn.close()
 
 
 @_account_settings_router.get("/memory/maintenance")
@@ -7266,13 +7340,32 @@ def get_memory_maintenance(
 
 @_account_settings_router.post("/memory/maintenance/run")
 def run_memory_maintenance(
-    limit: int = 4,
+    project_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
-    from core.memory import dreaming
-    dream = dreaming.ensure_worker()
-    return dict(started = dream, **dreaming.run_once(limit = max(1, min(8, limit)), force = True))
+    """Clean the selected scopes now. A maintenance request, never chat capture."""
+    from core.memory import dreaming, store
+    from storage import studio_db
+
+    project_id = _memory_project_id(project_id)
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        conn.commit()
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
+    finally:
+        conn.close()
+    return dreaming.run_once(
+        scopes = dreaming.manual_scopes(active_profile, project_id), budget_seconds = 2.0
+    )
 
 
 @_account_settings_router.get("/memory/settings")
@@ -7282,12 +7375,7 @@ def get_memory_settings(
 ):
     from core.memory import dreaming, store
 
-    settings = store.settings()
-    if settings.get("enabled") and (settings.get("dreaming") or settings.get("auto_capture")):
-        # Opening the manager resumes a worker left off by a restart. The
-        # checkpoint table makes this idempotent.
-        dreaming.ensure_worker()
-    return dict(settings = settings, status = dreaming.maintenance_status())
+    return dict(settings = store.settings(), status = dreaming.maintenance_status())
 
 
 @_account_settings_router.put("/memory/settings")
@@ -7299,9 +7387,8 @@ def put_memory_settings(
     from core.memory import dreaming, store
 
     saved = store.save_settings(payload.model_dump(exclude_none = True))
-    if saved.get("dreaming") or saved.get("auto_capture"):
-        dreaming.ensure_worker()
-        dreaming.wake()
+    # Committed: start, wake or stop this account's worker to match.
+    dreaming.resume()
     return saved
 
 
@@ -7329,50 +7416,44 @@ def put_memory_profile(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        profile = store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
-        conn.commit()
-        return profile
-    finally:
-        conn.close()
+    with _memory_writer() as conn:
+        return store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
 
 
 @_account_settings_router.post("/memory/conflicts/{conflict_id}/resolve")
 def resolve_memory_conflict(
     conflict_id: int,
     accept: bool = False,
+    incumbent_revision: Optional[int] = None,
+    project_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    profile: Optional[str] = None,
+    binding_version: Optional[int] = None,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
-    conn = studio_db.get_connection()
-    try:
-        store.ensure_schema(conn)
-        active_profile, can_write = _memory_profile(conn, thread_id = None, requested = None)
-        _memory_can_write(can_write)
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            resolved = store.resolve_conflict(
-                conn, conflict_id, accept = accept, actor = "user", profile = active_profile
-            )
-        except ValueError as exc:
-            conn.rollback()
-            raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    project_id = _memory_project_id(project_id)
+    with _memory_writer() as conn:
+        active_profile, _, _ = _memory_target(
+            conn, thread_id = thread_id, requested = profile,
+            binding_version = binding_version, expected_account = expected_account, write = True,
+        )
+        resolved = store.resolve_conflict(
+            conn,
+            conflict_id,
+            accept = accept,
+            actor = "user",
+            profile = active_profile,
+            scopes = _memory_scopes(project_id),
+            incumbent_revision = incumbent_revision,
+        )
         if not resolved:
             raise HTTPException(status_code = 404, detail = "Conflict not found.")
-        conn.commit()
-        return dict(resolved = True)
-    finally:
-        conn.close()
+    return dict(resolved = True)
 
 
 router.include_router(_account_settings_router)

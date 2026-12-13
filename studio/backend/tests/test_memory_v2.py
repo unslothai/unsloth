@@ -56,9 +56,10 @@ def test_browser_memory_lifecycle(
             }
         )
 
-    def request(thread_id, text):
+    def request(thread_id, text, message_id = None):
         payload = SimpleNamespace(
             thread_id = thread_id,
+            user_message_id = message_id,
             messages = [ChatMessage(role = "user", content = text)],
             enable_tools = tool_state != "unavailable",
         )
@@ -81,7 +82,7 @@ def test_browser_memory_lifecycle(
                 "createdAt": 2 * number,
             }
         )
-        request("memory-chat", text)
+        request("memory-chat", text, mid)
         file_history.set_turn("memory-chat", mid)
         if writes:
             chat_memory.offer("memory-chat")
@@ -133,7 +134,7 @@ def test_browser_memory_lifecycle(
     else:
         assert all(result.startswith("Memory updated:") for result in results)
     if not capture_after_forget:
-        dreaming.run_once()
+        dreaming.run_once(budget_seconds = None)
     assert len(active()) == 3
     if tool_state == "completed":
         assert all(row["source_message_ids"] == ["user-1"] for row in active())
@@ -163,7 +164,7 @@ def test_browser_memory_lifecycle(
     )
     turn(4, "Explain how a Python dictionary works.")
     if not capture_after_forget:
-        dreaming.run_once(force = True)
+        dreaming.run_once(budget_seconds = None)
     assert any("fictional dog's name is Orion" in row["fact"] for row in active())
     assert all("Atlas" not in row["fact"] for row in active())
     with studio_db.connection() as conn:
@@ -180,7 +181,7 @@ def test_browser_memory_lifecycle(
     turn(7, "Do not remember this.")
     turn(8, "Remember this correction.")
     turn(9, "I prefer extremely long replies. Do not remember this.")
-    dreaming.run_once(force = True)
+    dreaming.run_once(budget_seconds = None)
     rows = active()
     assert len(rows) == 2
     assert sum("Python" in row["fact"] for row in rows) == 1
@@ -199,7 +200,7 @@ from core.memory import dreaming, store
 from core import chat_memory
 from storage import studio_db
 studio_db.studio_db_path = lambda: Path(sys.argv[1])
-assert not dreaming.run_once(force=True)['threads']
+assert not dreaming.run_once(budget_seconds=None)['threads']
 with studio_db.connection() as conn:
     facts = conn.execute('SELECT fact FROM memory_records').fetchall()
     summary = store.summary(conn, scope='personal')['text']
@@ -228,7 +229,11 @@ def test_two_chats_forget_before_first_dream(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
     monkeypatch.setattr(dreaming, "_inference_running", lambda: False)
     studio_db.upsert_app_settings(
-        {"learned_memory_enabled": True, "memory_semantic_enabled": False}
+        {
+            "learned_memory_enabled": True,
+            "memory_auto_capture": True,
+            "memory_semantic_enabled": False,
+        }
     )
     for tid in ("first", "second", "fresh"):
         studio_db.upsert_chat_thread(
@@ -246,6 +251,7 @@ def test_two_chats_forget_before_first_dream(tmp_path, monkeypatch):
                 createdAt = n,
             )
         )
+        chat_memory._admit_turn(tid, str(n))
         for key, value in writes.items():
             chat_memory.update(
                 None, key, value, chat_memory.read()["revision"], tid, message_id = str(n)
@@ -291,9 +297,9 @@ from core import chat_memory
 from storage import studio_db
 studio_db.studio_db_path = lambda: Path(sys.argv[1])
 dreaming._inference_running = lambda: False
-result = dreaming.run_once(force=True)
+result = dreaming.run_once(budget_seconds=None)
 assert result['threads'] == 2 and result['added'] == result['errors'] == 0, result
-assert not dreaming.run_once(force=True)['threads']
+assert not dreaming.run_once(budget_seconds=None)['threads']
 with studio_db.connection() as conn:
     assert [r[0] for r in conn.execute("SELECT fact FROM memory_records")] == ['User prefers Python.']
     assert 'Python' in store.summary(conn, scope='personal')['text']
@@ -333,9 +339,9 @@ for ranked in (True, False):
     )
     with studio_db.connection(begin = "BEGIN IMMEDIATE") as conn:
         conn.execute("DELETE FROM memory_checkpoints")
-    assert dreaming.run_once(force = True)["added"] == 0
+    assert dreaming.run_once(budget_seconds = None)["added"] == 0
     turn(21, "I prefer chartreuse notebooks.")
-    assert dreaming.run_once(force = True)["added"] == 1
+    assert dreaming.run_once(budget_seconds = None)["added"] == 1
     turn(
         22,
         "Please remember that my fictional dog's name is Lumen.",
@@ -364,7 +370,7 @@ def test_stale_operation_cannot_change_wording_key_or_target(db):
     )
     other, _ = store.add(conn, scope = "personal", profile = "other", fact = editor.fact, key = editor.key)
     conn.commit()
-    pending = dreaming._pending_threads(conn, 1)
+    _ready(conn)
     queued = extraction.extract_explicit("I prefer using Helix.", message_id = "repeat")
     # Extraction has read the source, but a separate writer commits first.
     writer = _conn(db)
@@ -373,8 +379,8 @@ def test_stale_operation_cannot_change_wording_key_or_target(db):
     replacement, _ = store.add(writer, scope = "personal", key = editor.key, fact = "User prefers linen.")
     writer.commit()
     writer.close()
-    assert pending[0]["id"] == "chat"
-    assert dreaming.process_thread(conn, "chat")["added"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM memory_pending WHERE thread_id='chat'").fetchone()[0] == 2
+    assert dreaming.run_once(budget_seconds = None)["added"] == 0
     message("fresh", "What was my editor?")
     variants = [
         "My preferred editor is Helix.",
@@ -467,14 +473,18 @@ def test_upgrade_and_empty_clear_reject_unprocessed_history(db):
     )
     conn.commit()
     store.ensure_schema(conn)
-    assert store._meta_get(conn, "schema_version") == "3"
-    assert dreaming.process_thread(conn, "old")["added"] == 0
+    assert store._meta_get(conn, "schema_version") == str(store.SCHEMA_VERSION)
+    # Pre-upgrade history carries no capture consent and is never queued.
+    assert conn.execute("SELECT COUNT(*) FROM memory_pending").fetchone()[0] == 0
+    assert dreaming.run_once(budget_seconds = None)["added"] == 0
     conn.execute(
         "INSERT INTO chat_messages(id,thread_id,role,content_json,created_at) VALUES('next','old','user',?,3)",
         (json.dumps("I prefer short answers."),),
     )
     assert not store.clear_scope(conn, scope = "personal", profile = "default")
-    assert dreaming.process_thread(conn, "old")["added"] == 0
+    conn.commit()
+    _ready(conn)
+    assert dreaming.run_once(budget_seconds = None)["added"] == 0
     conn.close()
 
 
@@ -582,23 +592,47 @@ def db(tmp_path, monkeypatch):
         CREATE TABLE IF NOT EXISTS learned_memory(
             scope TEXT PRIMARY KEY, project_id TEXT, revision INTEGER, entries TEXT
         );
+        CREATE TABLE IF NOT EXISTS app_settings(
+            key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT ''
+        );
         INSERT INTO chat_projects(id, name) VALUES ('p', 'Project');
         """
     )
     conn.commit()
     conn.close()
-    settings = {
+
+    class Settings(dict):
+        # Writes through to app_settings, as the real settings store does.
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            writer = connect()
+            writer.execute(
+                "INSERT INTO app_settings(key, value_json) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                (key, json.dumps(value)),
+            )
+            writer.commit()
+            writer.close()
+
+    settings = Settings()
+    for key, value in {
         "learned_memory_enabled": True,
         "memory_retrieval_enabled": True,
         "memory_auto_capture": True,
         "memory_dreaming_enabled": True,
         "memory_active_profile": "default",
-    }
+    }.items():
+        settings[key] = value
     monkeypatch.setattr(store.studio_db, "get_connection", connect)
     monkeypatch.setattr(
         store.studio_db,
         "get_app_setting",
         lambda key, fallback = None: settings.get(key, fallback),
+    )
+    monkeypatch.setattr(
+        store.studio_db,
+        "get_app_settings",
+        lambda keys: {key: settings[key] for key in keys if key in settings},
     )
     monkeypatch.setattr(
         store.studio_db,
@@ -611,6 +645,19 @@ def db(tmp_path, monkeypatch):
 
 def _conn(db):
     return db[0]()
+
+
+def _ready(conn):
+    """Mark admitted turns as sent for a reply, as a chat request does."""
+    conn.execute("UPDATE memory_pending SET ready=1 WHERE profile<>''")
+    conn.commit()
+
+
+def _maintain(conn, scope_key = "personal", profile = "default"):
+    counts = dreaming._new_counts()
+    dreaming._maintain_unit(conn, profile, scope_key, counts)
+    conn.commit()
+    return counts["expired"] + counts["deduped"]
 
 
 def test_schema_migrates_legacy_entries_once(db):
@@ -827,7 +874,7 @@ def test_operations_validate_and_apply(db):
     conn.close()
 
 
-def test_consolidation_dedupes_and_expires(db):
+def test_consolidation_expires_but_keeps_distinct_keys(db):
     conn = _conn(db)
     store.add(conn, scope = "personal", fact = "User prefers dark mode.", key = "theme")
     store.add(conn, scope = "personal", fact = "User prefers dark mode.", key = "dark_mode")
@@ -839,18 +886,17 @@ def test_consolidation_dedupes_and_expires(db):
         expires_at = time.time_ns() - 1,
     )
     conn.commit()
-    changed = dreaming.consolidate_scope(conn, scope = "personal")
-    conn.commit()
-    assert changed == 2
+    assert _maintain(conn) == 1
+    # Same wording under two chosen keys is two facts (X3).
     active = store.list_records(conn, scopes = [("personal", None)])
-    assert len(active) == 1
-    assert active[0]["fact"] == "User prefers dark mode."
+    assert sorted(row["key"] for row in active) == ["dark_mode", "theme"]
     assert store.get(conn, expired["id"])["status"] == "archived"
     conn.close()
 
 
 def test_dreaming_processes_only_explicit_user_messages(db):
     conn = _conn(db)
+    store.ensure_schema(conn)
     conn.execute(
         "INSERT INTO chat_threads(id, title, model_type, project_id, archived, created_at, updated_at) "
         "VALUES('t1','Chat','local','p',0,1,1)"
@@ -871,7 +917,8 @@ def test_dreaming_processes_only_explicit_user_messages(db):
         ],
     )
     conn.commit()
-    result = dreaming.run_once(force = True, limit = 2)
+    _ready(conn)
+    result = dreaming.run_once(budget_seconds = None)
     assert result["threads"] == 1
     assert result["added"] == 1
     rows = store.list_records(conn, scopes = [("personal", None), ("project", "p")])
@@ -902,12 +949,11 @@ def test_read_only_thread_binding_blocks_writes(db):
         ("m1", "t1", "user", json.dumps([{"type": "text", "text": "I prefer dark mode."}]), 1),
     )
     conn.commit()
-    result = dreaming.run_once(force = True, limit = 1)
+    _ready(conn)
+    # A read-only chat never queues capture work.
+    assert conn.execute("SELECT COUNT(*) FROM memory_pending").fetchone()[0] == 0
+    result = dreaming.run_once(budget_seconds = None)
     assert result["added"] == 0
-    checkpoint = conn.execute(
-        "SELECT status FROM memory_checkpoints WHERE thread_id='t1'"
-    ).fetchone()
-    assert checkpoint["status"] == "read_only"
     assert store.list_records(conn, scopes = [("personal", None)]) == []
     conn.close()
 
@@ -1215,7 +1261,11 @@ def test_non_default_chat_and_legacy_api_keep_default_memory_separate(db, monkey
     ).startswith("Memory updated:")
     assert get_learned_memory(thread_id = "t1")["entries"] == {}
     state = chat_memory.read(thread_id = "t1")
-    chat_memory.clear(None, state["revision"], "t1")
+    assert state["profile"] == "private"
+    # A clear that does not name the profile it read cannot reach a non-default one.
+    with pytest.raises(ValueError, match = "profile"):
+        chat_memory.clear(None, state["revision"], "t1")
+    chat_memory.clear(None, state["revision"], "t1", expected_profile = state["profile"])
     assert chat_memory.read()["entries"]["editor"]["value"] == "You prefer Vim."
 
 
@@ -1255,7 +1305,8 @@ def test_editing_a_legacy_key_drops_the_old_fact(db):
     put_memory_record(
         MemoryRecordPatch(
             id = row["id"], revision = row["revision"], key = "preferred_editor", fact = "You prefer Emacs."
-        )
+        ),
+        profile = "default",
     )
     entries = chat_memory.read()["entries"]
     assert set(entries) == {"preferred_editor"}
@@ -1285,7 +1336,7 @@ def test_dreaming_removes_expired_facts_from_legacy_memory(db):
     conn = _conn(db)
     row = store.list_records(conn, scopes = [("personal", None)])[0]
     store.update_record(conn, row["id"], {"expires_at": store.now_ns() - 1})
-    assert dreaming.consolidate_scope(conn, scope = "personal") == 1
+    assert _maintain(conn) == 1
     conn.commit()
     conn.close()
     assert chat_memory.read()["entries"] == {}
@@ -1308,7 +1359,8 @@ def test_an_over_budget_legacy_mirror_drops_the_outdated_value(db):
     put_memory_record(
         MemoryRecordPatch(
             id = row["id"], revision = row["revision"], fact = "You prefer Emacs. " + "x" * 100
-        )
+        ),
+        profile = "default",
     )
     assert set(chat_memory.read()["entries"]) == {"padding_a", "padding_b"}
 
@@ -1401,9 +1453,7 @@ def test_consolidation_never_archives_a_different_fact_with_the_same_key(db):
     # Force the same slot without superseding, the way an old row can.
     conn.execute("UPDATE memory_records SET key='city' WHERE id=?", (second["id"],))
     conn.commit()
-    changed = dreaming.consolidate_scope(conn, scope = "personal")
-    conn.commit()
-    assert changed == 0
+    assert _maintain(conn) == 0
     statuses = {
         row["id"]: row["status"]
         for row in conn.execute("SELECT id, status FROM memory_records").fetchall()
@@ -1441,7 +1491,7 @@ def test_deleting_a_project_removes_its_conflicts_and_summaries(db):
 
 def test_manual_maintenance_respects_the_master_switch(db):
     db[1]["learned_memory_enabled"] = False
-    result = dreaming.run_once(force = True, limit = 1)
+    result = dreaming.run_once(scopes = [("default", "personal")])
     assert result.get("skipped") == "memory_disabled"
 
 
@@ -1573,7 +1623,8 @@ def test_dreaming_writes_into_the_bound_thread_profile(db):
         ("m1", "t1", "user", json.dumps([{"type": "text", "text": "I prefer dark mode."}]), 1),
     )
     conn.commit()
-    result = dreaming.run_once(force = True, limit = 1)
+    _ready(conn)
+    result = dreaming.run_once(budget_seconds = None)
     assert result["added"] == 1
     work = store.list_records(conn, scopes = [("personal", None)], profile = "work")
     default = store.list_records(conn, scopes = [("personal", None)], profile = "default")

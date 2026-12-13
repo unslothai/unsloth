@@ -1739,6 +1739,11 @@ def get_connection(
                 try:
                     _ensure_schema(conn)
                     conn.commit()
+                    # Memory's capture-admission triggers must exist before the first
+                    # chat message, or a turn sent with capture on is never queued.
+                    from core.memory.store import ensure_schema as _ensure_memory_schema
+                    _ensure_memory_schema(conn)
+                    conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
                 except Exception:
@@ -5325,6 +5330,9 @@ def _mark_historical_memory_sources(conn, thread_id):
             "(SELECT id FROM chat_messages WHERE thread_id=?)",
             (thread_id,),
         )
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_pending'").fetchone():
+        # Copied turns were never this chat's new statements: no capture work.
+        conn.execute("DELETE FROM memory_pending WHERE thread_id=?", (thread_id,))
 
 
 def sync_chat_messages(

@@ -215,12 +215,10 @@ def _target(conn, operation: Operation, *, default_project_id: str | None):
 
 
 def _require_project(conn, project_id: str) -> None:
-    try:
-        row = conn.execute(
-            "SELECT 1 FROM chat_projects WHERE id=? AND archived=0", (project_id,)
-        ).fetchone()
-    except Exception:
-        return
+    # A failed lookup is not proof the project exists: let the error propagate.
+    row = conn.execute(
+        "SELECT 1 FROM chat_projects WHERE id=? AND archived=0", (project_id,)
+    ).fetchone()
     if row is None:
         raise ValueError("Project is unavailable.")
 
@@ -257,6 +255,16 @@ def apply_operations(
             target = _target(conn, operation, default_project_id = default_project_id)
             if target and (target["scope"], target["project_id"]) != (scope, project_id):
                 raise ValueError("Memory belongs to a different scope.")
+            if (
+                target is not None
+                and actor != "user"
+                and operation.op in ("UPDATE", "MERGE", "ARCHIVE", "FORGET")
+                and store.is_protected(target)
+            ):
+                raise ValueError("A pinned or user-authored memory needs an explicit user action.")
+            if operation.category in ("project", "decision") and scope != "project":
+                # Project-only facts never become personal memories.
+                raise ValueError("Project memory needs a project.")
             if operation.op == "ARCHIVE":
                 if target is None:
                     raise ValueError("Memory not found to archive.")
@@ -311,10 +319,21 @@ def apply_operations(
                 supersede = operation.op in ("ADD", "UPDATE", "SUPERSEDE"),
                 actor = actor,
             )
-            results.append(dict(ok = True, op = operation.op, record_id = record["id"], created = created))
+            results.append(
+                dict(
+                    ok = True,
+                    op = operation.op,
+                    record_id = record["id"],
+                    created = created,
+                    status = record["status"],
+                )
+            )
         except store.StaleSource as exc:
             results.append(dict(ok = False, op = operation.op, stale = True, error = str(exc)))
-        except (ValueError, KeyError, sqlite3.Error) as exc:
+        except (store.ScopeFull, sqlite3.Error):
+            # Transient: the caller keeps its work and retries.
+            raise
+        except (ValueError, KeyError) as exc:
             results.append(dict(ok = False, op = operation.op, error = str(exc)))
     return results
 
@@ -551,12 +570,14 @@ def extract_explicit(
             if not _safe(fact) or identity in seen:
                 continue
             seen.add(identity)
-            project = (
-                project_id
-                if category in ("project", "decision")
-                or re.match(r"^(this|the) project\b", fact, re.I)
-                else None
+            requires_project = category in ("project", "decision") or bool(
+                re.match(r"^(this|the) project\b", fact, re.I)
             )
+            if requires_project and not project_id:
+                # Outside a project chat a project fact has no home. Skip the
+                # clause; never downgrade it to a personal memory.
+                continue
+            project = project_id if requires_project else None
             operations.append(
                 Operation(
                     op = op,

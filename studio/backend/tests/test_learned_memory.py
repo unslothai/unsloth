@@ -186,6 +186,14 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
         model = "test", thread_id = "chat", messages = [ChatMessage(role = "user", content = "hi")]
     )
     memory.apply_to_request(payload)
+    # Small talk with no search terms gets guidance only, no ordinary facts (X6).
+    assert payload.messages[0].role == "system" and "語" not in payload.messages[0].content
+    payload = ChatCompletionRequest(
+        model = "test",
+        thread_id = "chat",
+        messages = [ChatMessage(role = "user", content = "What do you remember about me?")],
+    )
+    memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
 
 

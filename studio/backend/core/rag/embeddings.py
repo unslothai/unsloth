@@ -715,6 +715,48 @@ def _st_encode(
     return out
 
 
+def encode_resident_local(texts: list[str]):
+    """Encode with the already-loaded local SentenceTransformers model, or not at all.
+
+    For private text (saved memories). Returns ``(vectors, identity)`` or None.
+    Never loads, downloads, warms, falls back, restarts, or uses a connection or
+    llama-server backend; a model switched or released mid-call discards the
+    result instead of retrying elsewhere.
+    """
+    try:
+        configured = config.effective_embedding_model()
+    except Exception:  # noqa: BLE001 - unknown configuration means unavailable
+        return None
+    if not configured or config.is_connection_model(configured):
+        return None
+    backend = _backend
+    if backend is not None and type(backend) is not _SentenceTransformersBackend:
+        return None
+    with _compute_lock:
+        with _lock:
+            model, name = _model, _name
+        if model is None or name != configured or _backend is not backend:
+            return None
+        fit_threads_to_affinity()
+        os.environ["TOKENIZERS_PARALLELISM"] = "true"
+        try:
+            with _inference_ctx():
+                out = model.encode(
+                    texts,
+                    normalize_embeddings = True,
+                    convert_to_numpy = True,
+                    show_progress_bar = False,
+                )
+        finally:
+            os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        with _lock:
+            if _model is not model or _name != name or _backend is not backend:
+                return None
+    if hasattr(out, "astype"):
+        out = out.astype("float32", copy = False)
+    return out, f"st:{name}:normalized"
+
+
 def _st_dim(model_name: str | None = None) -> int:
     with _compute_lock:
         return _get(model_name).get_sentence_embedding_dimension()

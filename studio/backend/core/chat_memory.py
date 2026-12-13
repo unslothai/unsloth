@@ -105,6 +105,7 @@ def read(project_id = None, thread_id = None):
         profile, _ = _profile_for_thread(conn, thread_id)
         revision, entries = _scope_state(conn, project_id, profile)
         return dict(
+            profile = profile,
             scope = "project:" + project_id if project_id else "personal",
             revision = revision,
             entries = entries,
@@ -131,6 +132,7 @@ def update(
     expected_profile = None,
     message_id = None,
     user_edit = False,
+    tool_project = None,
 ):
     if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
         raise ValueError("Use a short lowercase key with underscores.")
@@ -140,6 +142,11 @@ def update(
     scope = "project:" + project_id if project_id else "personal"
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if thread_id and not user_edit and expected_profile is not None:
+            # Tool calls can arrive after the chat or consent changed.
+            thread = thread_context(thread_id)
+            if not thread or thread.get("archived") or thread.get("projectId") != tool_project:
+                raise ValueError("Memory is unavailable for this chat.")
         if (
             project_id
             and not conn.execute(
@@ -150,8 +157,7 @@ def update(
         profile, can_write = _profile_for_thread(conn, thread_id)
         if not can_write:
             raise ValueError("This chat's memory profile is read-only.")
-        if expected_profile is not None and profile != expected_profile:
-            raise ValueError("Memory profile changed. Retry the request.")
+        _check_profile(profile, expected_profile)
         current, entries = _scope_state(conn, project_id, profile)
         if revision != current:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
@@ -252,6 +258,13 @@ def update(
         conn.close()
 
 
+def _check_profile(profile, expected_profile):
+    # A caller that read one profile must not write another. Older clients
+    # that name none may only edit the default profile's legacy memory.
+    if (expected_profile if expected_profile is not None else memory_store.DEFAULT_PROFILE) != profile:
+        raise ValueError("Memory profile changed. Read the latest memory before editing again.")
+
+
 def _neutralize(value: str) -> str:
     """A stored fact must not be able to close the wrapper early."""
     return (
@@ -298,8 +311,15 @@ def context(
                 structured["status"] = status
                 return structured
             except (sqlite3.Error, OSError, ValueError):
-                if profile != memory_store.DEFAULT_PROFILE:
-                    return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
+                # Eligibility could not be proven: inject nothing rather than
+                # fall back to stale or expired legacy text.
+                return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
+        # Retrieval off on the default profile: the legacy blob, limited to
+        # keys whose structured record is readable now.
+        blocks = [
+            (scope, (state[0], _eligible_entries(conn, kind, project_id, profile, state[1])))
+            for (scope, state), (kind, project_id) in zip(blocks, scopes)
+        ]
     finally:
         conn.close()
     # Bytes, not tokens: a UTF-8 byte never undercounts a token.
@@ -346,6 +366,75 @@ def context(
         facts = [fact for fact, _ in selected],
         saved_here = saved_here,
     )
+
+
+def _eligible_entries(conn, scope, project_id, profile, entries):
+    if not entries:
+        return {}
+    active, params = memory_store._active_filter()
+    readable = {
+        (row["key"], memory_store.normalize_fact(row["fact"]))
+        for row in conn.execute(
+            "SELECT key, fact FROM memory_records r WHERE profile=? AND scope=? "
+            f"AND project_id IS ? AND key IS NOT NULL AND {active}",
+            (profile, scope, project_id, *params),
+        )
+    }
+    return {
+        key: entry
+        for key, entry in entries.items()
+        if isinstance(entry, dict)
+        and (key, memory_store.normalize_fact(entry.get("value", ""))) in readable
+    }
+
+
+def _admit_turn(thread_id, message_id):
+    """Mark a saved user turn as sent for a reply, so capture may read it.
+
+    Consent was already decided when the turn was saved. A turn seen before
+    its message is saved leaves a placeholder that the save itself completes
+    or discards; nothing here can admit a turn the save trigger refused.
+    """
+    if not thread_id or not isinstance(message_id, str) or not message_id:
+        return
+    settings = memory_store.settings()
+    if not (settings.get("enabled") and settings.get("auto_capture")):
+        return
+    try:
+        conn = studio_db.get_connection()
+    except (sqlite3.Error, OSError):
+        return
+    promoted = False
+    try:
+        if not memory_store._table_exists(conn, "memory_pending"):
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        promoted = bool(
+            conn.execute(
+                "UPDATE memory_pending SET ready=1 WHERE message_id=? AND thread_id=? "
+                "AND profile<>'' AND ready=0",
+                (message_id, thread_id),
+            ).rowcount
+        )
+        if (
+            not promoted
+            and conn.execute("SELECT 1 FROM chat_threads WHERE id=?", (thread_id,)).fetchone()
+            and not conn.execute("SELECT 1 FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+        ):
+            conn.execute(
+                "INSERT INTO memory_pending(message_id, thread_id, profile, ready, created_at) "
+                "VALUES(?,?,'',1,?) ON CONFLICT(message_id) DO NOTHING",
+                (message_id, thread_id, time.time_ns()),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+    finally:
+        conn.close()
+    if promoted:
+        from core.memory import dreaming
+
+        dreaming.wake()
 
 
 def offer(thread_id):
@@ -444,6 +533,7 @@ def execute(arguments, thread_id):
             thread_id,
             expected_profile = profile,
             message_id = message_id,
+            tool_project = snapshot[1],
         )
         name = f"{scope}.{key}"
         if revision == previous_revision:
@@ -519,6 +609,8 @@ def apply_to_request(payload, resident_context_length = None):
                 query = message.content
                 break
     thread_id = getattr(payload, "thread_id", None)
+    if scheduled is None:
+        _admit_turn(thread_id, getattr(payload, "user_message_id", None))
     try:
         block = context(thread_id, limit, scheduled, query = query)
     except TypeError as error:
@@ -571,6 +663,8 @@ def clear(
     project_id,
     revision,
     thread_id = None,
+    *,
+    expected_profile = None,
 ):
     conn = _connection()
     scope = "project:" + project_id if project_id else "personal"
@@ -579,6 +673,7 @@ def clear(
         profile, can_write = _profile_for_thread(conn, thread_id)
         if not can_write:
             raise ValueError("This chat's memory profile is read-only.")
+        _check_profile(profile, expected_profile)
         if _scope_state(conn, project_id, profile)[0] != revision:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
         if profile == memory_store.DEFAULT_PROFILE:
