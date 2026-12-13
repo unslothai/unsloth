@@ -1854,4 +1854,3 @@ def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monke
     assert "found gfx1034" in engine_install.support_reason("strata", 0)
     torch.cuda.device_count = lambda: 1
     assert "found gfx1034" in engine_install.support_reason("strata")
-
