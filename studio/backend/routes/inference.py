@@ -24970,6 +24970,34 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
+def _cancel_id_state(cancel_id: str) -> dict:
+    key = _account_cancel_key(cancel_id)
+    with _CANCEL_LOCK:
+        _prune_pending(time.monotonic())
+        events = list(_CANCEL_REGISTRY.get(key, ()))
+        pending = key in _PENDING_CANCELS
+    if events:
+        state = "cancelling" if all(ev.is_set() for ev in events) else "running"
+    elif pending:
+        state = "cancel_pending"
+    else:
+        state = "stopped"
+    return {"cancel_id": cancel_id, "state": state, "requests": len(events)}
+
+
+@studio_router.get("/cancel/{cancel_id}")
+async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
+    """State of the requests registered under a cancel_id.
+
+    running        - registered and not cancelled.
+    cancelling     - cancel signalled; Studio still holds the request or its llama-server connection.
+    cancel_pending - cancel stashed before the request registered; applied when it does.
+    stopped        - nothing registered: the request finished and its upstream connection is closed,
+                     or the id was never seen.
+    """
+    return _cancel_id_state(cancel_id)
+
+
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
     request: ToolConfirmRequest,

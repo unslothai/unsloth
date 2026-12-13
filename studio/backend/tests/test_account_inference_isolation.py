@@ -198,7 +198,12 @@ def test_active_generation_and_cancel_id_routes_are_scoped(monkeypatch):
             assert client.post("/api/inference/cancel", json = {"cancel_id": "same-id"}).json() == {
                 "cancelled": 1
             }
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "cancelling"
+        with client_for(BOB) as client:
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "running"
         assert mine.is_set() and not theirs.is_set()
+    with client_for(BOB) as client:
+        assert client.get("/api/inference/cancel/same-id").json()["state"] == "stopped"
 
 
 def test_pending_cancel_and_recreated_username_do_not_cross_accounts():
