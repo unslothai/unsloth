@@ -242,6 +242,7 @@ def convert_dspark_to_gguf(
     import sys
 
     from unsloth_zoo.speculative.eagle3 import _converter_path
+    from utils.child_stdio import utf8_child_env
 
     cmd = [
         sys.executable,
@@ -254,7 +255,16 @@ def convert_dspark_to_gguf(
         "--outfile",
         str(out_path),
     ]
-    result = subprocess.run(cmd, capture_output = True, text = True, encoding = "utf-8", errors = "replace")
+    # The converter prints tensor names: without PYTHONIOENCODING it encodes them with the ANSI codepage
+    # (or ASCII under a C locale) and dies on a non-ASCII name.
+    result = subprocess.run(
+        cmd,
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        env = utf8_child_env(),
+    )
     if result.returncode != 0 or not os.path.isfile(out_path):
         raise RuntimeError(
             f"DSpark GGUF conversion failed:\n{result.stdout[-2000:]}\n{result.stderr[-4000:]}"
