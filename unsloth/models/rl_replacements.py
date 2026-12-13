@@ -996,8 +996,7 @@ def _unsloth_dpo_reference_loadable(
     ref_sd,
     policy = None,
 ):
-    # Plain tensors or dense native shards only, equal shapes, equal tying:
-    # an untied policy loaded into a tied reference writes twice into one tensor.
+    # Equal tying: an untied policy loaded into a tied reference writes twice into one tensor.
     if policy_sd.keys() != ref_sd.keys():
         return False
     policy_first, ref_first = {}, {}
@@ -1024,7 +1023,7 @@ def _unsloth_dpo_reference_loadable(
                 params = dict(policy.named_parameters(remove_duplicate = False))
             if key not in params:
                 return False
-            # An empty local shard has a null data_ptr. Test ties by parameter identity.
+            # Empty local shards have a null data_ptr: detect ties by parameter identity.
             source = ("shard", id(params[key]))
         if value.shape != ref.shape or value.is_meta:
             return False
@@ -1051,10 +1050,9 @@ def _unsloth_dpo_copy_policy_into_reference(
                 from unsloth.models.tp_native import _full, _param_layouts
                 layouts = _param_layouts(policy)
                 params = dict(policy.named_parameters(remove_duplicate = False))
-            # Stream into the existing reference storage, preserving packed TP order.
             param = params[key]
             tensor.detach().copy_(_full(value, param, layouts.get(id(param))))
-            # This temporary state dict retains its load metadata and no gathered weights.
+            # Alias the reference's storage: this temporary state dict keeps no gathered weights.
             policy_sd[key] = tensor.detach()
     ref_model.load_state_dict(policy_sd)
     # bfloat16 full finetuning runs the policy's FP32 norms under a bfloat16 autocast forward; the recast reference

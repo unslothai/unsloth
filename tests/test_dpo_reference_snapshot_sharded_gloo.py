@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO default reference under native tensor parallel / FSDP2 on 2 gloo ranks: the in-memory (trained)
-sharded policy is snapshotted into the reference, packed TP layouts in their checkpoint order, not the
-checkpoint reloaded from disk."""
+"""DPO default reference snapshots the in-memory trained sharded policy, not the checkpoint on disk."""
 
 import multiprocessing
 import os
@@ -89,7 +87,7 @@ def _model(arch, tied):
 
 
 def _full_weights(model):
-    # Whole tensors, packed TP parts (fused qkv / gate_up) back in checkpoint order.
+    # Full tensors; TP-packed fused qkv / gate_up restored to checkpoint order.
     from torch.distributed.tensor import DTensor
 
     tpn = sys.modules.get("unsloth.models.tp_native")
@@ -124,7 +122,7 @@ def _worker(rank, world, port, tmp, mode, arch, tied):
     try:
         torch.manual_seed(0)
         policy = _model(arch, tied)
-        ref = copy.deepcopy(policy)  # what TRL reloads from the policy's checkpoint path
+        ref = copy.deepcopy(policy)  # pre-training copy: stands in for the checkpoint TRL reloads
         mesh = init_device_mesh("cpu", (world,), mesh_dim_names = (mode,))[mode]
         if mode == "tp":
             tpn = _load_module("tp_native")
@@ -138,7 +136,6 @@ def _worker(rank, world, port, tmp, mode, arch, tied):
             )
             assert native.is_native_fsdp2(policy)
             ids = torch.randint(0, 128, (2, 12), generator = torch.Generator().manual_seed(1 + rank))
-        # Train the sharded policy in memory (the SFT before DPO).
         opt = torch.optim.SGD(policy.parameters(), lr = 0.5)
         for _ in range(2):
             policy(input_ids = ids, labels = ids, use_cache = False).loss.backward()
@@ -162,7 +159,6 @@ def _worker(rank, world, port, tmp, mode, arch, tied):
             sharded = [k for k, v in policy_sd.items() if type(v) is not torch.Tensor]
             hooks["_unsloth_dpo_copy_policy_into_reference"](ref, policy_sd, policy)
             ref_named = dict(ref.named_parameters(remove_duplicate = False))
-            # The temporary state dict holds the reference's own storage, no gathered copies.
             rec["retained_gathers"] = sum(
                 policy_sd[k].data_ptr() != ref_named[k].data_ptr() for k in sharded
             )
@@ -170,7 +166,6 @@ def _worker(rank, world, port, tmp, mode, arch, tied):
         rec["ref_equals_trained"] = all(torch.equal(got[k], trained[k]) for k in got)
         rec["ref_equals_checkpoint"] = all(torch.equal(got[k], checkpoint[k]) for k in got)
         rec["ref_tied"] = ref.get_input_embeddings().weight is ref.get_output_embeddings().weight
-        # Independent oracle: the reference forward matches the trained policy's forward.
         probe = torch.randint(0, 128, (2, 10), generator = torch.Generator().manual_seed(7))
         with torch.no_grad():
             want = policy(input_ids = probe, use_cache = False).logits
@@ -214,7 +209,8 @@ def _run(mode, arch, tied):
 def test_sharded_policy_snapshot_into_reference(mode, arch, tied):
     for rec in _run(mode, arch, tied):
         assert rec["trained_differs"] > 0, rec
-        assert rec["loadable"], rec  # main: rejected as a DTensor, the checkpoint reference kept
+        # main rejected DTensor shards and kept the checkpoint reference.
+        assert rec["loadable"], rec
         assert rec.get("retained_gathers") == 0, rec
         assert rec["ref_equals_trained"] and not rec["ref_equals_checkpoint"], str(rec)
         assert rec["ref_tied"] == tied, rec
