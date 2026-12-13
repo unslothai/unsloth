@@ -29,6 +29,15 @@ export function signalRunningLlamaJob(job: {
   started_at: string | null;
 }): boolean {
   if (job.state !== "running") {
+    // A terminal observation ends that job's dedupe window: a fast retry may
+    // reuse the same whole-second stamp on older backends and must signal again.
+    if (
+      (job.state === "success" || job.state === "error") &&
+      job.started_at !== null &&
+      job.started_at === lastSignalledStartedAt
+    ) {
+      lastSignalledStartedAt = undefined;
+    }
     return false;
   }
   signalLlamaJobStarted(job.started_at);
