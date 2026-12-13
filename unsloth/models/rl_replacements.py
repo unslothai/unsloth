@@ -8856,10 +8856,7 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_scalerl_hooks)
 
 
 def rl_trainer_resumable_repeat_sampler(function_name, function):
-    """Resume after a completed epoch replayed an earlier epoch's prompt order: TRL's RepeatSampler has no
-    set_epoch, so its private generator restarted at the first permutation. Wrap each RepeatSampler the train
-    sampler builds (inside the No-Positive-Resampling wrapper when that is installed), and forward set_epoch
-    through Accelerate's BatchSamplerShard for multi process runs."""
+    """Make the train sampler's RepeatSampler resumable; forward set_epoch through Accelerate's BatchSamplerShard."""
     if function_name == "get_train_dataloader":
         signature = re.search(r"^([ \t]*)def get_train_dataloader\(self\b", function, re.MULTILINE)
         if signature is None or "_unsloth_trl_get_train_dataloader" in function:

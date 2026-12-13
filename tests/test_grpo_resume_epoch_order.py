@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO resumed after a completed epoch replayed an earlier epoch's prompt order.
-
-TRL's RepeatSampler draws one randperm per epoch from a private seeded generator and has no set_epoch. The
-Trainer skips whole epochs on resume and restores only the global RNG, so the resumed epoch drew the first
-permutation again: prompts trained twice, others never reached, and a different final adapter. The generated
-trainer wraps the sampler with a set_epoch that keeps TRL's uninterrupted order and redraws the skipped
-permutations on a jump. The end-to-end runs need CUDA: the CPU backend leaves TRL's RL trainers unpatched."""
+"""End-to-end GRPO / RLOO resume checks: CUDA only, as the CPU backend leaves TRL's RL trainers unpatched."""
 
 import importlib.util
 import inspect
@@ -92,9 +86,8 @@ def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
         config = getattr(trl, "RLOOConfig", None)
         if config is None or "num_generations" not in inspect.signature(config.__init__).parameters:
             pytest.skip("this TRL has the PPO-style RLOO trainer")
-    # 8 prompts, one per rank per step: nproc 1 runs 8 steps per epoch, nproc 2 runs 4.
     steps_per_epoch = 8 // nproc
-    resume_step = steps_per_epoch + 2  # two updates into the second epoch
+    resume_step = steps_per_epoch + 2
     save_steps = resume_step // 2
     _run(tmp_path, nproc, kind, str(save_steps))
     _run(
@@ -107,7 +100,6 @@ def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
         assert full["step"] == resumed["step"] == 2 * steps_per_epoch
         assert resumed["seen"] == full["seen"][resume_step:], (rank, resumed["seen"], full["seen"])
         seen.update(full["seen"][steps_per_epoch:])
-        # The generated trainer must be the one under test (the CPU backend keeps TRL's own).
         assert full["trainer"].startswith("Unsloth") and full["resumable"], full
         if rank == 0:
             assert resumed["adapter"] == full["adapter"]
@@ -124,7 +116,7 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         return trl_utils.RepeatSampler(list(range(8)), **options)
 
     plain = sampler()
-    expected = [list(plain) for _ in range(4)]  # TRL's own order: one draw per epoch
+    expected = [list(plain) for _ in range(4)]
     assert expected[1] != expected[0]
     fixed = helper.make_repeat_sampler_resumable(sampler())
     assert hasattr(fixed, "set_epoch")
@@ -138,7 +130,6 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
         resumed = helper.make_repeat_sampler_resumable(sampler())
         resumed.set_epoch(epoch)
         assert list(resumed) == expected[epoch], epoch
-    # A sampler that already has set_epoch keeps it; unshuffled or unseeded samplers need nothing.
     own = sampler()
     own.set_epoch = marker = lambda epoch: None
     assert helper.make_repeat_sampler_resumable(own).set_epoch is marker
@@ -171,7 +162,6 @@ def test_train_sampler_source_is_wrapped():
     compile(wrapped, "wrapped", "exec")
     assert rewrite("_get_train_sampler", wrapped) == wrapped
     assert rewrite("_get_eval_sampler", trl_source) == trl_source
-    # No-Positive-Resampling wraps the call first; the resumable wrapper goes inside it.
     npr = "return _unsloth_grpo_npr_sampler(self, RepeatSampler(a=(1, 2), seed=f(x)))"
     assert rewrite("_get_train_sampler", npr) == (
         "return _unsloth_grpo_npr_sampler(self, _unsloth_make_repeat_sampler_resumable("
@@ -179,7 +169,6 @@ def test_train_sampler_source_is_wrapped():
     )
     for trainer in ("grpo_trainer", "rloo_trainer"):
         assert trainer in src.split("for _sampler_trainer in (", 1)[1].split(")", 1)[0]
-    # Multi process: the dataloader getter is renamed and wrapped so set_epoch reaches the sampler.
     trl_getter = (
         "class T:\n"
         "    def get_train_dataloader(self):\n"
@@ -233,7 +222,7 @@ def test_multi_process_resume_reaches_the_sampler(process_index):
         uninterrupted.set_epoch(epoch)
         expected.append(batches(uninterrupted))
     assert expected[0] != expected[1]
-    # transformers 5.x on resume: skip_first_batches first, then set_epoch on the new loader and its shard.
+    # transformers 5.x: set_epoch on the resumed loader and its shard.
     resumed = accelerate_data_loader.skip_first_batches(loader(), 2)
     resumed.set_epoch(1)
     if hasattr(resumed.batch_sampler.batch_sampler, "set_epoch"):

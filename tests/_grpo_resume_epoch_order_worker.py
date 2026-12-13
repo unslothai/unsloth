@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Worker for test_grpo_resume_epoch_order.py: 2-epoch GRPO / RLOO on CUDA, one process or torchrun ranks.
-
-argv: out_dir repo_root grpo|rloo save_steps [resume_checkpoint]"""
+"""Worker for test_grpo_resume_epoch_order.py; argv: out_dir repo_root grpo|rloo save_steps [resume_checkpoint]."""
 
 import hashlib
 import inspect
