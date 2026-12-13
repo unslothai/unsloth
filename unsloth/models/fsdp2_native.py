@@ -5291,6 +5291,7 @@ def _agree_on_optimizer_format(model, path, sharded):
 
 
 def _embedding_load_state(root, optimizer, state):
+    optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     if not getattr(optimizer, "_embedding_numels", ()):
         return state
     from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
@@ -5304,29 +5305,42 @@ def _embedding_load_state(root, optimizer, state):
     from .portable_resume import _check_merged_groups
 
     params = _model_tensors_by_fqn(root)
-    names, source = {}, {}
-    for group in saved:
+    names, source, index_of = {}, {}, {}
+    for index, group in enumerate(saved):
         options = {k: v for k, v in group.items() if k != "optim_bits"}
         for name in group["params"]:
             if name not in params:
                 return state
             names[id(params[name])] = name
             source[name] = options
-    groups = []
+            index_of[name] = index
+    if not saved:
+        return state
+    groups, origin = [], []
     for live in optimizer.param_groups:
         if any(id(p) not in names for p in live["params"]):
             return state
         keys = [names[id(p)] for p in live["params"]]
-        first = source[keys[0]] if keys else live
+        # An empty group (the Trainer's no-decay group when only embeddings train) has no saved
+        # counterpart: follow saved group 0's schedule, keep its own weight decay.
+        index = index_of[keys[0]] if keys else 0
+        first = (
+            source[keys[0]] if keys else {k: v for k, v in saved[0].items() if k != "optim_bits"}
+        )
         if any(source[k].get("initial_lr") != first.get("initial_lr") for k in keys):
             raise RuntimeError(
                 "Unsloth: cannot merge embedding groups with different initial learning rates."
             )
         _check_merged_groups(keys, source, first)
         group = dict(first, params = keys)
+        if not keys:
+            group["weight_decay"] = live.get("weight_decay", group.get("weight_decay"))
         if "optim_bits" in live:
             group["optim_bits"] = live["optim_bits"]
         groups.append(group)
+        origin.append(index)
+    # Picked up by _record_saved_group_origins, which cannot place an empty group by name.
+    optimizer.__dict__["_unsloth_embedding_origins"] = (origin, len(saved))
     return dict(state, param_groups = groups)
 
 
@@ -5436,6 +5450,10 @@ def native_load_optimizer(model, optimizer, path_or_state):
 def _record_saved_group_origins(root, optimizer, state):
     """Record each live group's saved group (by parameter name) for portable_resume.remap_scheduler_state."""
     optimizer.__dict__.pop("_unsloth_portable_groups", None)
+    preset = optimizer.__dict__.pop("_unsloth_embedding_origins", None)
+    if preset is not None:
+        optimizer.__dict__["_unsloth_portable_groups"] = preset
+        return preset[0]
     saved = state.get("param_groups") if isinstance(state, dict) else None
     if not isinstance(saved, list) or not saved:
         return None

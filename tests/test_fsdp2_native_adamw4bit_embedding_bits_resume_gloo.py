@@ -90,13 +90,17 @@ def raw(st):
     return {k: local(v) for k, v in st.items() if torch.is_tensor(v) and k != "step"}
 
 
-def trial(bits, source = None):
-    tag = f"bits{bits}" if source is None else f"{source}to{bits}"
+def trial(bits, source = None, only = ""):
+    # only = "emb": train just the embedding and lm_head, so the Trainer's no-decay group is empty
+    tag = f"{only}bits{bits}" if source is None else f"{only}{source}to{bits}"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
         str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
         full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
     )
+    if only:
+        for n, p in model.named_parameters():
+            p.requires_grad_(n in ("model.embed_tokens.weight", "lm_head.weight"))
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
@@ -109,6 +113,9 @@ def trial(bits, source = None):
     )
     res = {"steps": [], "bad": []}
 
+    def trained():
+        return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+
     def check(state, optimizer, lr_scheduler):
         inner = getattr(optimizer, "optimizer", optimizer)
         assert isinstance(inner, aw.AdamW4bitFromTrainer), type(inner)
@@ -116,7 +123,7 @@ def trial(bits, source = None):
         want = 1e-3 * (4 - state.global_step) / 4
         if lrs != [float(x) for x in lr_scheduler.get_last_lr()] or any(abs(x - want) > 1e-12 for x in lrs):
             res["bad"].append(["lr", state.global_step, lrs])
-        for n, p in model.named_parameters():
+        for n, p in trained():
             st = inner.state[p]
             if int(st["step"]) != state.global_step:
                 res["bad"].append(["step", n, int(st["step"])])
@@ -131,10 +138,10 @@ def trial(bits, source = None):
                 return
             check(state, optimizer, lr_scheduler)
             inner = getattr(optimizer, "optimizer", optimizer)
-            saved = torch.load(out / f"bits{source}_state{rank}.pt", weights_only = True)
+            saved = torch.load(out / f"{only}bits{source}_state{rank}.pt", weights_only = True)
             group_of = {id(p): g for g in inner.param_groups for p in g["params"]}
             exact = converted = 0
-            for n, p in model.named_parameters():
+            for n, p in trained():
                 st, old = inner.state[p], saved[n]
                 if (aw._saved_bits(st) or 32) == (aw._saved_bits(old) or 32) == 4:
                     # 4-bit state is requantized on every load (v rounds stochastically), on main too:
@@ -173,8 +180,8 @@ def trial(bits, source = None):
             if source is None and state.global_step == 2:
                 inner = getattr(optimizer, "optimizer", optimizer)
                 torch.save(
-                    {n: raw(inner.state[p]) for n, p in model.named_parameters()},
-                    out / f"bits{bits}_state{rank}.pt",
+                    {n: raw(inner.state[p]) for n, p in trained()},
+                    out / f"{only}bits{bits}_state{rank}.pt",
                 )
 
     trainer = trl.SFTTrainer(
@@ -185,7 +192,9 @@ def trial(bits, source = None):
         assert fsdp2_native.is_native_fsdp2(model)
     else:
         assert tp_native.is_tensor_parallel(trainer.model)
-    ckpt = out / f"bits{source}" / "checkpoint-2" if source is not None else None
+    ckpt = out / f"{only}bits{source}" / "checkpoint-2" if source is not None else None
+    if ckpt is not None:
+        assert (ckpt / "optimizer.pt").is_file(), sorted(os.listdir(ckpt))
     try:
         trainer.train(resume_from_checkpoint = str(ckpt) if ckpt else None)
     except Exception as exc:
@@ -198,11 +207,19 @@ results = dict(trial(b) for b in (32, 8))
 for src, dst in ((32, 8), (8, 32), (32, 32), (8, 8)):
     tag, r = trial(dst, src)
     results[tag] = r
+results.update(trial(b, only = "emb") for b in (32, 8))
+for src, dst in ((32, 8), (8, 32)):
+    tag, r = trial(dst, src, only = "emb")
+    results[tag] = r
 (out / f"result{rank}.json").write_text(json.dumps(results))
 dist.destroy_process_group()
 """
 
 
+@pytest.mark.skipif(
+    tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
+    reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
+)
 def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
     pytest.importorskip("trl")
     probe = tmp_path / "probe.py"
@@ -226,6 +243,7 @@ def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
         PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
         UNSLOTH_FSDP2 = "1",
+        UNSLOTH_FSDP2_DCP_OPTIM = "0",
     )
     mode = "fsdp2"
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
@@ -242,6 +260,6 @@ def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
             assert "error" not in r and not r["bad"], (rank, tag, r)
             assert r["steps"] == ([2, 3, 4] if "to" in tag else [1, 2, 3, 4]), (rank, tag, r)
             if "to" in tag:
-                src_bits, dst_bits = tag.split("to")
+                src_bits, dst_bits = tag.removeprefix("emb").split("to")
                 assert r["exact"] + r["converted"] == r["n"], (rank, tag, r)
                 assert (r["converted"] > 0) == (src_bits != dst_bits), (rank, tag, r)
