@@ -77,6 +77,21 @@ class ServerEngine:
     ) -> None:
         raise NotImplementedError
 
+    def accepts_hub_repo(
+        self,
+        repo_id: str,
+        *,
+        is_gguf: bool = False,
+        quant_method: Optional[str] = None,
+    ) -> Optional[bool]:
+        """Cheap Hub-row verdict for the Discover engine facet (#23159).
+
+        True/False when the engine can tell from repo id + format hints alone,
+        None when it cannot (the row stays unfiltered). The decision lives here,
+        next to formats/check_model, so it tracks the pinned engine release.
+        """
+        return None
+
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 

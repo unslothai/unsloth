@@ -330,6 +330,19 @@ class Strata(ServerEngine):
             env["STRATA_RUNTIME_DIR"] = str(env_path / "runtime")
         run([*argv, installer], env = env)
 
+    def accepts_hub_repo(
+        self,
+        repo_id,
+        *,
+        is_gguf = False,
+        quant_method = None,
+    ):
+        # Strata's signed catalog carries only the official Qwen4 builds; every
+        # other GGUF repo would fail after download, so say so up front (#23159).
+        if not is_gguf:
+            return None
+        return repo_id == "unsloth/Qwen4-35B-A3B-GGUF"
+
     def check_model(self, model_dir, config) -> None:
         if model_dir is None:
             return

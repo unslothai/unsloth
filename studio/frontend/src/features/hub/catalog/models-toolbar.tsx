@@ -95,6 +95,9 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   onManageLocalFolders,
   onFreeUpSpace,
   onOpenFineTune,
+  engineFilter,
+  onEngineFilterChange,
+  engineOptions,
   npuAvailable = false,
   searchFilters,
   onSearchFiltersChange,
@@ -148,6 +151,10 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   onFreeUpSpace: () => void;
   /** Opens the curated "Fine-tune ready" channel (discover only). */
   onOpenFineTune: () => void;
+  /** Discover engine facet (#23159); "any" shows every engine's rows. */
+  engineFilter: string;
+  onEngineFilterChange: (value: string) => void;
+  engineOptions: readonly { value: string; label: string; installed: boolean }[];
   npuAvailable?: boolean;
 }) {
   const mobile = useIsMobile();
@@ -517,6 +524,39 @@ export const ModelsToolbar = memo(function ModelsToolbar({
                 }
               }}
               ariaLabel="Format filter"
+              className={cn(
+                triggerBase,
+                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+              )}
+            />
+          )}
+
+          {tab === "discover" && !isDataset && (
+            <HubOptionMenu<string>
+              value={engineFilter}
+              options={[
+                { value: "any", label: "Any engine", triggerLabel: "Any engine" },
+                ...engineOptions.map((option) => ({
+                  value: option.value,
+                  triggerLabel: option.label,
+                  label: (
+                    <>
+                      <span
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          option.installed ? "bg-primary" : "bg-muted-foreground/40",
+                        )}
+                      />
+                      {option.label}
+                      {!option.installed && (
+                        <span className="text-muted-foreground">(not installed)</span>
+                      )}
+                    </>
+                  ),
+                })),
+              ]}
+              onValueChange={onEngineFilterChange}
+              ariaLabel="Engine filter"
               className={cn(
                 triggerBase,
                 "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",

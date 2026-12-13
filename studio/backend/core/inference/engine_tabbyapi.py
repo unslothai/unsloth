@@ -46,6 +46,20 @@ class TabbyAPI(ServerEngine):
         lambda body: body.get("status") in ("healthy", "unhealthy") and "issues" in body,
     )
 
+    def accepts_hub_repo(
+        self,
+        repo_id,
+        *,
+        is_gguf = False,
+        quant_method = None,
+    ):
+        # ExLlamaV3 loads EXL3 or plain safetensors; any other declared quant
+        # method is refused at load validation, so hide those rows here (#23159).
+        method = str(quant_method or "").strip().lower()
+        if method and method not in ("exl3", "safetensors"):
+            return False
+        return None
+
     def _cuda_extra(self) -> str:
         """CUDA 13 wheels need driver 580; older drivers get the CUDA 12 build."""
         from .engine_install import _driver_rows

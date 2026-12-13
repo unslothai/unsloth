@@ -4,11 +4,19 @@
 """Owner-controlled installation of optional local serving engines."""
 
 import asyncio
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
 from auth import policy
 from auth.authentication import get_current_subject
 from core.inference import engine_install
-from core.inference.engine_specs import EngineName, managed_engine_ids
+from core.inference.engine_specs import (
+    EngineName,
+    managed_engine_ids,
+    server_engine,
+)
 
 Engine = EngineName
 router = APIRouter(dependencies = [Depends(get_current_subject)])
@@ -21,6 +29,40 @@ def _reap_crashed_engine() -> None:
     backend = _peek_inference_backend()
     if getattr(backend, "_managed_engine", None) is not None:
         reap_dead_managed_engine(backend)
+
+
+class HubRepoHint(BaseModel):
+    id: str = Field(max_length = 256)
+    is_gguf: bool = False
+    quant_method: Optional[str] = Field(default = None, max_length = 64)
+
+
+class HubAcceptsRequest(BaseModel):
+    repos: list[HubRepoHint] = Field(max_length = 200)
+
+
+@router.post("/hub-accepts")
+async def hub_accepts(payload: HubAcceptsRequest):
+    """Per-engine Hub verdicts for one page of rows (#23159): true/false/null per repo.
+
+    Only engines with an opinion appear; a missing engine/repo means "no opinion"
+    and the row stays unfiltered. Pure metadata — no downloads, no installs.
+    """
+    verdicts: dict[str, dict[str, Optional[bool]]] = {}
+    for engine_id in managed_engine_ids():
+        engine = server_engine(engine_id)
+        if engine is None:
+            continue
+        rows: dict[str, Optional[bool]] = {}
+        for repo in payload.repos:
+            verdict = engine.accepts_hub_repo(
+                repo.id, is_gguf = repo.is_gguf, quant_method = repo.quant_method
+            )
+            if verdict is not None:
+                rows[repo.id] = verdict
+        if rows:
+            verdicts[engine_id] = rows
+    return verdicts
 
 
 @router.get("")

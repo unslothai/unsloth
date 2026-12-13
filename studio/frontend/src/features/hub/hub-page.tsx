@@ -17,6 +17,18 @@ import {
 import { AUDIO_DEVICE_KEY } from "@/features/audio/audio-workspace-constants";
 import { audioPickSearch } from "@/features/audio/route-search";
 import { useHubInfiniteScroll } from "@/features/hub";
+// eslint-disable-next-line no-restricted-imports -- the feature index would pull the picker into the hub bundle.
+import {
+  type EngineStatus,
+  fetchHubEngineAccepts,
+  listEngines,
+} from "@/features/model-picker/api/engines";
+import {
+  ANY_ENGINE,
+  type HubEngineVerdicts,
+  engineAcceptsRepo,
+  hubEngineOptions,
+} from "@/features/hub/lib/engine-filters";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
@@ -652,6 +664,10 @@ export function ModelsPage() {
   const [discoverFormat, setDiscoverFormat] = useState<ModelFormatFilter>(
     () => findChannel(DEFAULT_DISCOVER_CHANNEL)?.format ?? "recommended",
   );
+  // Discover engine facet (#23159): backend verdicts per repo for the visible page.
+  const [discoverEngine, setDiscoverEngine] = useState<string>(ANY_ENGINE);
+  const [hubEngines, setHubEngines] = useState<EngineStatus[]>([]);
+  const [hubVerdicts, setHubVerdicts] = useState<HubEngineVerdicts | null>(null);
   const [downloadedFormat, setDownloadedFormat] =
     useState<ModelFormatFilter>("all");
   const isDiscoverTab = tab === "discover";
@@ -1296,11 +1312,14 @@ export function ModelsPage() {
         // Models on disk stay visible regardless of fit, matching the chat selector.
         (!fitOnDeviceOnly ||
           row.isAvailableOnDevice ||
-          rowFitsDevice(row.result)),
+          rowFitsDevice(row.result)) &&
+        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id),
     );
   }, [
     rowFitsDevice,
     discoverRows,
+    hubVerdicts,
+    discoverEngine,
     hiddenEmbeddingModelIds,
     isDatasetMode,
     hasQuery,
@@ -1312,6 +1331,59 @@ export function ModelsPage() {
     activeChannel,
     fitOnDeviceOnly,
   ]);
+
+  // Engines + verdicts for the facet (#23159): list once on Discover; verdicts
+  // refetch per page of rows. Failures leave rows unfiltered, never blanked.
+  useEffect(() => {
+    if (!isDiscoverTab || isDatasetMode) return;
+    let canceled = false;
+    void listEngines()
+      .then((engines) => {
+        if (!canceled) setHubEngines(engines);
+      })
+      .catch(() => {});
+    return () => {
+      canceled = true;
+    };
+  }, [isDiscoverTab, isDatasetMode]);
+
+  const verdictRepoKey = useMemo(
+    () =>
+      discoverEngine === ANY_ENGINE
+        ? ""
+        : filteredDiscoverRows
+            .map((row) => row.id)
+            .slice(0, 200)
+            .join("\u0000"),
+    [discoverEngine, filteredDiscoverRows],
+  );
+  useEffect(() => {
+    if (!verdictRepoKey) {
+      setHubVerdicts(null);
+      return;
+    }
+    let canceled = false;
+    const repos = verdictRepoKey
+      .split("\u0000")
+      .map((id) => ({
+        id,
+        isGguf: filteredDiscoverRows.find((row) => row.id === id)?.result.isGguf ?? false,
+        quantMethod:
+          filteredDiscoverRows.find((row) => row.id === id)?.result.quantMethod ?? null,
+      }));
+    void fetchHubEngineAccepts(repos)
+      .then((verdicts) => {
+        if (!canceled) setHubVerdicts(verdicts);
+      })
+      .catch(() => {
+        if (!canceled) setHubVerdicts(null);
+      });
+    return () => {
+      canceled = true;
+    };
+    // verdictRepoKey already encodes the repo set; row objects are incidental.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verdictRepoKey]);
 
   const listRows = filteredDiscoverRows;
 
@@ -1554,6 +1626,7 @@ export function ModelsPage() {
     setInventoryFirstPickArmed(true);
   }, []);
   const handleResetPopoverFilters = useCallback(() => {
+    setDiscoverEngine(ANY_ENGINE);
     setCapabilityFilters([]);
     setDatasetModalities([]);
     setSearchFilters({});
@@ -2305,6 +2378,9 @@ export function ModelsPage() {
         onManageLocalFolders={handleManageLocalFolders}
         onFreeUpSpace={handleFreeUpSpace}
         onOpenFineTune={() => handleOpenList("finetune")}
+        engineFilter={discoverEngine}
+        onEngineFilterChange={setDiscoverEngine}
+        engineOptions={hubEngineOptions(hubEngines)}
         npuAvailable={npuSource !== undefined}
         inventorySort={inventorySort}
         onInventorySortChange={setInventorySort}
