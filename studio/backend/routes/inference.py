@@ -5636,7 +5636,7 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
-# Keyed requests that left Studio -> (time, routed model slot, cancelled); a cancelled one's slot frees up to seconds later.
+# Keyed requests that left Studio: key -> (monotonic time, routed slot, cancelled).
 _RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
 _RECENT_EXIT_TTL_S = 30.0
 
@@ -5651,7 +5651,7 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
-    # Oldest first, so pruning stops at the first live entry instead of scanning every request.
+    # Oldest first, so pruning stops at the first live entry.
     while _RECENT_EXITS and now - next(iter(_RECENT_EXITS.values()))[0] > _RECENT_EXIT_TTL_S:
         _RECENT_EXITS.popitem(last = False)
 
@@ -25038,14 +25038,7 @@ async def _cancel_id_state(cancel_id: str) -> dict:
 
 @studio_router.get("/cancel/{cancel_id}")
 async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
-    """State of the requests registered under a cancel_id.
-
-    running        - registered and not cancelled.
-    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
-                     decoding it after Studio closed the connection.
-    cancel_pending - cancel stashed before the request registered; applied when it does.
-    stopped        - not running in Studio or llama-server, or the id was never seen.
-    """
+    """Running, cancelling (Studio or llama-server still holds it), cancel_pending, or stopped."""
     return await _cancel_id_state(cancel_id)
 
 
