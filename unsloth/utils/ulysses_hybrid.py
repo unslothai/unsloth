@@ -836,7 +836,22 @@ def _chunked_masked_attention(
 
     total = query.shape[2]
     grad = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
-    if grad and query.dtype in (torch.float16, torch.bfloat16):
+    bands = None
+    if (
+        grad
+        and window is not None
+        and window <= rows
+        and rows % 16 == 0
+        and total >= 8 * rows
+        and query.dtype == key.dtype == value.dtype
+        and query.dtype in (torch.float16, torch.bfloat16)
+    ):
+        # An aligned window fits in the preceding and current blocks. Each KV row
+        # has at most two contributions, so there is only one rounded addition.
+        # Split the even and odd windows separately to bound each slice backward.
+        sizes = [rows] + [min(2 * rows, total - i) for i in range(rows, total, 2 * rows)]
+        bands = [(x.split(sizes, dim = 2), x.split(2 * rows, dim = 2)) for x in (key, value)]
+    elif grad and query.dtype in (torch.float16, torch.bfloat16):
         # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
         key, value = key.float(), value.float()
     outs = []
@@ -861,7 +876,12 @@ def _chunked_masked_attention(
             mask = _chunk_mask(lo, hi, key_lo, q.device, q.dtype, window, cu_seqlens)
             return attention_fn(shard, q, k.to(q.dtype), v.to(q.dtype), mask, **kwargs)[0]
 
-        args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        if bands is None:
+            args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        else:
+            i = lo // rows
+            offset = key_lo - max(0, lo - rows)
+            args = (q_rows, *(pair[i % 2][i // 2].narrow(2, offset, hi - key_lo) for pair in bands))
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
     return torch.cat(outs, dim = 1)
 
