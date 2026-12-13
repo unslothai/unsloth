@@ -549,6 +549,7 @@ export const es419 = {
       requestEditsPrompt: "Edita {name}: ",
       preview: "Vista previa",
       source: "Código fuente",
+      changes: "Cambios",
       viewMode: "Vista del archivo",
       runAgain: "Ejecutar de nuevo",
       console: "Consola",
@@ -801,6 +802,13 @@ export const es419 = {
     seedPlaceholder: "Predeterminado del motor",
     seedHelp:
       "Establece la semilla aleatoria del motor. Los chats simultáneos aún pueden cambiar las respuestas muestreadas.",
+    strataMtp: "Capa de borrador (MTP)",
+    strataAuto: "Automático",
+    strataOn: "Activado",
+    strataOff: "Desactivado",
+    strataMtpHelp: "Adivina varios tokens por adelantado para que las respuestas lleguen más rápido. Desactivado usa cerca de 1 GB menos de memoria de GPU.",
+    strataParallel: "Solicitudes en paralelo",
+    strataParallelHelp: "Cuántas solicitudes responde Strata a la vez. Automático lo ajusta a la GPU. Algunos modelos responden una a la vez.",
     default: "Predeterminado",
     installRequired: "requiere instalación",
     ownerRequired: "Pide al propietario de Unsloth que instale este motor.",
@@ -1044,6 +1052,11 @@ export const es419 = {
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",
+    sortAndFilter: "Ordenar y filtrar",
+    allTypes: "Todos los tipos",
+    editedOnly: "Solo archivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Me alegra verte",
@@ -1484,6 +1497,10 @@ export const es419 = {
       active: "Activada",
       inactive: "Desactivada",
       regenerate: "Regenerar código de configuración",
+      setupPending: "Pendiente",
+      setupWaiting: "Aún no inició sesión con el código de configuración.",
+      setupExpired: "El código de configuración venció. Usa Regenerar código de configuración para crear uno nuevo.",
+      setupPasswordNotSet: "Usó el código de configuración pero no eligió una contraseña. Si no puede entrar, usa Regenerar código de configuración.",
       resetTitle: "¿Restablecer la contraseña de {username}?",
       resetDescription:
         "Regenerar el código de configuración reemplaza la contraseña de {username}, cierra sus sesiones y revoca sus claves de API. Dale el código nuevo para que vuelva a elegir una contraseña.",
@@ -1782,14 +1799,12 @@ export const es419 = {
     },
     keyboardShortcuts: {
       title: "Atajos de teclado",
-      intro:
-        "Para cambiar un atajo, selecciona la combinación de teclas y luego presiona las nuevas teclas",
+      intro: "Revisa y cambia los atajos de teclado",
       searchPlaceholder: "Buscar atajos…",
       keystrokePlaceholder: "Presiona un atajo para buscar",
       searchByKeystrokes: "Buscar por teclas",
       searchByName: "Buscar por nombre",
       noResults: "Ningún atajo coincide con esa búsqueda.",
-      unassigned: "Sin asignar",
       recording: "Presiona la secuencia de teclas",
       needsModifier:
         "Agrega ⌘, Ctrl o Alt. Una tecla sola capturaría lo que escribes.",
@@ -1805,6 +1820,10 @@ export const es419 = {
       altGraphUnsupported:
         "Las combinaciones con AltGr no se pueden usar como atajos.",
       desktopOnly: "Solo en la aplicación de escritorio",
+      all: "Todos",
+      addShortcut: "Agregar atajo",
+      remove: "Quitar atajo",
+      sendMultilineDescription: "Enter para enviar una sola línea o {mod} para enviar un mensaje de varias líneas",
       groups: {
         composer: "Redactor",
         chat: "Chat",
@@ -1848,6 +1867,10 @@ export const es419 = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar los servidores MCP de este chat",
+        },
+        openChatFiles: {
+          label: "Archivos del chat",
+          description: "Mostrar los archivos de este chat",
         },
         logOut: {
           label: "Cerrar sesión",
@@ -3777,6 +3800,8 @@ export const es419 = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },
         thinkingTools: { title: "Razonamiento y herramientas" },
@@ -4812,6 +4837,9 @@ export const es419 = {
       overrideHint: "Automático elige el modo más rápido que cabe. Desmarca una GPU para dejarla libre para el chat u otro entrenamiento.",
       modeLabel: "Modo",
       specLabel: "Distribución",
+      rowShardedEmbedding: "Embedding fragmentado por filas",
+      rowShardedEmbeddingHint:
+        "Ajuste completo con FSDP2: cada GPU consulta solo sus propias filas de un embedding de entrada entrenable, así que la tabla completa nunca se reúne. Ayuda con vocabularios grandes. Se ignora cuando el embedding se descarga a la CPU.",
       unavailable: "No disponible aquí",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rango {rank} · GPU {index}",
@@ -5240,6 +5268,10 @@ export const es419 = {
       drafterRetrainMtp: "Vuelve a entrenar la cabeza MTP de este modelo",
       drafterEagle3:
         "Entrena un modelo de borrador EAGLE-3 (este modelo no tiene cabeza MTP)",
+      drafterDspark: "Entrena un drafter DSpark para llama.cpp (modelos Qwen3)",
+      drafterStrategy: "Tipo de drafter",
+      drafterStrategyAuto: "Automático (cabeza MTP o EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Datos de entrenamiento",
       drafterDataSourceDataset: "Respuestas del conjunto de datos",
       drafterDataSourceRegenerate:
@@ -5369,6 +5401,8 @@ export const es419 = {
       loraBasePrecisionTooltip: "Cuantiza los pesos base congelados mientras se carga el modelo de 16 bits, en lugar de QLoRA de 4 bits. FP8 LoRA mantiene una base de 16 bits y ejecuta sus multiplicaciones de matrices en FP8 (NVIDIA L4 / RTX 40 o posterior). FP8 y FP8 block guardan los pesos en FP8 (H100 o posterior). NVFP4 y MXFP4 los guardan en 4 bits. Solo LoRA; desactiva QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Entrenamiento consciente de la cuantización: simula este formato cuantizado durante el entrenamiento para que el modelo siga siendo preciso al exportarlo en él. Entrena sobre una base de 16 bits, así que usa más VRAM que QLoRA.",
+      qatDistill: "Destilación QAT",
+      qatDistillTooltip: "Destila el modelo QAT desde su propia base de 16 bits: la pérdida mezcla (1 - peso) × entropía cruzada con peso × destilación del mismo modelo sin adaptadores ni cuantizadores simulados. 0 la desactiva (QAT normal), 1 es destilación pura. Requiere un esquema QAT y LoRA.",
       fullFinetuningPrecision: "Precisión del ajuste completo",
       fullFinetuningPrecisionTooltip: "Solo ajuste fino completo. INT8 ejecuta la mayoría de las multiplicaciones de matrices de las capas lineales en INT8 en lugar de 16 bits; los pesos, el optimizador y el modelo guardado siguen en 16 bits y el uso de memoria no cambia. Medido alrededor de 1,3x más rápido por paso en RTX 3090 y RTX 5090, con la pérdida de evaluación a menos de un 0,2 %; otras GPU todavía no se midieron. Más útil en GPU sin FP8, como las RTX 30. Solo NVIDIA; desactiva QAT.",
       precisionDefault: "Predeterminado",
@@ -5385,6 +5419,8 @@ export const es419 = {
       prefetchDepth: "Profundidad de precarga",
       prefetchDepthTooltip:
         "Cuántas capas trasladadas se copian antes de la que se ejecuta. Auto empieza en 1 y solo mantiene más si reduce de forma medible la espera de copias.",
+      offloadExpertLoraLowerRank: "Rango LoRA menor para expertos",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE con descarga automática: si ningún número de capas descargadas deja espacio para este rango LoRA en las capas de expertos, se entrenan con rango 8 o 4 en lugar de omitirlas. Misma escala de actualización, más parámetros entrenables, pasos más lentos.",
       offloadPanelTitle: "Capas trasladadas",
       offloadPanelGpu: "En la GPU",
       offloadPanelHost: "En la RAM del sistema",
@@ -5874,16 +5910,30 @@ export const es419 = {
       toneFormal: "Formal",
       toneCasual: "Informal",
       auto: "Traducir mientras escribes",
-      autoDescription:
-        "Comienza cuando el modelo está cargado. Escribir nunca inicia una descarga.",
+      autoDescription: "Empieza en cuanto se carga el modelo.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
+      saveHistoryDescription: "Sincronizado en tus dispositivos.",
       showPrompt: "Mostrar prompt",
-      showPromptDescription:
-        "Consulta las instrucciones exactas enviadas al modelo.",
+      showPromptDescription: "Ver lo que se envía al modelo.",
       keepNames: "Conservar nombres originales",
-      keepNamesDescription:
-        "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
+      keepNamesDescription: "Como डेविन वे (Devin Way).",
+      autoCopy: "Copiar después de traducir",
+      autoCopyDescription: "Copia cada resultado terminado.",
+      markdown: "Vista previa de Markdown",
+      markdownDescription: "Da formato a títulos, listas y tablas.",
+      scrollSync: "Sincronizar desplazamiento",
+      scrollSyncDescription: "Ambos paneles se desplazan juntos.",
+      bidirectional: "Traducir en ambos sentidos",
+      bidirectionalDescription: "El texto detectado pasa al otro idioma.",
+      pairFirst: "Primer idioma",
+      pairSecond: "Segundo idioma",
+      temperature: "Temperatura",
+      topP: "Top P",
+      title: "Configuración de traducción",
+      sectionGeneral: "General",
+      sectionResult: "Resultado",
+      sectionLanguages: "Idiomas",
+      sectionModel: "Parámetros del modelo",
     },
     history: {
       notSaved: "No se guardó en el historial.",
@@ -5975,6 +6025,11 @@ export const es419 = {
     deleteBody: "Sus chats se quedan en tu historial, pero {name} ya no podrá responder en ellos.",
     deleted: "{name} eliminado",
     deleteFailed: "No se pudo eliminar el personaje",
+    deleteManyTitle: "¿Eliminar {count} personajes?",
+    deleteManyBody: "Sus chats se quedan en tu historial, pero estos personajes ya no podrán responder en ellos.",
+    deletedMany: "Se eliminaron {count} personajes",
+    selectCharacter: "Seleccionar a {name}",
+    clearSelection: "Borrar selección",
     allCharacters: "Todos los personajes",
     notFound: "Este personaje ya no existe.",
     profile: {

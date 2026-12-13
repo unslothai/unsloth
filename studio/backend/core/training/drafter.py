@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speculative drafter after fine-tune: retrain native MTP, else EAGLE-3; never a fresh MTP head."""
+"""Drafter after fine-tune: retrain native MTP, else EAGLE-3, never a fresh MTP head; DSpark only by name."""
 
 from __future__ import annotations
 
@@ -21,10 +21,13 @@ logger = get_logger(__name__)
 
 DRAFTER_MANIFEST = "drafter.json"
 EAGLE3_DIRNAME = "eagle3"
+DSPARK_DIRNAME = "dspark"
 MTP_HEAD_FILE = "mtp_head.safetensors"
 # The MTP head is pretrained: at 1e-4, 600 answers made a fine-tuned Qwen3.5-2B's head draft worse than
 # stock in llama.cpp (acceptance 0.740 -> 0.655), at 2e-5 better (0.755). EAGLE-3 starts from scratch.
-DEFAULT_LR = {"mtp": 2e-5, "eagle3": 3e-4}
+DEFAULT_LR = {"mtp": 2e-5, "eagle3": 3e-4, "dspark": 3e-4}
+# Qwen3DSparkDrafter copies the target's Qwen3 layers, so other architectures don't fit.
+_DSPARK_TARGETS = {"qwen3"}
 
 # Families vLLM serves with its MTP proposer (vllm/config/speculative.py, 0.31.0).
 _VLLM_MTP_FAMILIES = {
@@ -165,6 +168,19 @@ def eagle3_support(config) -> tuple[bool, bool, Optional[str]]:
     return vllm, llama_cpp, None
 
 
+def dspark_support(config) -> tuple[bool, Optional[str]]:
+    model_type = getattr(config, "model_type", None)
+    if model_type not in _DSPARK_TARGETS:
+        return False, f"DSpark drafters train only for Qwen3 targets, not `{model_type}`."
+    try:
+        import unsloth_zoo.speculative.dspark  # noqa: F401
+    except ImportError as exc:
+        return False, (
+            f"DSpark drafter training needs a newer unsloth_zoo (pip install -U unsloth_zoo): {exc}"
+        )[:400]
+    return True, None
+
+
 _CAPABILITY_CACHE: dict = {}
 _CAPABILITY_TTL_S = 600
 _TOKEN_ENV = "UNSLOTH_DRAFTER_PROBE_TOKEN"
@@ -240,6 +256,7 @@ def _probe_capability(model_name: str, hf_token, key) -> dict:
             "reason": "Could not check this model for drafter support.",
             "vllm": False,
             "llama_cpp": False,
+            "dspark": False,
             # Not an answer about the model: the Train tab asks again.
             "inconclusive": True,
         }
@@ -261,6 +278,7 @@ def capability_in_process(
         "reason": None,
         "vllm": False,
         "llama_cpp": False,
+        "dspark": False,
     }
     try:
         import unsloth_zoo.speculative.eagle3  # noqa: F401
@@ -277,6 +295,7 @@ def capability_in_process(
     except Exception as exc:
         result["reason"] = f"Could not read the model config: {exc}"
         return result
+    result["dspark"], result["dspark_reason"] = dspark_support(config)
     family, status = _mtp_family(config)
     mtp_source = _find_mtp_source(source, config, repo_id) if family is not None else None
     if mtp_source is not None:
@@ -308,6 +327,12 @@ def resolve_strategy(requested: str, capability: dict) -> tuple[Optional[str], O
         return None, capability.get("reason") or "No drafter is available for this model."
     if requested in (None, "auto"):
         return capability["strategy"], None
+    if requested == "dspark":
+        if capability.get("dspark"):
+            return "dspark", None
+        return None, capability.get(
+            "dspark_reason"
+        ) or "DSpark drafters train only for Qwen3 targets."
     if requested == "mtp" and not capability.get("has_native_mtp"):
         return None, "This model has no native MTP head; use EAGLE-3."
     if requested == "eagle3" and capability.get("strategy") != "eagle3":
@@ -525,6 +550,41 @@ def regenerate_examples(
     return out
 
 
+DSPARK_DRAFT_LAYERS = 5
+
+
+def dspark_target_layer_ids(num_target_layers: int, count: int = DSPARK_DRAFT_LAYERS) -> list[int]:
+    """Target layer indices spread from 1 to n-3 (the DFlash/DSpark recipe), deduplicated for shallow targets."""
+    n = int(num_target_layers)
+    if n <= 1:
+        return [0]
+    start, end = 1, max(1, n - 3)
+    if count <= 1 or end <= start:
+        return sorted({min(start, n - 1), min(end, n - 1)})
+    ids = [round(start + i * (end - start) / (count - 1)) for i in range(count)]
+    return sorted({min(max(i, 0), n - 1) for i in ids})
+
+
+def dspark_mask_token_id(text_config, tokenizer) -> int:
+    """Mask id: an unused embedding row (Qwen3 pads its vocab); else pad unless EOS; else the last row."""
+    vocab = int(getattr(text_config, "vocab_size"))
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    try:
+        used = len(text_tokenizer)
+    except TypeError:
+        used = vocab
+    if used < vocab:
+        return used
+    pad = getattr(text_tokenizer, "pad_token_id", None)
+    if (
+        isinstance(pad, int)
+        and pad != getattr(text_tokenizer, "eos_token_id", None)
+        and pad < vocab
+    ):
+        return pad
+    return vocab - 1
+
+
 # ---------------------------------------------------------------- phase
 
 
@@ -550,7 +610,11 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
             logs = logs or {}
             loss = logs.get("loss", logs.get("mtp_loss_0"))
             top1 = logs.get(
-                "mtp_top1_0", logs.get("eagle3_acc_0", logs.get("top1", logs.get("acc_0")))
+                "mtp_top1_0",
+                logs.get(
+                    "eagle3_acc_0",
+                    logs.get("top1", logs.get("acc_0", logs.get("dspark_top1_0"))),
+                ),
             )
             _send_counted_progress(
                 event_queue,
@@ -583,7 +647,13 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
     return _DrafterProgress()
 
 
-_LABEL = {"mtp": "MTP head", "eagle3": "EAGLE-3"}
+_LABEL = {"mtp": "MTP head", "eagle3": "EAGLE-3", "dspark": "DSpark"}
+
+
+def drafter_saved_note(strategy: str) -> str:
+    """The line the run's completion message adds once a drafter is saved."""
+    label = "MTP head" if strategy == "mtp" else f"{_LABEL.get(strategy, strategy)} drafter"
+    return f"\nTrained {label} saved with the model."
 
 
 def _training_args(cls, output_dir: str, cfg: dict, strategy: str, seed: int, extra: dict):
@@ -656,7 +726,11 @@ def read_manifest(directory: Optional[str]) -> Optional[dict]:
             data = json.load(f)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and data.get("strategy") in ("mtp", "eagle3") else None
+    return (
+        data
+        if isinstance(data, dict) and data.get("strategy") in ("mtp", "eagle3", "dspark")
+        else None
+    )
 
 
 def run_drafter_phase(
@@ -767,6 +841,30 @@ def run_drafter_phase(
                 train_dataset = train_dataset,
                 processing_class = tokenizer,
             )
+        elif strategy == "dspark":
+            from unsloth_zoo.speculative import (
+                DSparkTrainingArguments,
+                Qwen3DSparkDrafter,
+                UnslothDSparkTrainer,
+            )
+
+            n_target = int(getattr(text_config, "num_hidden_layers"))
+            head = Qwen3DSparkDrafter.from_target(
+                model,
+                target_layer_ids = dspark_target_layer_ids(n_target),
+                mask_token_id = dspark_mask_token_id(text_config, tokenizer),
+                num_draft_layers = DSPARK_DRAFT_LAYERS,
+                # Slot j predicts token a+j+1; llama.cpp caps the block's drafts at spec_draft_n_max = steps.
+                block_size = steps + 1,
+            )
+            args = _training_args(DSparkTrainingArguments, ckpt_dir, cfg, strategy, seed, {})
+            drafter_trainer = UnslothDSparkTrainer(
+                model = head,
+                target_model = model,
+                args = args,
+                train_dataset = train_dataset,
+                processing_class = tokenizer,
+            )
         else:
             from unsloth_zoo.speculative import (
                 Eagle3TrainingArguments,
@@ -806,7 +904,15 @@ def run_drafter_phase(
             for key, value in entry.items():
                 if (
                     key.startswith(
-                        ("mtp_top1_", "mtp_loss_", "eagle3_acc_", "eagle3_loss_", "acc_", "top1")
+                        (
+                            "mtp_top1_",
+                            "mtp_loss_",
+                            "eagle3_acc_",
+                            "eagle3_loss_",
+                            "acc_",
+                            "top1",
+                            "dspark_",
+                        )
                     )
                     and key not in metrics
                 ):
@@ -828,6 +934,8 @@ def run_drafter_phase(
                 "llama_cpp": bool(capability.get("llama_cpp")),
             },
         }
+        if strategy == "dspark":
+            manifest["engines"] = {"vllm": False, "llama_cpp": True}
         if should_stop():
             _discard(output_dir, strategy, head = head, model = model)
             return None
@@ -844,6 +952,17 @@ def run_drafter_phase(
                 llama_cpp_status = status,
                 vllm = {"method": "mtp", "num_speculative_tokens": steps},
                 llama_cpp = {"spec_type": "draft-mtp", "spec_draft_n_max": steps},
+            )
+        elif strategy == "dspark":
+            dspark_dir = os.path.join(output_dir, DSPARK_DIRNAME)
+            shutil.rmtree(dspark_dir, ignore_errors = True)
+            head.save_pretrained(dspark_dir)
+            manifest["files"] = [DSPARK_DIRNAME]
+            manifest.update(
+                target_layer_ids = list(head.target_layer_ids),
+                block_size = int(head.block_size),
+                mask_token_id = int(head.mask_token_id),
+                llama_cpp = {"spec_type": "draft-dspark", "spec_draft_n_max": steps},
             )
         else:
             from unsloth_zoo.speculative import save_eagle3_drafter
@@ -871,7 +990,9 @@ def run_drafter_phase(
                 "step": None,
                 "total_steps": None,
                 "loss": metrics.get("train_loss"),
-                "top1": metrics.get("mtp_top1_0", metrics.get("eagle3_acc_0")),
+                "top1": metrics.get(
+                    "mtp_top1_0", metrics.get("eagle3_acc_0", metrics.get("dspark_top1_0"))
+                ),
                 "state": "done",
                 "ts": time.time(),
             }
@@ -936,7 +1057,7 @@ def _discard(
             object.__delattr__(model, "_unsloth_mtp_head")
         except AttributeError:
             pass
-    for name in (EAGLE3_DIRNAME, "drafter_tmp", DRAFTER_MANIFEST, MTP_HEAD_FILE):
+    for name in (EAGLE3_DIRNAME, DSPARK_DIRNAME, "drafter_tmp", DRAFTER_MANIFEST, MTP_HEAD_FILE):
         path = os.path.join(output_dir, name)
         if os.path.isdir(path):
             shutil.rmtree(path, ignore_errors = True)

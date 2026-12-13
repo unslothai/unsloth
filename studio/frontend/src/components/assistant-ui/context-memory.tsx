@@ -4,6 +4,7 @@ import { ContextMemorySection } from "@/components/context-memory-section";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import {
   loadChatContextMemory,
+  type MemoryConnection,
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
@@ -13,22 +14,28 @@ import { useCallback } from "react";
 export function ContextMemory({
   threadId,
   contextLength,
+  connection,
   onChange,
 }: {
   threadId: string;
-  contextLength: number;
+  contextLength: number | null;
+  connection?: MemoryConnection | null;
   onChange: () => void;
 }) {
   const t = useT();
   const running = useAuiState(({ thread }) => thread.isRunning);
+  const providerType = connection?.providerType;
+  const providerId = connection?.providerId;
+  const model = connection?.model;
   const load = useCallback(
     () =>
       loadChatContextMemory(
         threadId,
         contextLength,
         t("context.memoryLoadFailed"),
+        { providerType, providerId, model },
       ),
-    [threadId, contextLength, t],
+    [threadId, contextLength, providerType, providerId, model, t],
   );
   async function setEnabled(enabled: boolean) {
     await requestLearnedMemory(

@@ -374,3 +374,26 @@ export function insertAtCaret(
   const { selectionStart, selectionEnd, value } = input;
   fallback(value.slice(0, selectionStart) + text + value.slice(selectionEnd), selectionStart + text.length);
 }
+
+interface MarkdownPasteEvent {
+  clipboardData: (Pick<DataTransfer, "getData" | "types"> & { files?: ArrayLike<unknown> }) | null;
+  currentTarget: HTMLTextAreaElement;
+  preventDefault: () => void;
+}
+
+export function pasteAsMarkdown(
+  event: MarkdownPasteEvent,
+  setText: (next: string) => void,
+  parse?: (html: string) => PasteNode | null,
+): void {
+  // Files go to the input's own paste handling, so a copied image still attaches.
+  if (event.clipboardData?.files?.length) return;
+  const markdown = richPasteMarkdown(event.clipboardData, parse);
+  if (markdown === null) return;
+  event.preventDefault();
+  const input = event.currentTarget;
+  insertAtCaret(input, markdown, (next, caret) => {
+    setText(next);
+    requestAnimationFrame(() => input.setSelectionRange(caret, caret));
+  });
+}
