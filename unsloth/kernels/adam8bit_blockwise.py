@@ -677,9 +677,12 @@ def _key(kernel, device, args, constexprs):
         ],
     )
     if _HIP:
-        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail
+        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail.
+        # Triton <= 3.9 uses size <= 2**31 - 1, newer Triton size <= 2**31 - 2: key on both.
         key += tuple(
-            a.untyped_storage().size() < _INT32 for a in args if isinstance(a, torch.Tensor)
+            (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
+            for a in args
+            if isinstance(a, torch.Tensor)
         )
     return key
 
