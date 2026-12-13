@@ -78,6 +78,15 @@ export function writeProjectTreeState(
   }
 }
 
+/** `window.localStorage` itself can throw (denied storage); resolve it safely. */
+export function safeLocalStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 export function initialOpenIds(
   storage: StorageLike | null | undefined,
   kind: "openProjectIds" | "openFolderIds",

@@ -10,6 +10,7 @@ import {
   parseProjectTreeState,
   pruneProjectTreeState,
   readProjectTreeState,
+  safeLocalStorage,
   writeProjectTreeState,
 } from "../src/features/chat/utils/project-tree-state.ts";
 
@@ -95,4 +96,27 @@ test("pruning drops ids for deleted projects and folders", () => {
 
 test("storage key is namespaced", () => {
   assert.equal(PROJECT_TREE_STATE_KEY, "unsloth:projects-page-tree-state");
+});
+
+test("safeLocalStorage survives a throwing storage getter", () => {
+  const hadWindow = "window" in globalThis;
+  const prev = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    get() {
+      throw new Error("denied");
+    },
+  });
+  try {
+    assert.equal(safeLocalStorage(), null);
+  } finally {
+    if (hadWindow) {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: prev,
+      });
+    } else {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+  }
 });

@@ -111,6 +111,7 @@ import {
 import { useFileProjectInSection } from "./hooks/use-file-project-in-section";
 import {
   initialOpenIds,
+  safeLocalStorage,
   writeProjectTreeState,
 } from "./utils/project-tree-state";
 import {
@@ -226,7 +227,7 @@ export function ProjectsPage({
   const locale = useLocale();
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
-  const { projects, hasLoaded } = useChatProjects();
+  const { projects, hasLoaded, loadFailed } = useChatProjects();
 
   const [query, setQuery] = useState("");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
@@ -271,7 +272,7 @@ export function ProjectsPage({
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
     () =>
       initialOpenIds(
-        typeof window === "undefined" ? null : window.localStorage,
+        safeLocalStorage(),
         "openFolderIds",
       ),
   );
@@ -293,14 +294,14 @@ export function ProjectsPage({
   const [openProjectIds, setOpenProjectIds] = useState<ReadonlySet<string>>(
     () =>
       initialOpenIds(
-        typeof window === "undefined" ? null : window.localStorage,
+        safeLocalStorage(),
         "openProjectIds",
       ),
   );
   // Remember expanded projects/folders across reloads (#22213).
   useEffect(() => {
     writeProjectTreeState(
-      typeof window === "undefined" ? null : window.localStorage,
+      safeLocalStorage(),
       {
         openProjectIds: [...openProjectIds],
         openFolderIds: [...openFolderIds],
@@ -313,7 +314,9 @@ export function ProjectsPage({
   // the pruned sets feed the very next render and the persistence effect above.
   const [prevValidProjects, setPrevValidProjects] = useState<ReadonlySet<string> | null>(null);
   const [prevValidFolders, setPrevValidFolders] = useState<ReadonlySet<string> | null>(null);
-  if (hasLoaded) {
+  // A failed first load leaves projects empty but hasLoaded true; pruning then
+  // would wipe remembered expansion for good. Only prune after a successful load.
+  if (hasLoaded && !loadFailed) {
     const validProjects = new Set(projects.map((project) => project.id));
     const projectsKey = [...validProjects].sort().join("\u0000");
     const prevProjectsKey = prevValidProjects
@@ -392,6 +395,21 @@ export function ProjectsPage({
   useEffect(() => {
     openProjectIdsRef.current = openProjectIds;
   }, [openProjectIds]);
+  // Projects restored as expanded (reload/remount) have no cached chats yet:
+  // fetch them once the project list is known-good, like a disclosure click.
+  const restoredLoadsRef = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!hasLoaded || loadFailed) return;
+    for (const project of projects) {
+      if (!openProjectIds.has(project.id)) continue;
+      if (restoredLoadsRef.current.has(project.id)) continue;
+      if (projectChats[project.id] !== undefined) continue;
+      restoredLoadsRef.current = new Set(restoredLoadsRef.current).add(project.id);
+      // Silent: an undefined cache already renders the skeleton.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot restore load; the ref guards re-entry.
+      loadProjectChats(project.id, true);
+    }
+  }, [hasLoaded, loadFailed, projects, openProjectIds, projectChats, loadProjectChats]);
   useEffect(() => {
     const debounce = createHistoryRefreshDebounce(
       () => {
