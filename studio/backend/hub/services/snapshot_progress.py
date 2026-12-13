@@ -360,8 +360,7 @@ def manifest_matches_download(
 
 
 def manifest_names_other_hashes(
-    manifest: Optional[download_manifest.Manifest],
-    expected_hashes: "frozenset[str]",
+    manifest: Optional[download_manifest.Manifest], expected_hashes: "frozenset[str]"
 ) -> bool:
     """Whether ``manifest`` records a file content other than the ``expected_hashes`` this download resolves to, i.e. it was written for another revision. Unknown on either side is no evidence."""
     if manifest is None or not expected_hashes:
