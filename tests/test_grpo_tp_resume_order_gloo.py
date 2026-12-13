@@ -174,6 +174,7 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
         if order == "transformers_4":
             loader.set_epoch(1)
             loader = data_loader.skip_first_batches(loader, 2)
+            loader.iteration = 0  # accelerate < 1.15 rebuilds the skipped loader at iteration 0
         else:
             loader = data_loader.skip_first_batches(loader, 2)
             loader.set_epoch(1)
@@ -183,3 +184,39 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
         got = [int(x) for batch in loader for x in batch]
         assert got == perms[1][rank::dp][2:], (rank, got, perms)
         assert 1 in rows.epochs, rows.epochs
+
+
+def test_length_grouped_resume_ignores_the_stale_skip_loader_epoch():
+    # dp x tp: its set_epoch is not monotone, so the RepeatSampler skip forward must not hand it the skipped
+    # loader's stale set_epoch(0) (accelerate < 1.15).
+    dp = 2
+    data_loader = pytest.importorskip("accelerate.data_loader")
+    import torch
+    from transformers import trainer_pt_utils
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_tp_native_oracle import tpn
+
+    args = type("Args", (), {"seed": 321, "data_seed": None})()
+    lengths = [3, 9, 1, 7, 5, 2, 8, 4, 6, 10, 11, 12, 13, 14, 15, 16]
+
+    def sampler(rank):
+        built = trainer_pt_utils.LengthGroupedSampler(2, lengths = lengths)
+        return tpn._tp_fix_train_sampler(built, args, dp, rank)
+
+    reference = sampler(0)
+    reference.set_epoch(1)
+    epoch_1 = [list(reference)[i : i + 2] for i in range(0, len(lengths), 2)]
+    for rank in range(dp):
+        loader = torch.utils.data.DataLoader(
+            list(range(len(lengths))), batch_size = 2, sampler = sampler(rank)
+        )
+        loader = data_loader.prepare_data_loader(
+            loader, num_processes = dp, process_index = rank, put_on_device = False
+        )
+        tpn._tp_forward_set_epoch(loader)
+        loader.set_epoch(1)
+        loader = data_loader.skip_first_batches(loader, 1)
+        loader.iteration = 0
+        got = [[int(x) for x in batch] for batch in loader]
+        assert got == epoch_1[rank::dp][1:], (rank, got, epoch_1)

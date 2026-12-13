@@ -8528,17 +8528,18 @@ def _tp_forward_set_epoch(data_loader):
         # accelerate < 1.7 and leaves Transformers 5.x only the BatchSampler to call.
         hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
         if callable(hook):
-            _tp_install_batch_set_epoch(shard, hook)
+            _tp_install_batch_set_epoch(shard, hook, through_skip = True)
         return
     from transformers import trainer_pt_utils
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
-    targets = []
+    targets, monotone = [], True
     for x in (inner, getattr(inner, "sampler", None)):
         if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
             rebalance is not None and type(x) is rebalance
         ):
             targets.append(x.set_epoch)
+            monotone = False
         elif callable(getattr(x, "_unsloth_tp_set_epoch", None)):
             targets.append(x._unsloth_tp_set_epoch)
     if not targets:
@@ -8548,11 +8549,14 @@ def _tp_forward_set_epoch(data_loader):
         for target in targets:
             target(epoch)
 
-    _tp_install_batch_set_epoch(shard, set_epoch)
+    # Only monotone hooks go through the skip loader: accelerate < 1.15 sends it set_epoch(0) after the real epoch.
+    _tp_install_batch_set_epoch(shard, set_epoch, through_skip = monotone)
 
 
-def _tp_install_batch_set_epoch(batch_sampler, set_epoch):
+def _tp_install_batch_set_epoch(batch_sampler, set_epoch, through_skip):
     batch_sampler.set_epoch = set_epoch
+    if not through_skip:
+        return
     batch_sampler._unsloth_tp_set_epoch_forward = True
     try:
         from accelerate.data_loader import SkipBatchSampler
