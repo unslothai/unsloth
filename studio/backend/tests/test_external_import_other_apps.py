@@ -376,6 +376,14 @@ def test_gemini_reimport_reparents_messages_moved_by_order(monkeypatch, tmp_path
     assert by_text["First answer"]["parentId"] == by_text["Hi"]["id"]
 
 
+def test_gemini_full_order_patch_is_not_a_rewrite(tmp_path):
+    path = tmp_path / "session-x.jsonl"
+    records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Hello")]
+    _write(path, [*records, {"$patch": {"orderIds": ["u1", "g1", "u1"]}}])
+    _, messages, rewrites, _ = gemini._replay(path)
+    assert [m["id"] for m in messages] == ["u1", "g1"] and rewrites == 0
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     _json(home / "projects.json", {"projects": {"/Users/me/app": "app"}})

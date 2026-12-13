@@ -117,27 +117,15 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
             if touched:
                 rewrite(set(ids[: min(ids.index(target_id) for target_id in touched)]))
             if isinstance(patch.get("orderIds"), list):
-                order = [str(target_id) for target_id in patch["orderIds"]]
-                ordered = [
-                    (target_id, messages[target_id]) for target_id in order if target_id in messages
-                ]
-                ordered_ids = {target_id for target_id, _ in ordered}
-                prefix = [
-                    (target_id, message)
-                    for target_id, message in messages.items()
-                    if target_id not in ordered_ids
-                ]
-                reordered = [*prefix, *ordered]
-                reordered_ids = [target_id for target_id, _ in reordered]
-                current_ids = list(messages)
-                if reordered_ids != current_ids:
-                    unchanged = set()
-                    for current_id, reordered_id in zip(current_ids, reordered_ids):
-                        if current_id != reordered_id:
-                            break
-                        unchanged.add(current_id)
-                    messages = dict(reordered)
-                    rewrite(unchanged)
+                # gemini-cli: unlisted messages keep their place ahead of the listed ones.
+                order = [i for i in dict.fromkeys(map(str, patch["orderIds"])) if i in messages]
+                current = list(messages)
+                listed = set(order)
+                reordered = [i for i in current if i not in listed] + order
+                if reordered != current:
+                    same = next(n for n, (a, b) in enumerate(zip(current, reordered)) if a != b)
+                    messages = {i: messages[i] for i in reordered}
+                    rewrite(set(current[:same]))
         elif "sessionId" in record:
             meta.update(record)
         elif record.get("id") is not None:
