@@ -89,7 +89,9 @@ FACTORIES = {
         "memory-record", query = {"profile": "default", "revision": "1"}
     ),
     "routes.settings:POST:/memory/records/{record_id}/action": Factory(
-        "memory-record", {"action": "pin", "revision": 1}, fragment = SENTINEL,
+        "memory-record",
+        {"action": "pin", "revision": 1},
+        fragment = SENTINEL,
         query = {"profile": "default"},
     ),
     "routes.settings:POST:/memory/conflicts/{conflict_id}/resolve": Factory(

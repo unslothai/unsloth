@@ -6838,7 +6838,10 @@ def put_learned_memory(
     from core.memory import dreaming
     from storage import studio_db
 
-    if payload.expected_account is not None and payload.expected_account != current_account().account_id:
+    if (
+        payload.expected_account is not None
+        and payload.expected_account != current_account().account_id
+    ):
         raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
     try:
         if payload.key is not None or payload.clear:
@@ -6989,7 +6992,11 @@ def _memory_target(
 
 
 def _memory_record_or_404(
-    conn, record_id: str, *, profile: str, project_id: Optional[str] = None,
+    conn,
+    record_id: str,
+    *,
+    profile: str,
+    project_id: Optional[str] = None,
     revision: Optional[int],
 ) -> dict:
     from core.memory import store
@@ -7092,7 +7099,9 @@ def get_memory_records(
             conflicts = store.list_conflicts(conn, profile = active_profile, scopes = scopes),
             status = store.status(conn),
             maintenance = dict(
-                last_dream_at = int(meta) if (meta := store._meta_get(conn, "last_dream_at")) else None,
+                last_dream_at = int(meta)
+                if (meta := store._meta_get(conn, "last_dream_at"))
+                else None,
                 worker_running = dreaming.worker_running(),
             ),
             settings = store.settings(),
@@ -7117,12 +7126,19 @@ def put_memory_record(
     project_id = _memory_project_id(payload.project_id)
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         if payload.id:
             previous = _memory_record_or_404(
-                conn, payload.id, profile = active_profile, project_id = project_id,
+                conn,
+                payload.id,
+                profile = active_profile,
+                project_id = project_id,
                 revision = payload.revision,
             )
             patch = {
@@ -7182,11 +7198,14 @@ def delete_memory_record(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         _memory_record_or_404(
             conn, record_id, profile = active_profile, project_id = project_id, revision = revision
@@ -7213,8 +7232,12 @@ def clear_memory_scope(
         raise HTTPException(status_code = 400, detail = "Choose a project to clear.")
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         if payload.scope == "all":
             # Every scope of this one profile in this account; other profiles
@@ -7248,14 +7271,20 @@ def memory_record_action(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         _memory_record_or_404(
-            conn, record_id, profile = active_profile, project_id = project_id,
+            conn,
+            record_id,
+            profile = active_profile,
+            project_id = project_id,
             revision = payload.revision,
         )
         if payload.action in ("pin", "unpin"):
@@ -7312,8 +7341,12 @@ def put_memory_summary(
         raise HTTPException(status_code = 409, detail = "Reload the summary before editing it.")
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         current = store.summary(
             conn, scope = payload.scope, project_id = project_id, profile = active_profile
@@ -7358,8 +7391,12 @@ def run_memory_maintenance(
         store.ensure_schema(conn)
         conn.commit()
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
     finally:
         conn.close()
@@ -7374,7 +7411,6 @@ def get_memory_settings(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming, store
-
     return dict(settings = store.settings(), status = dreaming.maintenance_status())
 
 
@@ -7416,7 +7452,6 @@ def put_memory_profile(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-
     with _memory_writer() as conn:
         return store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
 
@@ -7439,8 +7474,12 @@ def resolve_memory_conflict(
     project_id = _memory_project_id(project_id)
     with _memory_writer() as conn:
         active_profile, _, _ = _memory_target(
-            conn, thread_id = thread_id, requested = profile,
-            binding_version = binding_version, expected_account = expected_account, write = True,
+            conn,
+            thread_id = thread_id,
+            requested = profile,
+            binding_version = binding_version,
+            expected_account = expected_account,
+            write = True,
         )
         resolved = store.resolve_conflict(
             conn,

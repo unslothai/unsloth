@@ -56,7 +56,11 @@ def test_browser_memory_lifecycle(
             }
         )
 
-    def request(thread_id, text, message_id = None):
+    def request(
+        thread_id,
+        text,
+        message_id = None,
+    ):
         payload = SimpleNamespace(
             thread_id = thread_id,
             user_message_id = message_id,
@@ -379,7 +383,10 @@ def test_stale_operation_cannot_change_wording_key_or_target(db):
     replacement, _ = store.add(writer, scope = "personal", key = editor.key, fact = "User prefers linen.")
     writer.commit()
     writer.close()
-    assert conn.execute("SELECT COUNT(*) FROM memory_pending WHERE thread_id='chat'").fetchone()[0] == 2
+    assert (
+        conn.execute("SELECT COUNT(*) FROM memory_pending WHERE thread_id='chat'").fetchone()[0]
+        == 2
+    )
     assert dreaming.run_once(budget_seconds = None)["added"] == 0
     message("fresh", "What was my editor?")
     variants = [
@@ -653,7 +660,11 @@ def _ready(conn):
     conn.commit()
 
 
-def _maintain(conn, scope_key = "personal", profile = "default"):
+def _maintain(
+    conn,
+    scope_key = "personal",
+    profile = "default",
+):
     counts = dreaming._new_counts()
     dreaming._maintain_unit(conn, profile, scope_key, counts)
     conn.commit()

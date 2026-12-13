@@ -261,7 +261,9 @@ def update(
 def _check_profile(profile, expected_profile):
     # A caller that read one profile must not write another. Older clients
     # that name none may only edit the default profile's legacy memory.
-    if (expected_profile if expected_profile is not None else memory_store.DEFAULT_PROFILE) != profile:
+    if (
+        expected_profile if expected_profile is not None else memory_store.DEFAULT_PROFILE
+    ) != profile:
         raise ValueError("Memory profile changed. Read the latest memory before editing again.")
 
 
@@ -433,7 +435,6 @@ def _admit_turn(thread_id, message_id):
         conn.close()
     if promoted:
         from core.memory import dreaming
-
         dreaming.wake()
 
 

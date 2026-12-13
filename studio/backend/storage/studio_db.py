@@ -1742,6 +1742,7 @@ def get_connection(
                     # Memory's capture-admission triggers must exist before the first
                     # chat message, or a turn sent with capture on is never queued.
                     from core.memory.store import ensure_schema as _ensure_memory_schema
+
                     _ensure_memory_schema(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.

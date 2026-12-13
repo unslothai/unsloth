@@ -445,7 +445,9 @@ def test_connection_memory_is_sized_without_a_request_window(
     expected = memory.context("chat", expected_window)
     # Guidance travels outside the facts block; the facts must match the preview exactly.
     guidance = memory.MEMORY_GUIDANCE
-    assert str(sent.value) == (guidance + "\n\n" + expected["text"] if expected["text"] else guidance)
+    assert str(sent.value) == (
+        guidance + "\n\n" + expected["text"] if expected["text"] else guidance
+    )
     from routes.chat_history import get_memory_context
 
     preview = get_memory_context("chat", None, provider_type, None, "vendor/new-model", "t")
