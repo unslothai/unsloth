@@ -1639,6 +1639,8 @@ def prepare_gguf_int8(model):
         # Kept: int8 codes + fp32 row scales. Transient while quantizing the largest layer: its 16-bit decode
         # plus quantize_weight's fp32 row chunks (copy, rotation and rounding, 4096 rows each).
         need[device] = need.get(device, 0) + out_features * (in_features + 4)
+        if getattr(_int8_kernels(), "_CACHE_T", False):
+            need[device] += out_features * in_features  # the kept wq.T
         transient = in_features * (2 * out_features + 12 * min(out_features, 4096))
         peak[device] = max(peak.get(device, 0), transient)
     for device, nbytes in need.items():
@@ -1802,11 +1804,22 @@ class GgufInt8PackedState(GgufPackedState):
                 torch.autocast(_packed_home(self.module).type, enabled = False),
             ):
                 w = self.module.dequantize_weight(self.dtype)
-                wq, ws = _int8_kernels().quantize_weight(w)
+                i8 = _int8_kernels()
+                wq, ws = i8.quantize_weight(w)
                 del w
-            codes = (packed, version, wq, ws)
+                # UNSLOTH_INT8_LORA_CACHE_T=1: also keep wq.T for the input gradient (+1 byte per weight), as the
+                # 16-bit bases do, instead of transposing it in every dgrad call.
+                wqt = i8._fp8.fp8_transpose(wq) if getattr(i8, "_CACHE_T", False) else None
+            codes = (packed, version, wq, ws, wqt)
             self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
         return codes[2], codes[3]
+
+    def _codes_t(self):
+        """The kept wq.T of `_codes()` (UNSLOTH_INT8_LORA_CACHE_T=1), else None: dgrad transposes per call."""
+        codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
+        if codes is None or len(codes) < 5 or codes[0] is not self.packed:
+            return None
+        return codes[4]
 
     def _int8(self, X):
         if not (
@@ -1867,7 +1880,7 @@ class GgufInt8PackedState(GgufPackedState):
         X2 = X.reshape(-1, shape[-1])
         wq, ws = self._codes()
         if W is not None and _is_transposed(W):
-            y = i8.int8_lora_dgrad(X2, wq, ws, None, None)
+            y = i8.int8_lora_dgrad(X2, wq, ws, self._codes_t(), None)
         else:
             y = i8.int8_lora_fwd(X2, wq, ws)
         y = y.view(*shape[:-1], y.shape[-1])
@@ -1889,7 +1902,7 @@ class GgufInt8PackedState(GgufPackedState):
             i8 = _int8_kernels()
             wq, ws = self._codes()
             if W is not None and _is_transposed(W):
-                result = i8.int8_lora_dgrad(X, wq, ws, None, delta)
+                result = i8.int8_lora_dgrad(X, wq, ws, self._codes_t(), delta)
             else:
                 result = i8.int8_lora_fwd(X, wq, ws, delta)
         else:
@@ -1900,7 +1913,7 @@ class GgufInt8PackedState(GgufPackedState):
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
             wq, ws = self._codes()
-            return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
+            return _int8_kernels().int8_lora_dgrad(dY, wq, ws, self._codes_t(), delta)
         if _compiling():
             return delta.add_(self._packed_matmul(dY, W.t()))
         # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
@@ -1917,7 +1930,7 @@ class GgufInt8PackedState(GgufPackedState):
             W = self.packed
         if self._int8(dY2):
             wq, ws = self._codes()
-            result = _int8_kernels().int8_lora_dgrad(dY2, wq, ws, None, None)
+            result = _int8_kernels().int8_lora_dgrad(dY2, wq, ws, self._codes_t(), None)
         else:
             result = self._packed_matmul(dY2, W.t())
         return result.view(*shape[:-1], result.shape[-1])
