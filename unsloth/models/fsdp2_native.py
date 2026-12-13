@@ -6024,7 +6024,11 @@ def _dcp_export(optimizer):
         optimizer._unsloth_dcp_export = False
 
 
-def _decode_dcp_adamw4bit(root, state):
+def _decode_dcp_adamw4bit(
+    root,
+    state,
+    torchao = None,
+):
     entries = state.get("state", {})
     if not any(
         isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
@@ -6072,6 +6076,12 @@ def _decode_dcp_adamw4bit(root, state):
                     for key in ("exp_avg", "exp_avg_sq"):
                         entry[key] = entry[key][rows]
                 entry = AdamW4bit._export_shard(p, entry, group, codebook)
+            if torchao is not None:
+                # Match a dense DCP load into torchao's live buffers, including small dense shards.
+                for key in ("exp_avg", "exp_avg_sq"):
+                    buffer = torchao._new_buffer(p, key == "exp_avg")
+                    buffer.copy_(entry[key])
+                    entry[key] = buffer
             entries[name] = entry
 
 
@@ -6126,6 +6136,41 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
     state["param_groups"] = [saved[i] for i in range(len(saved))]
 
 
+def _torchao_dcp_copy_mode(optimizer):
+    """DCP copies directly between the saved shard and the destination buffer.
+    torchao's cross-format copy_ paths expect an ordinary tensor as the source."""
+    from .portable_resume import _torchao_low_bit
+
+    if not _torchao_low_bit(optimizer):
+        return contextlib.nullcontext()
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    try:
+        from torchao.optim.subclass_4bit import OptimState4bit
+        from torchao.optim.subclass_8bit import OptimState8bit
+    except ImportError:
+        return contextlib.nullcontext()
+
+    class _CopyMoments(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            if func is torch.ops.aten.copy_.default:
+                dst, src = args[:2]
+                if (type(dst), type(src)) in (
+                    (OptimState4bit, OptimState8bit),
+                    (OptimState8bit, OptimState4bit),
+                ):
+                    args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
+            return func(*args, **(kwargs or {}))
+
+    return _CopyMoments()
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -6162,7 +6207,8 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         _raise_agreed_failure(
             error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
         )
-    dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
+    with _torchao_dcp_copy_mode(optimizer):
+        dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
     # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
     _match_saved_groups(optimizer, state)
@@ -6179,12 +6225,22 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             )
         # torch's strict check refuses a trainable parameter without state; these were never stepped.
         options = StateDictOptions(full_state_dict = False, strict = False)
-    from .fsdp2_bnb_optim import rename_optimizer_state_for
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer, rename_optimizer_state_for
+    from .portable_resume import _torchao_low_bit
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
     if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
         _decode_dcp_adamw4bit(root, state)
         _fill_amsgrad_max(state)
+    elif (
+        is_local_shard_bnb_optimizer(optimizer)
+        and getattr(optimizer, "optimizer_name", None) == "adam"
+    ):
+        # Packed AdamW4bit codes have no state1 / state2: the bitsandbytes loader would keep the step
+        # and zero both moments.
+        _decode_dcp_adamw4bit(root, state)
+    elif _torchao_low_bit(optimizer):
+        _decode_dcp_adamw4bit(root, state, torchao = optimizer)
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
     set_optimizer_state_dict(
