@@ -85,7 +85,7 @@ def _expect(z):
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_VAE_OOM_RETRY", raising = False)
+    monkeypatch.delenv(O.OOM_RETRY_ENV, raising = False)
     _set_free(monkeypatch, 1)
     try:
         import diffusers.models.autoencoders.vae  # noqa: F401
