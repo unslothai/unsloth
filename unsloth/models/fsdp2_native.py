@@ -5330,13 +5330,17 @@ def _match_saved_groups(
 
 def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
-    if not getattr(optimizer, "_embedding_numels", ()):
-        return state
-    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-
-    if not isinstance(optimizer, AdamW4bitFromTrainer):
-        return state
     saved = state.get("param_groups", [])
+    if type(optimizer) in (torch.optim.Adam, torch.optim.AdamW):
+        # Only the writer (AdamW4bit, embedding_bits = 32) split the embeddings off.
+        if not any(g.get("optim_bits") == 32 for g in saved):
+            return state
+    else:
+        if not getattr(optimizer, "_embedding_numels", ()):
+            return state
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        if not isinstance(optimizer, AdamW4bitFromTrainer):
+            return state
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
     # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
     same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
@@ -5384,9 +5388,16 @@ def _embedding_load_state(root, optimizer, state):
     return dict(state, param_groups = groups)
 
 
-def native_load_optimizer(model, optimizer, path_or_state):
+def native_load_optimizer(
+    model,
+    optimizer,
+    path_or_state,
+    *,
+    trainer = None,
+):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
-    directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
+    directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice).
+    `trainer` lets a one-GPU (positional) file whose embedding groups differ be regrouped first."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
 
     state = path_or_state
@@ -5399,10 +5410,16 @@ def native_load_optimizer(model, optimizer, path_or_state):
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
     from .fsdp2_bnb_optim import rename_optimizer_state_for
-    from .portable_resume import as_named_state
+    from .portable_resume import _adamw_4bit, _is_named, _remap_embedding_bits, as_named_state
 
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
+    positional_origins = None
+    if trainer is not None and getattr(inner, "_embedding_numels", ()) and not _is_named(state):
+        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+            # embedding_bits changed to or from 32: map positions to live groups before naming them.
+            state = _remap_embedding_bits(trainer, inner, state)
+            positional_origins = inner.__dict__.pop("_unsloth_portable_groups", None)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     positional_packed = {}
     state = as_named_state(root, inner, state, packed_out = positional_packed)
@@ -5461,10 +5478,14 @@ def native_load_optimizer(model, optimizer, path_or_state):
                 for fqn, entry in (state.get("state") or {}).items()
             }
             full = False
+        load = _embedding_load_state(root, inner, state)
+        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+            # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
+            _match_saved_groups(inner, load, root, align_keys = True)
         set_optimizer_state_dict(
             root,
             inner,
-            _embedding_load_state(root, inner, state),
+            load,
             options = StateDictOptions(full_state_dict = full),
         )
     finally:
@@ -5487,6 +5508,9 @@ def native_load_optimizer(model, optimizer, path_or_state):
                     entry[key] = buffer
     _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
+    if positional_origins is not None:
+        # The scheduler still holds one entry per saved group.
+        inner.__dict__["_unsloth_embedding_origins"] = positional_origins
     return state
 
 
@@ -7043,6 +7067,7 @@ def _install_trainer_hooks():
             model,
             self.optimizer,
             os.path.join(checkpoint, _OPTIMIZER_DCP_DIR if sharded else _OPTIMIZER_NAME),
+            trainer = self,
         )
         from .portable_resume import remap_scheduler_state
 
