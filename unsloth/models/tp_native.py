@@ -9011,13 +9011,22 @@ def _load_optimizer_local_state(optimizer, saved):
     # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
     # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
         p = param_of[index]
         origin = {}
         from .portable_resume import _BNB_WRAPPED, _TORCH_ADAM_KEYS, _normalize_entry
 
-        if to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
+        if to_torch_adam and "m_codes" in entry and "v_codes" in entry:
+            # AdamW4bit keeps a plain param's packed 4-bit codes (DTensor params export dense moments): decode
+            # with the saved eps, which the 4-bit first moment depends on.
+            from ..optimizers.cpu_offload_step import float_moments
+
+            local = p._local_tensor if _is_dtensor(p) else p
+            origin = {"exp_avg": "m_codes", "exp_avg_sq": "v_codes"}
+            entry = float_moments(entry, local.shape, saved_eps[index])
+        elif to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
             converted = _normalize_entry(entry)
             if converted is None:
                 raise RuntimeError(
@@ -9051,6 +9060,14 @@ def _load_optimizer_local_state(optimizer, saved):
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
         param_groups = [dict(group) for group in param_groups]
         _align_param_group_keys(inner, {"param_groups": param_groups})
+        # An amsgrad receiver skips its state init for a non-empty entry: seed the running max with the decoded
+        # second moment (the saved optimizer kept no history of it).
+        for group in param_groups:
+            if group.get("amsgrad"):
+                for i in group["params"]:
+                    entry = state.get(i, {})
+                    if "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                        entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
     loaded = {"state": state, "param_groups": param_groups}
     if host:
         # The class method: the instance's load_state_dict is the offloader's override.
