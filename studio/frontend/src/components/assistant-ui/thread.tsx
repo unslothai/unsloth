@@ -176,6 +176,7 @@ import {
   isPlainPasteChord,
   plainPasteStillCounts,
   insertAtCaret,
+  pasteAsMarkdown,
   richPasteMarkdown,
   currentDictationEntryMode,
   isStudioDictationAvailable,
@@ -216,6 +217,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -310,8 +312,8 @@ import {
   CONTINUATION_RUN_CONFIG_KEY,
   type ContinuationRequest,
   carriedThought,
-  incompleteLabel,
-  incompleteRemedy,
+  incompleteNoticeKey,
+  incompleteRemedyKey,
   isContinuableContent,
   isProviderReportedReason,
   modeAllowsContinuation,
@@ -341,6 +343,7 @@ import {
   shortcutMatchingEvent,
   useKeyboardShortcutsStore,
   useShortcut,
+  useShortcutLabel,
   useShortcutAvailable,
   useSettingsDialogStore,
   isMacPlatform,
@@ -1531,8 +1534,8 @@ function steerPromptQueueTarget(target: PromptQueueTarget) {
     // Pausing already cancels the dispatched target once.
     if (cancelledTarget !== target) target.cancelActiveRun();
   } catch {
-    toast.info("Your follow-up is queued next", {
-      description: "The current response could not be interrupted.",
+    toast.info(translate("chatComposer.toast.followUpQueued"), {
+      description: translate("chatComposer.toast.followUpQueuedDescription"),
     });
   }
   resumePromptQueueRun(targetIds);
@@ -1550,8 +1553,8 @@ function steerPromptQueueItem(itemId: string) {
     return false;
   }
   if (item.target.researchStarted()) {
-    toast.info("Research is still running", {
-      description: "Stop research before steering with a queued prompt.",
+    toast.info(translate("chatComposer.toast.researchRunning"), {
+      description: translate("chatComposer.toast.researchRunningDescription"),
     });
     return false;
   }
@@ -1576,7 +1579,7 @@ function startPromptQueue(
   const steering = behavior === "steer";
   const targetIds = getPromptQueueTargetIds(target);
   if (steering && targetIds.length === 0) {
-    throw new Error("The chat is no longer available for steering.");
+    throw new Error(translate("chatComposer.toast.steerUnavailable"));
   }
   const existingRun = findPromptQueueRunByTarget(target);
   if (existingRun) {
@@ -2042,6 +2045,7 @@ const PendingCompactionRule: FC = () => {
 
 /** Confirms /compact and the chat menu: scrolls the queued rule out from under the scroll button and announces it. */
 const PendingCompactionStatus: FC<{ threadId: string | null }> = ({ threadId }) => {
+  const t = useT();
   const scrollToBottom = useScrollThreadToBottom();
   const requested = useCompactRequestStore((s) =>
     threadId === null ? false : s.requested[threadId] === true,
@@ -2066,8 +2070,8 @@ const PendingCompactionStatus: FC<{ threadId: string | null }> = ({ threadId }) 
     <span role="status" className="sr-only">
       {requested && idle
         ? cloud
-          ? "Your next message will be sent with a summary of the older messages."
-          : "Your next message will start a fresh context."
+          ? t("messageActions.compactionSummary")
+          : t("messageActions.compactionFresh")
         : ""}
     </span>
   );
@@ -2130,6 +2134,7 @@ function forkSourceTitle(sourceThreadId: string): Promise<string | null> {
 // Closes the history a fork inherited. Rendered by the message it follows, since the row slot
 // is propless and the boundary arrives through the store.
 const ForkContinuationRule: FC = () => {
+  const t = useT();
   const threadId = useChatRuntimeStore((s) => s.activeThreadId);
   const messageId = useAuiState(({ message }) => message.id);
   // Two plain values so rows do not re-render when an unrelated thread publishes.
@@ -2160,9 +2165,9 @@ const ForkContinuationRule: FC = () => {
     <>
       <HugeiconsIcon icon={WorkflowCircle05Icon} strokeWidth={1.75} className="size-3.5" />
       {sourceTitle ? (
-        <span className="max-w-80 truncate">Forked from {sourceTitle}</span>
+        <span className="max-w-80 truncate">{t("messageActions.forkedFrom", { title: sourceTitle })}</span>
       ) : (
-        "Continued from chat"
+        t("messageActions.continuedFromChat")
       )}
     </>
   );
@@ -2178,12 +2183,12 @@ const ForkContinuationRule: FC = () => {
         <button
           type="button"
           data-slot="fork-continuation-link"
-          title="Open the chat this was forked from"
+          title={t("messageActions.openForkSource")}
           // Checked on click (tombstones are per tab); only a definite "no" stops it.
           onClick={async () => {
             const source = await readBackendChatThread(sourceThreadId);
             if (source === null) {
-              toast.info("That chat has been deleted.");
+              toast.info(translate("messageActions.toast.chatDeleted"));
               return;
             }
             navigate({
@@ -2652,6 +2657,7 @@ const GeneratedImageViewportOverlay: FC<{
   hideComposer?: boolean;
   bottomOffsetPx?: number | null;
 }> = ({ hideComposer, bottomOffsetPx }) => {
+  const t = useT();
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
 
   useEffect(() => {
@@ -2673,7 +2679,7 @@ const GeneratedImageViewportOverlay: FC<{
         type="button"
         className="pointer-events-auto absolute inset-0 bg-background/65 dark:bg-background/55"
         onClick={closeOverlay}
-        aria-label="Close generated image preview"
+        aria-label={t("chatComposer.generatedImage.closePreview")}
       />
       <section
         className={cn(
@@ -2689,7 +2695,7 @@ const GeneratedImageViewportOverlay: FC<{
             ? { bottom: bottomOffsetPx }
             : undefined
         }
-        aria-label="Generated image preview"
+        aria-label={t("chatComposer.generatedImage.preview")}
       >
         <div className="pointer-events-auto relative flex min-h-0 w-full max-w-[calc(1100px*var(--ui-space-scale,1))] flex-1 flex-col items-center justify-center gap-3 rounded-3xl bg-muted/10 p-3 ring-1 ring-border/20">
           <div className="absolute inset-x-3 top-3 z-10 flex justify-end">
@@ -2705,7 +2711,7 @@ const GeneratedImageViewportOverlay: FC<{
                     filename: overlay.filename,
                   })
                 }
-                aria-label="Download generated image"
+                aria-label={t("chatComposer.generatedImage.download")}
               >
                 <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
               </Button>
@@ -2715,7 +2721,7 @@ const GeneratedImageViewportOverlay: FC<{
                 size="icon-sm"
                 className="size-7 rounded-full"
                 onClick={closeOverlay}
-                aria-label="Close generated image preview"
+                aria-label={t("chatComposer.generatedImage.closePreview")}
               >
                 <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
               </Button>
@@ -2733,7 +2739,7 @@ const GeneratedImageViewportOverlay: FC<{
             title={overlay.title}
           >
             <p className="truncate text-xs font-semibold text-foreground/80">
-              Generated image
+              {t("chatComposer.generatedImage.title")}
             </p>
             {overlay.metadata ? (
               <p className="truncate text-ui-11 font-medium text-muted-foreground">
@@ -2742,7 +2748,7 @@ const GeneratedImageViewportOverlay: FC<{
             ) : null}
             {hideComposer ? null : (
               <p className="mx-auto mt-2 inline-flex rounded-full bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
-                Type edits below, then send
+                {t("chatComposer.generatedImage.editHint")}
               </p>
             )}
           </div>
@@ -2961,11 +2967,12 @@ const ThreadComposerDock: FC<{
 const ThreadScrollToBottom: FC = () => {
   // Our own scroll provider, not ThreadPrimitive.ScrollToBottom. The button toggles via CSS:
   // unmounting would trip the hook's MutationObserver as a content change.
+  const t = useT();
   const isAtBottom = useIsThreadAtBottom();
   const scrollToBottom = useScrollThreadToBottom();
   return (
     <TooltipIconButton
-      tooltip="Scroll to bottom"
+      tooltip={t("messageActions.scrollToBottom")}
       variant="outline"
       onClick={() => scrollToBottom("auto")}
       className={cn(
@@ -3219,6 +3226,7 @@ const ComposerAnimated: FC<{
 };
 
 const PendingAudioChip: FC = () => {
+  const t = useT();
   const audioName = useChatRuntimeStore((s) => s.pendingAudioName);
   const clearPendingAudio = useChatRuntimeStore((s) => s.clearPendingAudio);
   if (!audioName) {
@@ -3233,7 +3241,7 @@ const PendingAudioChip: FC = () => {
           type="button"
           onClick={clearPendingAudio}
           className="flex size-4 items-center justify-center rounded-full hover:bg-destructive hover:text-destructive-foreground"
-          aria-label="Remove audio"
+          aria-label={t("chatComposer.removeAudio")}
         >
           <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
         </button>
@@ -3260,6 +3268,7 @@ const Composer: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const t = useT();
   const aui = useAui();
   const isDictating = useAuiState((s) => s.composer.dictation != null);
   const pageDragging = useContext(PageDragContext);
@@ -3437,8 +3446,8 @@ const Composer: FC<{
           dropReplacedSelection();
         },
         () =>
-          toast.error("Could not attach the pasted text.", {
-            description: "Paste it again, or paste it in smaller pieces.",
+          toast.error(translate("chatComposer.toast.pastedTextAttachFailed"), {
+            description: translate("chatComposer.toast.pastedTextAttachFailedDescription"),
           }),
         pastedTextMinChars,
       );
@@ -3451,8 +3460,8 @@ const Composer: FC<{
           );
         },
         () =>
-          toast.error("Could not paste files.", {
-            description: "The clipboard item is unsupported, unreadable, or exceeds its size limit.",
+          toast.error(translate("chatComposer.toast.pasteFilesFailed"), {
+            description: translate("chatComposer.toast.pasteFilesFailedDescription"),
           }),
       );
       if (event.defaultPrevented) return;
@@ -3647,12 +3656,12 @@ const Composer: FC<{
     // aui.composer() is whichever chat is open now: a switch mid-batch must not take the rest.
     const add = async (file: File) => {
       if (disposed || nativeAttachmentTargetKeyRef.current !== targetKey) {
-        throw new Error("The chat changed before this file was attached.");
+        throw new Error(translate("chatComposer.toast.chatChangedBeforeAttach"));
       }
       await aui.composer().addAttachment(file);
       // The draft-scoped adapter resolves a cancelled add; throwing keeps the file held.
       if (wasAttachmentAddCancelled(file)) {
-        throw new Error("The chat changed before this file was attached.");
+        throw new Error(translate("chatComposer.toast.chatChangedBeforeAttach"));
       }
     };
     const drain = async () => {
@@ -3825,7 +3834,7 @@ const Composer: FC<{
             try {
               file = await nativeAttachmentIntentToFile(intent);
             } catch (error) {
-              toast.error("Could not attach dropped audio", {
+              toast.error(translate("chatComposer.toast.droppedAudioFailed"), {
                 description:
                   error instanceof Error ? error.message : String(error),
               });
@@ -3949,7 +3958,7 @@ const Composer: FC<{
             try {
               file = await nativeAttachmentIntentToFile(intent);
             } catch (error) {
-              toast.error("Could not attach dropped video", {
+              toast.error(translate("chatComposer.toast.droppedVideoFailed"), {
                 description:
                   error instanceof Error ? error.message : String(error),
               });
@@ -4119,7 +4128,7 @@ const Composer: FC<{
       } finally {
         draining = false;
         if (readFailures > 0) {
-          toast.error("Could not attach dropped images", {
+          toast.error(translate("chatComposer.toast.droppedImagesFailed"), {
             description:
               lastReadError instanceof Error
                 ? lastReadError.message
@@ -4210,7 +4219,7 @@ const Composer: FC<{
             try {
               file = await nativeAttachmentIntentToFile(intent);
             } catch (error) {
-              toast.error("Could not attach dropped document", {
+              toast.error(translate("chatComposer.toast.droppedDocumentFailed"), {
                 description:
                   error instanceof Error ? error.message : String(error),
               });
@@ -5262,9 +5271,9 @@ const Composer: FC<{
           }
         })
         .catch((error) => {
-          toast.error("Could not start prompt queue", {
+          toast.error(translate("chatComposer.toast.queueStartFailed"), {
             description:
-              error instanceof Error ? error.message : "Please try again.",
+              error instanceof Error ? error.message : translate("chatComposer.toast.tryAgain"),
           });
           onAborted?.();
         })
@@ -5318,8 +5327,8 @@ const Composer: FC<{
             armJustSent(text);
           },
           () => {
-            toast.info("Text attachments were not queued", {
-              description: "The chat or settings changed. Send them again.",
+            toast.info(translate("chatComposer.toast.textAttachmentsNotQueued"), {
+              description: translate("chatComposer.toast.textAttachmentsNotQueuedDescription"),
             });
           },
           undefined,
@@ -5371,8 +5380,8 @@ const Composer: FC<{
             armJustSent(state.text);
           },
           () => {
-            toast.info("Pasted text was not queued", {
-              description: "The chat settings changed. Send it again.",
+            toast.info(translate("chatComposer.toast.pastedTextNotQueued"), {
+              description: translate("chatComposer.toast.pastedTextNotQueuedDescription"),
             });
           },
           capturedAt,
@@ -5426,8 +5435,8 @@ const Composer: FC<{
           queueTexts(texts, pendingRead);
         })
         .catch(() => {
-          toast.error("Could not queue the pasted text.", {
-            description: "Show it in the text field, then send it again.",
+          toast.error(translate("chatComposer.toast.pastedTextQueueFailed"), {
+            description: translate("chatComposer.toast.pastedTextQueueFailedDescription"),
           });
         })
         .finally(() => {
@@ -5513,20 +5522,20 @@ const Composer: FC<{
       setPendingSend(true);
       const title =
         waitingOn === "running"
-          ? "Waiting for the current response to finish"
+          ? translate("chatComposer.toast.waitingForResponse")
           : waitingOn === "images"
-            ? "Waiting for dropped images"
+            ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
-              ? "Waiting for dropped audio"
+              ? translate("chatComposer.toast.waitingForAudio")
               : waitingOn === "video"
-                ? "Waiting for dropped video"
+                ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
-                  ? "Loading this chat's settings"
-                  : "Waiting for documents to finish indexing";
+                  ? translate("chatComposer.toast.waitingForSettings")
+                  : translate("chatComposer.toast.waitingForIndexing");
       waitToastRef.current = toast(title, {
-        description: "Your message will send automatically once it is ready.",
+        description: translate("chatComposer.toast.sendsWhenReady"),
         duration: Infinity,
-        cancel: { label: "Cancel", onClick: cancelQueuedSend },
+        cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
     [cancelQueuedSend],
@@ -5629,7 +5638,7 @@ const Composer: FC<{
       },
     });
     if (!reservationToken) {
-      toast.error("Wait for the current response to finish");
+      toast.error(translate("chatComposer.toast.waitForResponse"));
       return;
     }
     preStreamRunReservationRef.current = reservationToken;
@@ -5654,9 +5663,9 @@ const Composer: FC<{
         notifyPromptQueueRunFailed(referenceThreadId);
       }
       preStreamRunReservationRef.current = null;
-      toast.error("Could not prepare attachments", {
+      toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
         description:
-          error instanceof Error ? error.message : "Please retry the send.",
+          error instanceof Error ? error.message : translate("chatComposer.toast.retrySend"),
       });
     }
   }, [
@@ -5763,7 +5772,7 @@ const Composer: FC<{
       if (waitForCurrentRun || queueAlreadyActive) {
         // queueing here would bind the follow-up to a nonexistent project new-chat thread.
         if (disableQueue) {
-          toast.error("Wait for the current response to finish");
+          toast.error(translate("chatComposer.toast.waitForResponse"));
           return;
         }
         // queueComposerText preserves the draft until the queue starts.
@@ -5780,9 +5789,9 @@ const Composer: FC<{
         }
         // sending here would add the attachment to the active thread.
         if (overlay || hasAttachments || hasPendingAudio) {
-          toast.error("Wait for the current response to finish", {
+          toast.error(translate("chatComposer.toast.waitForResponse"), {
             description:
-              "Only text prompts can be queued while a response is running or the prompt queue is active.",
+              translate("chatComposer.toast.queueTextOnly"),
           });
         }
         return;
@@ -5868,7 +5877,7 @@ const Composer: FC<{
     if (audioUpload.busy || dictationEntryDisabled) return;
     // Rewrite chunks would overwrite the transcript.
     if (usePromptEnhanceRun.getState().running) {
-      toast.error("Wait for the prompt rewrite to finish");
+      toast.error(translate("chatComposer.toast.waitForPromptRewrite"));
       return;
     }
     if (currentDictationEntryMode() === "recording-file") {
@@ -6058,7 +6067,7 @@ const Composer: FC<{
       // Later rewrite chunks would refill the cleared composer.
       if (usePromptEnhanceRun.getState().running) {
         event.preventDefault();
-        toast.error("Wait for the prompt rewrite to finish");
+        toast.error(translate("chatComposer.toast.waitForPromptRewrite"));
         return;
       }
       if (isResearchActive) {
@@ -6132,11 +6141,11 @@ const Composer: FC<{
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
         if (!referenceThreadId || aui.thread().getState().messages.length === 0) {
-          toast.info("Nothing to compact yet");
+          toast.info(translate("chatComposer.toast.nothingToCompact"));
           return;
         }
         if (runtime.incognito || isThreadIncognito(referenceThreadId)) {
-          toast.info("Temporary chats are not saved, so they cannot be compacted");
+          toast.info(translate("chatComposer.toast.temporaryNotCompacted"));
           return;
         }
         // The compacted turns stay reachable only through search_conversation, so no tools, no reset.
@@ -6154,7 +6163,7 @@ const Composer: FC<{
               }) || isNpuModelId(runtime.params.checkpoint)
             ))
         ) {
-          toast.info("/compact works with GGUF, MLX and NPU models that support tools");
+          toast.info(translate("chatComposer.toast.compactUnsupported"));
           return;
         }
         requestThreadCompaction(referenceThreadId);
@@ -6198,7 +6207,7 @@ const Composer: FC<{
         event.preventDefault();
         // the project new-chat composer has no thread to bind a queue to.
         if (disableQueue) {
-          toast.error("Wait for the current response to finish");
+          toast.error(translate("chatComposer.toast.waitForResponse"));
           return;
         }
         if (!canQueueCurrentPrompt) {
@@ -6226,11 +6235,11 @@ const Composer: FC<{
           if (overlay || hasAttachments || hasPendingAudio) {
             toast.error(
               liveThreadIsRunning
-                ? "Wait for the current response to finish"
-                : "Wait for the prompt queue to finish",
+                ? translate("chatComposer.toast.waitForResponse")
+                : translate("chatComposer.toast.waitForPromptQueue"),
               {
                 description:
-                  "Only text prompts and ready attachments can be queued while a response is running or the prompt queue is active.",
+                  translate("chatComposer.toast.queueTextAndReadyOnly"),
               },
             );
           }
@@ -6253,17 +6262,17 @@ const Composer: FC<{
         }
         if (!overlay.openaiImageGenerationCallId) {
           event.preventDefault();
-          toast.error("This generated image cannot be edited", {
+          toast.error(translate("chatComposer.toast.imageEditMissingReference"), {
             description:
-              "The original image reference is missing. Generate the image again, then retry the edit.",
+              translate("chatComposer.toast.imageEditMissingReferenceDescription"),
           });
           closeOverlay();
           return;
         }
         if ((overlay.threadId ?? null) !== referenceThreadId) {
           event.preventDefault();
-          toast.error("This generated image belongs to another chat", {
-            description: "Open the original chat and retry the edit.",
+          toast.error(translate("chatComposer.toast.imageEditOtherChat"), {
+            description: translate("chatComposer.toast.imageEditOtherChatDescription"),
           });
           closeOverlay();
           return;
@@ -6557,8 +6566,8 @@ const Composer: FC<{
                 submitMode="none"
                 placeholder={
                   overlay
-                    ? "Type your edits for your image"
-                    : (characterPlaceholder ?? "Ask anything")
+                    ? t("chatComposer.imageEditPlaceholder")
+                    : (characterPlaceholder ?? t("chatComposer.placeholder"))
                 }
                 ref={composerSurfaceRef}
                 data-type-to-activate="composer"
@@ -6568,7 +6577,7 @@ const Composer: FC<{
                 onHeightChange={handleEditorHeightChange}
                 autoFocus={!disabled}
                 disabled={disabled}
-                aria-label={overlay ? "Image edit instructions" : "Message input"}
+                aria-label={overlay ? t("chatComposer.imageEditInput") : t("chatComposer.messageInput")}
                 dir="auto"
                 {...inputProps}
                 cancelOnEscape={!(declineMounted && declineOwnsEscape)}
@@ -6592,7 +6601,7 @@ const Composer: FC<{
                 <TooltipIconButton
                   type="button"
                   tooltip={
-                    isWritingExpanded ? "Collapse composer" : "Expand composer"
+                    isWritingExpanded ? t("chatComposer.collapse") : t("chatComposer.expand")
                   }
                   aria-expanded={isWritingExpanded}
                   aria-controls={inputId}
@@ -6647,7 +6656,7 @@ const Composer: FC<{
         className="size-6 text-primary"
       />
       <span className="text-sm font-medium text-primary">
-        Drop files here
+        {t("chatComposer.dropFiles")}
       </span>
     </div>
   );
@@ -6974,6 +6983,7 @@ const PillGlyph: FC<{ children: ReactNode }> = ({ children }) => (
 );
 
 const WebSearchToggle: FC = () => {
+  const t = useT();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -7020,17 +7030,18 @@ const WebSearchToggle: FC = () => {
       className="composer-pill-btn"
       data-pill-label="Search"
       data-active={toolsEnabled && !disabled ? "true" : "false"}
-      aria-label={toolsEnabled ? "Disable web search" : "Enable web search"}
+      aria-label={toolsEnabled ? t("chatComposer.disableWebSearch") : t("chatComposer.enableWebSearch")}
     >
       <PillGlyph>
         <InternetGlyph className="size-[calc(15px*var(--ui-space-scale,1))]" />
       </PillGlyph>
-      <span>Search</span>
+      <span>{t("chatComposer.searchPill")}</span>
     </button>
   );
 };
 
 const CodeToolsToggle: FC = () => {
+  const t = useT();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -7052,7 +7063,7 @@ const CodeToolsToggle: FC = () => {
       data-pill-label="Tools"
       data-active={codeToolsEnabled && !disabled ? "true" : "false"}
       aria-label={
-        codeToolsEnabled ? "Disable tools" : "Enable tools"
+        codeToolsEnabled ? t("chatComposer.disableTools") : t("chatComposer.enableTools")
       }
     >
       <PillGlyph>
@@ -7062,12 +7073,13 @@ const CodeToolsToggle: FC = () => {
           strokeWidth={2}
         />
       </PillGlyph>
-      <span>Tools</span>
+      <span>{t("settings.chat.menu.tools")}</span>
     </button>
   );
 };
 
 const ImagesToggle: FC = () => {
+  const t = useT();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -7093,14 +7105,14 @@ const ImagesToggle: FC = () => {
       data-active={imageToolsEnabled && !disabled ? "true" : "false"}
       aria-label={
         imageToolsEnabled
-          ? "Disable image generation"
-          : "Enable image generation"
+          ? t("chatComposer.disableImages")
+          : t("chatComposer.enableImages")
       }
     >
       <PillGlyph>
         <HugeiconsIcon icon={ImageIcon} className="size-3.5" strokeWidth={2} />
       </PillGlyph>
-      <span>Images</span>
+      <span>{t("chatComposer.images")}</span>
     </button>
   );
 };
@@ -7117,6 +7129,7 @@ const TOOL_STATUS_GLYPHS = {
 
 const ToolStatusDisplay: FC = () => {
   // This conversation's status only. remoteId, not id: the adapter keys the map by unstable_threadId.
+  const t = useT();
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
   );
@@ -7193,7 +7206,7 @@ const ToolStatusDisplay: FC = () => {
         <span className="min-w-0 truncate" title={toolStatus}>
           {label}
         </span>
-        <span className="shrink-0 tabular-nums opacity-60">{elapsed}s</span>
+        <span className="shrink-0 tabular-nums opacity-60">{t("messageActions.secondsShort", { seconds: elapsed })}</span>
       </div>
     </div>
   );
@@ -7365,6 +7378,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -7380,8 +7394,12 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
-  const composerHasText = useAuiState(
-    ({ composer }) => composer.text.trim().length > 0,
+  const composerHasDraft = useAuiState(
+    ({ composer }) =>
+      composer.text.trim().length > 0 ||
+      composer.attachments.some((attachment) =>
+        isPastedTextFile((attachment as { file?: File }).file),
+      ),
   );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
@@ -7459,25 +7477,25 @@ const ComposerToolsMenu: FC<{
     (items: string[], fromDialog = false) => {
       // A queue started while recording would swallow the held transcript send.
       if (menuIsDictating) {
-        toast.error("Finish dictating before running a list");
+        toast.error(translate("chatComposer.toast.finishDictatingBeforeList"));
         return;
       }
       // Starting the queue cancels an in-flight transcription, which would discard it.
       if (audioUploadBusy) {
-        toast.error("Wait for the transcription to finish before running a list");
+        toast.error(translate("chatComposer.toast.waitForTranscriptionBeforeList"));
         return;
       }
       // Mid image edit, startQueue would bypass the overlay's prompt rewrite.
       if (generatedImageOverlay) {
-        toast.error("Close the image editor before running a list", {
-          description: "Saved lists cannot be applied to a generated image.",
+        toast.error(translate("chatComposer.toast.closeImageEditorBeforeList"), {
+          description: translate("chatComposer.toast.closeImageEditorBeforeListDescription"),
         });
         return;
       }
       const started = startQueue(items, undefined, () => {
         if (fromDialog) setPromptStorageOpen(true);
-        toast.info("Saved list was not queued", {
-          description: "The chat changed before the queue was ready. Try again.",
+        toast.info(translate("chatComposer.toast.listNotQueued"), {
+          description: translate("chatComposer.toast.listNotQueuedDescription"),
         });
       });
       if (started) {
@@ -7485,8 +7503,8 @@ const ComposerToolsMenu: FC<{
         return;
       }
       // startQueue refuses synchronously without calling onAborted.
-      toast.error("Couldn't queue that list here", {
-        description: "Open a chat first, then run the list.",
+      toast.error(translate("chatComposer.toast.listNeedsChat"), {
+        description: translate("chatComposer.toast.listNeedsChatDescription"),
       });
     },
     [startQueue, generatedImageOverlay, menuIsDictating, audioUploadBusy, setPromptStorageOpen],
@@ -7495,12 +7513,12 @@ const ComposerToolsMenu: FC<{
   const enhancePromptNode = (
     <PromptEnhanceSubmenu
       inputRef={inputRef}
-      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      disabled={!modelLoaded || !composerHasDraft || menuIsDictating || audioUploadBusy}
       disabledHint={
         !modelLoaded
-          ? "Rewrites your message with the loaded model. Load a model first."
-          : !composerHasText
-            ? "Rewrites your message with the loaded model: fix spelling and phrasing, or make it a clearer prompt. Type a message first."
+          ? t("chatComposer.enhanceNeedsModel")
+          : !composerHasDraft
+            ? t("chatComposer.enhanceNeedsText")
             : undefined
       }
       onClose={() => setPlusMenuOpen(false)}
@@ -7520,7 +7538,7 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setDeepResearchEnabled(!deepResearchEnabled)}
       >
         <HugeiconsIcon icon={Telescope02Icon} strokeWidth={2} />
-        Deep research
+        {t("settings.chat.menu.deepResearch")}
         {deepResearchEnabled && !researchDisabled ? (
           <HugeiconsIcon
             icon={Tick02Icon}
@@ -7549,7 +7567,7 @@ const ComposerToolsMenu: FC<{
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
-        Chat with files
+        {t("chatComposer.chatWithFiles")}
         {ragEnabled && !ragDisabled ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7566,7 +7584,7 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
       >
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        MCP
+        {t("settings.chat.menu.mcp")}
         {mcpEnabledForChat && !mcpDisabled ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7578,7 +7596,7 @@ const ComposerToolsMenu: FC<{
         onSelect={() => setSkillsOn(!skillsOn)}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        Skills
+        {t("settings.chat.menu.skills")}
         {skillsOn ? (
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -7589,7 +7607,7 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={BookmarkIcon} strokeWidth={2} />
-          Saved prompts
+          {t("settings.chat.menu.savedPrompts")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
@@ -7613,7 +7631,7 @@ const ComposerToolsMenu: FC<{
             <DropdownMenuSeparator />
           ) : null}
           <DropdownMenuItem onSelect={() => setPromptStorageOpen(true)}>
-            All saved prompts…
+            {t("chatComposer.allSavedPrompts")}
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
@@ -7621,14 +7639,14 @@ const ComposerToolsMenu: FC<{
     compareChat: (
       <DropdownMenuItem onSelect={() => startCompare()}>
         <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={2} />
-        Compare chat
+        {t("settings.chat.menu.compareChat")}
       </DropdownMenuItem>
     ),
     exportChat: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger disabled={exportDisabled}>
           <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
-          Export chat
+          {t("settings.chat.menu.exportChat")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
@@ -7636,10 +7654,10 @@ const ComposerToolsMenu: FC<{
         >
           <ExportFormatItems
             options={[
-              { key: "raw", label: "Training JSONL" },
-              { key: "messages", label: "Message JSONL" },
+              { key: "raw", label: t("chatComposer.exportFormats.trainingJsonl") },
+              { key: "messages", label: t("chatComposer.exportFormats.messageJsonl") },
               { key: "csv", label: "CSV" },
-              { key: "sharegpt", label: "ShareGPT JSONL" },
+              { key: "sharegpt", label: t("chatComposer.exportFormats.shareGptJsonl") },
               { key: "markdown", label: CONVERSATION_MARKDOWN_LABEL },
               { key: "html", label: CONVERSATION_HTML_LABEL },
               { key: "pdf", label: CONVERSATION_PDF_LABEL },
@@ -7657,7 +7675,7 @@ const ComposerToolsMenu: FC<{
                 pdf: exportConversationPdf,
               };
               exporters[key](activeThreadId).catch((error) => {
-                if (!isDownloadCancelled(error)) toast.error("Export failed.");
+                if (!isDownloadCancelled(error)) toast.error(translate("projectsPage.exportFailed"));
               });
             }}
           />
@@ -7668,14 +7686,14 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
-          Projects
+          {t("chatComposer.projects")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
           <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
-            New project
+            {t("projectsPage.newProject")}
           </DropdownMenuItem>
-          <DropdownMenuLabel>Recents</DropdownMenuLabel>
+          <DropdownMenuLabel>{t("projectsPage.recents")}</DropdownMenuLabel>
           {recentProjects.length > 0 ? (
             recentProjects.map((project) => (
               <DropdownMenuItem
@@ -7688,7 +7706,7 @@ const ComposerToolsMenu: FC<{
             ))
           ) : (
             <DropdownMenuItem disabled={true}>
-              No recent projects
+              {t("chatComposer.noRecentProjects")}
             </DropdownMenuItem>
           )}
         </DropdownMenuSubContent>
@@ -7727,9 +7745,9 @@ const ComposerToolsMenu: FC<{
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          aria-label="Tools and attachments"
+          aria-label={t("chatComposer.toolsAndAttachments")}
           data-tooltip-side="top"
-          title={plusOpen || hintShown ? undefined : "Add files and more"}
+          title={plusOpen || hintShown ? undefined : t("chatComposer.addFilesAndMore")}
           ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
@@ -7759,7 +7777,8 @@ const ComposerToolsMenu: FC<{
           onSelect={() => pickAttachment()}
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-          Add photos &amp; files
+          {t("settings.chat.menu.addFiles")}
+          {attachShortcut ? <DropdownMenuShortcut>{attachShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={searchDisabled}
@@ -7779,7 +7798,7 @@ const ComposerToolsMenu: FC<{
           }}
         >
           <InternetGlyph />
-          Web search
+          {t("settings.chat.menu.webSearch")}
           {toolsEnabled && !searchDisabled ? (
             <HugeiconsIcon
               icon={Tick02Icon}
@@ -7803,7 +7822,7 @@ const ComposerToolsMenu: FC<{
             strokeWidth={2}
             className="scale-[1.12]"
           />
-          Tools
+          {t("settings.chat.menu.tools")}
           {codeToolsEnabled && !codeDisabled ? (
             <HugeiconsIcon
               icon={Tick02Icon}
@@ -7824,7 +7843,7 @@ const ComposerToolsMenu: FC<{
             onSelect={() => setImageToolsEnabled(!imageToolsEnabled)}
           >
             <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-            Images
+            {t("chatComposer.images")}
             {imageToolsEnabled && !imageDisabled ? (
               <HugeiconsIcon
                 icon={Tick02Icon}
@@ -7844,7 +7863,7 @@ const ComposerToolsMenu: FC<{
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
-            More
+            {t("settings.chat.menu.more")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(248px*var(--ui-space-scale,1))]">
             <DropdownMenuItem
@@ -7852,7 +7871,7 @@ const ComposerToolsMenu: FC<{
               onSelect={() => { libraryPickerRequested.current = true; }}
             >
               <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-              Attach from Library
+              {t("chatComposer.attachFromLibrary")}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {overflowPlusItems.map((id) => (
@@ -7947,7 +7966,7 @@ const ComposerRightControls: FC<{
   );
   const micLabel = micSendsAudioToModel(micTarget, modelHearsAudio)
     ? t("settings.voice.dictation.micRecordForModel")
-    : "Dictate";
+    : t("chatComposer.dictate");
   // A boolean, so typing re-renders this only when a line break comes or goes.
   const hasPendingAudioForResume = useChatRuntimeStore((s) => Boolean(s.pendingAudioBase64));
   const emptyForResume = useAuiState(({ composer, thread }) =>
@@ -8027,7 +8046,7 @@ const ComposerRightControls: FC<{
         .catch((error) => {
           stoppingResearchRunIdRef.current = null;
           setStoppingResearchRunId(null);
-          toast.error("Could not stop research", {
+          toast.error(translate("chatComposer.toast.stopResearchFailed"), {
             description: error instanceof Error ? error.message : undefined,
           });
         });
@@ -8104,7 +8123,7 @@ const ComposerRightControls: FC<{
           <TooltipIconButton
             tooltip={
               pendingSend
-                ? "Waiting for documents…"
+                ? t("chatComposer.waitingForDocuments")
                 : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
             }
             side="bottom"
@@ -8130,14 +8149,14 @@ const ComposerRightControls: FC<{
         <AuiIf condition={({ thread }) => !thread.isRunning}>
           {queueEntry?.paused && queueDisabled ? (
             <TooltipIconButton
-              tooltip="Resume queue"
+              tooltip={t("chatComposer.resumeQueue")}
               side="bottom"
               type="button"
               variant="primary"
               size="icon"
               onClick={onResumeClick}
               className="aui-composer-send ml-1.5 size-9 rounded-full"
-              aria-label="Resume queue"
+              aria-label={t("chatComposer.resumeQueue")}
             >
               <QueueResumeIcon className="composer-resume-glyph size-4" />
             </TooltipIconButton>
@@ -8147,7 +8166,7 @@ const ComposerRightControls: FC<{
               variant="primary"
               size="icon"
               className="aui-composer-cancel ml-1.5 size-9 rounded-full"
-              aria-label="Stop queued message"
+              aria-label={t("chatComposer.stopQueuedMessage")}
               onClick={stop}
             >
               <HugeiconsIcon icon={StopIcon} className="composer-glyph-snap size-3.5 fill-current" />
@@ -8175,7 +8194,7 @@ const ComposerRightControls: FC<{
           variant="primary"
           size="icon"
           className="aui-composer-cancel ml-1.5 size-9 rounded-full"
-          aria-label={researchStopping ? "Stopping research" : "Stop research"}
+          aria-label={researchStopping ? t("chatComposer.stoppingResearch") : t("chatComposer.stopResearch")}
           disabled={researchStopping}
           onClick={stop}
         >
@@ -8198,7 +8217,7 @@ const ComposerRightControls: FC<{
                   variant="primary"
                   size="icon"
                   className="aui-composer-cancel size-9 rounded-full"
-                  aria-label="Stop generating"
+                  aria-label={t("chatComposer.stopGenerating")}
                   // Cancel only ends the reply; handlePromptQueueRunState then
                   // dispatches the next queued prompt. stop() ends the run.
                   onClick={stop}
@@ -8228,6 +8247,7 @@ const ComposerRightControls: FC<{
 };
 
 const MessageError: FC = () => {
+  const t = useT();
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
@@ -8243,7 +8263,7 @@ const MessageError: FC = () => {
               className="btn-fill aui-message-error-retry inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors "
             >
               <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
-              Retry
+              {t("messageActions.retry")}
             </button>
           </ActionBarPrimitive.Reload>
         )}
@@ -8343,6 +8363,7 @@ const GeneratingStatus: FC = () => {
 
 // Placeholder when stop fires before any visible content (e.g. mid-think).
 const CancelledIndicator: FC = () => {
+  const t = useT();
   const show = useAuiState(
     ({ message }) =>
       message.content.length === 0 &&
@@ -8354,7 +8375,7 @@ const CancelledIndicator: FC = () => {
   }
   return (
     <span className="aui-cancelled-indicator text-sm italic text-muted-foreground">
-      Cancelled.
+      {t("messageActions.cancelled")}
     </span>
   );
 };
@@ -8538,6 +8559,7 @@ const ContinueMessageBar: FC = () => {
 };
 
 const ContinueMessageBarForLastMessage: FC = () => {
+  const t = useT();
   const aui = useAui();
   const { messageId, reason, canResume, resumedChars, startContinuation } =
     useContinuation();
@@ -8558,7 +8580,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const resumable = Boolean(reason) && canResume;
 
   // A cut with a remedy is one resuming cannot undo, so the way out replaces the button.
-  const remedy = reason ? incompleteRemedy(reason) : null;
+  const remedy = reason ? incompleteRemedyKey(reason) : null;
 
   // The parent is shared by every round of one logical turn; continuations are siblings.
   const parentId = useAuiState(({ thread, message }) => {
@@ -8643,7 +8665,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     return (
       <div className="aui-continue-bar mt-2 flex items-center gap-2 rounded-lg border border-border/70 bg-muted/50 p-2.5 text-sm text-muted-foreground">
         <Loader2Icon className="size-3.5 animate-spin" strokeWidth={1.75} />
-        Continuing automatically.
+        {t("messageActions.continuingAutomatically")}
       </div>
     );
   }
@@ -8651,7 +8673,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
   return (
     <div className="aui-continue-bar mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border/70 bg-muted/50 p-2.5 text-sm">
       <span className="min-w-0 flex-1 text-muted-foreground">
-        {incompleteLabel(reason)}.{remedy ? ` ${remedy}.` : ""}
+        {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
       {remedy ? null : (
         <Button
@@ -8665,7 +8687,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
         >
           <QueueResumeIcon className="size-3.5" />
           {/* Not bare text: as the last element the icon lost its margin to the message's reset. */}
-          <span>Resume</span>
+          <span>{t("messageActions.resume")}</span>
         </Button>
       )}
     </div>
@@ -8761,6 +8783,7 @@ const ASSISTANT_PART_COMPONENTS = {
 
 // DiffusionGemma's live canvas; store-only, so the finished message keeps only the markdown.
 const DiffusionCanvas: FC = () => {
+  const t = useT();
   const isRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
   );
@@ -8775,14 +8798,16 @@ const DiffusionCanvas: FC = () => {
     return null;
   }
   const stepLabel =
-    canvas.total > 0 ? `step ${canvas.step + 1}/${canvas.total}` : "denoising";
+    canvas.total > 0
+      ? t("messageActions.denoisingStep", { step: canvas.step + 1, total: canvas.total })
+      : t("messageActions.denoisingStepUnknown");
   return (
     <div className="aui-diffusion-canvas my-1.5 overflow-hidden rounded-lg border border-wash-20 bg-wash-3">
       <div className="flex items-center gap-2 border-b border-wash-10 px-3 py-1.5 text-ui-11 font-medium text-foreground/80">
         <span className="inline-block size-1.5 animate-pulse rounded-full bg-primary" />
-        <span>Denoising</span>
+        <span>{t("messageActions.denoising")}</span>
         <span className="opacity-60">
-          block {canvas.block + 1} - {stepLabel}
+          {t("messageActions.denoisingBlock", { block: canvas.block + 1, step: stepLabel })}
         </span>
       </div>
       <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-ui-12p5 leading-relaxed text-foreground/90">
@@ -8796,6 +8821,7 @@ const ResearchMessageRunIdContext = createContext<string | null>(null);
 
 /** Edits use <THINK> and <TOOL> tags in a plain textarea while preserving tool-call metadata. */
 const AssistantMessage: FC = () => {
+  const t = useT();
   const aui = useAui();
   const focusReveal = useActionBarFocusReveal();
   const replyRef = focusReveal.ref;
@@ -8833,13 +8859,19 @@ const AssistantMessage: FC = () => {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const adjustHeight = () => {
+  const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
     if (el) {
       el.style.height = "auto";
       el.style.height = `${el.scrollHeight}px`;
     }
-  };
+  }, []);
+  const markdownPaste = useMarkdownPaste(
+    useCallback((next: string) => {
+      if (textareaRef.current) textareaRef.current.value = next;
+      adjustHeight();
+    }, [adjustHeight]),
+  );
 
   useEffect(() => {
     if (isEditing) setTimeout(adjustHeight, 0);
@@ -8852,7 +8884,7 @@ const AssistantMessage: FC = () => {
                   || useChatRuntimeStore.getState().activeThreadId;
 
     if (!remoteId || remoteId === "" || remoteId === "/") {
-      toast.error("Save failed: No thread ID found.");
+      toast.error(translate("messageActions.toast.saveNoThread"));
       setEditingId(null);
       return;
     }
@@ -8870,7 +8902,7 @@ const AssistantMessage: FC = () => {
       });
     } catch (error) {
       console.error("UI: Error during save:", error);
-      toast.error("Failed to save message edits.");
+      toast.error(translate("messageActions.toast.saveEditsFailed"));
     } finally {
       setEditingId(null);
     }
@@ -8901,6 +8933,7 @@ const AssistantMessage: FC = () => {
               className="block min-h-14 w-full max-h-[70dvh] resize-none overflow-y-auto bg-transparent p-4 text-foreground text-sm font-[450] outline-none"
               autoFocus
               onInput={adjustHeight}
+              {...markdownPaste}
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (isModEnter(e)) {
@@ -8912,8 +8945,8 @@ const AssistantMessage: FC = () => {
               }}
             />
             <div className="mx-3 flex items-center gap-2 self-end">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setEditingId(null)}>Cancel</Button>
-              <Button type="button" size="sm" onClick={handleSave}>Save</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setEditingId(null)}>{t("common.cancel")}</Button>
+              <Button type="button" size="sm" onClick={handleSave}>{t("common.save")}</Button>
             </div>
           </div>
         ) : (
@@ -8958,7 +8991,7 @@ const AssistantMessage: FC = () => {
       <span
         className="aui-assistant-reveal-sentinel"
         tabIndex={0}
-        aria-label="Message actions"
+        aria-label={t("messageActions.label")}
       />
       </MessagePrimitive.Root>
     </ResearchMessageRunIdContext.Provider>
@@ -8978,6 +9011,7 @@ const useThreadForkCounts = (): void => {
 };
 
 const ForkCountBadge: FC = () => {
+  const t = useT();
   const remoteId =
     useAuiState(({ threadListItem }) => threadListItem.remoteId) ?? null;
   const messageId = useAuiState(({ message }) => message.id);
@@ -8996,7 +9030,7 @@ const ForkCountBadge: FC = () => {
   return (
     <span
       className="mx-1 inline-flex items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-ui-10 font-medium text-primary"
-      title={`${count} fork${count === 1 ? "" : "s"} from this message`}
+      title={t(count === 1 ? "messageActions.forkCountOne" : "messageActions.forkCountMany", { count })}
     >
       <HugeiconsIcon icon={ForkIcon} strokeWidth={1.75} className="size-3" />
       {count}
@@ -9017,7 +9051,7 @@ const useForkMessageAction = (messageId: string | undefined) => {
     if (!messageId) return;
     const remoteId = aui.threadListItem().getState().remoteId;
     if (!remoteId) {
-      toast.error("Cannot fork an unsaved chat");
+      toast.error(translate("messageActions.toast.forkUnsaved"));
       return;
     }
     setPending(true);
@@ -9027,9 +9061,9 @@ const useForkMessageAction = (messageId: string | undefined) => {
         await settleThreadScopedSettingsForCopy(remoteId);
       } catch {
         // The row lacks on-screen edits, so a fork now would drop them; say so instead.
-        toast.error("Could not fork this chat", {
+        toast.error(translate("messageActions.toast.forkFailed"), {
           description:
-            "Its settings could not be saved, so the fork would not match. Please retry.",
+            translate("messageActions.toast.forkFailedDescription"),
         });
         return;
       }
@@ -9080,12 +9114,13 @@ const ForkChatShortcut: FC = () => {
 };
 
 const ForkMessageButton: FC = () => {
+  const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
   const { forkMessage, forkDisabled } = useForkMessageAction(messageId);
 
   return (
     <TooltipIconButton
-      tooltip="Fork from here"
+      tooltip={t("messageActions.forkFromHere")}
       disabled={forkDisabled}
       onClick={forkMessage}
     >
@@ -9193,7 +9228,7 @@ function useDeleteMessage() {
       }
     } catch (error) {
       console.error("Failed to delete message", error);
-      toast.error("Failed to delete message");
+      toast.error(translate("messageActions.toast.deleteFailed"));
     }
   };
 
@@ -9201,13 +9236,14 @@ function useDeleteMessage() {
 }
 
 const DeleteMessageButton: FC = () => {
+  const t = useT();
   const { handleDelete, isRunning, hidden } = useDeleteMessage();
   if (hidden) {
     return null;
   }
   return (
     <TooltipIconButton
-      tooltip="Delete"
+      tooltip={t("common.delete")}
       disabled={isRunning}
       onClick={() => void handleDelete()}
       className="hover:!text-destructive"
@@ -9280,6 +9316,7 @@ const RewindMessageButton: FC = () => {
 };
 
 const CopyButton: FC = () => {
+  const t = useT();
   const aui = useAui();
   const [copied, setCopied] = useState(false);
   const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -9304,7 +9341,7 @@ const CopyButton: FC = () => {
   };
 
   return (
-    <TooltipIconButton tooltip="Copy" onClick={handleCopy}>
+    <TooltipIconButton tooltip={t("messageActions.copy")} onClick={handleCopy}>
       <HugeiconsIcon
         icon={copied ? Tick02Icon : Copy01Icon}
         strokeWidth={1.75}
@@ -9315,6 +9352,7 @@ const CopyButton: FC = () => {
 };
 
 const EditAssistantMessageButton: FC = () => {
+  const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
   const researchRunId = useResearchMessageRunId();
   const isRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -9325,7 +9363,7 @@ const EditAssistantMessageButton: FC = () => {
 
   return (
     <TooltipIconButton
-      tooltip="Edit response"
+      tooltip={t("messageActions.editResponse")}
       disabled={isRunning || researchActive}
       onClick={() => setEditingId(messageId)}
     >
@@ -9347,6 +9385,7 @@ const ContinueResponseMenuItem: FC = () => {
 };
 
 const ContinueResponseMenuItemForLastMessage: FC = () => {
+  const t = useT();
   const { messageId, reason, completed, canResume, startContinuation } =
     useContinuation();
   const editing = useChatRuntimeStore((s) => s.editingMessageId === messageId);
@@ -9365,12 +9404,13 @@ const ContinueResponseMenuItemForLastMessage: FC = () => {
       className="aui-action-bar-more-item flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
     >
       <HugeiconsIcon icon={ContinueArrowIcon} strokeWidth={1.75} className="size-icon" />
-      Continue response
+      {t("messageActions.continueResponse")}
     </ActionBarMorePrimitive.Item>
   );
 };
 
 const EditAssistantMessageMenuItem: FC = () => {
+  const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
   const researchRunId = useResearchMessageRunId();
   const isRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -9386,7 +9426,7 @@ const EditAssistantMessageMenuItem: FC = () => {
       className="aui-action-bar-more-item flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
     >
       <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-      Edit response
+      {t("messageActions.editResponse")}
     </ActionBarMorePrimitive.Item>
   );
 };
@@ -9401,13 +9441,14 @@ async function exportMessageMarkdown(content: string): Promise<void> {
     );
   } catch (error) {
     if (!isDownloadCancelled(error)) {
-      toast.error("Could not save Markdown export.", {
+      toast.error(translate("messageActions.toast.markdownExportFailed"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
   }
 }
 const AssistantActionBar: FC = () => {
+  const t = useT();
   const aui = useAui();
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -9424,8 +9465,8 @@ const AssistantActionBar: FC = () => {
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
     <TooltipIconButton
-      tooltip={reloadUnavailableReason ?? "Refresh"}
-      aria-label="Refresh"
+      tooltip={reloadUnavailableReason ?? t("messageActions.refresh")}
+      aria-label={t("messageActions.refresh")}
       aria-disabled={reloadUnavailableReason ? true : undefined}
       className={reloadUnavailableReason ? "opacity-50" : undefined}
     >
@@ -9454,7 +9495,7 @@ const AssistantActionBar: FC = () => {
         {ttsEnabled && (
           <MessagePrimitive.If speaking={false}>
             <ActionBarPrimitive.Speak asChild={true}>
-              <TooltipIconButton tooltip="Read aloud" aria-label="Read aloud">
+              <TooltipIconButton tooltip={t("messageActions.readAloud")} aria-label={t("messageActions.readAloud")}>
                 <HugeiconsIcon icon={ReadAloudIcon} strokeWidth={1.75} className="size-icon" />
               </TooltipIconButton>
             </ActionBarPrimitive.Speak>
@@ -9464,8 +9505,8 @@ const AssistantActionBar: FC = () => {
         <MessagePrimitive.If speaking={true}>
           <ActionBarPrimitive.StopSpeaking asChild={true}>
             <TooltipIconButton
-              tooltip="Stop reading"
-              aria-label="Stop reading"
+              tooltip={t("messageActions.stopReading")}
+              aria-label={t("messageActions.stopReading")}
               className="text-destructive"
             >
               <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
@@ -9482,7 +9523,7 @@ const AssistantActionBar: FC = () => {
           <ActionBarMorePrimitive.Trigger asChild={true}>
             <TooltipIconButton
               ref={moreMenuTriggerRef}
-              tooltip="More"
+              tooltip={t("settings.chat.menu.more")}
               className="data-[state=open]:bg-accent"
             >
               <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-icon" />
@@ -9512,7 +9553,7 @@ const AssistantActionBar: FC = () => {
                     strokeWidth={1.75}
                     className="size-icon"
                   />
-                  Export as markdown
+                  {t("messageActions.exportMarkdown")}
                 </ActionBarMorePrimitive.Item>
               </ActionBarPrimitive.ExportMarkdown>
               {activeProjectId && (
@@ -9527,7 +9568,7 @@ const AssistantActionBar: FC = () => {
                       ),
                     );
                     if (!text.trim()) {
-                      toast.info("No content to save.");
+                      toast.info(translate("messageActions.toast.noContent"));
                       return;
                     }
                     const state = aui.threadListItem().getState();
@@ -9542,7 +9583,7 @@ const AssistantActionBar: FC = () => {
                         ? await getStoredChatThread(remoteId).catch(() => null)
                         : null;
                       if (!thread?.projectId) {
-                        toast.info("This chat isn't in a project.");
+                        toast.info(translate("messageActions.toast.notInProject"));
                         return;
                       }
                       await saveMarkdownAsProjectSource(
@@ -9559,7 +9600,7 @@ const AssistantActionBar: FC = () => {
                     strokeWidth={1.75}
                     className="size-icon"
                   />
-                  Save to project sources
+                  {t("messageActions.saveToProjectSources")}
                 </ActionBarMorePrimitive.Item>
               )}
               <BookmarkTurnMenuItem className="aui-action-bar-more-item flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground" />
@@ -9654,6 +9695,7 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 
 const UserMessage: FC = () => {
   const resumed = useAuiState(({ message }) => message.metadata.custom?.resumeConversation === true);
+  const t = useT();
   const focusReveal = useActionBarFocusReveal();
   const id = useAuiState(({ message }) => message.id);
   const [arriving] = useState(() => !shownPrompts.has(id));
@@ -9708,7 +9750,7 @@ const UserMessage: FC = () => {
       <span
         className="aui-user-reveal-sentinel"
         tabIndex={0}
-        aria-label="Message actions"
+        aria-label={t("messageActions.label")}
       />
     </MessagePrimitive.Root>
   );
@@ -9744,6 +9786,7 @@ const CharacterUserMessageBody: FC<{
 );
 
 const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
+  const t = useT();
   const ownsResearchMessage = useOwnsResearchMessage();
   const researchActive = useThreadResearchActive();
   return (
@@ -9751,7 +9794,7 @@ const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
       <CopyButton />
       {!ownsResearchMessage && !researchActive && (
         <ActionBarPrimitive.Edit asChild={true}>
-          <TooltipIconButton tooltip="Edit" className="aui-user-action-edit">
+          <TooltipIconButton tooltip={t("messageActions.edit")} className="aui-user-action-edit">
             <HugeiconsIcon
               icon={Edit03Icon}
               strokeWidth={1.75}
@@ -9769,6 +9812,7 @@ const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
 };
 
 const UserMoreMenu: FC = () => {
+  const t = useT();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const collisionPadding = useWindowChromeCollisionPadding(undefined);
   const messageId = useAuiState(({ message }) => message.id);
@@ -9779,7 +9823,7 @@ const UserMoreMenu: FC = () => {
       <ActionBarMorePrimitive.Trigger asChild={true}>
         <TooltipIconButton
           ref={triggerRef}
-          tooltip="More"
+          tooltip={t("settings.chat.menu.more")}
           className="data-[state=open]:bg-accent"
         >
           <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-icon" />
@@ -9800,7 +9844,7 @@ const UserMoreMenu: FC = () => {
             className={MORE_MENU_ITEM_CLASS}
           >
             <HugeiconsIcon icon={ForkIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*0.97)]" />
-            Fork from here
+            {t("messageActions.forkFromHere")}
           </ActionBarMorePrimitive.Item>
           <BookmarkTurnMenuItem ownTurn={true} className={MORE_MENU_ITEM_CLASS} />
         </div>
@@ -9809,8 +9853,35 @@ const UserMoreMenu: FC = () => {
   );
 };
 
+function useMarkdownPaste(setText: (next: string) => void) {
+  const plainPasteAtRef = useRef(0);
+  return useMemo(() => {
+    const endPlainPasteChord = () => {
+      plainPasteAtRef.current = 0;
+    };
+    return {
+      onKeyDownCapture: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        plainPasteAtRef.current = isPlainPasteChord(event) ? performance.now() : 0;
+      },
+      onKeyUpCapture: endPlainPasteChord,
+      onBlurCapture: endPlainPasteChord,
+      onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
+        const plainPaste = plainPasteStillCounts(plainPasteAtRef.current, performance.now());
+        plainPasteAtRef.current = 0;
+        if (useChatPreferencesStore.getState().richTextPaste && !plainPaste) {
+          pasteAsMarkdown(event, setText);
+        }
+      },
+    };
+  }, [setText]);
+}
+
 const EditComposer: FC = () => {
+  const t = useT();
   const aui = useAui();
+  const markdownPaste = useMarkdownPaste(
+    useCallback((next: string) => aui.composer().setText(next), [aui]),
+  );
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const editMultiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const { inputProps, isComposingRef } = useImeComposerInputHandlers();
@@ -9867,11 +9938,12 @@ const EditComposer: FC = () => {
           autoFocus={true}
           dir="auto"
           {...inputProps}
+          {...markdownPaste}
         />
         <div className="aui-edit-composer-footer mx-4 mb-4 flex items-center gap-2 self-end">
           <ComposerPrimitive.Cancel asChild={true}>
             <Button type="button" variant="outline">
-              Cancel
+              {t("common.cancel")}
             </Button>
           </ComposerPrimitive.Cancel>
           <Button
@@ -9879,7 +9951,7 @@ const EditComposer: FC = () => {
             variant="dark"
             disabled={researchActive || editEmpty}
           >
-            Send
+            {t("messageActions.send")}
           </Button>
         </div>
       </ComposerPrimitive.Root>
@@ -9892,6 +9964,7 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   className,
   ...rest
 }) => {
+  const t = useT();
   return (
     <BranchPickerPrimitive.Root
       hideWhenSingleBranch={true}
@@ -9904,7 +9977,7 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
       <BranchPickerPrimitive.Previous asChild={true}>
         <button
           type="button"
-          aria-label="Previous"
+          aria-label={t("messageActions.previous")}
           className="aui-branch-chevron-btn"
         >
           <HugeiconsIcon icon={BranchPrevIcon} strokeWidth={1.75} className="size-4" />
@@ -9916,7 +9989,7 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
       <BranchPickerPrimitive.Next asChild={true}>
         <button
           type="button"
-          aria-label="Next"
+          aria-label={t("messageActions.next")}
           className="aui-branch-chevron-btn"
         >
           <HugeiconsIcon icon={BranchNextIcon} strokeWidth={1.75} className="size-4" />

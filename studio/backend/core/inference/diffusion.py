@@ -13121,6 +13121,10 @@ class DiffusionBackend:
                                         ),
                                         variant = _decision_variant,
                                         cast_cached = _decision_cast_cached,
+                                        cast_candidates = _cast_cands,
+                                        cancel_check = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -16923,6 +16927,8 @@ class DiffusionBackend:
         dense_denoiser: bool = False,
         force: bool = False,
         cast_cached: tuple = (),
+        cast_candidates: Optional[list] = None,
+        cancel_check: Optional[Callable[[], None]] = None,
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
@@ -16978,6 +16984,37 @@ class DiffusionBackend:
             force = force,
             refuse_when_ineligible = refuse_rocm,
         )
+        if (
+            decision.refuse
+            and refuse_rocm
+            and not lora_active
+            and cast_candidates
+            and "transformer" in comps
+            and str(dtype).removeprefix("torch.") == "bfloat16"
+        ):
+            from .diffusion_cast_cache import map_zimage_from_source
+            from .diffusion_small_host import host_reserve_mib
+
+            # A cache miss would normally write after publish, which a refused load never reaches.
+            transformer = map_zimage_from_source(
+                cast_candidates,
+                room_mib = (available or 0) - host_reserve_mib(total),
+                logger = logger,
+                cancel_check = cancel_check,
+            )
+            if transformer is not None:
+                pipe_kwargs["transformer"] = transformer
+                # Reprice with a supplied module and no further source-cast attempt.
+                return self._small_host_decision(
+                    source,
+                    pipe_kwargs,
+                    target,
+                    dtype,
+                    lora_active = lora_active,
+                    dense_denoiser = dense_denoiser,
+                    force = force,
+                    cast_cached = cast_cached,
+                )
         if decision.engaged or decision.refuse:
             logger.info(
                 "diffusion.small_host: engaged=%s (%s); stored-dtype components=%s",
@@ -17892,6 +17929,7 @@ class DiffusionBackend:
         from core.inference import diffusion_lora
         from .diffusion_tp2 import carries_loras as _tp2_carries_loras
         from .diffusion_tp2 import check_loras as _tp2_check_loras
+        from .diffusion_tp2 import adapter_file_refusal as _tp2_adapter_file_refusal
 
         pipe = state.pipe
         # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
@@ -17984,6 +18022,11 @@ class DiffusionBackend:
                 lora_files.unload_adapters(pipe)
             setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
             for name, path, _weight in desired:
+                # a loader can drop what the shards cannot run (diffusers strips DoRA's dora_scale), leaving a
+                # plain LoRA for the layer check below: refuse from the file itself first
+                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                if why is not None:
+                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
@@ -17996,6 +18039,8 @@ class DiffusionBackend:
             # Reset graphs too, else a base-model render replays the removed adapters.
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            if isinstance(exc, LoraSelectionError):
+                raise  # the caller's to fix (400), not a failed load (500)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)

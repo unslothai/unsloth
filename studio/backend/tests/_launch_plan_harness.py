@@ -62,12 +62,33 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 PROFILES = {
     "auto": {},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
+    # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
+    "x8c64": {"width": 8, "cpus": 128, "phys": 64},
+    # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
+    "x8c48": {"width": 8, "cpus": 48, "phys": 24},
+    "x8": {"width": 8},
+    "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
+    # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
+    "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
+    "txt32_pair_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
+    },
+    "txt32_mtp_cache_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
+    },
+    "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
 }
 
 
 def _ram_avail_gb(ram_gb):
-    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0}[ram_gb]
+    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
+    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
 def cells(full = None):
@@ -121,6 +142,25 @@ def cells(full = None):
             add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 32, "i22854")
         if group.startswith("cuda"):
             add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
+    for group in ("cuda-linux", "cuda-win"):
+        for gen in (3, 4):
+            add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
+            add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
+    for group in ("cuda-linux", "cuda-win"):
+        for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
+            for gen in (3, 4):
+                add(group, model, 8, gen, 64, "x8c64")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
+        add("cuda-linux", model, 8, 4, 64, "x8")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        for gen in (3, 4):
+            add("cuda-linux", model, 6, gen, 128, "x8c48")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -315,9 +355,10 @@ def fake_gpu(cell):
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
-        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|16" % (name, total, free, cc, cell["gen"])
+        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
     else:
         name = AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
@@ -527,7 +568,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ["FAKE_GPU"] = spec
     else:
         os.environ.pop("FAKE_GPU", None)
-    cpus, phys = 16, 8
+    cpus = PROFILES[cell["profile"]].get("cpus", 16)
+    phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(cell["ram_gb"] * 1024) * MIB
     avail = int(_ram_avail_gb(cell["ram_gb"]) * 1024) * MIB
 
@@ -656,11 +698,16 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
+    os.environ.update(prof.get("env", {}))  # this cell's forked process only
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "load_mode" in prof:
+        req_kw["load_mode"] = prof["load_mode"]
+    if prof.get("disable_vision"):
+        req_kw["disable_vision"] = True
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
@@ -702,6 +749,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         env_removed = caught.get("env_removed"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
+        requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
+        spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
+        spec_mtp_dropped_for_cache = getattr(backend, "_spec_mtp_dropped_for_cache", None),
     )
 
 

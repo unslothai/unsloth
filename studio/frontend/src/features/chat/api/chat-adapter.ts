@@ -131,6 +131,7 @@ import {
 import {
   answerTextFromParts,
   extractSearchImages,
+  imageTitleNamesSubject,
   isSearchImageEntry,
   isSearchImagesToolResult,
   missingListSubjects,
@@ -198,6 +199,12 @@ import {
   withPriorServerTimings,
   withPriorTiming,
 } from "../utils/continued-timing";
+import {
+  consumeServerTimingChunk,
+  createStreamTimingState,
+  resolveStreamServerTimings,
+  type StreamTimingChunk,
+} from "../utils/server-timings";
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
@@ -7026,10 +7033,7 @@ export function createOpenAIStreamAdapter(
       }> = [];
       // Stamped as custom.anthropicRefusal to drive the history prune.
       let anthropicRefusalSeen = false;
-      let serverMetadata: {
-        usage?: ServerUsage;
-        timings?: ServerTimings;
-      } | null = null;
+      const serverTimingState = createStreamTimingState<ServerUsage, ServerTimings>();
       // Gate on the captured checkpoint and thread so a late write from provider A cannot repaint
       // the bar after a switch to B. A first turn is adopted onto an id mid-run and autosave moves
       // activeThreadId with it, so read the adopted key, or the bar stays blank for life.
@@ -7062,7 +7066,6 @@ export function createOpenAIStreamAdapter(
       };
       // llama.cpp output count, including reasoning.
       let windowCount: number | null = null;
-      let liveServerTimings: ServerTimings | undefined;
       passSoFar = () => {
         const now = Date.now();
         return {
@@ -7077,7 +7080,9 @@ export function createOpenAIStreamAdapter(
           ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
           startedAt: streamStartTime,
           durationMs: now - streamStartTime,
-          ...(liveServerTimings ? { serverTimings: { ...liveServerTimings } as unknown as Record<string, number> } : {}),
+          ...(serverTimingState.liveServerTimings
+            ? { serverTimings: { ...serverTimingState.liveServerTimings } as unknown as Record<string, number> }
+            : {}),
         };
       };
 
@@ -8634,15 +8639,12 @@ export function createOpenAIStreamAdapter(
                 | undefined;
               // Timings can arrive without usage.
               windowCount = windowEvidenceCount(chunkTimings) ?? windowCount;
-              if (chunkTimings && chunkTimings.diffusion !== true) liveServerTimings = chunkTimings;
+              consumeServerTimingChunk(
+                serverTimingState,
+                chunk as StreamTimingChunk<ServerUsage, ServerTimings>,
+              );
               // OpenAI usage may arrive in an empty trailing chunk or on the terminal Codex chunk.
-              if (chunk.usage) {
-                serverMetadata = {
-                  usage: chunk.usage,
-                  timings: chunkTimings,
-                };
-                if (chunk.choices?.length === 0) continue;
-              }
+              if (chunk.usage && chunk.choices?.length === 0) continue;
 
               totalChunks += 1;
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
@@ -9397,19 +9399,20 @@ export function createOpenAIStreamAdapter(
           return parseSourcesFromResult(searchResultText(tc.result));
         });
 
-        const meta = serverMetadata;
+        const meta = serverTimingState.serverMetadata;
+        const resolvedTimings = resolveStreamServerTimings(serverTimingState);
         const finalTokenCount =
           meta?.usage?.completion_tokens ?? estimateTokenCount(passText());
         const finalServerTimings = withPriorServerTimings(
-          meta?.timings,
+          resolvedTimings,
           priorTiming?.serverTimings,
         );
         const finalTokPerSec = finalServerTimings?.predicted_per_second;
-        const serverPromptEvalTime = meta?.timings?.prompt_ms;
+        const serverPromptEvalTime = resolvedTimings?.prompt_ms;
 
         // Prefer llama-server timings; fall back to provider usage envelope.
         const cachedTokens =
-          meta?.timings?.cache_n ??
+          resolvedTimings?.cache_n ??
           meta?.usage?.prompt_tokens_details?.cached_tokens ??
           meta?.usage?.cache_read_input_tokens ??
           0;
@@ -9503,8 +9506,9 @@ export function createOpenAIStreamAdapter(
                   text?: unknown;
                   images?: unknown;
                 };
+                // The model never asked for these, so an off-topic hit is dropped, not shown.
                 const webImages = Array.isArray(data.images)
-                  ? data.images.filter(isSearchImageEntry)
+                  ? data.images.filter(isSearchImageEntry).filter(imageTitleNamesSubject)
                   : [];
                 if (webImages.length > 0) {
                   const args = { image_queries: subjects };

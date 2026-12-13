@@ -70,6 +70,7 @@ INT8_LORA_STATS = {
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
+    "fwd_fused_lora": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
     "nf4_tile_decode": 0,
@@ -550,6 +551,74 @@ if triton is not None:
         )
 
     @triton.jit(do_not_specialize = ["M"])
+    def _int8_mm_lora_kernel(
+        a_ptr,
+        b_ptr,
+        as_ptr,
+        bs_ptr,
+        la_ptr,
+        lb_ptr,
+        c_ptr,
+        M,
+        N,
+        K,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbn,
+        alpha,  # runtime fp32: one binary for every LoRA scale
+        inv_alpha,
+        BLOCK_R: tl.constexpr,  # rank step, >= 16 (smallest tl.dot)
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        BLOCK_K: tl.constexpr,  # reduction step; K % BLOCK_K == 0, so the K loop loads unmasked
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        PREFETCH_OFF: tl.constexpr,  # compiled without the sm_8x prefetch pass (cache key only)
+    ):
+        pid = tl.program_id(0)
+        num_pid_m = tl.cdiv(M, BLOCK_M)
+        num_pid_n = tl.cdiv(N, BLOCK_N)
+        num_pid_in_group = GROUP_M * num_pid_n
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * GROUP_M
+        group_size_m = min(num_pid_m - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        pid_n = (pid % num_pid_in_group) // group_size_m
+        offs_m = pid_m.to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_n = pid_n.to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
+        rm = tl.max_contiguous(tl.multiple_of(offs_m % M, BLOCK_M), BLOCK_M)
+        rn = tl.max_contiguous(tl.multiple_of(offs_n % N, BLOCK_N), BLOCK_N)
+        offs_k = tl.arange(0, BLOCK_K)
+        a_ptrs = a_ptr + rm[:, None] * K + offs_k[None, :]
+        b_ptrs = b_ptr + rn[None, :] * K + offs_k[:, None]
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.int32)
+        for k in range(0, tl.cdiv(K, BLOCK_K)):
+            acc = tl.dot(tl.load(a_ptrs), tl.load(b_ptrs), acc, out_dtype = tl.int32)
+            a_ptrs += BLOCK_K
+            b_ptrs += BLOCK_K
+        xs = tl.load(as_ptr + rm)
+        ws = tl.load(bs_ptr + rn)
+        # Scale the tile by 1/alpha before the LoRA dot and by alpha after, so la/lb enter tl.dot unscaled.
+        y = acc.to(tl.float32) * xs[:, None] * ws[None, :] * inv_alpha
+        offs_r = tl.arange(0, BLOCK_R)
+        for r0 in range(0, R, BLOCK_R):
+            rr = r0 + offs_r
+            la = tl.load(
+                la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+            )
+            lb = tl.load(
+                lb_ptr + rr[:, None] * stride_lbr + rn[None, :] * stride_lbn,
+                mask = rr[:, None] < R,
+                other = 0.0,
+            )
+            y = tl.dot(la, lb, y, out_dtype = tl.float32)
+        y = y * alpha
+        mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+        tl.store(
+            c_ptr + offs_m[:, None] * N + offs_n[None, :], y.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
+    @triton.jit(do_not_specialize = ["M"])
     def _int8_dgrad_kernel(
         a_ptr,
         b_ptr,
@@ -989,6 +1058,81 @@ def _mm(xq, xs, wq, ws, delta, out_dtype):
     return out
 
 
+_FUSED_LORA_MAX_RANK = int(os.environ.get("UNSLOTH_INT8_LORA_FUSED_LORA_MAX_RANK", "128"))
+
+
+def _fused_lora_ok(xq, XA, Bt) -> bool:
+    return (
+        _FUSED_LORA_MAX_RANK > 0
+        and not _arch(xq.device).cublas
+        and XA.dim() == 2
+        and Bt.dim() == 2
+        and 0 < XA.shape[1] == Bt.shape[0] <= _FUSED_LORA_MAX_RANK
+        and XA.shape[0] == xq.shape[0]
+        and XA.dtype == Bt.dtype
+        and XA.dtype in (torch.bfloat16, torch.float16)
+        and XA.stride(1) == 1
+        and XA.device == Bt.device == xq.device
+    )
+
+
+def _fused_lora_alpha_ok(alpha) -> bool:
+    # The epilogue divides by alpha: 0 or non-finite alpha must keep the separate term. No math.isfinite: it breaks
+    # fullgraph tracing of a runtime scale, and the range already rejects NaN and inf.
+    return 1e-6 <= abs(alpha) <= 1e6
+
+
+def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
+    M, K = xq.shape
+    N = wq.shape[0]
+    R = XA.shape[1]
+    # The kernel reads raw storage: a negative-bit view must be materialized first (no-op otherwise).
+    XA = XA.resolve_neg()
+    Bt = Bt.resolve_neg()
+    if XA.stride(1) != 1:
+        XA = XA.contiguous()
+    alpha = float(alpha)
+    out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
+    bm, bn, bk, gm, warps, stages = _TILE
+    off = _arch(xq.device).prefetch_off
+    with _device_ctx(xq), _no_prefetch(off):
+        _launch(
+            _int8_mm_lora_kernel,
+            (((M + bm - 1) // bm) * ((N + bn - 1) // bn),),
+            (
+                xq,
+                wq,
+                xs,
+                ws,
+                XA,
+                Bt,
+                out,
+                M,
+                N,
+                K,
+                R,
+                XA.stride(0),
+                Bt.stride(0),
+                Bt.stride(1),
+                alpha,
+                1.0 / alpha,
+            ),
+            7,
+            {
+                "BLOCK_R": 16 if R <= 16 else 32,
+                "BLOCK_M": bm,
+                "BLOCK_N": bn,
+                "BLOCK_K": bk,
+                "GROUP_M": gm,
+                "PREFETCH_OFF": off,
+            },
+            xq.device.index,
+            num_warps = warps,
+            num_stages = stages,
+        )
+    return out
+
+
 def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
     M, N = dyq.shape
     K = wqt.shape[0]
@@ -1102,6 +1246,26 @@ def int8_lora_mm(
     """Forward GEMM on quantized codes: xs * ws * (xq @ wq.T) (+ delta), in out_dtype_of.dtype."""
     _count("fwd")
     return _mm(xq, xs, wq, ws, delta, out_dtype_of.dtype)
+
+
+def _mm_lora_fake(xq, xs, wq, ws, XA, Bt, alpha, out_dtype_of):
+    return out_dtype_of.new_empty((xq.shape[0], wq.shape[0]))
+
+
+@_opaque_under_compile("int8_lora_mm_lora", _mm_lora_fake)
+def int8_lora_mm_lora(
+    xq: torch.Tensor,
+    xs: torch.Tensor,
+    wq: torch.Tensor,
+    ws: torch.Tensor,
+    XA: torch.Tensor,
+    Bt: torch.Tensor,
+    alpha: float,
+    out_dtype_of: torch.Tensor,
+) -> torch.Tensor:
+    _count("fwd")
+    _count("fwd_fused_lora")
+    return _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype_of.dtype)
 
 
 def int8_lora_fwd(
@@ -1323,9 +1487,21 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         alpha,
         out = None,
     ):
+        transposed = _is_transposed(W)
+        if (
+            not transposed
+            and type(alpha) in (int, float)
+            and _fused_lora_alpha_ok(alpha)
+            and self._use_fp8(X)
+            and XA.dtype == X.dtype
+            and Bt.shape[-1] == self.wq.shape[0]
+            and _fused_lora_ok(X, XA, Bt)
+        ):
+            xq, xs = quantize_x(X)
+            result = int8_lora_mm_lora(xq, xs, self.wq, self.ws, XA, Bt, float(alpha), X)
+            return result if out is None else out.copy_(result)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
-        transposed = _is_transposed(W)
         if not self._use_fp8(X) or (transposed and not self._int8_dgrad(X, W)):
             _count("dgrad_16bit" if transposed else "fwd_16bit")
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))

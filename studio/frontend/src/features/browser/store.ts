@@ -37,7 +37,6 @@ export type BrowserEntry =
       /** the tab's openKey while this entry shows, so Back restores it. */
       openKey?: string;
       chatPage?: boolean;
-      /** Unified diff of the chat's edits to this file, for the Changes view. */
       diff?: string;
     };
 
@@ -782,7 +781,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes from the Files popover still bring the diff a chat card did not have.
+            // Same bytes can still bring a diff the open tab lacks.
             if (entry.diff && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({

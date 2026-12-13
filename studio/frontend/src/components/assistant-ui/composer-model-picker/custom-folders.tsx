@@ -18,6 +18,7 @@ import {
 } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
 import { pickNativeModelFolder } from "@/features/native-intents";
+import { useT } from "@/i18n";
 import { Folder02Icon } from "@/lib/folder-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -55,6 +56,7 @@ export function useCustomFolders({
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const isOwner = useIsAccountOwner();
+  const t = useT();
 
   useEffect(() => {
     if (!enabled) {
@@ -83,20 +85,20 @@ export function useCustomFolders({
       try {
         const { folder, alreadyAdded } = await addScanFolderToStore(trimmed);
         if (alreadyAdded) {
-          toast.info("Already in your folders", {
+          toast.info(t("composerModelPicker.folders.alreadyAdded"), {
             description: folderDisplayName(folder.path),
           });
         }
         onFoldersChange?.();
       } catch (e) {
-        toast.error("Couldn't add folder", {
-          description: e instanceof Error ? e.message : "Failed to add folder",
+        toast.error(t("composerModelPicker.folders.addFailed"), {
+          description: e instanceof Error ? e.message : t("composerModelPicker.folders.addFailedFallback"),
         });
       } finally {
         setBusy(false);
       }
     },
-    [busy, onFoldersChange],
+    [busy, onFoldersChange, t],
   );
 
   const browse = useCallback(async () => {
@@ -113,15 +115,15 @@ export function useCustomFolders({
       try {
         await removeScanFolderFromStore(folder.id);
         onFoldersChange?.();
-        toast.success("Folder removed", {
+        toast.success(t("composerModelPicker.folders.removed"), {
           description: folderDisplayName(folder.path),
           action: {
-            label: "Undo",
+            label: t("composerModelPicker.folders.undo"),
             onClick: () => {
               addScanFolderToStore(folder.path, Boolean(folder.recursive))
                 .then(() => onFoldersChange?.())
                 .catch((e) =>
-                  toast.error("Couldn't restore folder", {
+                  toast.error(t("composerModelPicker.folders.restoreFailed"), {
                     description: e instanceof Error ? e.message : undefined,
                   }),
                 );
@@ -129,18 +131,18 @@ export function useCustomFolders({
           },
         });
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Failed to remove folder");
+        toast.error(e instanceof Error ? e.message : t("composerModelPicker.folders.removeFailed"));
       }
     },
-    [onFoldersChange],
+    [onFoldersChange, t],
   );
 
   const actions =
     folders.length === 0 ? null : (
-      <Hint label="Add a folder to scan for models">
+      <Hint label={t("composerModelPicker.folders.addHint")}>
         <button
           type="button"
-          aria-label="Add a custom folder"
+          aria-label={t("composerModelPicker.folders.addAriaLabel")}
           onClick={() => void browse()}
           disabled={busy}
           className={cn(ICON_BUTTON, "disabled:opacity-40")}
@@ -177,7 +179,10 @@ export function useCustomFolders({
               <Hint
                 label={
                   problem.hint
-                    ? `${problem.title}. ${problem.hint}`
+                    ? t("composerModelPicker.folders.statusWithHint", {
+                        title: problem.title,
+                        hint: problem.hint,
+                      })
                     : problem.title
                 }
               >
@@ -189,11 +194,11 @@ export function useCustomFolders({
                 />
               </Hint>
             ) : null}
-            <Hint label="Remove folder">
+            <Hint label={t("composerModelPicker.folders.remove")}>
               <button
                 type="button"
                 onClick={() => void remove(folder)}
-                aria-label={`Remove folder ${folder.path}`}
+                aria-label={t("composerModelPicker.folders.removeNamed", { path: folder.path })}
                 className={cn(
                   ICON_BUTTON,
                   "opacity-0 group-hover/folder:opacity-100 focus-visible:opacity-100 max-md:opacity-100",
@@ -212,7 +217,7 @@ export function useCustomFolders({
       {suggestions.length > 0 ? (
         <div className="flex flex-wrap gap-1 px-3 py-1">
           {suggestions.map((p) => (
-            <Hint key={p} label={`Add ${p}`}>
+            <Hint key={p} label={t("composerModelPicker.folders.addNamed", { path: p })}>
               <button
                 type="button"
                 onClick={() => void add(p)}
@@ -242,7 +247,7 @@ export function useCustomFolders({
             strokeWidth={1.75}
             className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0"
           />
-          Add a folder to scan for models
+          {t("composerModelPicker.folders.addHint")}
         </button>
       ) : null}
       <FolderBrowser

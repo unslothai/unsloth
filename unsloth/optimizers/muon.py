@@ -186,7 +186,11 @@ def _gram_ns_block(Y, ns_coefficients, ns_steps):
         P.diagonal(dim1 = -2, dim2 = -1).add_(a)
         Q = P if Q is None else P @ Q
         if k + 1 < ns_steps:
-            A = P @ (P @ A)
+            # Not `A = P @ (P @ A)`: the old Gram must die before the second product allocates.
+            A = P @ A
+            A = P @ A
+        del P
+    del A  # Only Q survives into the full-width projection.
     return Q @ Y
 
 
@@ -847,8 +851,17 @@ def _zeropower_2d(
             ortho_grad = Y[0]
         else:
             target = None
-            if out is not None and ns_steps > 0 and out.dtype == ortho_grad.dtype:
-                target = out.T if tall else out
+            # A tall weight would write through out.T, a column-major view: BLAS then runs the last product in
+            # another layout and rounds differently (MKL's AVX2 path), so the slice would differ from a separate
+            # 2-D step. Tall experts and non-contiguous slices (a .mT expert stack) take the copy instead.
+            if (
+                out is not None
+                and ns_steps > 0
+                and out.dtype == ortho_grad.dtype
+                and not tall
+                and out.is_contiguous()
+            ):
+                target = out
             for step in range(ns_steps):
                 gram_matrix = ortho_grad @ ortho_grad.T
                 gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
@@ -933,6 +946,11 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
     if transpose:
         Y = Y.mT
     return Y
+
+
+def _owned_view(flat, count, m, n):
+    # Same strides as the local result (tall stacks are transposed): strided and contiguous adds may round differently.
+    return flat.view(count, n, m).mT if m > n else flat.view(count, m, n)
 
 
 def _orthogonalize_owned(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate):
@@ -2267,6 +2285,8 @@ class UnslothMuon(torch.optim.Optimizer):
         decay_value = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
         adjust_lr_fn = group["adjust_lr_fn"]
         rounding = sr is not None and any(id(p) in sr_steps for p, _, _ in items)
+        # CPU adds round by layout, so tall replies use the single-process strides; CUDA keeps contiguous rows.
+        columns = host.type == "cpu" and device.type == "cpu"
 
         def send_rows(owned):
             order = [i for o in range(world) for i in owned[o]]
@@ -2358,7 +2378,7 @@ class UnslothMuon(torch.optim.Optimizer):
                     lo, hi = spans[i][s]
                     k = (hi - lo) * shapes[i][1]
                     if k:
-                        dst.append(back[base : base + k].view(hi - lo, shapes[i][1]))
+                        dst.append(_reply_rows(back[base : base + k], hi - lo, *shapes[i], columns))
                         srcs.append(out_rows[i][lo:hi])
                     base += k
             if dst:
@@ -2386,7 +2406,9 @@ class UnslothMuon(torch.optim.Optimizer):
                     buckets_index[key] = []
                 buckets_index[key].append(i)
                 buckets[key][0].append(lp[i])
-                buckets[key][1].append(ret[offset : offset + k].view(lp[i].shape))
+                buckets[key][1].append(
+                    _reply_rows(ret[offset : offset + k], lp[i].size(0), *key, columns)
+                )
                 offset += k
             for (m, n), (targets, outs) in buckets.items():
                 alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
@@ -2586,9 +2608,9 @@ class UnslothMuon(torch.optim.Optimizer):
         if device is None:
             return None
         # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
-        hooked = bool(
-            self._optimizer_step_pre_hooks
-            or self._optimizer_step_post_hooks
+        hooked = (
+            _vetoing_hooks(self._optimizer_step_pre_hooks)
+            or _vetoing_hooks(self._optimizer_step_post_hooks)
             or _global_step_hooks()
         )
         ok = bool(chunks) and not hooked and all(c[4] == device for c in chunks)
@@ -2658,7 +2680,7 @@ class UnslothMuon(torch.optim.Optimizer):
             size = max(sizes)
             send = torch.empty(size, dtype = dtype, device = device)
             if O is not None:
-                send[: sizes[rank]].view(O.shape).copy_(O)
+                _owned_view(send[: sizes[rank]], *O.shape).copy_(O)
                 O = None
             pending = (_all_gather(send, pg, async_op = True), send, k, size, sizes)
         if pending is not None:
@@ -2670,7 +2692,7 @@ class UnslothMuon(torch.optim.Optimizer):
         for r, o in enumerate(owned):
             if k < len(o):
                 c = chunks[o[k]]
-                O = recv[r * size : r * size + sizes[r]].view(c[1], c[2], c[3])
+                O = _owned_view(recv[r * size : r * size + sizes[r]], c[1], c[2], c[3])
                 self._ns_apply(c, O, apply)
 
     def _adamw_group(self, group):
@@ -3291,12 +3313,19 @@ def _compiling():
         return False
 
 
+def _vetoing_hooks(hooks):
+    """Any step hook not marked as an observer (it must not touch weights, grads or optimizer state on any rank).
+    Unsloth's cache epoch counters are marked, so importing Unsloth no longer turns distributed_ns off."""
+    return any(
+        getattr(h, "_unsloth_step_observer", False) is not True for h in (hooks or {}).values()
+    )
+
+
 def _global_step_hooks():
     from torch.optim import optimizer as torch_optimizer
-    return bool(
+    return _vetoing_hooks(
         getattr(torch_optimizer, "_global_optimizer_pre_hooks", None)
-        or getattr(torch_optimizer, "_global_optimizer_post_hooks", None)
-    )
+    ) or _vetoing_hooks(getattr(torch_optimizer, "_global_optimizer_post_hooks", None))
 
 
 def _collective_device(pg, params = ()):
@@ -3320,14 +3349,30 @@ def _ddp_group_of(params):
     from torch.nn.parallel import DistributedDataParallel
 
     ids = {id(p) for p in params}
-    owners = [
-        obj
-        for obj in gc.get_objects()
-        # type(), not isinstance(): isinstance reads __class__, which raises on a dead weakref.proxy in the heap.
-        if issubclass(type(obj), DistributedDataParallel)
-        and ids <= {id(p) for p in obj.module.parameters()}
-    ]
+    # type(), not isinstance(): isinstance reads __class__, which raises on a dead weakref.proxy in the heap.
+    found = {
+        id(obj): obj for obj in gc.get_objects() if issubclass(type(obj), DistributedDataParallel)
+    }
+    # gc.freeze() after Trainer's first step hides its DDP wrapper from gc.get_objects; ask the trainer too.
+    scope = sys.modules.get("unsloth.models._gc_train_scope")
+    for ref in getattr(scope, "_ACTIVE_TRAINERS", ()):
+        trainer = ref()
+        for obj in (getattr(trainer, "model_wrapped", None), getattr(trainer, "model", None)):
+            obj = getattr(obj, "_orig_mod", obj)
+            if issubclass(type(obj), DistributedDataParallel):
+                found[id(obj)] = obj
+    owners = [obj for obj in found.values() if ids <= _ddp_synced_param_ids(obj)]
     return owners[0].process_group if len(owners) == 1 else None
+
+
+def _ddp_synced_param_ids(ddp):
+    """Parameters whose gradients are averaged across the replicas. DDP-ignored weights keep rank-local gradients
+    (their contents can diverge after the first replication check passed), except the towers Unsloth averages itself."""
+    ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
+    module = ddp.module
+    synced = {id(p) for name, p in module.named_parameters() if name not in ignored}
+    synced.update(id(p) for p in getattr(module, "_unsloth_ddp_tower_params", None) or ())
+    return synced
 
 
 _CHECKSUM_SLICE = 1 << 22
@@ -3431,6 +3476,11 @@ def _local_of(t):
     """A DTensor's local tensor itself (to_local() returns a new wrapper on each call; ids must stay stable)."""
     local = getattr(t, "_local_tensor", None)
     return t.to_local() if local is None else local
+
+
+def _reply_rows(flat, rows, m, n, columns):
+    """Reply rows of an m x n weight, column-major for tall weights when columns (the single-process update layout)."""
+    return flat.view(n, rows).mT if columns and m > n else flat.view(rows, n)
 
 
 def _row_spans(rows, world):
