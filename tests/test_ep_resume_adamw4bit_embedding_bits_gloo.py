@@ -125,7 +125,7 @@ def _worker(rank, world, tmp, saved_bits, bits):
     from test_fsdp2_native_adamw_4bit_gloo import _load_adamw_4bit
     from unsloth_models_loader import load_models_module
 
-    # Import before the rendezvous; load the optimizer without the unsloth package (it needs a GPU).
+    # Load before the rendezvous, without unsloth (its import needs a GPU).
     load_models_module("ep_native")
     load_models_module("tp_native")
     _load_adamw_4bit()

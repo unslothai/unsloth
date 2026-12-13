@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Re-group rank state by parameter across embedding_bits 32 <-> 4 / 8: torch refuses the changed group sizes."""
 
 import os
 import sys
@@ -9,7 +8,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_tp_native_oracle import tpn  # noqa: E402,F401  (unsloth stub: no GPU / triton import)
+from test_tp_native_oracle import tpn  # noqa: E402,F401  (side effect: unsloth stub)
 from unsloth_models_loader import load_models_module  # noqa: E402
 
 epn = load_models_module("ep_native")
@@ -91,7 +90,6 @@ def test_ep_rank_state_resumes_across_embedding_bits(saved_bits, bits):
         m, v = _moments(opt2, p)
         sm, sv = written[n]
         if p.numel() != EMB or 32 in (saved_bits, bits):
-            # exact into float32; requantized (lossy) into 4 / 8-bit embeddings
             tol = 0 if (p.numel() != EMB or bits == 32) else 0.2
             assert (m - sm).norm() <= tol * sm.norm(), n
             assert (v - sv).norm() <= tol * sv.norm() + 1e-30, n

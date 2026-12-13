@@ -2150,7 +2150,6 @@ def _load_rank_optimizer(
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
             inner = inner.optimizer
-        # Remap saved slots to the Trainer's groups (32-bit embeddings get their own) before converting moments.
         if trainer is not None and getattr(inner, "_embedding_numels", ()):
             from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
             from .portable_resume import _remap_embedding_bits
