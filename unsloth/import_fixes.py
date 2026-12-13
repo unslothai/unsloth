@@ -6576,8 +6576,8 @@ def patch_trainer_resume_converted_weights():
     def _run(trainer, original, checkpoint_dir, model, call):
         # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
-        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and (
-            hasattr(peft, "_unsloth_cpu_lora_dtype") or hasattr(peft, "_unsloth_full_finetuning")
+        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and hasattr(
+            peft, "_unsloth_full_finetuning"
         ):
             import torch
             bf16 = {
