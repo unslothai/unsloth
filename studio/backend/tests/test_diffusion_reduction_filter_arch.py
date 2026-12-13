@@ -81,6 +81,9 @@ def test_the_race_families_share_one_arch_list():
             if name in _B200_PINNED
             else diffusion_families._REDUCTION_RACE_ARCHS
         )
+        if name == "z-image":
+            # + gfx1151: the explicit int8 W8A8 build raced there across fresh processes
+            expected = tuple(expected) + ("gfx1151",)
         assert tuple(_family(name).filter_reduction_configs_archs) == tuple(expected)
     assert set(diffusion_families._REDUCTION_RACE_ARCHS) == set(_MEASURED_ARCHS)
     assert set(diffusion_families._QWEN_REDUCTION_RACE_ARCHS) == {*_MEASURED_ARCHS, (10, 0)}

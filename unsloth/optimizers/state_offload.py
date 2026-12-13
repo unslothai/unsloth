@@ -113,11 +113,57 @@ def _pin_budget_bytes():
     return max(0, available - reserve) // _local_world_size()
 
 
+class _PinCharges(dict):
+    """Pinned bytes per (param, key); `total` is exact only while every write goes through these methods."""
+
+    __slots__ = ("total",)
+
+    def __init__(self):
+        super().__init__()
+        self.total = 0
+
+    def __setitem__(self, entry, nbytes):
+        self.total += nbytes - dict.get(self, entry, 0)
+        dict.__setitem__(self, entry, nbytes)
+
+    def __delitem__(self, entry):
+        self.total -= dict.pop(self, entry)
+
+    def pop(self, entry, *default):
+        if entry in self:
+            nbytes = dict.pop(self, entry)
+            self.total -= nbytes
+            return nbytes
+        return dict.pop(self, entry, *default)
+
+    def setdefault(
+        self,
+        entry,
+        nbytes = None,
+    ):
+        if entry not in self:
+            self[entry] = nbytes
+        return dict.__getitem__(self, entry)
+
+    def update(self, *args, **kwargs):
+        for entry, nbytes in dict(*args, **kwargs).items():
+            self[entry] = nbytes
+
+    def popitem(self):
+        entry, nbytes = dict.popitem(self)
+        self.total -= nbytes
+        return entry, nbytes
+
+    def clear(self):
+        dict.clear(self)
+        self.total = 0
+
+
 class _PinBudget:
     def __init__(self):
         self.limit = None
         self.read = False
-        self.pinned = {}
+        self.pinned = _PinCharges()
 
 
 def _unpin_at_end():
@@ -196,10 +242,15 @@ def _bnb_tileable(optimizer):
         return False
     if (getattr(args, "max_unorm", 0.0) or 0.0) > 0.0:
         return False
-    if (getattr(args, "percentile_clipping", 100) or 100) < 100:
+    # percentile_clipping 0 clips at the history's minimum: only None / 100 mean off
+    if _clipping_on(getattr(args, "percentile_clipping", 100)):
         return False
     # AdEMAMix keeps a double-sized state1, not weight-shaped.
     return "ademamix" not in type(optimizer).__name__.lower() and not _pages_state(optimizer)
+
+
+def _clipping_on(percentile):
+    return percentile is not None and percentile < 100
 
 
 def _bnb_32bit_keys(optimizer, param, config):
@@ -207,7 +258,7 @@ def _bnb_32bit_keys(optimizer, param, config):
     # Per-weight overrides can turn on whole-weight norms the optimizer-wide check did not see.
     if (config.get("max_unorm", 0.0) or 0.0) > 0.0:
         return None
-    if (config.get("percentile_clipping", 100) or 100) < 100:
+    if _clipping_on(config.get("percentile_clipping", 100)):
         return None
     if config.get("optim_bits") != 32 and param.numel() >= config.get("min_8bit_size", 4096):
         return None
@@ -358,9 +409,12 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    # torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart: accelerate swaps the
-    # instance's step under a GradScaler, and the class step would skip theirs.
-    for name in ("_unsloth_torchao_fast_8bit_step", "_unsloth_torchao_chunked_step_fn"):
+    # unhooked steps live in the instance dict: accelerate swaps the instance step, and the class step would skip them.
+    for name in (
+        "_unsloth_torchao_fast_4bit_step",
+        "_unsloth_torchao_fast_8bit_step",
+        "_unsloth_torchao_chunked_step_fn",
+    ):
         own = vars(optimizer).get(name)
         if own is not None:
             return own
@@ -852,7 +906,7 @@ class _StateOffloader:
             budget.limit = _pin_budget_bytes()
         if budget.limit is None:
             return True
-        used = sum(self.pinned.values()) - self.pinned.get(entry, 0)
+        used = self.pinned.total - self.pinned.get(entry, 0)
         if used + nbytes <= budget.limit:
             return True
         self.pageable[entry] = _PIN_ATTEMPTS
@@ -866,7 +920,8 @@ class _StateOffloader:
         return False
 
     def release_pinned(self):
-        entries = {e for e in self.pinned if e in self.buffers and e in self.offloaded}
+        # This optimizer's own buffers: layerwise optimizers share the pinned table.
+        entries = {e for e in self.buffers if e in self.pinned and e in self.offloaded}
         if not entries or self.inside:
             return 0
         # The last step's non_blocking copies into the pinned buffers must have landed.
@@ -1490,6 +1545,10 @@ class _StateOffloader:
                 self.restore(params)
                 self.last_params = params
             return
+        # Each chunk's step sees only its own grads: check every weight's overrides once, before any chunk steps.
+        preflight = getattr(optimizer, "_unsloth_preflight_overrides", None)
+        if preflight is not None:
+            preflight()
         # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = _unhooked_step(optimizer)
         if _group_replay_step(optimizer):
@@ -1524,9 +1583,10 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
-            # torchao_fast_8bit's launch plans point at this step's staged state (its qmaps keep the ring
+            # torchao_fast_8bit / 4bit launch plans point at this step's staged state (its qmaps keep the ring
             # buffer alive); every chunk rebuilds them anyway.
             optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
+            optimizer.__dict__.pop("_unsloth_torchao_fast_4bit_plans", None)
         for p in params:
             p.grad = None
         self.hidden = (params, grads)

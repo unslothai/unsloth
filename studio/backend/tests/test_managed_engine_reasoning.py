@@ -109,6 +109,16 @@ def test_reasoning_fields():
         "chat_template_kwargs": {"preserve_thinking": False},
         "reasoning_effort": "xhigh",
     }
+    guard = "{% if reasoning_effort not in ['low', 'high', 'OFF'] %}"
+    guard += "{{ raise_exception('effort') }}{% endif %}"
+    for off in ("off", "no_think"):
+        engine.thought_template = guard.replace("OFF", off)
+        for enabled, effort in [(False, "none"), (None, "none"), (False, None)]:
+            expected = {"preserve_thinking": True, "reasoning_effort": off}
+            if enabled is False:
+                expected.update(enable_thinking = False, thinking = False)
+            fields = engine.reasoning_fields(enabled, effort, True)
+            assert fields == {"chat_template_kwargs": expected}
 
 
 def test_preserved_thinking_is_replayed_as_vllm_reads_it():
@@ -913,6 +923,9 @@ def test_tokenize_receives_the_effort_inside_the_template_kwargs(monkeypatch):
     assert sent[-1]["chat_template_kwargs"] == {"reasoning_effort": "low", "enable_thinking": True}
     engine.count_tokens([{"role": "user", "content": "hi"}], enable_thinking = False)
     assert sent[-1]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
+    engine.count_tokens([{"role": "user", "content": "hi"}], reasoning_effort = "no_think")
+    kwargs = sent[-1]["chat_template_kwargs"]
+    assert kwargs == {"reasoning_effort": "no_think", "enable_thinking": False}
 
 
 @pytest.mark.parametrize(

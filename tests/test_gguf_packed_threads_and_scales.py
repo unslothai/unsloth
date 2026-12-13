@@ -105,6 +105,7 @@ def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
     assert _quantizer_state() == patched
     second.__exit__(None, None, None)
     assert _quantizer_state() == original
+    assert gp._SCAN_GGUF_SPLITS.get() == 0
     with gp.gguf_packed_load():
         inner = _quantizer_state()
         with gp.gguf_packed_load():

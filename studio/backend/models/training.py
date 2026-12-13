@@ -136,7 +136,8 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    strategy: Literal["auto", "mtp", "eagle3"] = "auto"
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
+    strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
     epochs: float = Field(1.0, ge = 0.1, le = 20)
@@ -149,6 +150,22 @@ class DrafterTrainingConfig(BaseModel):
         if isinstance(value, bool):
             raise ValueError("expected a number, not a boolean")
         return value
+
+
+def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return v
+    # Resolve the handle first so checks below run on the path.
+    v = _resolve_inventory_handle(v.strip())
+    if not v:
+        return None
+    if len(v) > 4096:
+        raise ValueError("local cache path is too long (max 4096 chars)")
+    if "\x00" in v:
+        raise ValueError("local cache path contains invalid characters")
+    if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
+        raise ValueError("local cache path must not contain '..' segments")
+    return v
 
 
 class TrainingStartRequest(BaseModel):
@@ -252,7 +269,7 @@ class TrainingStartRequest(BaseModel):
     )
     drafter: Optional[DrafterTrainingConfig] = Field(
         None,
-        description = "Train a speculative-decoding drafter (MTP head or EAGLE-3) after the fine-tune",
+        description = "Train a speculative-decoding drafter (MTP head, EAGLE-3 or DSpark) after the fine-tune",
     )
     dataset_slice_start: Optional[int] = Field(
         None,
@@ -356,19 +373,7 @@ class TrainingStartRequest(BaseModel):
     )
     @classmethod
     def _check_cache_local_path(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        # Resolve the handle first so checks below run on the path.
-        v = _resolve_inventory_handle(v.strip())
-        if not v:
-            return None
-        if len(v) > 4096:
-            raise ValueError("local cache path is too long (max 4096 chars)")
-        if "\x00" in v:
-            raise ValueError("local cache path contains invalid characters")
-        if ".." in Path(v).parts or ".." in PureWindowsPath(v).parts:
-            raise ValueError("local cache path must not contain '..' segments")
-        return v
+        return _check_cache_local_path(v)
 
     @field_validator("train_split", "eval_split")
     @classmethod
@@ -634,16 +639,25 @@ class TrainingStartRequest(BaseModel):
     lora_dropout: float = Field(0.0, description = "LoRA dropout")
     target_modules: List[str] = Field(default_factory = list, description = "Target modules for LoRA")
     gradient_checkpointing: str = Field("", description = "Gradient checkpointing setting")
-    offload_layers: Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]] = Field(
-        0,
+    offload_layers: Optional[Union[Literal["auto"], Annotated[int, Field(ge = 0, le = 1024)]]] = Field(
+        None,
         description = "Decoder layers kept in host RAM and streamed to the GPU during training "
-        "(0 = off, 'auto' = as few as fit)",
+        "(0 = off, 'auto' = as few as fit). Unset means 'auto' where it can run (one NVIDIA card, "
+        "LoRA, gradient checkpointing on), which swaps nothing when the model fits, and 0 elsewhere.",
     )
     offload_vram_gb: Optional[float] = Field(
         None,
         gt = 0,
         le = 4096,
         description = "VRAM this run may use, in GiB; offload_layers = 'auto' sizes to it",
+    )
+    offload_expert_lora_lower_rank: bool = Field(
+        False,
+        description = "With offload_layers = 'auto' on an MoE model: when no layer count leaves room for the requested "
+        "LoRA rank on the expert stacks, train them at the highest lower rank that fits (8, then 4) with the same "
+        "update scale instead of adapters on the attention / dense linears only "
+        "(UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK). More trainable parameters, slower steps. Off by default; "
+        "needs an Unsloth that applies the planned rank",
     )
     offload_vram_gb_per_device: Optional[List[Optional[Annotated[float, Field(gt = 0, le = 4096)]]]] = (
         Field(
@@ -665,17 +679,20 @@ class TrainingStartRequest(BaseModel):
             "free VRAM covers the int8 copy of the weights), 'on' whenever the GPU can run it, 'off' never"
         ),
     )
-    lora_base_precision: Literal["default", "fp8", "fp8_block", "fp8_lora", "nvfp4", "mxfp4"] = (
-        Field(
-            "default",
-            description = (
-                "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
-                "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
-                "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
-                "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
-                "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
-            ),
-        )
+    lora_base_precision: Literal[
+        "default", "fp8", "fp8_block", "fp8_block_experts", "fp8_lora", "nvfp4", "mxfp4"
+    ] = Field(
+        "default",
+        description = (
+            "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
+            "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
+            "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). "
+            "'fp8_block_experts': 'fp8_block' plus the 16-bit routed experts of an MoE in block FP8 too "
+            "(UNSLOTH_MOE_EXPERTS_QUANTIZE = 'fp8_block'; about half their memory, measured faster on larger "
+            "MoE steps and slower on small ones). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
+            "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
+            "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
+        ),
     )
     full_finetuning_precision: Literal["default", "int8"] = Field(
         "default",
@@ -696,6 +713,18 @@ class TrainingStartRequest(BaseModel):
             "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
         ),
     )
+    qat_distill: Optional[float] = Field(
+        None,
+        ge = 0.0,
+        le = 1.0,
+        allow_inf_nan = False,
+        description = (
+            "LoRA with qat_scheme only: quantization-aware distillation. The loss becomes "
+            "(1 - qat_distill) * CE + qat_distill * KD, where the teacher is the same model with its adapters "
+            "and fake quantizers off (the 16-bit base, no second copy of the weights). 1.0 is pure KD. "
+            "0 = off (plain QAT); null = off unless UNSLOTH_QAT_DISTILL is set"
+        ),
+    )
     offload_optimizer_state: bool = Field(
         False,
         description = (
@@ -710,6 +739,22 @@ class TrainingStartRequest(BaseModel):
             "Write periodic checkpoints in a background thread while training continues "
             "(UNSLOTH_ASYNC_CHECKPOINT). Only applies when save_steps saves checkpoints; FSDP2, tensor, pipeline "
             "and expert parallel runs save synchronously, so it is refused there"
+        ),
+    )
+    nvtx_ranges: bool = Field(
+        False,
+        description = (
+            "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
+            "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
+            "unless a profiler is attached"
+        ),
+    )
+    fp8_experts_keep_sm80: bool = Field(
+        False,
+        description = (
+            "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
+            "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
+            "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
@@ -785,6 +830,15 @@ class TrainingStartRequest(BaseModel):
         None,
         max_length = 200,
         description = 'With parallel_mode "custom": the UNSLOTH_PARALLEL layout, e.g. "dp=2,tp=2".',
+    )
+    fsdp2_row_sharded_embedding: bool = Field(
+        False,
+        description = (
+            "Native FSDP2 runs only: serve a trainable input embedding from each rank's own rows "
+            "(UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1), so the whole table is never all-gathered. Off by default as "
+            "in Unsloth; Unsloth ignores it, with a log line, where the embedding unit is CPU offloaded or not a "
+            "plain nn.Embedding."
+        ),
     )
 
     s3_config: Optional[S3Config] = Field(
@@ -864,6 +918,15 @@ class TrainingStartRequest(BaseModel):
                 raise ValueError(
                     f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
                     "replace the Linear layers. Pick one."
+                )
+        if getattr(self, "qat_distill", None):
+            if qat is None:
+                raise ValueError(
+                    "qat_distill distills a QAT model from its own 16-bit base; set qat_scheme too."
+                )
+            if getattr(self, "training_type", None) == "Full Finetuning":
+                raise ValueError(
+                    "qat_distill is for LoRA with qat_scheme; Full Finetuning has no adapter-off teacher."
                 )
         if precision == "default" and qat is None and full_precision == "default":
             return self
@@ -984,6 +1047,11 @@ class TokenPreviewRequest(BaseModel):
 
     model_name: str = Field(..., min_length = 1)
     model_type: Optional[str] = None
+    # A GGUF selection previews with the GGUF's own tokenizer, the file /start would train.
+    model_format: Optional[ModelFormat] = None
+    model_local_path: Optional[str] = None
+    model_known_cached: bool = False
+    gguf_variant: Optional[str] = Field(None, max_length = 512)
     load_in_4bit: bool = True
     dataset_name: Optional[str] = None
     subset: Optional[str] = None
@@ -1003,6 +1071,7 @@ class TokenPreviewRequest(BaseModel):
     alpaca_serialization: Optional[Literal["legacy", "native"]] = None
 
     _resolve_the_handles = field_validator("model_name", "dataset_name")(_resolve_inventory_handle)
+    _check_the_cache_path = field_validator("model_local_path")(_check_cache_local_path)
 
 
 class TrainingStartRequestStatus(BaseModel):

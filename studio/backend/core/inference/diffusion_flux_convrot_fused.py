@@ -1263,6 +1263,24 @@ def install(transformer: Any, logger: Any = None) -> dict:
     return result
 
 
+def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
+    """``install`` at load for FLUX.3 whose ConvRot Linears are all native RDNA W8A8 (nothing to arm), so eager
+    forwards share the Q / K / V (+ MLP in) rotq; bit-identical. Swapped Linears wait for the compile path."""
+    if flux_convrot_fused_disabled():
+        uninstall()
+        return {}
+    if transformer is None or type(transformer).__name__ != "Flux3Transformer2DModel":
+        return {}
+    native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
+    if not native or native != _rotated_linears(transformer):
+        return {}
+    result = install(transformer, logger)
+    patches = result.get("patches") or {}
+    if not any(patches.values()):
+        return {}
+    return {"rdna_native": native, "patches": patches}
+
+
 def uninstall() -> None:
     with _LOCK:
         _uninstall_span_single()

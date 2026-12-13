@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Estimated Memory Usage row against a stubbed estimate API; the row must hide when unavailable."""
+"""Max Memory Usage row against a stubbed estimate API; the row must hide when unavailable."""
 
 import json
 import re
@@ -558,7 +558,7 @@ with sync_playwright() as p:
         return loc if _count(loc) else None
 
     # Row helpers anchor on the toggle button: its parent is the header, aria-controls names the breakdown.
-    ESTIMATE_LABEL = re.compile(r"Estimated Memory Usage", re.I)
+    ESTIMATE_LABEL = re.compile(r"Max Memory Usage", re.I)
     # The picker keeps a hidden copy of the panel mounted, so take the first match actually on screen.
     _match_note: list[str] = []
 
@@ -746,13 +746,13 @@ with sync_playwright() as p:
     if not wait_for_row(True):
         _row_never_rendered[0] = True
         fail(
-            "the Estimated Memory Usage row never appeared for a GGUF target whose "
+            "the Max Memory Usage row never appeared for a GGUF target whose "
             f"estimate was stubbed available (exchanges={len(exchanges)}, "
             f"last={exchanges[-1:]!r})"
         )
-        diagnose("row-missing", "button[name=/Estimated Memory Usage/]")
+        diagnose("row-missing", "button[name=/Max Memory Usage/]")
     else:
-        info("OK row: Estimated Memory Usage rendered for the GGUF target")
+        info("OK row: Max Memory Usage rendered for the GGUF target")
         if "role=button" not in _match_note:
             # Found only by the structural locator: not reachable by role, hidden or misnamed; cause unproven.
             runtime_warn(
@@ -839,7 +839,7 @@ with sync_playwright() as p:
             except TimeoutError as exc:
                 info(f"WARN {exc}")
         except Exception as exc:
-            fail(f"could not expand the Estimated Memory Usage row: {exc}")
+            fail(f"could not expand the Max Memory Usage row: {exc}")
         detail = breakdown_text()
         info(f"row breakdown text: {detail!r}")
         if not detail:

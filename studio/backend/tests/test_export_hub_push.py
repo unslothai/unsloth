@@ -541,7 +541,24 @@ def test_merged_export_push_card_does_not_name_a_local_base_model(tmp_path, monk
     assert str(tmp_path) not in seen["card"]
 
 
-_MLX_MERGED_FILES = ["README.md", "model.safetensors", "model.safetensors.index.json"]
+_MLX_MERGED_FILES = [
+    "README.md",
+    "chat[v2].jinja",
+    "model.safetensors",
+    "model.safetensors.index.json",
+]
+
+
+def _fail_readme_lookup(monkeypatch, backend):
+    api = sys.modules[type(backend).__module__].HfApi
+    file_exists = api.file_exists
+
+    def check(self, repo_id, filename, **kwargs):
+        if filename == "README.md":
+            raise ConnectionError("README lookup failed")
+        return file_exists(self, repo_id, filename, **kwargs)
+
+    monkeypatch.setattr(api, "file_exists", check)
 
 
 class _MlxMergeModel(_Model):
@@ -560,7 +577,9 @@ class _MlxMergeModel(_Model):
         output = Path(save_directory)
         output.mkdir(parents = True, exist_ok = True)
         for name in _MLX_MERGED_FILES:
-            (output / name).write_bytes(b"merged")
+            path = output / name
+            if name != "README.md" or not path.exists():
+                path.write_bytes(b"merged")
 
     def push_to_hub_merged(
         self,
@@ -704,6 +723,36 @@ def test_mlx_export_push_never_makes_an_existing_private_repo_public(
         {"repo_id": "owner/model", "private": True} if private else None
     )
     assert seen["uploaded"] == _MLX_MERGED_FILES
+
+
+@pytest.mark.parametrize("export", _MLX_EXPORTS)
+@pytest.mark.parametrize("card", ["existing", "missing", "lookup_error"])
+@pytest.mark.parametrize("layout", ["fresh", "tracked", "kept_readme"])
+def test_mlx_export_push_keeps_the_card_of_an_existing_repo(
+    tmp_path, monkeypatch, export, card, layout
+):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"README.md": card == "existing"}}
+    backend, push = _mlx_backend(
+        monkeypatch, "test_export_hub_push_mlx_keepcard_backend", calls, seen, export
+    )
+    if card == "lookup_error":
+        _fail_readme_lookup(monkeypatch, backend)
+    export_dir = tmp_path / "export"
+    if layout != "fresh":
+        export_dir.mkdir()
+        (export_dir / "old.jinja").touch()
+        if layout == "kept_readme":
+            (export_dir / "README.md").write_text("old local card")
+        _age(export_dir)
+
+    success, message, output_path = push(
+        str(export_dir), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert seen["uploaded"] == (_MLX_MERGED_FILES if card == "missing" else _MLX_MERGED_FILES[1:])
+    assert (seen["folder"] != output_path) is (layout == "kept_readme")
 
 
 _FULL_WEIGHT_PUSHES = {
@@ -878,6 +927,7 @@ class _LoraModel:
         output.mkdir(parents = True, exist_ok = True)
         (output / "adapter_config.json").write_text("{}")
         (output / "adapter_model.safetensors").write_bytes(b"lora")
+        (output / "README.md").write_text("PEFT model card")
         (output / f"model-lora-{quantization_method}.gguf").write_bytes(b"GGUF")
 
     def push_to_hub(
@@ -1086,12 +1136,15 @@ def _gguf_backend(monkeypatch, name, calls, seen):
     return backend
 
 
-def test_lora_gguf_export_push_uploads_the_saved_folder(tmp_path, monkeypatch):
+@pytest.mark.parametrize("card", ["existing", "missing", "lookup_error"])
+def test_lora_gguf_export_push_uploads_the_saved_folder(tmp_path, monkeypatch, card):
     calls: list[str] = []
-    seen: dict = {}
+    seen: dict = {"existing_files": {"README.md": card == "existing"}}
     backend = _gguf_backend(
         monkeypatch, "test_export_hub_push_lora_gguf_fresh_backend", calls, seen
     )
+    if card == "lookup_error":
+        _fail_readme_lookup(monkeypatch, backend)
     export_dir = tmp_path / "export"
     export_dir.mkdir()
     (export_dir / "._old.gguf").write_bytes(b"\x00\x05\x16\x07rsrc")
@@ -1102,7 +1155,7 @@ def test_lora_gguf_export_push_uploads_the_saved_folder(tmp_path, monkeypatch):
     assert backend.current_model.conversions == [str(export_dir)]
     assert calls == ["create_repo", "upload_folder"]
     assert seen["folder"] == output_path
-    assert seen["uploaded"] == _LORA_GGUF_FILES
+    assert seen["uploaded"] == (["README.md"] if card == "missing" else []) + _LORA_GGUF_FILES
 
 
 @pytest.mark.parametrize("aged", [True, False])
@@ -1132,7 +1185,7 @@ def test_lora_gguf_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
     assert seen["folder"] != output_path
     assert Path(seen["folder"]).name == export_dir.name
     assert not Path(seen["folder"]).exists()
-    assert seen["uploaded"] == _LORA_GGUF_FILES
+    assert seen["uploaded"] == ["README.md", *_LORA_GGUF_FILES]
 
 
 def _reap_pruned(backend, monkeypatch):
@@ -1380,6 +1433,31 @@ def test_hub_push_with_no_token_and_no_cli_login_is_refused(tmp_path, monkeypatc
     assert success is False
     assert "Hugging Face token required" in message
     assert calls == []
+
+
+@pytest.mark.parametrize("export", ["base", "gguf"])
+@pytest.mark.parametrize("card", ["existing", "missing", "lookup_error"])
+def test_hub_push_keeps_the_card_of_an_existing_repo(tmp_path, monkeypatch, export, card):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"README.md": card == "existing"}}
+    if export == "gguf":
+        backend = _gguf_model_backend(monkeypatch, calls, seen)
+        push = functools.partial(backend.export_gguf, quantization_method = "Q4_K_M")
+        weights = "model.q4_k_m.gguf"
+    else:
+        backend = _non_mlx_backend(monkeypatch, "test_export_hub_push_base_keepcard", calls, seen)
+        push = backend.export_base_model
+        weights = "model.safetensors"
+    if card == "lookup_error":
+        _fail_readme_lookup(monkeypatch, backend)
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert ("model_card" in calls) is (card == "missing")
+    assert weights in seen["uploaded"]
 
 
 def _reexport(backend, export_dir, extra_save):

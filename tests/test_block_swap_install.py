@@ -19,6 +19,13 @@ NAMES = (
     "auto_plan_depth",
     "_attach_block_swap",
     "trim_config_for_block_swap",
+    "_optimizer_state_bytes_per_param",
+    "_optimizer_state_bytes",
+    "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
+    "_replan_load_auto_offload_for_adapters",
 )
 
 
@@ -61,6 +68,7 @@ def _load(
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "host_offload_budget_bytes": None,
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for name in NAMES:

@@ -115,7 +115,9 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
   }, [refresh, onBusyChange]);
 
   const validPort = /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
-  const ready = copy.noPort || validPort;
+  const hosted = Boolean(config?.hosted);
+  const ready = hosted || copy.noPort || validPort;
+  const sceneName = editorId === "unreal" ? "level" : "scene";
   const locked = busy;
   const duplicate = servers.some((server) => !server.builtin_id && copy.duplicate.test(`${server.display_name} ${server.url}`));
 
@@ -192,7 +194,9 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
         </span>
       </div>
       {!config?.is_enabled && <p className="text-sm leading-relaxed text-muted-foreground">
-        Unsloth connects to the MCP server that the {copy.name} add-on runs on this computer. Nothing is downloaded.
+        {hosted
+          ? `Connect to ${copy.name} on this Studio host to build and inspect a ${sceneName} in this chat.`
+          : `Unsloth connects to the MCP server that the ${copy.name} add-on runs on this computer.`}
       </p>}
       {config?.installed === false && !config.is_enabled && (
         <div className="flex flex-wrap items-center gap-2">
@@ -219,7 +223,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
             disabled={locked}
             onCheckedChange={(checked) => setConsent(checked === true)}
           />
-          <Label htmlFor={`${editorId}-mcp-consent`} className="text-xs font-normal leading-relaxed">{copy.consent}</Label>
+          <Label htmlFor={`${editorId}-mcp-consent`} className="text-xs font-normal leading-relaxed">{hosted ? `Allow Unsloth to edit and save this chat’s ${copy.name} ${sceneName}.` : copy.consent}</Label>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
@@ -230,7 +234,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
         {config?.is_enabled && <Button size="sm" variant="outline" disabled={locked} onClick={() => void act("disable")}>Disable</Button>}
         {busy && <span role="status" className="inline-flex items-center gap-2 text-xs text-muted-foreground"><Spinner />Checking MCP…</span>}
       </div>
-      <Collapsible className="border-t pt-3">
+      {!hosted && <Collapsible className="border-t pt-3">
         <CollapsibleTrigger className="group flex items-center gap-1 rounded-full py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {config?.server_id ? "Setup help" : `Set up ${copy.name}`}
           <HugeiconsIcon icon={ChevronDownStandardIcon} aria-hidden="true" className="size-4 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
@@ -246,9 +250,9 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
           {copy.installTools && <UnrealToolsInstaller />}
         </div>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
 
-      <Collapsible className="border-t pt-3">
+      {!hosted && <Collapsible className="border-t pt-3">
         <CollapsibleTrigger className="group flex w-full items-center justify-between rounded-full py-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           Advanced settings
           <HugeiconsIcon icon={ChevronDownStandardIcon} aria-hidden="true" className="size-4 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
@@ -266,7 +270,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
           <Button size="sm" variant="outline" disabled={locked || !config || !ready} onClick={() => void act("save")}>Save &amp; disable</Button>
         </div>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
       {config?.unavailable_reason && <p className="text-xs text-muted-foreground">{config.unavailable_reason}</p>}
       {message && <p role="status" className="text-xs">{message}</p>}
       {(error || loadError) && <div role="alert" className="text-xs text-destructive">{error || loadError}{loadError && <Button size="sm" variant="ghost" onClick={() => void refresh()}>Retry</Button>}</div>}

@@ -173,7 +173,21 @@ def test_the_sticky_switch_picks_from_free_memory_every_decode(monkeypatch):
     assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]
 
 
-def test_more_free_memory_upgrades_a_kept_plan(monkeypatch):
+def test_more_free_memory_no_longer_upgrades_a_latched_plan(monkeypatch):
+    """L4, Wan 2.2 TI2V-5B: a decode at 8.8 GiB free picked 704x496 tiles, one at 10.7 GiB 704x704, so the same seed
+    gave other frames from one render (or process) to the next. The first plan is latched for the shape on the card."""
+    free = [6.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    for free[0] in (6.0, 10.0, 13.5, 6.0):
+        vae.decode(z)
+    assert vae.seen[0] != (704, 704, True)
+    assert len(set(vae.seen)) == 1
+    assert vae._unsloth_tile_latch_stats == {"latched": 3, "fallback": 0}
+
+
+def test_the_latch_switch_restores_the_upgrade(monkeypatch):
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
     free = [6.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -185,7 +199,57 @@ def test_more_free_memory_upgrades_a_kept_plan(monkeypatch):
     assert vae.seen[0] != (704, 704, True) and vae.seen[1:] == [(704, 704, True)] * 2
 
 
-def test_a_kept_plan_is_dropped_when_its_unmargined_estimate_no_longer_fits(monkeypatch):
+@pytest.mark.parametrize("readings", [(13.5, 8.6, 10.5, 9.0, 12.0), (8.6, 13.5, 9.0, 10.5)])
+def test_latched_tile_is_stable_across_free_memory_readings(monkeypatch, tmp_path, readings):
+    """Fresh processes on one card (one plan store) see 8.6-13.5 GiB free at the decode: every one decodes the tiles
+    the first decode of the shape picked, as long as that plan's unmargined estimate fits."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 31, 44, 80)
+    free = [readings[0]]
+    seen = []
+    for free[0] in readings:
+        vae = _gate(monkeypatch, free)  # a fresh wrapper per reading, as in a new process
+        vae.decode(z)
+        vae.decode(z)
+        seen += vae.seen
+    assert len(set(seen)) == 1, seen
+
+
+def test_a_different_shape_gets_its_own_latch(monkeypatch):
+    free = [13.5]
+    vae = _gate(monkeypatch, free)
+    big, small = torch.zeros(1, 48, 31, 44, 80), torch.zeros(1, 48, 11, 30, 52)
+    vae.decode(big)
+    free[0] = 6.0
+    vae.decode(small)
+    free[0] = 13.5
+    vae.decode(small)
+    vae.decode(big)
+    assert vae.seen[0] == vae.seen[3] == (704, 704, True)
+    assert vae.seen[1] == vae.seen[2] != vae.seen[0]
+
+
+def test_graph_pools_count_as_room_for_the_first_plan(monkeypatch):
+    """The CUDA graph speed check keeps or drops the denoiser graph per process (0.07-1% timing gaps); its pool
+    (~3 GiB on an L4) must not decide the tiles, so it counts as room for the latch."""
+    z = torch.zeros(1, 48, 31, 44, 80)
+    pool = int(3.1 * GiB)
+    monkeypatch.setattr(U, "_graph_room", lambda pipe, device: pool if pipe.graphs else 0)
+    seen = []
+    for graphs, free_gib in ((False, 12.0), (True, 12.0 - 3.1)):
+        monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
+        vae = _FakeVae()
+        monkeypatch.setattr(U, "_free_bytes", lambda device, f = free_gib: int(f * GiB))
+        monkeypatch.setattr(
+            "core.inference.diffusion_vae_oom.clear_partial_decode", lambda vae, z: None
+        )
+        assert U.install_untiled_decode(types.SimpleNamespace(vae = vae, graphs = graphs), FIVE_B)
+        vae.decode(z)
+        seen.append(vae.seen[0])
+    assert seen[0] == seen[1] == (704, 704, True)
+
+
+def test_a_latched_plan_that_no_longer_fits_falls_back_for_that_decode_only(monkeypatch):
     free = [10.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -193,4 +257,175 @@ def test_a_kept_plan_is_dropped_when_its_unmargined_estimate_no_longer_fits(monk
     need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
     free[0] = (need - 1) / GiB
     vae.decode(z)
-    assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]
+    free[0] = 10.0
+    vae.decode(z)
+    assert vae.seen[0] == vae.seen[2] == (704, 704, True)
+    assert vae.seen[1] != vae.seen[0]  # smaller, never the plan that does not fit
+    assert vae._unsloth_tile_latch_stats["fallback"] == 1
+
+
+def test_two_fresh_stores_pick_the_same_first_plan_from_the_card_budget(monkeypatch, tmp_path):
+    """The first plan comes from a budget fixed by the card and placement, so two fresh plan stores whose first
+    decodes read 7.6 and 15.2 GiB free (graph kept vs dropped, another app holding memory) latch the same tiles."""
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    seen = []
+    for n, first in enumerate((7.6, 15.2)):
+        monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / f"plans{n}.json"))
+        free = [first]
+        vae = _gate(monkeypatch, free)
+        vae.decode(z)
+        free[0] = 10.0
+        vae.decode(z)
+        seen.append(tuple(vae.seen))
+    assert seen[0] == seen[1] == ((704, 704, True), (704, 704, True))
+
+
+def test_a_card_budget_plan_that_does_not_fit_the_first_decode_is_still_latched(
+    monkeypatch, caplog
+):
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
+    need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
+    free = [(need - 1) / GiB]
+    vae = _gate(monkeypatch, free)
+    vae.decode(z)  # the 704x704 card plan does not fit: smaller tiles this decode, no OOM
+    free[0] = 10.0
+    vae.decode(z)
+    assert vae.seen[0] != (704, 704, True) and vae.seen[1] == (704, 704, True)
+    assert vae._unsloth_tile_latch_stats["fallback"] == 1
+
+
+def test_card_budget_counts_resident_weights_not_free_memory(monkeypatch):
+    class _Props:
+        total_memory = 22 * GiB
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: _Props())
+    monkeypatch.setattr(U, "_resident_weight_bytes", lambda pipe, device: 6 * GiB)
+    monkeypatch.setattr(
+        "core.inference.diffusion_memory.user_budget_reserve_bytes", lambda device, total: 0
+    )
+    device = torch.device("cuda", 0)
+    assert U._plan_budget(types.SimpleNamespace(), device) == 22 * GiB - 6 * GiB - U._CONTEXT_BYTES
+    assert U._plan_budget(types.SimpleNamespace(), torch.device("cpu")) is None
+
+
+def test_resident_weights_skip_offload_hooked_modules_but_keep_the_vae(monkeypatch):
+    """A non-VAE module under an accelerate / diffusers offload hook is room (model offload moves it off before the
+    decode, group offload streams it); the VAE always counts."""
+
+    class _Dev:
+        type = "cuda"
+        index = 0
+
+    class _T:
+        def __init__(self, n):
+            self.device, self.n = _Dev(), n
+
+        def untyped_storage(self):
+            return types.SimpleNamespace(data_ptr = lambda: id(self), nbytes = lambda: self.n)
+
+    class _M(torch.nn.Module):
+        def __init__(
+            self,
+            n,
+            hooked = False,
+        ):
+            super().__init__()
+            self.n = n
+            if hooked:
+                self._hf_hook = object()
+
+        def parameters(self, recurse = True):
+            return iter([_T(self.n)])
+
+        def buffers(self, recurse = True):
+            return iter([])
+
+    vae, transformer, te = _M(1 * GiB, hooked = True), _M(9 * GiB, hooked = True), _M(7 * GiB)
+    pipe = types.SimpleNamespace(vae = vae, transformer = transformer, text_encoder = te)
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == 8 * GiB
+
+
+class _CudaDev:
+    type = "cuda"
+    index = 0
+
+
+class _Leaf:
+    """A plain device tensor: one storage of ``n`` bytes."""
+
+    def __init__(self, n):
+        self.device, self.n = _CudaDev(), n
+
+    def untyped_storage(self):
+        return types.SimpleNamespace(data_ptr = lambda: id(self), nbytes = lambda: self.n)
+
+
+class _Int8Weight:
+    """A torchao-style int8 weight: no storage of its own, a logical bf16 size, packed inner tensors."""
+
+    def __init__(self, logical):
+        self.device, self.logical = _CudaDev(), logical
+        self.qdata, self.scale, self.zero_point = _Leaf(logical // 2), _Leaf(logical // 512), None
+
+    def __tensor_flatten__(self):
+        return ["qdata", "scale", "zero_point"], None
+
+    def untyped_storage(self):
+        raise RuntimeError("Attempted to access the data pointer on an invalid python storage.")
+
+    def numel(self):
+        return self.logical // 2
+
+    def element_size(self):
+        return 2
+
+
+class _Mod(torch.nn.Module):
+    def __init__(self, *tensors):
+        super().__init__()
+        self.ts = tensors
+
+    def parameters(self, recurse = True):
+        return iter(self.ts)
+
+    def buffers(self, recurse = True):
+        return iter([])
+
+
+def test_resident_quantized_denoiser_counts_its_int8_bytes_not_its_bf16_size():
+    """L4, offload_policy group with an int8 Wan 2.2 5B denoiser: the plan keeps the transformer resident and streams
+    only the text encoder, so nothing is hooked. Its torchao weights report the bf16 size (9558 MiB), which put the card
+    budget at 10351 MiB and latched 704x704 tiles where the int8 bytes (~4.8 GiB) leave room for the untiled decode."""
+    vae = _Mod(_Leaf(1 * GiB))
+    transformer = _Mod(_Int8Weight(8 * GiB), _Leaf(GiB // 4))
+    pipe = types.SimpleNamespace(vae = vae, transformer = transformer)
+    expected = 1 * GiB + 4 * GiB + 8 * GiB // 512 + GiB // 4
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == expected
+
+
+def test_shared_inner_storages_count_once():
+    leaf = _Leaf(2 * GiB)
+    a, b = _Int8Weight(4 * GiB), _Int8Weight(4 * GiB)
+    a.qdata = b.qdata = leaf
+    pipe = types.SimpleNamespace(transformer = _Mod(a, b))
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == 2 * GiB + 2 * (4 * GiB // 512)
+
+
+def test_real_torchao_int8_weight_counts_its_inner_tensors():
+    torchao = pytest.importorskip("torchao.quantization")
+    config = getattr(torchao, "Int8WeightOnlyConfig", None)
+    if config is None:
+        pytest.skip("no Int8WeightOnlyConfig in this torchao")
+    m = torch.nn.Sequential(torch.nn.Linear(1024, 1024, bias = False)).to(torch.bfloat16)
+    try:
+        torchao.quantize_(m, config())
+    except Exception as exc:  # noqa: BLE001 - a torchao this host cannot quantize with
+        pytest.skip(f"torchao quantize_ failed: {exc}")
+    w = m[0].weight
+    if not hasattr(type(w), "__tensor_flatten__"):
+        pytest.skip("not a traceable subclass in this torchao")
+    counted = sum(n for _dev, _key, n in U._device_storages(w))
+    assert 1024 * 1024 <= counted < 1024 * 1024 * 2  # int8 codes plus scales, not the bf16 size

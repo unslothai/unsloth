@@ -30,6 +30,7 @@ from core.inference.passthrough_healing import (
     heal_openai_message,
     native_tool_format_for_parser,
 )
+from core.inference.external_provider import with_studio_timings
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
@@ -73,7 +74,14 @@ class ManagedToolTransport:
             template_kwargs = chat_template_kwargs_for_probe(body),
         )
 
-    async def stream(self, *, messages, tools, tool_choice, cancel_event):
+    def stream(self, *, messages, tools, tool_choice, cancel_event):
+        return with_studio_timings(
+            self._stream(
+                messages = messages, tools = tools, tool_choice = tool_choice, cancel_event = cancel_event
+            )
+        )
+
+    async def _stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
 
         truncation_line = max_tokens = None
@@ -262,7 +270,7 @@ async def managed_tool_chat(
 ):
     from routes import inference as api
     from state.tool_policy import get_tool_policy
-    from core.inference.sse_control_frames import sanitize_provider_sse_line
+    from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
 
     info = backend.models.get(backend.active_model_name, {})
     # Memory can still supply facts to a model that cannot execute its update tool.
@@ -575,7 +583,7 @@ async def managed_tool_chat(
                     line = sanitize_provider_sse_line(line)
                     if line is None:
                         continue
-                if api._monitor_openai_sse_line(monitor_id, line) == "error":
+                if api._openai_sse_status(monitor_id, line) == "error":
                     failed = True
                 if not ui_events and api.is_ui_control_sse_line(line):
                     yield ": keep-alive"
@@ -593,7 +601,7 @@ async def managed_tool_chat(
                 yield _with_model(line, public)
             # The loop can end without opening the turn a withheld call promised; flush the owed terminal chunk.
             owed = stripper.owed_terminal_chunk()
-            if owed is not None:
+            if owed is not None and not failed:
                 yield _with_model(owed, public)
         except asyncio.CancelledError:
             cancel.set()
@@ -676,7 +684,7 @@ async def managed_tool_chat(
                 continue
             if not isinstance(event, dict):
                 continue
-            if event.get("error"):
+            if is_sse_error(event.get("error")):
                 raise HTTPException(status_code = 502, detail = event)
             if event.get("usage"):
                 result["usage"] = event["usage"]
@@ -788,7 +796,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
             async for line in lines:
                 if not line.startswith("data:"):
                     continue
-                if api._monitor_openai_sse_line(monitor_id, line, engine.context) == "error":
+                if api._openai_sse_status(monitor_id, line, engine.context) == "error":
                     mark_response_failed(scope)
                 out = api._cmpl_stream_event_out(_with_model(line, public).encode(), include_usage)
                 if out is not None:

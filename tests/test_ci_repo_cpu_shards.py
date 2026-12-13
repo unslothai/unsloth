@@ -134,6 +134,19 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not doubled, f"these files are collected by more than one shard: {doubled}"
 
+    def test_no_file_root_sits_under_a_directory_root_of_its_shard(self):
+        """pytest folds a file argument into an overlapping directory argument, whose --ignore-glob then
+        drops it, so "a file root is collected anyway" holds only outside the shard's directory roots."""
+        nested = [
+            (name, root, parent)
+            for name, (roots, _) in _shards().items()
+            for root in roots
+            if root.endswith(".py")
+            for parent in roots
+            if not parent.endswith(".py") and _covers(parent, root)
+        ]
+        assert not nested, f"pytest may drop these file roots: {nested}"
+
     def test_a_brand_new_top_level_directory_is_claimed(self):
         """The catch-all lets a new directory under tests/ run without a workflow edit."""
         claiming = _claiming_shards("tests/a_directory_added_tomorrow/test_new.py", _shards())

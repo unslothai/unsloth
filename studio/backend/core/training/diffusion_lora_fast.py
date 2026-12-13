@@ -6,8 +6,11 @@
 Matches PEFT bit for bit per LoRA linear (same GEMMs, roundings and add); a folded ``addmm`` gained nothing.
 The int8 entries hold the cast int8 values torchao rebuilds per call (not ``q * scale``), so its GEMM, scale and
 bias add run unchanged and the result is bit-identical.
+A frozen W8A8 int8 / fp8 base (FrozenInt8Linear / FrozenFp8Linear) keeps its own kernel; only the LoRA branch
+takes the fast path, and the base sees the same autocast-dtype input it casts to itself under PEFT.
 Kill switches: ``UNSLOTH_DIFFUSION_FAST_LORA=0``, ``UNSLOTH_DIFFUSION_DEQUANT_CACHE=0``,
-``UNSLOTH_DIFFUSION_INT8_DEQUANT_CACHE=0`` (int8 only); ``UNSLOTH_DIFFUSION_DEQUANT_CACHE_GB=N`` pins the budget.
+``UNSLOTH_DIFFUSION_INT8_DEQUANT_CACHE=0`` (int8 only), ``UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0`` (W8A8 / fp8 bases
+stay on PEFT); ``UNSLOTH_DIFFUSION_DEQUANT_CACHE_GB=N`` pins the budget.
 """
 
 from __future__ import annotations
@@ -42,6 +45,10 @@ def _env_off(name: str) -> bool:
 
 def fast_lora_enabled() -> bool:
     return not _env_off("UNSLOTH_DIFFUSION_FAST_LORA")
+
+
+def fast_lora_lowp_enabled() -> bool:
+    return fast_lora_enabled() and not _env_off("UNSLOTH_DIFFUSION_FAST_LORA_LOWP")
 
 
 def dequant_cache_enabled() -> bool:
@@ -135,6 +142,24 @@ def fast_lora_stats() -> dict:
 def _is_bnb4(base) -> bool:
     w = getattr(base, "weight", None)
     return getattr(w, "quant_state", None) is not None and type(w).__name__ == "Params4bit"
+
+
+def _lowp_base_kind(base) -> Optional[str]:
+    """ "int8_w8a8" / "fp8" for a Studio frozen low-precision base (it casts its input to the autocast dtype itself,
+    returns that dtype and keeps its own GEMMs), else None."""
+    name = type(base).__name__
+    if name not in ("FrozenInt8Linear", "FrozenFp8Linear"):
+        return None
+    try:
+        if name == "FrozenInt8Linear":
+            from core.training.diffusion_frozen_int8 import FrozenInt8Linear as cls
+            kind = "int8_w8a8"
+        else:
+            from core.training.diffusion_frozen_fp8 import FrozenFp8Linear as cls
+            kind = "fp8"
+    except Exception:  # noqa: BLE001 -- a same-named class from elsewhere keeps PEFT's path
+        return None
+    return kind if type(base) is cls else None
 
 
 def _int8_parts(w):
@@ -290,11 +315,13 @@ def install_fast_lora(
     dequant_cache: Optional["Nf4DequantCache"] = None,
     int8: bool = False,
 ) -> int:
-    """Route plain LoRA linears (dense or nf4 base) through ``_fast_forward``; returns the count patched.
-    ``int8``: the cache also takes torchao weight-only int8 linears (``int8_dequant_cache_enabled`` gates it)."""
+    """Route plain LoRA linears (dense, nf4 or frozen W8A8 int8 / fp8 base) through ``_fast_forward``; returns the
+    count patched (``fast_lora_lowp_layers`` counts those over a W8A8 / fp8 base). ``int8``: the cache also takes
+    torchao weight-only int8 linears (``int8_dequant_cache_enabled`` gates it)."""
     classes = _lora_linear_classes()
     if not classes:
         return 0
+    lowp_ok = fast_lora_lowp_enabled()
     n = 0
     for mod in model.modules():
         if (
@@ -305,11 +332,17 @@ def install_fast_lora(
             continue
         base = getattr(mod, "base_layer", None)
         bnb4 = _is_bnb4(base)
+        lowp = None
         if not bnb4 and type(base) is not torch.nn.Linear:
-            continue
+            # A W8A8 / fp8 base that is its own fp32 island must see PEFT's uncast input: keep PEFT there.
+            lowp = _lowp_base_kind(base) if lowp_ok and not _is_fp32_island(base) else None
+            if lowp is None:
+                continue
         mod.__dict__["_unsloth_orig_forward"] = mod.forward
         mod.__dict__["_unsloth_bnb4"] = bnb4
         mod.forward = types.MethodType(_fast_forward, mod)
+        if lowp is not None:
+            mod.__dict__["_unsloth_lowp"] = lowp
         n += 1
     if dequant_cache is not None:
         int8 = int8 and int8_dequant_cache_enabled()
@@ -333,6 +366,16 @@ def install_fast_lora(
     return n
 
 
+def fast_lora_lowp_layers(model) -> dict:
+    """Patched LoRA linears per frozen low-precision base kind, e.g. ``{"int8_w8a8": 196}`` (the engagement count)."""
+    out: dict = {}
+    for mod in model.modules():
+        kind = mod.__dict__.get("_unsloth_lowp")
+        if kind is not None and "_unsloth_orig_forward" in mod.__dict__:
+            out[kind] = out.get(kind, 0) + 1
+    return out
+
+
 def uninstall_fast_lora(model) -> int:
     n = 0
     for mod in model.modules():
@@ -341,6 +384,7 @@ def uninstall_fast_lora(model) -> int:
             for k in (
                 "_unsloth_orig_forward",
                 "_unsloth_bnb4",
+                "_unsloth_lowp",
                 "_unsloth_dequant",
                 "_unsloth_lp",
                 "_unsloth_int8_scale",

@@ -40,7 +40,12 @@ function clamp(value: number, [lo, hi]: readonly [number, number]): number {
 }
 
 export function isDrafterStrategy(value: unknown): value is DrafterStrategy {
-  return value === "auto" || value === "mtp" || value === "eagle3";
+  return (
+    value === "auto" ||
+    value === "mtp" ||
+    value === "eagle3" ||
+    value === "dspark"
+  );
 }
 
 export function isDrafterDataSource(

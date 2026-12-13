@@ -293,7 +293,15 @@ def test_management_rejects_api_keys():
             continue
         args = node.args.args + node.args.kwonlyargs
         gated[node.name] = any(a.arg == "_ui_session" for a in args)
-    assert len(gated) == 6, f"expected 6 remote-access handlers, found {sorted(gated)}"
+    assert {
+        "get_remote_access",
+        "start_remote_access_route",
+        "stop_remote_access_route",
+        "update_remote_access_auto_start",
+        "update_remote_access_allow",
+        "restart_remote_access_route",
+        "acknowledge_remote_access_restart_route",
+    } <= gated.keys()
     assert all(
         gated.values()
     ), f"ungated remote-access handlers: {sorted(k for k, v in gated.items() if not v)}"

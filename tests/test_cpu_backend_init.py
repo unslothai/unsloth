@@ -152,6 +152,52 @@ def test_cpu_dataprep_exports_pickle_into_spawned_workers():
     assert probe["synthetic"] is False
 
 
+_TO_SHAREGPT_PROBE = r"""
+import json
+import unsloth
+from unsloth import to_sharegpt
+from datasets import Dataset
+rows = to_sharegpt(Dataset.from_list([{"q": "a", "a": "b"}] * 2), merged_prompt = "{q}", output_column_name = "a")
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "conversations": rows[0]["conversations"]}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_exports_to_sharegpt():
+    """`from unsloth import to_sharegpt` works on the CPU backend as it does on GPU and MLX."""
+    pytest.importorskip("torch")
+    pytest.importorskip("datasets")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _TO_SHAREGPT_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
+    )
+    probe = next(
+        (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
+        None,
+    )
+    assert probe is not None, out.stderr[-3000:]
+    assert probe["device_type"] == "cpu"
+    assert probe["conversations"] == [
+        {"from": "human", "value": "a"},
+        {"from": "gpt", "value": "b"},
+    ]
+
+
 def test_gpu_host_never_loads_the_cpu_backend():
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

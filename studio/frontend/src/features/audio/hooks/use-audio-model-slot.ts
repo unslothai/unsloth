@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAccountOwner } from "@/features/auth";
@@ -23,6 +28,7 @@ import {
   sttEngineStatusFor,
 } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { shouldRestorePreviousModel } from "@/features/chat/lib/restore-previous-model";
+import { useSpeechModelLoadsStore } from "@/features/chat/voice/speech-model-loader";
 import type { LoadModelRequest } from "@/features/chat/types/api";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -439,6 +445,7 @@ export function useAudioModelSlot({
         });
         if (!isCurrent()) return;
         if (res.is_audio && isTtsAudioType(res.audio_type)) {
+          dismissLoadFailureToasts();
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
           const evicted = evictedSlotsFrom(res);
@@ -461,6 +468,7 @@ export function useAudioModelSlot({
           // Only on success: a failed attempt leaves the previous model resident.
           lastTtsLoad.current = retryLoad;
           lastTtsLoadRequest.current = request;
+          useSpeechModelLoadsStore.getState().record(request);
           const loadedWorkflow = workflowForLoadedModel({
             current: useAudioWorkspaceStore.getState().workflow,
             audioWorkflows: res.audio_workflows,
@@ -505,16 +513,16 @@ export function useAudioModelSlot({
               void retryLoad("cpu");
             },
           });
-          modelErrorToast((error as Error).message, {
+          trackLoadFailureToast(modelErrorToast((error as Error).message, {
             id: toastId,
-            duration: 12000,
+            duration: LOAD_FAILURE_TOAST_DURATION,
             action: action && { label: action.label, onClick: action.onClick },
-          });
+          }));
         } else if (isCurrent()) {
-          modelErrorToast(
+          trackLoadFailureToast(modelErrorToast(
             error instanceof Error ? error.message : "Model load failed.",
-            { id: toastId },
-          );
+            { id: toastId, duration: LOAD_FAILURE_TOAST_DURATION },
+          ));
         } else {
           toast.dismiss(toastId);
         }
@@ -549,10 +557,10 @@ export function useAudioModelSlot({
             else toast.dismiss(restoreToastId);
           } catch (restoreError) {
             if (isCurrent())
-              modelErrorToast(
+              trackLoadFailureToast(modelErrorToast(
                 `Could not reload ${restore.label}: ${restoreError instanceof Error ? restoreError.message : "Model load failed."}`,
-                { id: restoreToastId },
-              );
+                { id: restoreToastId, duration: LOAD_FAILURE_TOAST_DURATION },
+              ));
             else toast.dismiss(restoreToastId);
           }
         }

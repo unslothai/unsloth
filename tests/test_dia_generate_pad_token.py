@@ -3,6 +3,7 @@
 """Dia generation keeps its own audio pad token instead of EOS (#2560)."""
 
 import ast
+import copy
 import inspect
 import os
 from contextlib import nullcontext
@@ -16,12 +17,16 @@ from packaging.version import Version
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
 
 
-def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+def _load_function(
+    name,
+    namespace,
+    path = VISION_PATH,
+):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(path), "exec"), namespace)
     return namespace[name]
 
 
@@ -59,6 +64,9 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "transformers_version": installed_version("transformers"),
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_set_generate_param": _load_function(
+            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+        ),
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)

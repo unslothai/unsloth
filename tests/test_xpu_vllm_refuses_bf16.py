@@ -136,6 +136,17 @@ def _loader_family_gate():
     raise AssertionError("FORCE_FLOAT32 family gate not found in loader.py")
 
 
+def _loader_refusal_env_snapshot():
+    """Loader's own `_refusal_env = {...}` snapshot, taken before the gate, so the harness restores what it restores."""
+    tree = ast.parse((MODELS / "loader.py").read_text(encoding = "utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and [ast.unparse(t) for t in node.targets] == [
+            "_refusal_env"
+        ]:
+            return ast.Module(body = [node], type_ignores = [])
+    raise AssertionError("_refusal_env snapshot not found in loader.py")
+
+
 def _refuse_int8_training_in_float32():
     """The real refusal (loader.py imports it), loaded by path so this test does not import unsloth."""
     import importlib.util
@@ -165,8 +176,9 @@ def _load_family(
     device_type = "xpu",
     fast_inference = True,
     float8_training = None,
+    env = None,
 ):
-    env = {}
+    env = {} if env is None else env
     namespace = {
         "torch": torch,
         "os": types.SimpleNamespace(environ = env),
@@ -190,6 +202,8 @@ def _load_family(
         "refuse_int8_training_in_float32": _refuse_int8_training_in_float32(),
     }
     module = _loader_family_gate()
+    if "_refusal_env" in _free_names(module):
+        exec(compile(_loader_refusal_env_snapshot(), "loader.py", "exec"), namespace)
     missing = sorted(_free_names(module) - set(namespace) - set(dir(builtins)))
     assert not missing, (
         f"loader.py's FORCE_FLOAT32 gate now reads {missing}, which this harness does not define; add them "
@@ -222,7 +236,12 @@ def test_forced_float32_family_is_left_to_the_fast_base_model_gate():
 
 def test_int8_training_of_a_forced_float32_family_is_refused_without_bfloat16():
     # #21927: the gate's own refusal runs here, so a no-op stand-in for it would fail this.
+    env = {"UNSLOTH_MODEL_NAME": "earlier_load"}
     with pytest.raises(ValueError, match = "float8_training = 'int8'"):
-        _load_family("gemma3", None, False, refuses = False, float8_training = "int8_rotated_full")
+        _load_family(
+            "gemma3", None, False, refuses = False, float8_training = "int8_rotated_full", env = env
+        )
+    # #21975: the refusal fires after the gate forced float32, and leaves no family state behind.
+    assert env == {"UNSLOTH_MODEL_NAME": "earlier_load"}
     # With bfloat16 there is no float32 training, so the same request loads.
     _load_family("gemma3", None, True, refuses = False, float8_training = "int8_rotated_full")

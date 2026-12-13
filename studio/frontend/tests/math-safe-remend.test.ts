@@ -17,6 +17,9 @@ const remendMathSafe = (text: string, options?: Parameters<typeof remend>[1]) =>
   remend(text, mathSafeRemendOptions(options));
 
 const KEPT = [
+  "and \\[a<b",
+  "and \\(a<b",
+  "Use the variable x_<limit in the comparison.",
   "$$p_\\theta(x) = \\prod_i p_\\theta(x_i \\mid x_{<i})$$",
   "Intro:\n\n$$p_\\theta(x) = \\prod_i p_\\theta(x_i \\mid x_{<i})$$",
   "Inline $x_{<i}$",
@@ -29,6 +32,8 @@ const KEPT = [
   "use `a<b",
   "x `<span",
   "use `a<b` and <div",
+  "Use \\<span",
+  "Use `<span`\rThe price is $5.\rThen $x_{<i}$ ok",
   "```html\n<div class",
   "The $ sign.\n\nThen $x_{<i}$ ok",
   "The $ sign.\n- Then $x_{<i}$ ok",
@@ -91,6 +96,8 @@ const KEPT = [
 
 const STRIPPED: Array<[string, string]> = [
   ["text <custom", "text"],
+  ["Use \\\\<span", "Use \\\\"],
+  ["Press <kbd>x</kb", "Press <kbd>x"],
   ["$$a$$ then <div", "$$a$$ then"],
   ["price \\$5 and <span", "price \\$5 and"],
   ["```\n$HOME\n```\n\n<div class", "```\n$HOME\n```"],
@@ -137,9 +144,56 @@ test("a streamed formula with < survives the incremental tail repair", () => {
 test("a trailing HTML tag outside math is still stripped", () => {
   for (const [text, expected] of STRIPPED) {
     assert.equal(remendMathSafe(text), expected);
+    assert.equal(repairStreamingMarkdown(text), expected);
+  }
+});
+
+test("streamed or stopped replies keep comparisons and earlier lines", () => {
+  for (const text of [
+    "Since a<b and b<c, the answer is 42.",
+    "The loop runs while 𝑥<n, so it takes n steps.",
+    "If x̄<n, the answer is 42.",
+    "value 𝟙<b done.",
+    "Use <your name\nthen press Enter.",
+    "Use <your name\rthen press Enter.",
+    "See the box <div cla\n\nMore text.",
+    'See the box <div\n class="x"',
+    'See the box <div\n class="x">box</div>',
+    "See <kbd>x</kbd> then <br>done.",
+    `${"Context.\n\n".repeat(20)}Use <your name\nthen press Enter.`,
+  ]) {
+    assert.equal(remendMathSafe(text), text);
+    assert.equal(repairStreamingMarkdown(text), text);
+    const cache = new IncrementalMarkdownCache();
+    let result = cache.update("");
+    for (let n = 1; n <= text.length; n++) {
+      result = cache.update(text.slice(0, n));
+    }
+    assert.equal(
+      result.parseMarkdownIntoBlocks(result.markdown).join(""),
+      text.replace(/\r/g, "\n"),
+    );
+  }
+  assert.equal(
+    remendMathSafe("Since a<b.\n\nSee the box <div cla"),
+    "Since a<b.\n\nSee the box",
+  );
+  assert.equal(
+    remendMathSafe("Use <your name\rSee the box <div cla"),
+    "Use <your name\rSee the box",
+  );
+});
+
+test("a finished reply keeps the text after an unclosed <", () => {
+  for (const text of [
+    "Since a<b and b<c, it follows that a<c.\n\nTherefore the answer is **42**.",
+    "The loop runs while i<n, so it takes n steps.\n\n## Summary\n\nThe total cost is O(n).",
+    "Press Ctrl+C, then type <your name and press Enter.\n\nThat is all.",
+    ...STRIPPED.map(([text]) => text),
+  ]) {
     assert.equal(
       remend(text, mathSafeRemendOptions(FINISHED_TEXT_REMEND)),
-      expected,
+      text,
     );
   }
 });
@@ -155,8 +209,8 @@ test("output matches remend's own pass whenever the cut is not inside math", () 
     "- item <br",
     "Run `cat $HOME/x < in.txt` then echo $PATH <done",
     "Inline $x_{<i",
-    "and \\[a<b",
-    "and \\(a<b",
+    "and \\[a <b",
+    "and \\(a <b",
     "price $5 and <span",
     "## Using $$ for display\n\nadd <span class=",
   ]) {

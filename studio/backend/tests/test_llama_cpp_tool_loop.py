@@ -2871,6 +2871,67 @@ def test_clarification_request_is_not_nudged(monkeypatch):
     assert content_texts and content_texts[-1] == clarification
 
 
+def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
+    proposal = (
+        "I've read every stack. Here's what I'd change:\n\n"
+        "1. **norish**: the healthcheck points at the wrong port.\n"
+        "2. **Labels**: none of the stacks have homepage labels yet.\n\n"
+        "I'll add `homepage.*` labels to each stack using `http://192.168.1.73:<port>` "
+        "unless you tell me which ones have proper domains. Want me to just discover "
+        "the ports from the stacks myself?\n\nGreen light? \U0001f6a6"
+    )
+    streams = [
+        [_tool_call_sse("web_search", {"query": "stack list"}, "call_stacks"), _done()],
+        [_sse({"content": proposal}), _done()],
+        [_tool_call_sse("web_search", {"query": "update stack"}, "call_update"), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "Stacks: norish, homepage, paperless.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Review my stacks and suggest fixes. Do not edit."}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS not in _status_texts(events)
+    assert len(payloads) == 2
+    assert len(executed) == 1
+    content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
+    assert content_texts and content_texts[-1].endswith("Green light? \U0001f6a6")
+
+
+def test_a_question_left_in_reasoning_is_still_nudged(monkeypatch):
+    streams = [
+        [_sse({"reasoning_content": "Let me check the docs. Is this option supported?"}), _done()],
+        [_tool_call_sse("web_search", {"query": "option docs"}, "call_docs"), _done()],
+        [_sse({"content": "It is supported."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "The option is supported.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Does the docs page list this option?"}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS in _status_texts(events)
+    assert len(executed) == 1
+
+
 def test_nudge_status_absent_when_nudging_is_disabled(monkeypatch):
     backend, payloads = _backend_and_payloads(monkeypatch, _nudge_then_search_streams())
     monkeypatch.setattr(
@@ -8532,3 +8593,179 @@ def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, m
     assert [message["content"] for message in payloads[1]["messages"][-3:]] == [
         message["content"] for message in [*previous, followup]
     ]
+
+
+# #22104: a hidden nudge and withheld reasoning must come back from what the turn sent.
+_EXACT_REPLAY_PLAN = "The user wants the news. I should look this up."
+_EXACT_REPLAY_HIDDEN = "Searching two angles before answering."
+
+
+def _exact_replay_turn(monkeypatch, thread_id):
+    monkeypatch.setattr(
+        llama_cpp, "_LIVE_TOOL_TURNS", llama_cpp.collections.OrderedDict(), raising = False
+    )
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda name, arguments, **_kwargs: f"Result for {arguments.get('query')}",
+    )
+    plan_only = [
+        _sse({"reasoning_content": _EXACT_REPLAY_PLAN}),
+        _sse({"content": "Let me search the web for that."}),
+        _finish("stop"),
+        _done(),
+    ]
+    forced = [
+        _sse({"reasoning_content": _EXACT_REPLAY_HIDDEN}),
+        _tool_call_sse("web_search", {"query": "a"}, "call_a", 0),
+        _tool_call_sse("web_search", {"query": "b"}, "call_b", 1),
+        _finish("tool_calls"),
+        _done(),
+    ]
+    answer = [
+        _sse({"reasoning_content": "Both results agree."}),
+        _sse({"content": "Here is the news."}),
+        _finish("stop"),
+        _done(),
+    ]
+    streams = [plan_only, forced, answer]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._supports_reasoning = True
+    kwargs = dict(
+        tools = [_web_search_tool()],
+        max_tool_iterations = 5,
+        enable_thinking = True,
+        nudge_tool_calls = True,
+        auto_heal_tool_calls = True,
+        thread_id = thread_id,
+    )
+    events = _run_tool_loop(backend, [{"role": "user", "content": "news?"}], **kwargs)
+    assert len(payloads) == 3
+    shown = "".join(e["text"] for e in events if e.get("type") == "content")
+    # Preconditions: the nudge and the forced pass's thought never reach the client.
+    assert _EXACT_REPLAY_HIDDEN not in shown
+    live = payloads[-1]["messages"]
+    assert any(m["role"] == "user" and m is not live[0] for m in live)
+    replayed_turn = [
+        {
+            "role": "assistant",
+            "content": "Let me search the web for that.",
+            "reasoning_content": _EXACT_REPLAY_PLAN,
+            "tool_calls": [
+                {
+                    "id": f"call_{q}",
+                    "type": "function",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": q})},
+                }
+                for q in ("a", "b")
+            ],
+        },
+        {"role": "tool", "content": "Result for a", "tool_call_id": "call_a", "name": "web_search"},
+        {"role": "tool", "content": "Result for b", "tool_call_id": "call_b", "name": "web_search"},
+        {
+            "role": "assistant",
+            "content": "Here is the news.",
+            "reasoning_content": "Both results agree.",
+        },
+    ]
+    return backend, payloads, streams, kwargs, live, replayed_turn
+
+
+def test_next_turn_replays_a_reprompted_tool_turn_as_sent(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-reprompt"
+    )
+    streams.append([_sse({"content": "You're welcome."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *replayed_turn,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    # The tool rounds go out exactly as the turn last sent them, so the cached prefix holds.
+    assert sent[: len(live)] == live
+    assert sent[len(live) :] == [replayed_turn[-1], {"role": "user", "content": "thanks"}]
+
+
+def test_exact_tool_replay_reaches_back_past_a_later_turn(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-two-turns"
+    )
+    history = [{"role": "user", "content": "news?"}, *replayed_turn]
+    streams.append([_sse({"content": "Sure."}), _finish("stop"), _done()])
+    _run_tool_loop(backend, [*history, {"role": "user", "content": "thanks"}], **kwargs)
+    streams.append([_sse({"content": "Bye."}), _finish("stop"), _done()])
+    third = [
+        *history,
+        {"role": "user", "content": "thanks"},
+        {"role": "assistant", "content": "Sure."},
+        {"role": "user", "content": "bye"},
+    ]
+    _run_tool_loop(backend, third, **kwargs)
+
+    assert payloads[-1]["messages"][: len(live)] == live
+    # Only the newest turn holds a whole prompt; older ones keep just their tail.
+    turns = list(llama_cpp._LIVE_TOOL_TURNS["exact-replay-two-turns"].values())
+    assert ["sent" in turn for turn in turns] == [False, True]
+
+
+def test_exact_tool_replay_leaves_a_different_turn_alone(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-other-ids"
+    )
+    # Other call ids: not the turn that was recorded, so the client's messages are sent.
+    edited = copy.deepcopy(replayed_turn)
+    for call in edited[0]["tool_calls"]:
+        call["id"] = call["id"] + "_x"
+    for message in edited[1:3]:
+        message["tool_call_id"] = message["tool_call_id"] + "_x"
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *edited,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["reasoning_content"] == _EXACT_REPLAY_PLAN
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "assistant", "user"]
+
+
+def test_exact_tool_replay_keeps_an_edited_turn(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-edited"
+    )
+    # Tool cards survive a prose edit with their ids; the edit must still reach the model.
+    edited = copy.deepcopy(replayed_turn)
+    edited[0]["content"] = "I will check two sources."
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *edited,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["content"] == "I will check two sources."
+    assert sent[: len(live)] != live
+
+
+def test_exact_tool_replay_kill_switch(monkeypatch):
+    backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
+        monkeypatch, "exact-replay-off"
+    )
+    monkeypatch.setenv("UNSLOTH_STUDIO_EXACT_TOOL_REPLAY", "0")
+    streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])
+    followup = [
+        {"role": "user", "content": "news?"},
+        *replayed_turn,
+        {"role": "user", "content": "thanks"},
+    ]
+    _run_tool_loop(backend, followup, **kwargs)
+
+    sent = payloads[-1]["messages"]
+    assert sent[1]["reasoning_content"] == _EXACT_REPLAY_PLAN
+    assert sent[: len(live)] != live

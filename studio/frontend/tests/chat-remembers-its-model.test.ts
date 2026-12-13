@@ -517,7 +517,10 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     /useLayoutEffect\(\(\) => \{\s*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
   );
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
-  assert.match(page, /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*await stageOrLoad\(selection\);/);
+  assert.match(
+    page,
+    /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*(?:\/\/[^\n]*\s*)?if \(\s*userPick &&\s*\(userPickCountRef\.current !== picksAtStart \|\|\s*readModelLoadEpochs\(\)\.intent !== intentAtStart\)\s*\) \{\s*return;\s*\}\s*await stageOrLoad\(selection\);/,
+  );
   assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
   assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);
   // Bails after the adopt check and before the lease that every /load holds.

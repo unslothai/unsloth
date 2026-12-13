@@ -510,3 +510,41 @@ def test_project_comparison_naming_a_kb_file_uses_its_pooled_passage(rag_conn, b
     )
     assert sources[0]["documentId"] == "spec"
     assert "customercompany" in sources[0]["text"]
+
+
+@pytest.mark.parametrize(
+    "query", ["Compare both documents", "Summarize each document", "Summarize each file."]
+)
+def test_comparing_a_small_kb_gives_every_file_a_passage(rag_conn, query):
+    texts = [f"vendor agreement document clause {i}. " * 5 for i in range(6)]
+    store.create_document(
+        rag_conn, scope = "kb_K", filename = "vendor.txt", sha256 = "vendor", document_id = "vendor"
+    )
+    chunks = [Chunk(t, len(t.split()), None, i, i, 0, len(t)) for i, t in enumerate(texts)]
+    store.add_chunks(rag_conn, "kb_K", "vendor", chunks, [_embed(t) for t in texts])
+    rag_conn.execute("UPDATE documents SET status='completed', num_chunks=6 WHERE id='vendor'")
+    rag_conn.commit()
+    _add_doc(rag_conn, "kb_K", "terms", "terms.txt", "Payment is due in 30 days.")
+    _add_doc(rag_conn, "project_P", "p1", "roadmap.pdf", "document file roadmap")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = query, scope_kb_id = "K", top_k = 4, mode = "lexical"
+    )
+    assert {s["documentId"] for s in sources} == {"vendor", "terms"}
+    found = tool.search_for_autoinject(
+        query = query, scope_kb_id = "K", top_k = 4, mode = "lexical", min_dense_score = None
+    )
+    assert {s["documentId"] for s in found[1]} == {"vendor", "terms"}
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = query, scope_kb_id = "K", scope_project_id = "P", top_k = 4, mode = "lexical"
+    )
+    assert "terms" in {s["documentId"] for s in sources}
+
+
+def test_each_document_in_the_singular_asks_for_every_file():
+    from core.rag.document_query import requested_document_set_size
+
+    assert requested_document_set_size("Summarize each document") == 0
+    assert requested_document_set_size("Summarize each file", project = True) == 0
+    assert requested_document_set_size("Summarize the attached document") is None
+    assert requested_document_set_size("Summarize my report") is None

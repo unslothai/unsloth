@@ -304,3 +304,40 @@ def test_full_finetuning_converts_the_fp4_experts_to_bf16(monkeypatch):
         convert.keep_fp4_experts_packed()
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
     assert convert.keep_fp4_experts_packed()
+
+
+def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, monkeypatch):
+    """Local directories are used as they are (str, Path, relative, ~); a missing local path is a FileNotFoundError,
+    not a Hub lookup (which raised HFValidationError for '/w/pl4/ds_tiny'); a repo id still goes to the Hub."""
+    import huggingface_hub
+
+    asked = []
+
+    def snapshot_download(repo_id, **kwargs):
+        asked.append(repo_id)
+        return str(tmp_path / "hub")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    src = tmp_path / "ds_tiny"
+    _make_release(str(src))
+    assert convert._source_dir(str(src)) == str(src)
+    assert convert._source_dir(src) == str(src)
+    monkeypatch.chdir(tmp_path)
+    assert convert._source_dir("ds_tiny") == "ds_tiny"
+    assert convert._source_dir("./ds_tiny") == "./ds_tiny"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert convert._source_dir("~/ds_tiny") == str(src)
+    for missing in (str(tmp_path / "gone"), tmp_path / "gone", "./gone", "~/gone", "a/b/c", "a\\b"):
+        with pytest.raises(FileNotFoundError, match = "does not exist"):
+            convert._source_dir(missing)
+        with pytest.raises(FileNotFoundError):
+            convert.convert_released_checkpoint(missing)
+    assert asked == []
+    assert convert._source_dir("deepseek-ai/DeepSeek-V4.1-Flash-1017") == str(tmp_path / "hub")
+    assert asked == ["deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    # A repo-id shaped name that happens to be a local file still goes to the Hub, as before.
+    (tmp_path / "ns").mkdir()
+    (tmp_path / "ns" / "repo").write_text("")
+    assert convert._source_dir("ns/repo") == str(tmp_path / "hub")
+    assert asked[-1] == "ns/repo"

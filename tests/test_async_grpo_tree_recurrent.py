@@ -43,6 +43,25 @@ trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
 
+
+def _empty_sampling_mask(n):
+    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
+    import numpy
+
+    try:
+        fields = importlib.import_module(
+            "trl.trainer.async_grpo_trainer"
+        ).RolloutSample.__dataclass_fields__
+    except Exception:
+        fields = {}
+    if "sampling_mask_counts" in fields:
+        return {
+            "sampling_mask": numpy.zeros(0, dtype = "int64"),
+            "sampling_mask_counts": numpy.zeros(n, dtype = "int64"),
+        }
+    return {"sampling_mask": [[] for _ in range(n)]}
+
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
@@ -76,9 +95,17 @@ def _async_module():
     pytest.skip("this TRL has no AsyncGRPOTrainer tree packing")
 
 
+def _tree_hook(module):
+    """TRL >= 1.20 patch_tree_ops, TRL 1.19 patch_tree_recurrent (same arguments), else None."""
+    for name in ("patch_tree_ops", "patch_tree_recurrent"):
+        if callable(getattr(module, name, None)):
+            return getattr(module, name)
+    return None
+
+
 def _new_api_module():
     module = _async_module()
-    if not callable(getattr(module, "patch_tree_recurrent", None)):
+    if _tree_hook(module) is None:
         pytest.skip("this TRL has patch_tree_gdn, not patch_tree_recurrent (needs TRL >= 1.19)")
     return module
 
@@ -481,9 +508,7 @@ def setup(request, monkeypatch, tree_cpu):
         ("tree_mamba2", "tree_mamba2_split_conv1d_scan_combined", _reference_tree_mamba2_fused),
     ):
         monkeypatch.setattr(kernels[short], name, ref)
-    original = getattr(
-        async_module.patch_tree_recurrent, "_unsloth_original", async_module.patch_tree_recurrent
-    )
+    original = getattr(_tree_hook(async_module), "_unsloth_original", _tree_hook(async_module))
     trl_module = sys.modules[original.__module__]
     if isinstance(getattr(trl_module, "_PATCHED", None), set):
         monkeypatch.setattr(trl_module, "_PATCHED", set())
@@ -533,7 +558,7 @@ def _samples(perturb = None):
                     "old_log_probs": torch.zeros(n),
                     "advantage": 1.0,
                     "group_id": group,
-                    "sampling_mask": [[] for _ in range(n)],
+                    **_empty_sampling_mask(n),
                     "sampler_ids": numpy.zeros((n, 0), dtype = "int64"),
                     "sampler_log_probs": numpy.zeros((n, 0), dtype = "float32"),
                 }
@@ -732,10 +757,10 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
         pytest.fail("unsloth imported but did not patch TRL's AsyncGRPOTrainer")
     spec = FAMILIES[family]
     modeling = _family_modeling(spec)
-    new_api = callable(getattr(module, "patch_tree_recurrent", None))
+    new_api = _tree_hook(module) is not None
     if not new_api and family != "gated_deltanet":
         pytest.skip("TRL before patch_tree_recurrent tree-packs gated DeltaNet hybrids only")
-    hook = module.patch_tree_recurrent if new_api else module.patch_tree_gdn
+    hook = _tree_hook(module) if new_api else module.patch_tree_gdn
     mixer = getattr(modeling, spec["mixer"])
     for name in spec["names"]:
         monkeypatch.setattr(modeling, name, getattr(modeling, name))

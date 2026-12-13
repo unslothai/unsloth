@@ -52,6 +52,12 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       auto_start: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       default_auto_start: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      allow_tools: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      allow_mcp: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      tool_calls_paused: true,
       available: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
@@ -73,6 +79,9 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     error: null,
     autoStart: true,
     defaultAutoStart: true,
+    allowTools: true,
+    allowMcp: true,
+    toolCallsPaused: true,
     available: true,
     managedBy: "settings",
     canStart: false,
@@ -345,6 +354,7 @@ test("every connector error the backend reports gets a next step", () => {
   for (const error of [
     "cloudflared is unavailable",
     "cloudflared did not produce a URL",
+    "Cloudflare rate limited the request",
     "Cloudflare URL was not reachable",
     "cloudflared did not register a connection",
     "cloudflared exited",
@@ -431,4 +441,13 @@ test("a Restart acks the new URL after applying it, without holding the busy sta
     afterPerform,
     /await perform\([\s\S]*\);\s*\/\/[^\n]*\n\s*if \(ack\.url\) \{\s*void acknowledgeRemoteAccessRestart\(ack\.url\);/,
   );
+});
+
+test("the permissions default to off when the server does not report them", () => {
+  const s = normalizeRemoteAccessStatus(
+    apiStatus({ state: "online", url: TUNNEL }),
+  );
+  assert.equal(s.allowTools, false);
+  assert.equal(s.allowMcp, false);
+  assert.equal(s.toolCallsPaused, false);
 });

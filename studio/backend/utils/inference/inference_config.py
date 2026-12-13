@@ -277,6 +277,13 @@ def resolve_effective_sampling(
     )
     if thinking is not None and "qwen3" in (model_id or "").lower():
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
+    elif thinking is False and get_inference_family(model_id or "") == "qwen4":
+        recommended = {
+            **recommended,
+            **_QWEN3_THINKING_SAMPLING[False],
+            "presence_penalty": 1.5,
+            **low_bit_sampling_overrides(model_id, variant),
+        }
     saved = _saved_sampling(model_id)
     if saved:
         recommended = {**recommended, **saved}

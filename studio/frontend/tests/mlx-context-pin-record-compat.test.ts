@@ -189,8 +189,8 @@ const ROWS: Row[] = [
       "and reads normally.",
   },
   {
-    name: "version 18 (genuinely future)",
-    raw: { version: 18, customContextLength: 32768 },
+    name: "version 19 (genuinely future)",
+    raw: { version: 19, customContextLength: 32768 },
     normalizedPin: null,
     rawPin: 32768,
     isDefault: true,
@@ -346,13 +346,23 @@ test("both pin shapes are stamped version 1, so neither is distinguishable by ve
     true,
   );
   assert.equal(stage({ version: 17, customContextLength: 32768 }).remembered, true);
-  assert.equal(stage({ version: 18, customContextLength: 32768 }).remembered, false);
+  assert.equal(stage({ version: 18, customContextLength: 32768 }).remembered, true);
+  assert.equal(stage({ version: 19, customContextLength: 32768 }).remembered, false);
 });
 
 
 test("saved precision is versioned independently of the 4-bit choice", () => {
   assert.equal(stampedVersion({ mlxPreserveDtype: true }), 17);
   assert.equal(stampedVersion({ loadIn4bit: false }), 1);
+});
+
+test("an explicit f16 KV pin stamps a version older builds refuse to rewrite", () => {
+  assert.equal(stampedVersion({ kvCacheDtype: "f16" }), 18);
+  assert.equal(
+    stampedVersion({ speculativeType: "dspark", specDraftCacheDtype: "f16" }),
+    18,
+  );
+  assert.equal(stampedVersion({ kvCacheDtype: "q8_0" }), 1);
 });
 
 test("a stored mlxKvQuant stamps a version older builds refuse", () => {

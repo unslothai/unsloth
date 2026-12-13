@@ -194,7 +194,7 @@ def test_a_dense_load_prints_its_16bit_note_before_the_weights(scope_with_note, 
 
 def test_a_failed_dense_load_still_prints_its_note(scope_with_note, capsys, monkeypatch):
     from_pretrained, readable = scope_with_note
-    monkeypatch.setattr(gp, "gguf_packed_retry_kwargs", lambda error, kwargs: None)
+    monkeypatch.setattr(gp, "gguf_packed_retry_kwargs", lambda error, kwargs, stop = None: None)
     readable["ok"] = False
     with pytest.raises(ValueError):
         from_pretrained("repo", gguf_file = "x.gguf")

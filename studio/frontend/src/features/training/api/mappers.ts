@@ -121,6 +121,16 @@ export function lowPrecisionSupported(
   );
 }
 
+/** Core's refusal text for a LoRA precision choice on this GPU, or null when it runs or is not reported yet. */
+export function loraPrecisionRefusal(
+  system: Pick<SystemInfoResponse, "lora_precision_support"> | null | undefined,
+  choice: "fp8_lora" | "gguf_int8_base",
+): string | null {
+  const entry = system?.lora_precision_support?.[choice];
+  if (!entry || entry.supported) return null;
+  return entry.reason || "Not available on this GPU.";
+}
+
 /** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
 export function int8FullFinetuningSupported(
   config: Parameters<typeof lowPrecisionSupported>[0] &
@@ -138,12 +148,31 @@ export function int8FullFinetuningSupported(
   );
 }
 
+export function clampQatDistill(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** QAT distillation needs a QAT scheme and a LoRA run (the adapter-off base is the teacher). */
+export function qatDistillAllowed(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme">,
+): boolean {
+  return config.qatScheme !== "none" && config.trainingMethod !== "full";
+}
+
+function qatDistillActive(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme" | "qatDistill">,
+): boolean {
+  return qatDistillAllowed(config) && clampQatDistill(config.qatDistill) > 0;
+}
+
 export function lowPrecisionPayload(
   config: Pick<
     TrainingConfigState,
     | "trainingMethod"
     | "loraBasePrecision"
     | "qatScheme"
+    | "qatDistill"
     | "fullFinetuningPrecision"
     | "isEmbeddingModel"
     | "isAudioModel"
@@ -155,12 +184,16 @@ export function lowPrecisionPayload(
   cpuTrainingHost = false,
 ): Pick<
   TrainingStartRequest,
-  "lora_base_precision" | "qat_scheme" | "full_finetuning_precision"
+  | "lora_base_precision"
+  | "qat_scheme"
+  | "qat_distill"
+  | "full_finetuning_precision"
 > {
   if (!lowPrecisionSupported(config, system, cpuTrainingHost)) {
     return {
       lora_base_precision: "default",
       qat_scheme: null,
+      qat_distill: null,
       full_finetuning_precision: "default",
     };
   }
@@ -173,14 +206,19 @@ export function lowPrecisionPayload(
   )
     ? config.fullFinetuningPrecision
     : "default";
+  const qatScheme =
+    precision === "default" &&
+    fullPrecision === "default" &&
+    config.qatScheme !== "none"
+      ? config.qatScheme
+      : null;
   return {
     lora_base_precision: precision,
-    qat_scheme:
-      precision === "default" &&
-      fullPrecision === "default" &&
-      config.qatScheme !== "none"
-        ? config.qatScheme
-        : null,
+    qat_scheme: qatScheme,
+    // null (not 0) when off keeps today's request: the backend then defers to UNSLOTH_QAT_DISTILL.
+    qat_distill: qatDistillActive({ ...config, qatScheme: qatScheme ?? "none" })
+      ? clampQatDistill(config.qatDistill)
+      : null,
     full_finetuning_precision: fullPrecision,
   };
 }
@@ -216,12 +254,17 @@ export function offloadPayload(
     | "offloadVramGb"
     | "offloadVramGbPerDevice"
     | "prefetchDepth"
-  >,
+  > &
+    Partial<Pick<TrainingConfigState, "offloadExpertLoraLowerRank">>,
   gpuIndices: readonly number[] = [],
   system: Parameters<typeof offloadHardwareSupported>[0] = null,
 ): Pick<
   TrainingStartRequest,
-  "offload_layers" | "offload_vram_gb" | "offload_vram_gb_per_device" | "prefetch_depth"
+  | "offload_layers"
+  | "offload_vram_gb"
+  | "offload_vram_gb_per_device"
+  | "prefetch_depth"
+  | "offload_expert_lora_lower_rank"
 > {
   const layers = !(offloadSupported(config) && offloadHardwareSupported(system))
     ? 0
@@ -246,6 +289,9 @@ export function offloadPayload(
         ? perDeviceBudgetPayload(config.offloadVramGbPerDevice, gpuIndices)
         : null,
     prefetch_depth: depth,
+    ...(layers === "auto" && config.offloadExpertLoraLowerRank
+      ? { offload_expert_lora_lower_rank: true }
+      : {}),
   };
 }
 

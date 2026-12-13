@@ -5,6 +5,7 @@ import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -64,6 +65,11 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 import { loadFailureToastParts } from "../lib/load-failure-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
 import {
   failureLogPath,
@@ -1670,6 +1676,7 @@ export function useChatModelRuntime() {
                 ids,
                 savedIndexKind,
                 status.is_diffusion ?? false,
+                status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1723,6 +1730,8 @@ export function useChatModelRuntime() {
                 pendingConfig.selectedGpuIds,
                 pendingConfig.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
+                confirmedStatus.is_gguf === true &&
+                  !ggufOnManagedEngine(true, confirmedStatus.engine),
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2069,16 +2078,18 @@ export function useChatModelRuntime() {
           const previousMlxExpertOffload = rollbackConfig
             ? (rollbackConfig.mlxExpertOffload ?? null)
             : useChatRuntimeStore.getState().mlxExpertOffload;
+          // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+          let ggufDiffusionUnknown = false;
           if (isGguf && isDiffusion === undefined) {
             // Prepare the token like validateModel: the Hub 401s an invalid header even for public repos.
-            isDiffusion = (
-              await fetchGgufStagedMetadata({
-                model_path: loadPath,
-                gguf_variant: ggufVariant ?? null,
-                hf_token: hfToken,
-                nativePathToken: nativePathToken ?? null,
-              })
-            ).isDiffusion;
+            const staged = await fetchGgufStagedMetadata({
+              model_path: loadPath,
+              gguf_variant: ggufVariant ?? null,
+              hf_token: hfToken,
+              nativePathToken: nativePathToken ?? null,
+            });
+            isDiffusion = staged.isDiffusion;
+            ggufDiffusionUnknown = staged.diffusionUnknown;
           }
           // The staged-metadata read cannot be aborted, so check after it.
           if (abortCtrl.signal.aborted) throw new Error("Cancelled");
@@ -2211,12 +2222,18 @@ export function useChatModelRuntime() {
           ) {
             await ensureGpuDeviceCache();
           }
+          // Strata brings its own binary, so llama.cpp coverage only gates Studio's own GGUF loads.
+          const llamaGguf =
+            isGguf &&
+            !ggufDiffusionUnknown &&
+            !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
                   pendingLoadConfig.selectedGpuIds,
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2226,6 +2243,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIds,
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,
@@ -2854,6 +2872,8 @@ export function useChatModelRuntime() {
               reasoningStyle,
               supportsReasoningOff: reasoningStyle !== "reasoning_effort",
               reasoningEffortLevels,
+              reasoningEffortDefault: (loadResponse.reasoning_effort_default ??
+                null) as ReasoningEffort | null,
               reasoningEffort: clampedReasoningEffort,
               supportsPreserveThinking,
               preserveThinking:
@@ -2869,6 +2889,7 @@ export function useChatModelRuntime() {
                 : resolveToolsEnabledOnLoad(supportsTools)),
               kvCacheDtype: loadedKv,
               loadedKvCacheDtype: loadedKv,
+              loadedEffectiveKvCacheDtype: loadResponse.effective_cache_type_kv ?? loadedKv,
               ...mlxRuntimeStateFrom(loadResponse),
               tensorParallel: loadedTp,
               loadedTensorParallel: loadedTp,
@@ -2951,7 +2972,7 @@ export function useChatModelRuntime() {
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();
             const p = recommendedValuesForPick(
-              resolveQwenThinkingParams(modelId, nextReasoningEnabled),
+              resolveQwenThinkingParams(modelId, nextReasoningEnabled, loadResponse.gguf_variant ?? ggufVariant),
               store.activePresetSource,
               store.presetEditedKeys,
             );
@@ -3147,6 +3168,7 @@ export function useChatModelRuntime() {
                     rollbackResponse.spec_draft_n_max ?? null,
                   loadedSpecDraftModel: rollbackResponse.spec_draft_model ?? null,
                   loadedKvCacheDtype: rollbackResponse.cache_type_kv ?? null,
+                  loadedEffectiveKvCacheDtype: rollbackResponse.effective_cache_type_kv ?? rollbackResponse.cache_type_kv ?? null,
                   ...mlxRuntimeStateFrom(rollbackResponse),
                   mlxKvQuant: previousMlxKvQuant,
                   mlxInt8Prefill: previousMlxInt8Prefill,
@@ -3428,6 +3450,55 @@ export function useChatModelRuntime() {
           }
         };
 
+        // An engine that downloads the model itself (Strata) reports it in the load progress, not the Hub cache.
+        const engineLoad = requestedEngine !== "auto";
+        const engineDlSamples: TransferSample[] = [];
+        const showEngineDownload = (
+          prog: Awaited<ReturnType<typeof getLoadProgress>>,
+        ): boolean => {
+          if (prog.phase !== "downloading" || prog.bytes_total <= 0) return false;
+          hasShownProgress = true;
+          const pct = Math.min(99, Math.round(prog.fraction * 100));
+          const label = composeProgressLabel(
+            prog.bytes_loaded / 1e9,
+            prog.bytes_total / 1e9,
+            prog.bytes_loaded,
+            prog.bytes_total,
+            engineDlSamples,
+          );
+          if (loadToastDismissedRef.current) {
+            setLoadProgress({ percent: pct, label, phase: "downloading" });
+            return true;
+          }
+          toast(null, {
+            id: toastId,
+            ...modelLoadToastOptions(
+              renderLoadDescription(
+                "Downloading model…",
+                "The inference engine downloads its own copy of the model on the first load.",
+                pct,
+                label,
+              ),
+            ),
+          });
+          return true;
+        };
+        const pollEngineDownload = async (): Promise<boolean> => {
+          try {
+            const prog = await getLoadProgress();
+            if (abortCtrl.signal.aborted || !loadingModelRef.current) return true;
+            if (!prog) return false;
+            if (prog.phase === "loading_weights" || prog.phase === "warming_up") {
+              // Past the engine's own download: the Hub cache never fills, so follow the load instead.
+              downloadComplete = true;
+              return false;
+            }
+            return showEngineDownload(prog);
+          } catch {
+            return false;
+          }
+        };
+
         let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3447,7 +3518,8 @@ export function useChatModelRuntime() {
               if (progressInterval) clearInterval(progressInterval);
               return;
             }
-            if ((managedLoad || engineSwitched) && prog.bytes_total <= 0) {
+            if (showEngineDownload(prog)) return;
+            if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"
                 ? "Warming up inference kernels. The first load can take several minutes."
                 : prog.phase === "loading_weights"
@@ -3547,6 +3619,7 @@ export function useChatModelRuntime() {
         };
 
         const pollProgress = async () => {
+          if (!downloadComplete && engineLoad && (await pollEngineDownload())) return;
           if (!downloadComplete) {
             await pollDownload();
             return;
@@ -3575,6 +3648,7 @@ export function useChatModelRuntime() {
           const loadedTitle = notice.title;
           const loadedDescription = notice.description;
           const showLoadedToast = notice.degraded ? toast.warning : toast.success;
+          dismissLoadFailureToasts();
           if (loadToastDismissedRef.current) {
             showLoadedToast(loadedTitle, {
               description: loadedDescription,
@@ -3615,18 +3689,22 @@ export function useChatModelRuntime() {
               ? modelMemorySettingsAction()
               : (managedLogsAction ?? engineSettingsAction(message) ?? logsAction);
             if (loadToastDismissedRef.current) {
-              toast.error(title, { description, action });
+              trackLoadFailureToast(toast.error(title, {
+                description,
+                action,
+                duration: LOAD_FAILURE_TOAST_DURATION,
+              }));
             } else {
-              toast.error(title, {
+              trackLoadFailureToast(toast.error(title, {
                 id: toastId,
                 description,
                 action,
                 cancel: undefined,
                 classNames: undefined,
                 closeButton: true,
-                duration: 8000,
+                duration: LOAD_FAILURE_TOAST_DURATION,
                 onDismiss: undefined,
-              });
+              }));
             }
           }
           throw err;
@@ -3811,6 +3889,7 @@ export function useChatModelRuntime() {
         });
         syncModelCapabilities(modelPath, status);
         void refreshContextUsage({ afterModelLoad: true });
+        dismissLoadFailureToasts();
         toast.success(`${displayName} loaded on the NPU`, {
           id: toastId,
           closeButton: true,
@@ -3822,11 +3901,11 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
-        modelErrorToast(message, {
+        trackLoadFailureToast(modelErrorToast(message, {
           id: toastId,
           closeButton: true,
-          duration: 8000,
-        });
+          duration: LOAD_FAILURE_TOAST_DURATION,
+        }));
         await syncInferenceStatusToStore().catch(() => {});
       } finally {
         resetLoadingUiForRun(loadRun);

@@ -2076,7 +2076,20 @@ def _public_model_ids(value: Optional[str]) -> set:
             if part.startswith("models--") and parts[index + 1 : index + 2] == ["snapshots"]:
                 ids.add(part[len("models--") :].replace("--", "/"))
                 break
+        ids |= {_ollama_public_model_id(value)} - {None}
     return ids
+
+
+def _ollama_public_model_id(path: str) -> Optional[str]:
+    try:
+        from hub.services.models.ollama import (
+            ollama_manifest_ref_for_path,
+            ollama_model_ref_public_id,
+        )
+        ref = ollama_manifest_ref_for_path(path)
+        return ollama_model_ref_public_id(ref) if ref else None
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def _model_id_matches(
@@ -2457,11 +2470,15 @@ def _resolve_model(
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         same_checkpoint = not _names_another_quant(status_snapshot, load)
         # preload_check deliberately survives: it is the only gate before the load evicts the shared model (_require_gguf_for_codex runs after _connect returns). An older server answers this listing from the full catalog, which also carries cached-but-unloaded entries (loaded == False); matching one would skip /api/inference/load and leave the agent pointed at a model that is not resident, so only attach to an entry that is actually loaded.
+    ollama_id = _ollama_public_model_id(requested) if requested else None
     loaded_match = next(
         (
             m
             for m in models
-            if _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+            if (
+                _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+                or (ollama_id is not None and m.get("id") == ollama_id)
+            )
             and m.get("loaded") is not False
         ),
         None,
@@ -5611,7 +5628,7 @@ def _ask_for_local_model(
     picker = functools.partial(pick_model_entry, keep = accepts if needs_format_check else None)
 
     def choose(check_access: bool):
-        from unsloth_cli._model_catalog import list_chat_models
+        from unsloth_cli._model_catalog import list_chat_models, ollama_load_target
 
         entries = (
             list_chat_models(gguf_variant = gguf_variant) if gguf_variant else list_chat_models()
@@ -5622,7 +5639,7 @@ def _ask_for_local_model(
             entries = [entry for entry in entries if entry.model in allowed]
             empty_hint = f"No {kind} available to this account. Pass an allowed model with --model <hf-id-or-path>."
         entry = picker(Console(), prompt = "Load", empty_hint = empty_hint, entries = entries)
-        return entry.model, _picked_load_options(entry, load)
+        return ollama_load_target(entry.model), _picked_load_options(entry, load)
 
     if account is None:
         return choose(False)
@@ -5743,6 +5760,9 @@ def _connect(
     gguf_only: bool = False,
 ) -> tuple:
     _refuse_npu_model(model)
+    if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
+        from unsloth_cli._model_catalog import ollama_load_target
+        model = ollama_load_target(model)
     local_model_picked = False
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)
@@ -6283,11 +6303,16 @@ def _openclaw_provider(
     model: dict,
     max_tokens: Optional[int] = None,
     vision: bool = False,
+    thinking: bool = False,
 ) -> dict:
     # Unsloth is a generic OpenAI-compatible /v1 endpoint (the vLLM/LM Studio path).
     provider_model = {"id": model["id"], "name": model["id"]}
     if vision:
         provider_model["input"] = ["text", "image"]
+    if thinking:
+        # Without reasoning OpenClaw hides the thinking and drops it from replayed tool rounds; no effort keeps Studio's default.
+        provider_model["reasoning"] = True
+        provider_model["compat"] = {"supportsReasoningEffort": False}
     window = model.get("context_length") or model.get("max_context_length")
     if window:
         window = int(window)
@@ -6328,6 +6353,7 @@ def write_openclaw_config(
     request_body: Optional[dict] = None,
     max_tokens: Optional[int] = None,
     vision: bool = False,
+    thinking: bool = False,
 ) -> None:
     config = _read_json_object(path)
     if config is None:
@@ -6341,7 +6367,7 @@ def write_openclaw_config(
     models = _subdict(config, "models")
     models.setdefault("mode", "merge")
     _subdict(models, "providers")["unsloth"] = _openclaw_provider(
-        base, key, model, max_tokens, vision
+        base, key, model, max_tokens, vision, thinking
     )
     # Memory search is on by default and defaults to openai, so a local session reaches OpenAI unless this block is written.
     search = _subdict(_subdict(config, "memory"), "search")
@@ -8151,7 +8177,8 @@ def _openclaw_app_updates(
     defaults = agents.get("defaults") if isinstance(agents, dict) else None
     defaults = defaults if isinstance(defaults, dict) else {}
     ref = f"unsloth/{entry['id']}"
-    provider = _openclaw_provider(base, key, entry, max_tokens, _accepts_images(base, key, entry))
+    _, vision, thinking = _vscode_capabilities(base, key, entry)
+    provider = _openclaw_provider(base, key, entry, max_tokens, vision, thinking)
     changes = [(("models", "providers", "unsloth"), provider)]
     # The picker only offers allowlisted models once an allowlist exists; never create one.
     policy = defaults.get("modelPolicy")
@@ -9024,6 +9051,7 @@ def openclaw(
     if not openclaw_args:
         openclaw_args = ["tui", "--local"]
     command = ["openclaw", *openclaw_args]
+    _, vision, thinking = _vscode_capabilities(base, key, entry)
     with _session_config("openclaw", launch, persist = persist) as cfg:
         config_path = cfg / "openclaw.json"
         # The key lives in the config, not the env; --yolo writes the exec policy here too. Resolve the project only when the recipe executes: a --no-launch command may be generated in one directory, saved, and intentionally run later from another.
@@ -9037,7 +9065,8 @@ def openclaw(
             embedding_model = _studio_embedding_model(base, key),
             request_body = server_options.request_body(),
             max_tokens = max_tokens,
-            vision = _accepts_images(base, key, entry),
+            vision = vision,
+            thinking = thinking,
         )
         # Scope config and state so OpenClaw never touches ~/.openclaw. Shell env off, else it re-imports keys.
         env = {

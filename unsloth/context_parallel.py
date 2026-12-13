@@ -651,6 +651,30 @@ class _SumOverGroup(torch.autograd.Function):
         return grad, None
 
 
+def _cp_packed_tail_mask(manager, rows: int, device) -> Optional[torch.Tensor]:
+    """[1, rows] of this shard's tokens before a packed row's pad_to_multiple_of tail, or None when the shard
+    has no tail. packed_seq_lengths stays global; shards are contiguous, rank r holds rows [r * rows, ...)."""
+    from .models.moe_router_aux import _packed_mask_enabled, _packed_real_tokens
+
+    lengths = getattr(manager, "packed_seq_lengths", None)
+    if (
+        not _packed_mask_enabled()
+        or not torch.is_tensor(lengths)
+        or lengths.dim() != 1
+        or not lengths.numel()
+    ):
+        return None
+    start = manager.mesh.get_local_rank() * rows
+    positions = torch.arange(start, start + rows, device = device)
+    if torch.compiler.is_compiling():
+        # A tensor comparison: no data-dependent branch, no specialization on each document split.
+        return (positions < lengths.sum().to(device)).reshape(1, -1)
+    used = _packed_real_tokens(lengths)
+    if used >= start + rows:
+        return None
+    return (positions < used).reshape(1, -1)
+
+
 def _cp_load_balancing_loss(original):
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -699,6 +723,9 @@ def _cp_load_balancing_loss(original):
         if real is not None:
             real = real.reshape(1, -1).to(gate_logits[0].device)
             mask = real if mask is None else mask.to(real.device) & real
+        tail = _cp_packed_tail_mask(manager, rows, gate_logits[0].device)
+        if tail is not None:
+            mask = tail if mask is None else mask.to(tail.device) & tail
         stats = _router_statistics(gate_logits, num_experts, top_k, mask)
         stats = _SumOverGroup.apply(stats, manager.mesh.get_group())
         return _load_balancing_from_statistics(stats, num_experts) * scale
@@ -1472,6 +1499,29 @@ def _cp_gather_for_metrics(accelerator, size: int):
         return gathered
 
     return gather
+
+
+def _gather_cp_shard_scalars(accelerator, size: int) -> None:
+    # Pure CP only: row trimming drops shards' scalars; DP replicas need it to dedupe the last batch.
+    if getattr(accelerator, "num_processes", None) != size or getattr(
+        accelerator, "_unsloth_cp_shard_scalars", False
+    ):
+        return
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if (
+            isinstance(input_data, torch.Tensor)
+            and input_data.ndim == 0
+            and not args
+            and not kwargs
+        ):
+            return accelerator.gather(input_data)
+        return gather_metrics(input_data, *args, **kwargs)
+
+    accelerator.gather_for_metrics = gather_for_metrics
+    accelerator._unsloth_cp_shard_scalars = True
 
 
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
@@ -2467,6 +2517,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             _bind_instance_methods(self, cp_methods)
         manager.attach_attention_hooks(self.model)
         _install_accelerator_state(self)
+        _gather_cp_shard_scalars(self.accelerator, size)
         # The ring calls the flash ops FA3 / FA4 override, so scope them to train() here too.
         from .utils.packing import _scope_flash_attention_impl
 
@@ -2565,6 +2616,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
 
     @functools.wraps(original_get_train_dataloader)
     def patched_get_train_dataloader(self, *args, **kwargs):
+        _share_rebalanced_batches(self)
         loader = original_get_train_dataloader(self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 
@@ -2688,10 +2740,15 @@ class _GatherSequence(torch.autograd.Function):
                 out.view(size * local, *rest), x.reshape(local, *rest).contiguous(), group = group
             )
             return out
-        buffer = x.new_empty((size * local, batch, *rest))
-        _all_gather_into(buffer, x.movedim(1, 0).contiguous(), group = group)
+        # Rank-major [N, B, L, *]: a contiguous batch-major shard goes out as is (no staging copy).
+        buffer = x.new_empty((size * batch, local, *rest))
+        _all_gather_into(buffer, x.contiguous(), group = group)
         # Out of place: an in-place copy into a returned fresh tensor zeroes compiled grads (torch 2.11).
-        return buffer.movedim(0, 1).contiguous()
+        return (
+            buffer.view(size, batch, local, *rest)
+            .transpose(0, 1)
+            .reshape(batch, size * local, *rest)
+        )
 
     @staticmethod
     def backward(ctx, grad):
@@ -2703,12 +2760,16 @@ class _GatherSequence(torch.autograd.Function):
             return grad.narrow(1, ctx.rank * ctx.local, ctx.local), None, None, None
         # Only this rank's slice of the sum is needed: a reduce-scatter sends half an all-reduce's bytes.
         batch, rest = grad.shape[0], grad.shape[2:]
-        source = grad.movedim(1, 0).clone(memory_format = torch.contiguous_format)
-        shard = grad.new_empty((ctx.local, batch, *rest))
-        _reduce_scatter(shard, source, group = ctx.group)
-        if batch == 1:
-            return shard.view(1, ctx.local, *rest), None, None, None
-        return shard.movedim(0, 1).contiguous(), None, None, None
+        size = grad.shape[1] // ctx.local
+        # [B, N * L, *] -> rank-major [N, B, L, *]; this rank's slice comes back batch-major already.
+        source = (
+            grad.reshape(batch, size, ctx.local, *rest)
+            .transpose(0, 1)
+            .clone(memory_format = torch.contiguous_format)
+        )
+        shard = grad.new_empty((batch, ctx.local, *rest))
+        _reduce_scatter(shard, source.view(size * batch, ctx.local, *rest), group = ctx.group)
+        return shard, None, None, None
 
 
 def gather_sequence(x, manager):
@@ -3409,6 +3470,25 @@ def _check_same_batch(inputs, manager) -> None:
         )
 
 
+def _share_rebalanced_batches(trainer) -> None:
+    """Build batch_rebalance over data ranks (mesh axis 0); transformers' global-rank split would desync CP peers."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env) takes the tensor parallel route, which already does this.
+    if (
+        mesh is None
+        or manager.size <= 1
+        or getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        != "batch_rebalance"
+        or trainer.__dict__.get("_unsloth_cp_rebalance_by_data_rank")
+    ):
+        return
+    from .models.tp_native import _tp_train_sampler
+
+    _tp_train_sampler(trainer, mesh.size(0), mesh.get_local_rank(0))
+    trainer.__dict__["_unsloth_cp_rebalance_by_data_rank"] = True
+
+
 def _seed_workers_by_data_rank(trainer, loader):
     """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
     manager = getattr(trainer, "_context_parallel_manager", None)
@@ -3416,6 +3496,13 @@ def _seed_workers_by_data_rank(trainer, loader):
     # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
     if mesh is None or manager.size <= 1:
         return loader
+    if (
+        getattr(getattr(trainer, "args", None), "train_sampling_strategy", None)
+        == "batch_rebalance"
+    ):
+        # A BatchSamplerShard around the rebuilt sampler hides set_epoch, so every epoch would repeat epoch 0.
+        from .models.tp_native import _tp_forward_set_epoch
+        _tp_forward_set_epoch(loader)
     # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
     for target in (loader, getattr(loader, "base_dataloader", None)):
         init_fn = getattr(target, "worker_init_fn", None)
@@ -3798,6 +3885,8 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         return originals["evaluation_loop"](self, *args, **kwargs)
 
     def patched_get_train_dataloader(self, *args, **kwargs):
+        if kind != "grpo_trainer":  # GRPO's RepeatSampler is resized by patched_train_sampler
+            _share_rebalanced_batches(self)
         loader = originals["get_train_dataloader"](self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 

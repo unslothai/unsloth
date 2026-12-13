@@ -2921,3 +2921,238 @@ def test_out_of_memory_in_a_size_one_real_warmup_still_poisons(stub_torch, monke
     )
     handle(_t(value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
     assert handle.poisoned is True
+
+
+def _solo_and_batched(monkeypatch, stub_torch):
+    """A size-1 graph plus a batch-2 graph in the batched graphs' own pool (side-stream warm-ups)."""
+    monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    assert handle.stats["batch_captures"] == 1 and cg._BATCH_POOL_BOX[0] is not None
+    return handle
+
+
+def _oom_statics_for(monkeypatch, handle, width, times):
+    """The real warm-up's static copies of a (1, width) input run out of memory ``times`` times."""
+    statics = handle._statics
+    left = [times]
+
+    def statics_oom(live):
+        if left[0] > 0 and any(getattr(t, "shape", ())[-1:] == (width,) for t in live):
+            left[0] -= 1
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return statics(live)
+
+    monkeypatch.setattr(handle, "_statics", statics_oom)
+    return left
+
+
+def test_a_size_one_warmup_oom_reclaims_the_batched_pool_and_retries(stub_torch, monkeypatch):
+    """(a) A single-user OOM warming a new size-1 shape while batched graphs hold their own pool: the batched graphs
+    go (pool back to the card), the warm-up retries once and succeeds, the load is not poisoned."""
+    handle = _solo_and_batched(monkeypatch, stub_torch)
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    left = _oom_statics_for(monkeypatch, handle, 8, 1)
+    out = handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert left == [0] and out[0].value[0] == "out"
+    assert handle.poisoned is False
+    assert handle.stats["solo_oom_reclaims"] == 1 and handle.stats["real_warmups"] == 1
+    assert not handle._batched and len(handle.cache) == 1, "only the size-1 graph is left"
+    assert cg._BATCH_POOL_BOX[0] is None and cg._POOL_BOX[0] is not None
+    assert handle._batched_off, "no batched graph takes the memory back on this load"
+    replays = handle.stats["replays"]
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    assert handle.stats["replays"] == replays + 1, "the size-1 graph still replays"
+
+
+def test_a_size_one_warmup_oom_without_batched_graphs_still_poisons(stub_torch, monkeypatch):
+    """(b) Nothing batched to give back: poisoned as before, no retry."""
+    monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    left = _oom_statics_for(monkeypatch, handle, 8, 2)
+    handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert left == [1], "one attempt, no retry"
+    assert handle.poisoned is True and handle.stats.get("solo_oom_reclaims", 0) == 0
+
+
+def test_a_size_one_warmup_oom_with_the_batch_pool_shared_still_poisons(stub_torch, monkeypatch):
+    """BATCH_POOL_ENV=shared: dropping the batched graphs frees nothing, so no retry."""
+    monkeypatch.setenv(cg.BATCH_POOL_ENV, "shared")
+    monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    assert cg._BATCH_POOL_BOX[0] is None and handle._batched
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    _oom_statics_for(monkeypatch, handle, 8, 2)
+    handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert handle.poisoned is True and handle.stats.get("solo_oom_reclaims", 0) == 0
+
+
+def test_a_size_one_warmup_retry_that_still_ooms_poisons_once(stub_torch, monkeypatch):
+    """The retry is the only one: a second OOM poisons, and the render step still runs (eager)."""
+    handle = _solo_and_batched(monkeypatch, stub_torch)
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    left = _oom_statics_for(monkeypatch, handle, 8, 5)
+    out = handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert left == [3], "the first attempt and one retry"
+    assert out[0].value[0] == "out" and handle.poisoned is True
+    assert handle.stats["solo_oom_reclaims"] == 1
+
+
+@side_stream
+def test_a_size_one_capture_oom_reclaims_the_batched_pool_then_records(stub_torch):
+    """A single-user OOM recording a new size-1 graph: the batched graphs go, this step runs eager, the next call
+    records; not poisoned."""
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    stub_torch._records["graph_error"] = RuntimeError(
+        "CUDA out of memory. Tried to allocate 2.00 GiB"
+    )
+    out = handle(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert out[0].value[0] == "out" and handle.poisoned is False
+    assert handle.stats["solo_oom_reclaims"] == 1 and not handle._batched
+    assert cg._BATCH_POOL_BOX[0] is None
+    stub_torch._records["graph_error"] = None
+    captures = handle.stats["captures"]
+    handle(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert handle.stats["captures"] == captures + 1 and handle.poisoned is False
+
+
+@side_stream
+def test_a_size_one_capture_oom_twice_poisons(stub_torch):
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory")
+    handle(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert handle.poisoned is False
+    handle(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert handle.poisoned is True and handle.stats["solo_oom_reclaims"] == 1
+
+
+@side_stream
+def test_a_batched_graph_a_size_one_call_promoted_is_reclaimed_with_its_pool(stub_torch):
+    """A size-1 call replaying a batch-2 graph unmarks it as batched, yet it still holds the batched pool: the
+    reclaim drops it too, or the pool could never go back."""
+    handle = _armed()
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)  # true CFG: two rows, one user
+    assert (
+        not handle._batched and cg._BATCH_POOL_BOX[0] is not None
+    ), "the promoted graph pins the pool"
+    assert cg.reclaim_batch_pool() == 1
+    assert cg._BATCH_POOL_BOX[0] is None and not handle.cache
+
+
+@side_stream
+def test_the_reclaim_drops_every_wrappers_batched_graphs(stub_torch):
+    """A dual-DiT family shares the batched pool: one wrapper's OOM must drop both wrappers' batched graphs."""
+    a, b = _armed(), _armed()
+    for h in (a, b):
+        h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+        with cg.batch_rows(2, capture = True):
+            h(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory")
+    a(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert not a._batched and not b._batched and len(b.cache) == 1
+    assert cg._BATCH_POOL_BOX[0] is None and a.poisoned is False and b._batched_off
+
+
+@side_stream
+def test_a_reclaim_for_a_siblings_batched_graph_turns_batching_off_here_too(stub_torch):
+    """Only the sibling held a batched graph: the wrapper that ran out of memory records none afterwards either."""
+    a, b = _armed(), _armed()
+    for h in (a, b):
+        h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        b(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    assert b._batched and not a._batched
+    stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory")
+    a(_t((1, 8)), timestep = _t((1,)), return_dict = False)
+    assert a.stats["solo_oom_reclaims"] == 1 and a._batched_off and b._batched_off
+
+
+@side_stream
+def test_a_batched_oom_keeps_todays_handling_and_never_reclaims_as_size_one(stub_torch):
+    """(d) Batched calls: unchanged (only that wrapper's batched graphs, the step eager, no size-1 reclaim)."""
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory")
+    with cg.batch_rows(4, capture = True):
+        handle(_t((4, 4)), timestep = _t((4,)), return_dict = False)
+    assert (
+        handle.stats["batch_capture_failures"] == 1
+        and handle.stats.get("solo_oom_reclaims", 0) == 0
+    )
+    assert handle.poisoned is False and len(handle.cache) == 1
+
+
+def test_a_one_image_render_oom_retries_once_then_raises():
+    """(c) The render loop's decision: a one-image chunk retries once after the OOM reset freed graph pools; the
+    second OOM raises; no retry without graphs, for a split-blocked cohort, or for a non-OOM error. Chunks of 2+
+    keep the split path."""
+    from core.inference import diffusion as diff
+
+    decide = diff._retry_single_after_graph_oom
+    retried = False
+    attempts = 0
+    raised = False
+    while True:
+        attempts += 1
+        if decide(True, 1, graphs_held = True, retried = retried, split_blocked = False):
+            retried = True
+            continue
+        raised = True
+        break
+    assert attempts == 2 and raised, "one retry, then the user-visible OOM"
+    assert not decide(True, 1, graphs_held = False, retried = False, split_blocked = False)
+    assert not decide(True, 1, graphs_held = True, retried = False, split_blocked = True)
+    assert not decide(False, 1, graphs_held = True, retried = False, split_blocked = False)
+    assert not decide(True, 2, graphs_held = True, retried = False, split_blocked = False)
+    src = inspect.getsource(diff)
+    block = src[src.index("graphs_held = oom and cuda_graph.holds_any_graph(") :]
+    block = block[: block.index("if len(chunk) < 2 or not oom:")]
+    assert block.index("graphs_held") < block.index("cuda_graph.reset_all(state.cuda_graphs)")
+    assert "pending[:0] = [chunk]" in block and "solo_oom_retried = True" in block
+
+
+def test_a_size_one_warmup_oom_that_poisons_keeps_its_traceback(stub_torch, monkeypatch):
+    """No batched pool to give back: the poison records the failed warm-up's frames, as before."""
+    monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
+    handle = _armed()
+    handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
+    cg.note_render_steps((handle,), 8)
+    _oom_statics_for(monkeypatch, handle, 8, 2)
+    handle(_t((1, 8), value = 1.0), timestep = _t((1,), value = 10.0), return_dict = False)
+    assert handle.poisoned is True
+    assert "statics_oom" in handle.capture_error["traceback"]
+
+
+def test_a_size_one_oom_never_reclaims_another_cards_batched_graphs(stub_torch):
+    """Graph pools are per card: a wrapper on another card keeps its batched graphs, nothing is reclaimed here."""
+    a, b = _armed(), _armed()
+    for h in (a, b):
+        h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
+    with cg.batch_rows(2, capture = True):
+        b(_t((2, 4)), timestep = _t((2,)), return_dict = False)
+    a._unsloth_capture_device, b._unsloth_capture_device = 0, 1
+    assert cg.reclaim_batch_pool("test", device = 0) == 0
+    assert b._batched and not getattr(b, "_batched_off", None)
+    assert cg.reclaim_batch_pool("test", device = 1) == 1 and not b._batched

@@ -18,6 +18,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   push:
@@ -33,6 +34,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   workflow_dispatch:
@@ -98,4 +100,4 @@ jobs:
           UNSLOTH_TP2_REQUIRE_REAL_MODEL: '1'
         run: |
           python -m pip install "$(grep -m1 -E '^peft==' requirements/extras-no-deps.txt)"
-          python -m pytest tests/test_diffusion_tp2.py -q -rxXs --tb=short --timeout=600
+          python -m pytest tests/test_diffusion_tp2.py tests/test_diffusion_tp2_qwen21_auto.py -q -rxXs --tb=short --timeout=600

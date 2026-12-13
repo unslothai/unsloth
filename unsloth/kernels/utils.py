@@ -526,7 +526,18 @@ def _fp8_lora_state(base_layer, W):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or W.requires_grad:
         return None
+    if getattr(type(state), "_unsloth_int8_nf4", False):
+        # W is the state's proxy; the codes follow the packed 4-bit master.
+        return state.refresh(base_layer.weight)
     return state.refresh(W)
+
+
+def _int8_nf4_proxy(base_layer, W):
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
+        if state.refresh(base_layer.weight).wq is not None:
+            return state.proxy
+    return W
 
 
 def _is_packed_state(quant_state):
@@ -544,6 +555,8 @@ def get_lora_parameters(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     # Optionally apply fake quantization to base layer weights for QAT.
     if hasattr(base_layer, "weight_fake_quantizer"):
@@ -615,7 +628,7 @@ def get_lora_parameters(proj):
     )
 
 
-def get_lora_parameters_bias(proj):
+def get_lora_parameters_bias(proj, _master = False):
     localize = proj.__dict__.get("_unsloth_tp_local")
     if localize is not None:
         return localize(proj, bias = True)
@@ -623,6 +636,8 @@ def get_lora_parameters_bias(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None and not _master:
+        W = _int8_nf4_proxy(base_layer, W)
 
     W_quant = getattr(W, "quant_state", None)
     if W_quant is None:
@@ -672,6 +687,20 @@ def get_lora_parameters_bias(proj):
         proj.scaling[adapter],
         base_layer.bias,
     )
+
+
+def get_lora_master_parameters_bias(proj):
+    base_layer = getattr(proj, "base_layer", proj)
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):
+        return get_lora_parameters_bias(proj)
+    # The state stays attached: a forward running beside the read still finds it.
+    W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj, _master = True)
+    if W_quant is None or W_quant is state:
+        W_quant = state.quant_state
+    if W.device != state.device:
+        W = W.data.to(state.device)
+    return W, W_quant, A, B, s, bias
 
 
 def _unpack_quant_state(quant_state):
@@ -767,6 +796,15 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
+_INT8_DECODE = False
+try:
+    from . import int8_decode as _int8_decode_mod
+    if _int8_decode_mod.enabled() and _int8_decode_mod.triton is not None:
+        from .int8_lora import Int8LoRABaseState as _Int8LoRABaseState
+        _int8_decode_for_state = _int8_decode_mod.decode_linear_for_state
+        _INT8_DECODE = True
+except Exception:
+    pass
 _current_device = torch.cuda.current_device
 if (
     DEVICE_TYPE in ("cuda", "hip")
@@ -1679,7 +1717,9 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
-# gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
+# gfx1151 (ROCm): bitsandbytes 0.51 fuses 2 to 512 rows (its own cap) and beats dequantize + GEMM there (Qwen3-4B / 8B
+# projections, bf16 and fp16; 2x+ to 64 rows, 1.8x for 8B at 512, 4B bf16 5% slower at 512 only); 0.50 fuses only up
+# to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
 # sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
@@ -1695,9 +1735,12 @@ _BNB_GEMM_4BIT_ARCH_RULES = {
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
-# gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
+_BNB_GEMM_4BIT_ROCM_RULE = (512, True, True)
+# UNSLOTH_BNB_GEMM_4BIT=1 on any other arch.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
-_BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+_BNB_GEMM_4BIT_MAX_ROWS = max(
+    _BNB_GEMM_4BIT_ROCM_RULE[0], *(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+)
 _BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
@@ -1779,7 +1822,14 @@ def _bnb_gemm_4bit_device_rule(device):
     if rule is None:
         rule = _BNB_GEMM_4BIT_OTHER_RULE
         try:
-            if not _is_rocm_torch(torch):
+            if _is_rocm_torch(torch):
+                arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+                if arch in _BNB_GEMM_4BIT_ROCM_ARCHS:
+                    rule = _BNB_GEMM_4BIT_ROCM_RULE
+                    # Forced on: every shape up to the rows fused, as on a CUDA table arch.
+                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                        rule = (rule[0], True, False)
+            else:
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
                 forced = os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
@@ -1807,8 +1857,13 @@ def _bnb_picks_fused(X, quant_state, rows):
     if take is None:
         try:
             from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+
             N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
-            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+            # gemm_4bit dequantizes itself above its row cap (ROCm: 256 on 0.50, 512 on 0.51).
+            max_m = getattr(_bnb_cuda_ops, "_gemm_4bit_custom_max_m", None)
+            take = (max_m is None or rows <= max_m) and bool(
+                _bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K)
+            )
         except Exception:
             take = False
         if picks is None or len(picks) > 256:
@@ -1880,8 +1935,10 @@ def _gemv_rows(
     quant_state,
     out,
     max_rows = None,
+    bias = None,
 ):
     """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize.
+    bias (_fusable_bias): added to the fp32 sums in the kernel, before the cast.
     max_rows (the bitsandbytes stand-in, _shim_rows_linear): that row cap instead of the per-arch one, and
     programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program)."""
     M = X.shape[0]
@@ -1918,6 +1975,7 @@ def _gemv_rows(
             and plan[2] is X.dtype
             and X.data_ptr() & 15 == plan[3]
             and X.numel() == M * plan[7]
+            and plan[8] == (-1 if bias is None else bias.data_ptr() & 15)
             and (
                 plan[4] == plan[6]
                 if out is None
@@ -1934,7 +1992,7 @@ def _gemv_rows(
             if out is None:
                 out = torch_empty((M, 1, plan[6]), dtype = X.dtype, device = X.device)
             try:
-                if plan[5](X, out):
+                if plan[5](X, out, bias):
                     return out
             except Exception:
                 pass
@@ -1964,8 +2022,8 @@ def _gemv_rows(
         if out is None:
             out = torch_empty((M, 1, shape[0]), dtype = X.dtype, device = X.device)
         if not eager or out.data_ptr() & 15:
-            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows)
-        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows)
+            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows, bias = bias)
+        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows, bias = bias)
         if rerun is not None:
             _rows_plans(quant_state)[M] = _NF4Plan(
                 [
@@ -1977,6 +2035,7 @@ def _gemv_rows(
                     rerun,
                     int(shape[0]),
                     int(shape[1]),
+                    -1 if bias is None else bias.data_ptr() & 15,
                 ]
             )
         return out
@@ -2101,13 +2160,29 @@ def _add_bias(out, bias):
     return out if bias is None else out + bias
 
 
+def _fusable_bias(X, bias, N):
+    """bias when the rows GEMV can add it to its fp32 sums (one rounding, as F.linear), else None."""
+    if (
+        bias is None
+        or not isinstance(bias, torch_Tensor)
+        or bias.dtype is not X.dtype
+        or bias.device != X.device
+        or bias.shape != (N,)
+        or not bias.is_contiguous()
+        or (bias.requires_grad and torch.is_grad_enabled())
+    ):
+        return None
+    return bias
+
+
 def _shim_rows_linear(
     X,
     W,
     quant_state,
     bias = None,
 ):
-    """X @ dequant(W).T + bias as (M, 1, N), or None; GEMV rounds before adding the bias."""
+    """X @ dequant(W).T + bias as (M, 1, N), or None. The GEMV adds a bias in X's dtype in fp32 before the
+    cast; any other bias is added after it."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -2129,18 +2204,26 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X, W)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4), so a bias-cancelled fp16 sum can still be inf.
+    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4); the kernel adds the bias before rounding.
     if M <= 4:
         if not gemv_ok:
             return None
         # The rows GEMV reads the weight once for up to 4 rows: fastest there on T4 and L4. Under torch.compile
         # a dynamic batch runs max_rows rows per program, so 1 or 2 rows ask for 2 (a guard on the batch).
-        out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = 2 if M <= 2 else 4)
+        gemv_bias = _fusable_bias(X, bias, N)
+        out = _gemv_rows(
+            X.reshape(M, 1, K),
+            W,
+            quant_state,
+            None,
+            max_rows = 2 if M <= 2 else 4,
+            bias = gemv_bias,
+        )
         if out is None:
             return None
         if not compiling:
             SHIM_ROWS_STATS["gemv"] += 1
-        return _add_bias(out, bias)
+        return out if gemv_bias is not None else _add_bias(out, bias)
     fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
     mma_ok = False
     if _SHIM_MMA:
@@ -2184,12 +2267,15 @@ def _shim_rows_linear(
     # ran faster with every projection on it than with the small ones dequantizing); more rows dequantize.
     if M > _SHIM_ROWS_MAX or not gemv_ok:
         return None
-    out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = _SHIM_ROWS_MAX)
+    gemv_bias = _fusable_bias(X, bias, N)
+    out = _gemv_rows(
+        X.reshape(M, 1, K), W, quant_state, None, max_rows = _SHIM_ROWS_MAX, bias = gemv_bias
+    )
     if out is None:
         return None
     if not compiling:
         SHIM_ROWS_STATS["gemv"] += 1
-    return _add_bias(out, bias)
+    return out if gemv_bias is not None else _add_bias(out, bias)
 
 
 class _NF4Plans(dict):
@@ -2217,6 +2303,7 @@ try:
     # Fused optimizers (AdamW(fused = True), the transformers default on torch >= 2.8) update
     # parameters without bumping _version, so the LoRA cast cache also keys on optimizer steps.
     from torch.optim.optimizer import register_optimizer_step_post_hook
+    _count_optimizer_step._unsloth_step_observer = True
     register_optimizer_step_post_hook(_count_optimizer_step)
 except Exception:
     pass
@@ -2309,6 +2396,24 @@ def fast_linear_forward(
         return result
 
     lora_cast = None
+    if (
+        _INT8_DECODE
+        and temp_lora is None
+        and type(W_quant) is _Int8LoRABaseState
+        and not _is_compiling()
+        and (lora_A is None or lora_B is not None)
+        and not (
+            torch.is_grad_enabled()
+            and lora_A is not None
+            and (lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        A, B = _fast_lora_weights(lora_A, lora_B, X.dtype) if lora_A is not None else (None, None)
+        fused = _int8_decode_for_state(W_quant, X, A, B, lora_S, out)
+        if fused is not None:
+            if bias is not None:
+                fused += bias
+            return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow
         # there). Decided before the LoRA cast: other devices cast once below, and trainable adapters under grad
@@ -2735,7 +2840,7 @@ def matmul_lora(
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, X.shape[-1])
         reshape = True
     else:
         reshape = False

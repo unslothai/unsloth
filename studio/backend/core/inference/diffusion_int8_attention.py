@@ -36,6 +36,8 @@ If the CUDA kernel cannot be built or loaded on NVIDIA (no NVRTC, failed compile
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import os
 import threading
@@ -162,6 +164,12 @@ ROCM_KERNEL_CONFIGS: dict = {
         },
         64: {"bm": 128, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
+    # R9700, Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): gfx1151's short config was within 1%
+    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only and
+    # no long variant: neither was measured on gfx1201.
+    "gfx1201": {
+        128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
+    },
 }
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
@@ -210,6 +218,9 @@ _LOADED: dict = {}
 # (device index, head dim) -> why the CUDA kernel cannot run there (NVRTC, compile, module load or launch error)
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
+_QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
+    "unsloth_int8_query_fallback", default = None
+)
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
 _KINDS: dict = {}  # torch dtype -> _OUT_KIND, filled on first use (torch is imported lazily)
 # Card verdicts and long / mid race floors persist per card + toolchain + these sources; sink decisions stay per
@@ -1836,9 +1847,23 @@ def int8_attention_impl(
                     exc,
                 )
     STATS["native"] += 1
+    if fallback is None:
+        held = _QUERY_FALLBACK.get()
+        if held is not None and held[0] is q:
+            fallback = held[1]
     with torch.autocast(q.device.type, enabled = False):
         out = fallback() if fallback is not None else native_attention(q, k, v)
     return out if getattr(out, "dtype", v.dtype) == v.dtype else out.to(v.dtype)
+
+
+@contextlib.contextmanager
+def query_fallback(query: Any, fallback: Callable) -> Any:
+    """Eager calls on ``query`` that the kernel does not run call ``fallback()``, not torch attention on every row."""
+    token = _QUERY_FALLBACK.set((query, fallback))
+    try:
+        yield
+    finally:
+        _QUERY_FALLBACK.reset(token)
 
 
 def _tracing() -> bool:
