@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU pipeline parallel resume of a lora_dtype = bfloat16 run whose optimizer trains the adapters in float32
-(AdamW4bit, SGD): the checkpointed float32 LoRA weights must come back bit exact, not rounded through bfloat16."""
+"""CPU pipeline-parallel resume of a bf16 LoRA run: restored LoRA weights must be bit exact, not rounded to bf16."""
 
 from __future__ import annotations
 
@@ -179,5 +178,4 @@ def test_pp_resume_keeps_float32_lora_of_bf16_request(tmp_path, optim):
     for rank, r in results.items():
         assert r["n"] > 0 and r["moved"] > 0, results
         assert r["dtypes"] == [want], results
-        # Each stage resumes the exact weights it saved and then follows the uninterrupted run.
         assert r["reset"] == 0 and r["differ"] == 0 and r["final_differ"] == 0, results
