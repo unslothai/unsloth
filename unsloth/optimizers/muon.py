@@ -3296,9 +3296,7 @@ def _compiling():
 
 
 def _vetoing_hooks(hooks):
-    """Any step hook not marked as an observer (it must not touch weights, grads or optimizer state on any rank).
-    Unsloth's cache epoch counters are marked, so importing Unsloth no longer turns distributed_ns off."""
-    # `is True`: a Mock hook answers any attribute with a truthy child mock.
+    """Any step hook not marked as an observer; observers must not touch weights, grads or optimizer state."""
     return any(
         getattr(h, "_unsloth_step_observer", False) is not True for h in (hooks or {}).values()
     )
@@ -3336,13 +3334,11 @@ def _ddp_group_of(params):
     found = {
         id(obj): obj for obj in gc.get_objects() if issubclass(type(obj), DistributedDataParallel)
     }
-    # Trainer.train gc.freeze()s the heap after its first step, hiding the DDP wrapper it built from gc.get_objects
-    # (fp16 skips the first optimizer step, so Muon's first step comes after that freeze): ask the trainer too.
+    # gc.freeze() after Trainer's first step hides its DDP wrapper from gc.get_objects; ask the trainer too.
     scope = sys.modules.get("unsloth.models._gc_train_scope")
     for ref in getattr(scope, "_ACTIVE_TRAINERS", ()):
         trainer = ref()
         for obj in (getattr(trainer, "model_wrapped", None), getattr(trainer, "model", None)):
-            # Accelerate compiles the DDP wrapper itself: model_wrapped is then an OptimizedModule.
             obj = getattr(obj, "_orig_mod", obj)
             if issubclass(type(obj), DistributedDataParallel):
                 found[id(obj)] = obj
@@ -3351,8 +3347,7 @@ def _ddp_group_of(params):
 
 
 def _ddp_synced_param_ids(ddp):
-    """Parameters whose gradients are averaged across the replicas. DDP-ignored weights keep rank-local gradients
-    (their contents can diverge after the first replication check passed), except the towers Unsloth averages itself."""
+    """Params whose grads DDP averages; ignored weights can diverge across ranks, except Unsloth's tower weights."""
     ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
     module = ddp.module
     synced = {id(p) for name, p in module.named_parameters() if name not in ignored}

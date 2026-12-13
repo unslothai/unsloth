@@ -74,7 +74,7 @@ def _run(
         groups.append({"params": [p for p in other[0] if p.ndim >= 2], "use_muon": True})
     opt = M.UnslothMuon(groups, lr = 0.02, weight_decay = 0.1, ns_dtype = ns_dtype, **kwargs)
     if hook == "observer":
-        # Unsloth's cache counters (kernels/utils.py, dequant_cache.py, dora.py) register like this at import.
+
         def observe(*args):
             return None
 
@@ -187,14 +187,12 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             if mode == "subgroups_world":
                 kwargs["process_group"] = dist.group.WORLD
         elif mode in ("frozen_ddp", "frozen_compiled", "ddp_ignored", "ddp_ignored_tower"):
-            # Trainer.train builds DDP, then gc.freeze()s the heap after step 1 (models/_gc_train_scope.py).
             import gc
             import types
 
             module = torch.nn.Module()
             module.weights = torch.nn.ParameterList(params)
             if mode.startswith("ddp_ignored"):
-                # A DDP-ignored weight keeps a rank-local gradient unless Unsloth averages it as a tower weight.
                 torch.nn.parallel.DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(
                     module, ["weights.1"]
                 )
@@ -366,7 +364,6 @@ def test_step_hooks_and_compiling_step_locally(mode):
 
 
 def test_observer_step_hooks_keep_the_split():
-    # Importing Unsloth registers global cache-counter post hooks; they must not switch distributed_ns off.
     rows = _spawn(2, torch.float32, 48 * 48 * 4, "observer")
     _assert_local(rows)
     assert len({r["owned"] for r in rows}) == 1

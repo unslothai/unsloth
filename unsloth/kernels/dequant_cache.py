@@ -506,8 +506,6 @@ def _on_optimizer_step(optimizer, args, kwargs):
 
 try:
     from torch.optim.optimizer import register_optimizer_step_post_hook
-
-    # Only resizes this cache, never weights, grads or optimizer state (Muon distributed_ns stays on).
     _on_optimizer_step._unsloth_step_observer = True
     register_optimizer_step_post_hook(_on_optimizer_step)
 except Exception:
