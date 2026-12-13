@@ -5995,6 +5995,33 @@ def _per_shard_load_targets(optimizer, state, directory):
                 entry[key] = torch.empty(tuple(size), dtype = dtype or value.dtype)
 
 
+def _dcp_embedding_group_targets(optimizer, state, directory):
+    """dcp.load reads only the param groups its target lists, and the target comes from this
+    optimizer. AdamW4bit keeps the embedding and lm_head in their own group only at
+    embedding_bits = 32, so after a change between 32 and 8 / 4 request the saved groups from the
+    checkpoint metadata instead; _embedding_load_state then regroups them by parameter name."""
+    if not getattr(optimizer, "_embedding_numels", ()):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+
+    if not isinstance(optimizer, AdamW4bitFromTrainer):
+        return
+    saved = {}
+    for key, entry in _read_dcp_metadata(directory).items():
+        if not key.startswith("param_groups."):
+            continue
+        _, index, field = key.split(".", 2)
+        if not index.isdigit() or "." in field or hasattr(entry, "size"):
+            return  # only the Trainer's flat, non-tensor group options
+        saved.setdefault(int(index), {})[field] = None
+    if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
+        return
+    live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
+    if not saved or any("optim_bits" in g for g in saved.values()) == live_split:
+        return
+    state["param_groups"] = [saved[i] for i in range(len(saved))]
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -6019,6 +6046,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
         _per_shard_load_targets(optimizer, state, directory)
+        _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
@@ -6048,7 +6076,10 @@ def native_load_optimizer_sharded(model, optimizer, directory):
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
     rename_optimizer_state_for(optimizer, state)
-    set_optimizer_state_dict(root, optimizer, state, options = options)
+    # The saved groups stay in state for the scheduler remap.
+    set_optimizer_state_dict(
+        root, optimizer, _embedding_load_state(root, optimizer, state), options = options
+    )
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
