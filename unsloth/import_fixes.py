@@ -6543,8 +6543,7 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
 
 
 def patch_trainer_max_steps_none():
-    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors
-    # (trl.experimental, dataclass subclasses, setattr overrides) can still carry None, so map it to -1.
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
     if importlib.util.find_spec("transformers") is None:
         return
     try:
