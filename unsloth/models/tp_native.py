@@ -9563,9 +9563,6 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
             g.get("optim_bits") == 32 for g in saved.get("param_groups", ())
         ):
             from .portable_resume import _adamw_4bit, _remap_embedding_bits
-
-            # Only the writer (AdamW4bit, embedding_bits = 32) moved the embeddings to their own groups:
-            # restore the Trainer's order before matching saved ids (and TP shards) to parameters.
             numels = _adamw_4bit().embedding_numels(self.model)
             saved = _remap_embedding_bits(self, inner, saved, split_param_groups, numels = numels)
         if getattr(inner, "_embedding_numels", ()):

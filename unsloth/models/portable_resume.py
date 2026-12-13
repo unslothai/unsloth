@@ -1175,8 +1175,7 @@ def _check_merged_groups(
                 and {first.get(key), other.get(key)} == {None, 32}
                 and _same_value(first.get("initial_lr"), other.get("initial_lr"))
             ):
-                # AdamW4bit (embedding_bits = 32) split the embeddings off an otherwise equal group; the
-                # receiver keeps its own precision.
+                # AdamW4bit (embedding_bits = 32) split embeddings off an equal group: keep the receiver's precision.
                 continue
             raise RuntimeError(
                 f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
