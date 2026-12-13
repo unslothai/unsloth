@@ -7,6 +7,7 @@ checkpoint, instead of rounding the saved float32 updates to bf16."""
 import os
 import sys
 
+import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,49 +72,39 @@ def test_bf16_checkpoint_and_unmarked_model_keep_the_plain_copy():
     assert all(p.dtype == torch.bfloat16 for p in model.parameters())
 
 
-def _real_checkpoint_probe():
-    # The real _cpu_init._checkpoint_lora_is_float32, without running the CPU backend's import-time patches.
-    import ast
-    import types
+def _peft_model(adapter_name):
+    from peft import LoraConfig, get_peft_model
 
-    path = os.path.join(os.path.dirname(os.path.dirname(epn.__file__)), "_cpu_init.py")
-    tree = ast.parse(open(path).read())
-    fn = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_checkpoint_lora_is_float32"
-    )
-    namespace = {"os": os}
-    exec(compile(ast.Module([fn], []), path, "exec"), namespace)
-    return types.SimpleNamespace(_checkpoint_lora_is_float32 = namespace[fn.name])
+    torch.manual_seed(0)
+    base = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU(), torch.nn.Linear(8, 8))
+    config = LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = False)
+    return get_peft_model(base, config, adapter_name = adapter_name)
 
 
-def test_resharded_float32_checkpoint_upcasts_before_the_copy(tmp_path, monkeypatch):
-    # Another layout: the rank loader is bypassed and the 1-GPU adapter is resharded into the bf16 adapters.
-    from safetensors.torch import save_file
+@pytest.mark.parametrize("adapter_name", ["default", "custom"])
+@pytest.mark.parametrize("safe", [True, False])
+def test_resharded_float32_checkpoint_loads_exactly(tmp_path, adapter_name, safe):
+    # Another layout: the rank loader is bypassed and the saved 1-GPU adapter (any adapter name, safetensors or
+    # adapter_model.bin) is resharded into the bf16 adapters.
+    pr = load_models_module("portable_resume")
+    writer = _peft_model(adapter_name)
+    with torch.no_grad():
+        for n, p in writer.named_parameters():
+            if ".lora_" in n:
+                p.add_(torch.randn(p.shape) * 1e-3 + 0.1)
+    writer.save_pretrained(str(tmp_path), safe_serialization = safe)
+    saved = {n: p.detach().clone() for n, p in writer.named_parameters() if ".lora_" in n}
 
-    monkeypatch.setitem(sys.modules, "unsloth._cpu_init", _real_checkpoint_probe())
-    for dtype, expect in ((torch.float32, torch.float32), (torch.bfloat16, torch.bfloat16)):
-        model = torch.nn.Module()
-        model.layer = _Adapter()
-        model._unsloth_cpu_lora_dtype = torch.bfloat16
-        ckpt = tmp_path / str(dtype)
-        ckpt.mkdir()
-        save_file(
-            {
-                f"base_model.model.{n.replace('.default', '')}": v.to(dtype)
-                for n, v in _saved(model).items()
-            },
-            str(ckpt / "adapter_model.safetensors"),
-        )
-        before = dict(model.named_parameters())
-        epn._float32_lora_for(model, checkpoint = str(ckpt))
-        after = dict(model.named_parameters())
-        assert all(after[n] is before[n] for n in before)
-        assert after["layer.lora_A.default"].dtype == expect
-        assert after["layer.experts.lora_B.default"].dtype == expect
-        assert after["layer.base"].dtype == torch.bfloat16
-    model = torch.nn.Module()
-    model.layer = _Adapter()  # unmarked: no probe, plain copy
-    epn._float32_lora_for(model, checkpoint = str(tmp_path / str(torch.float32)))
-    assert all(p.dtype == torch.bfloat16 for p in model.parameters())
+    model = _peft_model(adapter_name)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if ".lora_" in n:
+                p.data = p.data.to(torch.bfloat16)
+    model._unsloth_cpu_lora_dtype = torch.bfloat16
+    before = dict(model.named_parameters())
+    pr.portable_load_weights(model, str(tmp_path), lambda w: epn._float32_lora_for(model, w))
+    after = dict(model.named_parameters())
+    assert set(saved) and all(after[n] is before[n] for n in before)
+    for n, value in saved.items():
+        assert after[n].dtype == torch.float32
+        assert torch.equal(after[n].detach(), value), n

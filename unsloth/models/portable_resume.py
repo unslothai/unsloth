@@ -837,12 +837,19 @@ def _restorable(p):
     return type(p).__name__ != "Params4bit" and _local(p).is_floating_point()
 
 
-def portable_load_weights(model, checkpoint):
+def portable_load_weights(
+    model,
+    checkpoint,
+    before_copy = None,
+):
     """Collective: every parameter the checkpoint's 1-GPU adapter holds (the trainable ones, and frozen ones PEFT
-    saved such as resized embeddings or an inactive adapter), each rank keeping its slice."""
+    saved such as resized embeddings or an inactive adapter), each rank keeping its slice. `before_copy(mapped)`:
+    called with the saved tensors keyed by parameter name before any copy."""
     from .fsdp2_native import checkpoint_state_by_name
 
     mapped, legacy, _ = checkpoint_state_by_name(model, checkpoint)
+    if before_copy is not None:
+        before_copy(mapped)
     if not _agree(not _grouped_lora_b(legacy)):
         raise RuntimeError(
             f"Unsloth: {checkpoint} holds fused MoE expert lora_B saved grouped_by_expert (an older layout); "
