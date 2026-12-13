@@ -21,7 +21,17 @@ from test_fsdp2_native_dcp_resume_gloo import _free_port, _init, _model, _step  
 _MOMENTS = {"exp_avg": True, "exp_avg_sq": False}
 
 
-def _case(native, dist, rank, tmp, width, sharded):
+def _groups(module, count):
+    params = list(module.parameters())
+    if count == 1:
+        return params
+    half = len(params) // 2
+    return [{"params": params[:half]}, {"params": params[half:]}]
+
+
+def _case(native, dist, rank, tmp, width, mode):
+    sharded = mode == "dcp_dir"
+    # split: one saved group becomes two live ones (mixed groups split under FSDP2); merge: the reverse.
     from torch.distributed.tensor import DTensor, distribute_tensor
     import torchao.optim
 
@@ -30,7 +40,9 @@ def _case(native, dist, rank, tmp, width, sharded):
     path = os.path.join(tmp, "optimizer.pt")
     cfg = native.FSDP2Config(param_dtype = torch.float32)
     src = native.shard_model(_model(1), cfg)
-    src_opt = torch.optim.AdamW(src.parameters(), lr = 1e-2, weight_decay = 0.01)
+    src_opt = torch.optim.AdamW(
+        _groups(src, 2 if mode == "merge" else 1), lr = 1e-2, weight_decay = 0.01
+    )
     for step in (1, 2):
         _step(src, src_opt, step, rank)
     native.native_save_optimizer(src, src_opt, path)
@@ -40,7 +52,7 @@ def _case(native, dist, rank, tmp, width, sharded):
     full = torch.load(path, map_location = "cpu", weights_only = True)
 
     model = native.shard_model(_model(1), cfg)
-    opt = cls(model.parameters(), lr = 3e-3, weight_decay = 0.01)
+    opt = cls(_groups(model, 2 if mode == "split" else 1), lr = 3e-3, weight_decay = 0.01)
     res = {"packed": 0, "dense": 0, "mismatch": []}
     try:
         native.native_load_optimizer(
@@ -80,10 +92,10 @@ def _case(native, dist, rank, tmp, width, sharded):
     return res
 
 
-def _worker(rank, world, port, out, tmp, width, sharded):
+def _worker(rank, world, port, out, tmp, width, mode):
     dist = _init(rank, world, port, timeout = 120)
     try:
-        out.put((rank, _case(_load_native(), dist, rank, tmp, width, sharded)))
+        out.put((rank, _case(_load_native(), dist, rank, tmp, width, mode)))
     except BaseException as exc:
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
@@ -97,7 +109,7 @@ def _worker(rank, world, port, out, tmp, width, sharded):
 def _run(
     tmp,
     width,
-    sharded,
+    mode,
     world = 2,
     timeout = 600,
 ):
@@ -109,7 +121,7 @@ def _run(
     out = ctx.Queue()
     port = _free_port()
     procs = [
-        ctx.Process(target = _worker, args = (r, world, port, out, tmp, width, sharded))
+        ctx.Process(target = _worker, args = (r, world, port, out, tmp, width, mode))
         for r in range(world)
     ]
     for p in procs:
@@ -128,18 +140,18 @@ def _run(
                 p.kill()
     assert sorted(results) == list(range(world)), f"ranks did not report: {results}"
     for rank, r in results.items():
-        print("TORCH_TO_TORCHAO", width, sharded, rank, r)
+        print("TORCH_TO_TORCHAO", width, mode, rank, r)
         assert "crash" not in r, r["crash"]
     return results
 
 
-@pytest.mark.parametrize("sharded", [False, True], ids = ["optimizer_pt", "dcp_dir"])
+@pytest.mark.parametrize("mode", ["optimizer_pt", "dcp_dir", "split", "merge"])
 @pytest.mark.parametrize("width", [4, 8])
-def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatch, width, sharded):
+def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatch, width, mode):
     pytest.importorskip("transformers")
     pytest.importorskip("torchao.optim")
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
-    for rank, r in _run(str(tmp_path), width, sharded).items():
+    for rank, r in _run(str(tmp_path), width, mode).items():
         assert "load_error" not in r, (rank, r)
         assert r["packed"] and r["dense"] and r["mismatch"] == [], (rank, r)
         assert r["steps"] == [2], (rank, r)

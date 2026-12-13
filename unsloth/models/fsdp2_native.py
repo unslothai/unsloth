@@ -5290,12 +5290,39 @@ def _agree_on_optimizer_format(model, path, sharded):
         )
 
 
-def _torchao_saved_lr(optimizer, state):
-    """The saved lr / initial_lr in the live group's type: torchao refuses a step once its tensor lr is a float."""
+def _torchao_groups(
+    optimizer,
+    state,
+    root = None,
+):
+    """Saved param groups in torchao's schema: keys the live group lacks (torch AdamW's maximize, foreach, ...)
+    dropped, missing ones filled, lr / initial_lr in the live type (torchao refuses a step on a float lr).
+    DCP maps saved groups to live ones by parameter name, so the counts may differ (split mixed groups)."""
     from .portable_resume import _saved_hyper
-    for saved, live in zip(state.get("param_groups") or [], optimizer.param_groups):
+
+    saved_groups = state.get("param_groups") or []
+    live_groups = optimizer.param_groups
+    if not live_groups:
+        return
+    group_of = {}
+    if root is not None:
+        index_of = {id(p): i for i, g in enumerate(live_groups) for p in g["params"]}
+        for fqn, tensor in _model_tensors_by_fqn(root).items():
+            if id(tensor) in index_of:
+                group_of.setdefault(fqn, live_groups[index_of[id(tensor)]])
+    for position, saved in enumerate(saved_groups):
+        if not isinstance(saved, dict):
+            continue
+        live = next((group_of[n] for n in saved.get("params") or [] if n in group_of), None)
+        if live is None:
+            live = live_groups[min(position, len(live_groups) - 1)]
+        for key in [k for k in saved if k != "params" and k not in live]:
+            del saved[key]
+        for key, value in live.items():
+            if key != "params" and key not in saved:
+                saved[key] = value
         for key in ("lr", "initial_lr"):
-            if isinstance(saved, dict) and key in saved and key in live:
+            if key in saved:
                 saved[key] = _saved_hyper(live[key], saved[key])
 
 
@@ -5338,9 +5365,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
 
     if _torchao_low_bit(inner):
         # DCP matches flattened group keys before sharding; align them first.
-        from .fsdp2_bnb_optim import _align_param_group_keys
-        _align_param_group_keys(inner, state)
-        _torchao_saved_lr(inner, state)
+        _torchao_groups(inner, state, root)
     unstepped = _unstepped_optimizer_params(root, inner, state)
     # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
     full = _has_shardable_optimizer_state(state)
@@ -5992,7 +6017,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
 
     if _torchao_low_bit(optimizer):
         # dcp.load replaces the tensor lr with torch AdamW's saved float.
-        _torchao_saved_lr(optimizer, state)
+        _torchao_groups(optimizer, state)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
