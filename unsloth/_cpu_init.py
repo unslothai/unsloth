@@ -908,8 +908,7 @@ def _checkpoint_lora_is_float32(checkpoint):
 
 
 def _install_cpu_float32_lora_resume():
-    # bfloat16 lora_dtype runs without stochastic rounding train and save float32 adapters (unsloth_zoo's
-    # _float32_lora_without_sr), but Trainer reloads before that upcast: loading into bfloat16 rounds updates away.
+    # bf16 lora_dtype runs save float32 adapters; reloading them into bf16 params rounds updates away.
     try:
         from transformers import Trainer
     except ImportError:

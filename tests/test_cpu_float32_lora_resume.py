@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: resuming a bfloat16 lora_dtype run whose checkpoint holds float32 adapters (AdamW4bit) must
-restore the saved values exactly and match the uninterrupted run."""
 
 from __future__ import annotations
 
