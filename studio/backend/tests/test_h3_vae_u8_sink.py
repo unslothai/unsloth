@@ -230,3 +230,43 @@ def test_a_non_finite_chunk_is_refused():
     session = _open(pipe)
     with pytest.raises(NonFiniteFramesError):
         _render(pipe, session, z)
+
+
+def _refuse_thread_start(monkeypatch):
+    import threading
+    import types
+
+    class _NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(
+        vse, "threading", types.SimpleNamespace(**{**vars(threading), "Thread": _NoThread})
+    )
+
+
+def test_a_refused_encoder_thread_keeps_the_sink_decode(monkeypatch):
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    # the stream is optional: the decode completes and the normal export encodes the clip
+    assert session.sink_passes == 1 and torch.equal(frames, reference)
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_encoder_thread_keeps_the_passive_stream_closable(monkeypatch):
+    monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    assert session.sink_passes == 0 and torch.equal(frames, reference)
+    # close() must not join a thread that never started
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"

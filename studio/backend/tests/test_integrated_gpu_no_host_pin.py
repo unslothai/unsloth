@@ -409,7 +409,12 @@ def test_stream_encode_host_buffers_are_pageable_on_an_integrated_gpu(monkeypatc
     import queue
 
     sess = types.SimpleNamespace(
-        _torch = fake._torch, _side = None, chunks = [], _thread = object(), _queue = queue.SimpleQueue()
+        _torch = fake._torch,
+        _side = None,
+        chunks = [],
+        _thread = object(),
+        _queue = queue.SimpleQueue(),
+        _start_encoder = lambda: True,
     )
     vse.StreamEncode._push_uint8(sess, _X())
     assert calls == ([] if integrated else ["empty"])
