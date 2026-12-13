@@ -42,7 +42,8 @@ def local(x):
 
 def model(plain):
     torch.manual_seed(4)
-    net = torch.nn.Sequential(torch.nn.Linear(128, 128, bias = False), torch.nn.Linear(128, 128, bias = False))
+    # The bias stays a dense float32 entry in AdamW4bit.
+    net = torch.nn.Sequential(torch.nn.Linear(128, 128, bias = False), torch.nn.Linear(128, 128, bias = True))
     fully_shard(net, ignored_params = {net[0].weight} if plain else set())
     return net
 
@@ -51,9 +52,9 @@ rows = []
 for src, bits in ((False, 4), (True, 4), (True, 8)):
     path = out / f"{src}-{bits}"
     net = model(src)
-    p, q = net.parameters()
+    p, q, b = net.parameters()
     opt = a.AdamW4bitFromTrainer(
-        [dict(params = [p]), dict(params = [q])], token_row_ids = {id(p)}, embedding_bits = bits, eps = 1e-5,
+        [dict(params = [p]), dict(params = [q, b])], token_row_ids = {id(p)}, embedding_bits = bits, eps = 1e-5,
     )
     net(torch.randn(8, 128)).square().mean().backward()
     opt.step()
@@ -76,12 +77,13 @@ for src, bits in ((False, 4), (True, 4), (True, 8)):
     for dst, ams in ((False, False), (True, False), (False, True)):
         new = model(dst)
         par = new[0].weight
-        target = torch.optim.AdamW([dict(params = [par]), dict(params = [new[1].weight])], amsgrad = ams)
+        target = torch.optim.AdamW([dict(params = [par]), dict(params = [new[1].weight, new[1].bias])], amsgrad = ams)
         row = dict(src = src, bits = bits, dst = dst, amsgrad = ams)
         try:
             f.native_load_optimizer_sharded(new, target, path)
             state = target.state[par]
             row["keys"] = sorted(state)
+            row["bias_keys"] = sorted(target.state[new[1].bias])
             row["diff"] = []
             for key, want in zip(("exp_avg", "exp_avg_sq"), ref):
                 got = local(state[key])
@@ -131,3 +133,4 @@ def test_adamw4bit_dcp_resumes_into_torch_adamw_across_layouts(tmp_path):
             # Bit for bit: sharded column scales stay with their rows, 8-bit codes are decoded, not cast.
             assert row["diff"] == [0, 0], (rank, row)
             assert ("max_exp_avg_sq" in row["keys"]) == row["amsgrad"], (rank, row)
+            assert ("max_exp_avg_sq" in row["bias_keys"]) == row["amsgrad"], (rank, row)

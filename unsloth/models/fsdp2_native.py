@@ -6030,10 +6030,20 @@ def _decode_dcp_adamw4bit(root, state):
                     for key in ("exp_avg", "exp_avg_sq"):
                         entry[key] = entry[key][rows]
                 entry = AdamW4bit._export_shard(p, entry, group, codebook)
-            if group.get("amsgrad") and "max_exp_avg_sq" not in entry:
-                # AdamW4bit keeps no AMSGrad maximum; torch indexes it once the state is non-empty.
-                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
             entries[name] = entry
+
+
+def _fill_amsgrad_max(state):
+    """AdamW4bit saves no AMSGrad maximum (nor an amsgrad group key, so the live True stays); torch indexes
+    max_exp_avg_sq once the state is non-empty."""
+    entries = state.get("state", {})
+    for group in state.get("param_groups", []):
+        if not group.get("amsgrad"):
+            continue
+        for name in group["params"]:
+            entry = entries.get(name)
+            if isinstance(entry, dict) and "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
 
 
 def _per_shard_load_targets(optimizer, state, directory):
@@ -6104,6 +6114,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
     if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
         _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
     rename_optimizer_state_for(optimizer, state)
     set_optimizer_state_dict(root, optimizer, state, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
