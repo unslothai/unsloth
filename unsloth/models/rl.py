@@ -5051,20 +5051,34 @@ def _sharded_reference_hash(original, module):
     import torch.distributed as dist
     from .tp_native import _flag_device, _is_dtensor
 
-    digest = hashlib.sha256(b"unsloth-sharded-reference-v1")
+    digest = hashlib.sha256(b"unsloth-sharded-reference-v2")
     for name, tensor in sorted(module.state_dict().items()):
         layout = None
         if _is_dtensor(tensor):
             layout = (tensor.device_mesh.get_coordinate(), tensor.placements, tuple(tensor.shape))
             tensor = tensor.to_local()
-        digest.update(repr((name, layout, tensor.dtype, tuple(tensor.shape))).encode())
-        digest.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
+        digest.update(repr((name, layout)).encode())
+        _hash_local_tensor(digest, tensor)
 
     # TRL broadcasts rank 0's key, so every rank's digest has to be folded in.
     local = torch.tensor(list(digest.digest()), dtype = torch.uint8, device = _flag_device())
     hashes = [torch.empty_like(local) for _ in range(dist.get_world_size())]
     dist.all_gather(hashes, local)
     return hashlib.sha256(torch.stack(hashes).cpu().numpy().tobytes()).hexdigest()
+
+
+def _hash_local_tensor(digest, tensor):
+    # Wrapper subclasses (torchao Float8Tensor, FSDP2's ShardableFloat8Tensor) reject view(uint8): hash their inner tensors.
+    if type(tensor) not in (torch.Tensor, torch.nn.Parameter) and hasattr(
+        tensor, "__tensor_flatten__"
+    ):
+        attrs, _ = tensor.__tensor_flatten__()
+        digest.update(repr((type(tensor).__name__, tuple(attrs))).encode())
+        for attr in attrs:
+            _hash_local_tensor(digest, getattr(tensor, attr))
+        return
+    digest.update(repr((tensor.dtype, tuple(tensor.shape))).encode())
+    digest.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
 
 
 def _wrap_fsdp2_precompute_reshard(trainer_class):
@@ -5075,10 +5089,10 @@ def _wrap_fsdp2_precompute_reshard(trainer_class):
 
     @functools.wraps(original)
     def _precompute_ref_logps(self, *args, **kwargs):
-        model = getattr(self, "model", None)
+        model = getattr(self, "ref_model", None) or getattr(self, "model", None)
         from .fsdp2_native import is_native_fsdp2
 
-        if getattr(self, "ref_model", None) is not None or not is_native_fsdp2(model):
+        if not is_native_fsdp2(model):
             return original(self, *args, **kwargs)
         saved = [(p, p.requires_grad) for p in model.parameters()]
         try:
