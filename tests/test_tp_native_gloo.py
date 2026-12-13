@@ -1130,8 +1130,6 @@ def _case_sampler_resume(rank, world, tmp, dp, strategy):
 
 
 def _case_load_best(rank, world, tmp, dp, lora):
-    """load_best_model_at_end on a tp (dp = 1) or dp x tp model: every rank restores its local shards of the best
-    checkpoint (not the last one) and keeps the final optimizer state, as Trainer does on one GPU."""
     import transformers
 
     error = _import_checkout_unsloth()
@@ -1175,7 +1173,7 @@ def _case_load_best(rank, world, tmp, dp, lora):
             snaps[state.global_step] = local()
 
     def args(**overrides):
-        # The highest eval loss is "best": the loss falls, so the best checkpoint is an early one, not the last.
+        # Highest eval loss = best: the loss falls, so the best checkpoint is an early one, not the last.
         return _trainer_args(
             os.path.join(tmp, "ckpt"),
             2,
@@ -2116,7 +2114,6 @@ def test_trainer_length_samplers_resume_like_an_uninterrupted_run(dp, strategy):
 
 @pytest.mark.parametrize("dp,lora", [(1, True), (1, False), (2, True)])
 def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
-    # Before: load_best_model_at_end was refused at Trainer construction under tensor parallel.
     results = _spawn("load_best", 2 * dp, dp = dp, lora = lora)
     if "skip" in results[0]:
         pytest.skip(results[0]["skip"])

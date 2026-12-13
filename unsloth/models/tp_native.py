@@ -9419,15 +9419,12 @@ def _tp_load_from_checkpoint(
 
 
 def _tp_load_best_model(self):
-    """load_best_model_at_end: every rank restores its local shards of the best checkpoint through the installed
-    TP / PP weight loader; the final optimizer and scheduler state stay, as Trainer does on one GPU."""
     import os
 
     import torch.distributed as dist
 
     best = self.state.best_model_checkpoint
     if dist.is_initialized():
-        # Each rank picks the best step from its own metrics; restoring different steps would mix checkpoints.
         names = [None] * dist.get_world_size()
         dist.all_gather_object(names, os.path.basename(os.path.normpath(best)))
         if len(set(names)) != 1:
