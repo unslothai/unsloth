@@ -483,3 +483,17 @@ def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_pa
     assert _fresh_decode(monkeypatch, z, 10.0) == [(256, 256, True)]
     monkeypatch.delenv(U.WIDE_TILES_ENV)
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+
+
+def test_a_new_card_budget_gets_its_own_plan(monkeypatch, tmp_path):
+    """Real bug: a plan latched under one placement / VRAM Budget reserve was kept after the budget grew."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 31, 44, 80)
+    budget = [6 * GiB]
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: budget[0])
+    tight = _fresh_decode(monkeypatch, z, 12.0)
+    assert tight != [(704, 704, True)]
+    budget[0] = 12 * GiB
+    assert _fresh_decode(monkeypatch, z, 12.0) == [(704, 704, True)]
+    budget[0] = 6 * GiB
+    assert _fresh_decode(monkeypatch, z, 12.0) == tight

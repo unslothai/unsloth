@@ -391,8 +391,8 @@ STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
 # Tile latch (on by default, needs the sticky plan): a shape's first plan on a CUDA card is picked from a budget
 # fixed by the card and placement (total memory minus the VRAM Budget reserve, the resident weights and a context
 # allowance), never from a free-memory reading, which moves with the CUDA graph speed check, torch's cache and earlier
-# renders; off CUDA it comes from free memory. The plan is then fixed on this card: more free memory no longer
-# upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it; an
+# renders; off CUDA it comes from free memory. The plan is then fixed for this card and budget: more free memory no
+# longer upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it; an
 # out-of-memory fallback inside it replaces it in this process only, never in the stored plan.
 # "0": the sticky plan as before (upgrades on more free memory, a shortfall replaces it).
 TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
@@ -668,6 +668,7 @@ def install_untiled_decode(
     oom_wide: list = []
     oom_pair: list = []
     plans: dict = {}  # plan per _plan_key, this VAE in this process
+    card_budgets: dict = {}  # _plan_budget per device, read once for this load's placement
     pair_ready = _install_pair_layer(vae)
 
     latch_stats = {"latched": 0, "fallback": 0}
@@ -753,8 +754,16 @@ def install_untiled_decode(
         free = _free_bytes(device)
         latching = _latch_enabled()
         key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
+        card_budget = None
         if key is not None:
             key = f"{key}|{_plan_policy(latching)}"
+            if latching:
+                if str(device) not in card_budgets:
+                    card_budgets[str(device)] = _plan_budget(pipe, device)
+                card_budget = card_budgets[str(device)]
+                if card_budget is not None:
+                    # the plan is a function of the budget: another placement or VRAM Budget reserve picks its own
+                    key = f"{key}|{card_budget >> 20}"
         known = None
         if key is not None:
             known = plans.get(key) or _stored_plan(key)
@@ -764,7 +773,7 @@ def install_untiled_decode(
             if known is None and free is not None:
                 # the first plan for this shape on this card: CUDA graph pools count as room, so the graph decision
                 # of the process that first decodes the shape does not pick the tiles every later decode keeps
-                budget = _plan_budget(pipe, device)
+                budget = card_budget
                 source = "card budget"
                 if budget is None:
                     budget, source = free + _graph_room(pipe, device), "free memory + graph pools"
