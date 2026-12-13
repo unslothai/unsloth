@@ -564,3 +564,57 @@ def test_compiled_fused_lora_first_is_one_opaque_gemm():
         counts
     )
     IL.clear_int8_lora_cache()
+
+
+def test_fused_lora_negative_view_and_one_binary_per_scale():
+    M, N, K = 2048, 256, 512
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    IL.clear_int8_lora_cache()
+    # A negative-bit view reads +storage through a raw pointer: the fused path must see the logical values.
+    neg = torch._neg_view(Bt.t().contiguous().neg()).t()
+    assert neg.is_neg() and torch.equal(neg.resolve_neg(), Bt)
+    IL.reset_int8_lora_stats()
+    out_neg = state.lora_first(x, lin.weight, XA, neg, 2.0)
+    out_pos = state.lora_first(x, lin.weight, XA, Bt, 2.0)
+    assert IL.INT8_LORA_STATS["fwd_fused_lora"] == 2
+    assert torch.equal(out_neg, out_pos)
+    # The LoRA scale is a runtime argument: new scales reuse the compiled kernel.
+    kernel = IL._int8_mm_lora_kernel
+    before = sum(len(c[0]) for c in kernel.device_caches.values())
+    for alpha in (0.5, -1.0, 0.25, 3.0):
+        state.lora_first(x, lin.weight, XA, Bt, alpha)
+    after = sum(len(c[0]) for c in kernel.device_caches.values())
+    assert after == before, (before, after)
+
+
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_compiled_fused_lora_runtime_scale(fullgraph):
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    M, N, K = 2048, 512, 1024
+    x, w, XA, Bt = _lora_inputs(M, N, K, 16, torch.bfloat16)
+    lin = torch.nn.Linear(K, N, bias = False, device = "cuda", dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    lin.weight.copy_(w)
+    state = IL.attach_int8_lora_base(lin, offload = False)
+    W = lin.weight
+
+    def run(x, XA, Bt, alpha):
+        return state.lora_first(x, W, XA, Bt, alpha)
+
+    compiled = torch.compile(run, fullgraph = fullgraph, dynamic = True)
+    counters.clear()
+    for alpha in (2.0, 1.0, 0.5):
+        IL.clear_int8_lora_cache()
+        eager = run(x, XA, Bt, alpha)
+        out = compiled(x, XA, Bt, alpha)
+        assert torch.equal(out, eager), alpha
+    assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+    IL.clear_int8_lora_cache()

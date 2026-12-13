@@ -566,13 +566,14 @@ if triton is not None:
         stride_la,
         stride_lbr,
         stride_lbn,
-        ALPHA: tl.constexpr,
-        BLOCK_R: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_K: tl.constexpr,
-        GROUP_M: tl.constexpr,
-        PREFETCH_OFF: tl.constexpr,
+        alpha,  # runtime fp32: one binary for every LoRA scale
+        inv_alpha,
+        BLOCK_R: tl.constexpr,  # rank step, >= 16 (smallest tl.dot)
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        BLOCK_K: tl.constexpr,  # reduction step; K % BLOCK_K == 0, so the K loop loads unmasked
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        PREFETCH_OFF: tl.constexpr,  # compiled without the sm_8x prefetch pass (cache key only)
     ):
         pid = tl.program_id(0)
         num_pid_m = tl.cdiv(M, BLOCK_M)
@@ -597,10 +598,8 @@ if triton is not None:
             b_ptrs += BLOCK_K
         xs = tl.load(as_ptr + rm)
         ws = tl.load(bs_ptr + rn)
-        # Scale the tile by 1/ALPHA before the LoRA dot and by ALPHA after, so la/lb enter tl.dot unscaled.
-        y = acc.to(tl.float32) * xs[:, None] * ws[None, :]
-        if ALPHA != 1.0:
-            y = y * (1.0 / ALPHA)
+        # Scale the tile by 1/alpha before the LoRA dot and by alpha after, so la/lb enter tl.dot unscaled.
+        y = acc.to(tl.float32) * xs[:, None] * ws[None, :] * inv_alpha
         offs_r = tl.arange(0, BLOCK_R)
         for r0 in range(0, R, BLOCK_R):
             rr = r0 + offs_r
@@ -613,8 +612,7 @@ if triton is not None:
                 other = 0.0,
             )
             y = tl.dot(la, lb, y, out_dtype = tl.float32)
-        if ALPHA != 1.0:
-            y = y * ALPHA
+        y = y * alpha
         mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
         tl.store(
             c_ptr + offs_m[:, None] * N + offs_n[None, :], y.to(c_ptr.dtype.element_ty), mask = mask
@@ -1079,14 +1077,21 @@ def _fused_lora_ok(xq, XA, Bt) -> bool:
 
 
 def _fused_lora_alpha_ok(alpha) -> bool:
-    # The epilogue divides by alpha: 0 or non-finite alpha must keep the separate term.
-    return math.isfinite(alpha) and 1e-6 <= abs(alpha) <= 1e6
+    # The epilogue divides by alpha: 0 or non-finite alpha must keep the separate term. No math.isfinite: it breaks
+    # fullgraph tracing of a runtime scale, and the range already rejects NaN and inf.
+    return 1e-6 <= abs(alpha) <= 1e6
 
 
 def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
     R = XA.shape[1]
+    # The kernel reads raw storage: a negative-bit view must be materialized first (no-op otherwise).
+    XA = XA.resolve_neg()
+    Bt = Bt.resolve_neg()
+    if XA.stride(1) != 1:
+        XA = XA.contiguous()
+    alpha = float(alpha)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
     bm, bn, bk, gm, warps, stages = _TILE
     off = _arch(xq.device).prefetch_off
@@ -1094,10 +1099,26 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
         _launch(
             _int8_mm_lora_kernel,
             (((M + bm - 1) // bm) * ((N + bn - 1) // bn),),
-            (xq, wq, xs, ws, XA, Bt, out, M, N, K, R, XA.stride(0), Bt.stride(0), Bt.stride(1)),
+            (
+                xq,
+                wq,
+                xs,
+                ws,
+                XA,
+                Bt,
+                out,
+                M,
+                N,
+                K,
+                R,
+                XA.stride(0),
+                Bt.stride(0),
+                Bt.stride(1),
+                alpha,
+                1.0 / alpha,
+            ),
             7,
             {
-                "ALPHA": float(alpha),
                 "BLOCK_R": 16 if R <= 16 else 32,
                 "BLOCK_M": bm,
                 "BLOCK_N": bn,
@@ -1473,6 +1494,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             and _fused_lora_alpha_ok(alpha)
             and self._use_fp8(X)
             and XA.dtype == X.dtype
+            and Bt.shape[-1] == self.wq.shape[0]
             and _fused_lora_ok(X, XA, Bt)
         ):
             xq, xs = quantize_x(X)
