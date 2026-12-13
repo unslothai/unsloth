@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU pipeline-parallel resume of a bf16 LoRA run: restored LoRA weights must be bit exact, not rounded to bf16."""
-
 from __future__ import annotations
 
 import json
