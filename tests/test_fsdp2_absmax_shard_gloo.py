@@ -289,6 +289,28 @@ def _case(rank, world_size, shim):
                 )
             out["reload_dequant_bitwise"] = reloaded
     out["save_left_shards"] = all(hasattr(l.base._parameters["weight"], "to_local") for l in fresh)
+    gathers = []
+    gather = q.ShardedAbsmax.gather
+    q.ShardedAbsmax.gather = lambda self: gathers.append(1) or gather(self)
+    try:
+        with s.fsdp2_gathered(fresh, trainable_only = True, include = lambda n, p: "lora_" in n):
+            pass
+        out["adapter_save_gathers"] = len(gathers)
+        with s.fsdp2_gathered(
+            fresh, trainable_only = True, include = lambda n, p: n.startswith("0.base.")
+        ) as writer:
+            if writer:
+                stats = {
+                    k: v.detach().clone()
+                    for k, v in fresh.state_dict().items()
+                    if k.startswith("0.base.weight.")
+                }
+                out["frozen_base_scales_equal"] = bool(stats) and all(
+                    torch.equal(_bytes(v), _bytes(expected[k])) for k, v in stats.items()
+                )
+        out["frozen_base_save_gathers"] = len(gathers)
+    finally:
+        q.ShardedAbsmax.gather = gather
     # Still trains after the save put the shards back.
     f_losses, _, _ = _train(fresh, bnb, rank, steps = 1)
     out["after_save_loss_bitwise"] = torch.equal(f_losses[0], h_losses[0])
@@ -502,10 +524,13 @@ def _check(results, world_size):
         assert r["dcp_resume_bitwise"], r
         assert r["dcp_offload_ok"], r
         assert r["save_scales_held"] == [rank == 0] * r["absmax_sharded"][1], r
+        assert r["adapter_save_gathers"] == 0, r
+        assert r["frozen_base_save_gathers"] == r["absmax_sharded"][1], r
         assert r["model_dcp_gathers"] == r["absmax_sharded"][1], r
     writer = results[0]
     assert writer["save_keys_equal"] and writer["save_bytes_equal"], writer
     assert writer["reload_dequant_bitwise"] == [True] * len(_LAYERS), writer
+    assert writer["frozen_base_scales_equal"], writer
 
 
 @pytest.mark.parametrize("world_size", [2, 4])

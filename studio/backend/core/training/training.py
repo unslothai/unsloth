@@ -386,10 +386,12 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
         "lora_base_precision": values.get("lora_base_precision") or "default",
         "qat_scheme": values.get("qat_scheme") or None,
+        "qat_distill": values.get("qat_distill"),
         "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
         "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
         "async_checkpoint": bool(values.get("async_checkpoint")),
         "nvtx_ranges": bool(values.get("nvtx_ranges")),
+        "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
@@ -1921,6 +1923,9 @@ class TrainingBackend:
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
+        if config.get("fp8_experts_keep_sm80") is True:
+            # The worker sets UNSLOTH_FP8_EXPERTS_KEEP_SM80 for this run; size the experts Core keeps FP8.
+            gpu_selection_kwargs["fp8_experts_keep_sm80"] = True
 
         # A GGUF has no config.json or safetensors to size, so price it from its own header.
         if config.get("gguf_file"):
@@ -2008,6 +2013,9 @@ class TrainingBackend:
             from .rocm_blas_env import worker_blas_env
 
             cache_env.update(worker_blas_env(config, hf_token))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env.update(training_worker_copy_serialize_env())
 
             try:
                 with (
@@ -2712,6 +2720,9 @@ class TrainingBackend:
 
                 cache_env = get_hf_cache_paths().child_env({})
                 cache_env.update(worker_blas_env(config))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env = {**cache_env, **training_worker_copy_serialize_env()}
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 

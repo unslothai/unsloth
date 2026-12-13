@@ -1962,12 +1962,9 @@ def _dp_gather(accelerator, stage):
             tensor = tensor.clone()[None]
         if dp == 1:
             return tensor
-        import torch.distributed as dist
+        from .tp_native import _dp_gather_rows
 
-        work = tensor.contiguous()
-        out = [torch.empty_like(work) for _ in range(dp)]
-        dist.all_gather(out, work, group = mesh.get_group())
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(tensor, dp, mesh.get_group())
 
     def gather(tensor):
         return recursively_apply(one, tensor, error_on_other_type = True)

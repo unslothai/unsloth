@@ -197,6 +197,9 @@ def _slice_map(
     """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
+    direct = _shard_runs(p, layouts)
+    if direct is not None:
+        return direct
     local = _local(p)
     rank = _rank()
     ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
@@ -213,6 +216,58 @@ def _slice_map(
     dst = (flat[mine] - low).long()
     del flat, mine
     return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _shard_runs(p, layouts = None):
+    """Eligibility is rank-shared: all ranks gather or none."""
+    if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return None
+    placement = p.placements[0]
+    shape = tuple(p.shape)
+    if type(placement).__name__ != "Shard" or not shape:  # not _StridedShard
+        return None
+    dim = placement.dim % len(shape)
+    tp = p.device_mesh.size()
+    layout = None if layouts is None else layouts().get(id(p))
+    if layout is None:
+        tag = getattr(p, "_unsloth_tp_parts", None)
+        layout = None if tag is None else (*tag[:2], tp, *tag[2:])
+    if layout is None:
+        parts = (shape[dim],)
+    elif len(layout) == 3 and layout[0] % len(shape) == dim and layout[2] == tp:
+        parts = tuple(int(n) for n in layout[1])
+    else:
+        return None
+    if sum(parts) != shape[dim] or any(n <= 0 or n % tp for n in parts):
+        return None
+    local_shape = (*shape[:dim], shape[dim] // tp, *shape[dim + 1 :])
+    if tuple(_local(p).shape) != local_shape:
+        return None
+    rank = p.device_mesh.get_local_rank()
+    outer = int(torch.Size(shape[:dim]).numel())
+    inner = int(torch.Size(shape[dim + 1 :]).numel())
+    sizes = torch.tensor(parts, dtype = torch.long)
+    steps = sizes // tp
+    o = torch.arange(outer, dtype = torch.long).unsqueeze(1)
+    src = (
+        o * (shape[dim] * inner) + (torch.cumsum(sizes, 0) - sizes + rank * steps) * inner
+    ).reshape(-1)
+    dst = (o * (local_shape[dim] * inner) + (torch.cumsum(steps, 0) - steps) * inner).reshape(-1)
+    lengths = (steps * inner).repeat(outer)
+    if src.numel() > 1:  # same merge as _as_runs so direct and id-gather maps are identical
+        joined = (src[1:] == src[:-1] + lengths[:-1]) & (dst[1:] == dst[:-1] + lengths[:-1])
+        if bool(joined.any()):
+            starts = torch.cat(
+                (torch.zeros(1, dtype = torch.long), (~joined).nonzero().squeeze(1) + 1)
+            )
+            ends = torch.cat((starts[1:], torch.tensor([src.numel()])))
+            total = torch.cat((torch.zeros(1, dtype = torch.long), torch.cumsum(lengths, 0)))
+            src, dst, lengths = src[starts], dst[starts], total[ends] - total[starts]
+    runs = torch.stack((src, dst, lengths))
+    n = int(lengths.sum())
+    if n < 2 or 3 * runs.shape[1] >= 2 * n:
+        return (shape, *_from_runs(runs), local_shape)
+    return (shape, runs, None, local_shape)
 
 
 def _as_runs(src, dst):
@@ -456,12 +511,12 @@ def _normalize_entry(
     return out
 
 
-def _local_state(optimizer):
-    """{parameter: normalised state} of this rank's optimizer, or (None, why)."""
+def _local_state(optimizer, raw = None):
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
         return None, f"{type(inner).__name__} (only bitsandbytes Adam / AdamW state is converted)"
-    raw = inner.state_dict()
+    if raw is None:
+        raw = inner.state_dict()
     flat = [p for group in inner.param_groups for p in group["params"]]
     eps_of = [group.get("eps", 1e-8) for group in inner.param_groups for _ in group["params"]]
     out = {}
@@ -592,7 +647,11 @@ def portable_size_decision(model):
     )
 
 
-def portable_optimizer_state(model, optimizer):
+def portable_optimizer_state(
+    model,
+    optimizer,
+    state_dict = None,
+):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
     write, why = portable_size_decision(model)
@@ -601,7 +660,7 @@ def portable_optimizer_state(model, optimizer):
     dist = _dist()
     inner = _inner(optimizer)
     names = {id(p): n for n, p in _named_parameters(model)}
-    state, why = _local_state(optimizer)
+    state, why = _local_state(optimizer, state_dict)
     why = (
         None
         if _agree(why is None)
@@ -916,9 +975,15 @@ def _named_from_positional(model, inner, state_dict):
     return {"state": state, "param_groups": param_groups}
 
 
-def as_named_state(model, inner, state_dict):
+def as_named_state(
+    model,
+    inner,
+    state_dict,
+    *,
+    packed_out = None,
+):
     """Collective: `state_dict` keyed by parameter name. A name-keyed one is returned as is; one GPU's int-keyed
-    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments)."""
+    one is mapped through the 1-GPU parameter order into torch Adam form (float32 moments)."""
     if _is_named(state_dict) or not (state_dict.get("state") or state_dict.get("param_groups")):
         return state_dict
     named = _named_from_positional(model, inner, state_dict)
@@ -936,8 +1001,22 @@ def as_named_state(model, inner, state_dict):
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
     )
+    keep_packed = packed_out is not None and _torchao_low_bit(inner)
     state = {}
     for name, entry in named["state"].items():
+        if keep_packed and isinstance(entry, dict):
+            # Keep the packed moments before _normalize_entry makes them float32: requantizing moves the block scales.
+            whole = {
+                k: v
+                for k, v in entry.items()
+                if k in _TORCHAO_MOMENTS
+                and type(v) is not torch.Tensor
+                and type(v).__module__.startswith("torchao.optim.")
+                and hasattr(v, "__tensor_flatten__")
+                and tuple(v.shape) == shapes.get(name)
+            }
+            if whole:
+                packed_out[name] = whole
         entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
@@ -960,6 +1039,11 @@ def _bnb_import(inner, state_dict):
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
+    # As in _LocalShardMixin.load_state_dict: resolve per-module overrides (FP32 embeddings) before init_state.
+    if not getattr(inner, "initialized", True) and callable(
+        getattr(inner, "check_overrides", None)
+    ):
+        inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
         for gindex, group in enumerate(inner.param_groups)
@@ -1243,6 +1327,63 @@ def _sharded_trainer(trainer):
     return False
 
 
+def _remap_embedding_bits(trainer, inner, state_dict):
+    saved = state_dict.get("param_groups", [])
+    inner.__dict__.pop("_unsloth_portable_groups", None)
+
+    def signature(groups):
+        return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
+
+    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+        return state_dict
+    if any(
+        "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
+    ):
+        return state_dict
+    decay = set(trainer.get_decay_parameter_names(trainer.model))
+    plain = [[], []]
+    for name, p in trainer.model.named_parameters():
+        if p.requires_grad:
+            plain[int(name not in decay)].append(p)
+    parts = []
+    for emb in (False, True):
+        for group in plain:
+            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            if part:
+                parts.append((part, emb))
+    plain = [(g, False) for g in plain]
+    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    for layout, groups in ((before, saved), (after, inner.param_groups)):
+        if [(len(ps), emb) for ps, emb in layout] != signature(groups):
+            return state_dict
+    if any(
+        p is not q for (ps, _), g in zip(after, inner.param_groups) for p, q in zip(ps, g["params"])
+    ):
+        return state_dict
+    slots = {
+        id(p): (i, k)
+        for i, ((ps, _), g) in enumerate(zip(before, saved))
+        for p, k in zip(ps, g["params"])
+    }
+    source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
+    for live in inner.param_groups:
+        # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.
+        if len({repr(source[slots[id(p)][0]].get("initial_lr")) for p in live["params"]}) > 1:
+            return state_dict
+    groups, origin = [], []
+    for live in inner.param_groups:
+        ids = [id(p) for p in live["params"]]
+        index = slots[ids[0]][0] if ids else 0
+        _check_merged_groups(ids, {p: source[slots[p][0]] for p in ids}, source[index])
+        group = dict(source[index], params = [slots[p][1] for p in ids])
+        if not ids:
+            group["weight_decay"] = live["weight_decay"]
+        groups.append(group)
+        origin.append(index)
+    inner._unsloth_portable_groups = (origin, len(saved))
+    return dict(state_dict, param_groups = groups)
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1286,11 +1427,13 @@ def install_portable_resume(trainer):
                     f"Unsloth: {checkpoint}'s {PORTABLE_OPTIMIZER} holds expert parallel rank 0's experts only "
                     "(written by an older Unsloth); its optimizer state only resumes on the layout it was saved on."
                 )
+            from ..optimizers.adamw_4bit import AdamW4bit, AdamW4bitFromTrainer
+
+            if isinstance(inner, AdamW4bitFromTrainer):
+                state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
-                from ..optimizers.adamw_4bit import AdamW4bit
                 from ..optimizers.cpu_offload_step import float_moments_of
-
                 state = float_moments_of(
                     inner,
                     state_dict,

@@ -113,11 +113,57 @@ def _pin_budget_bytes():
     return max(0, available - reserve) // _local_world_size()
 
 
+class _PinCharges(dict):
+    """Pinned bytes per (param, key); `total` is exact only while every write goes through these methods."""
+
+    __slots__ = ("total",)
+
+    def __init__(self):
+        super().__init__()
+        self.total = 0
+
+    def __setitem__(self, entry, nbytes):
+        self.total += nbytes - dict.get(self, entry, 0)
+        dict.__setitem__(self, entry, nbytes)
+
+    def __delitem__(self, entry):
+        self.total -= dict.pop(self, entry)
+
+    def pop(self, entry, *default):
+        if entry in self:
+            nbytes = dict.pop(self, entry)
+            self.total -= nbytes
+            return nbytes
+        return dict.pop(self, entry, *default)
+
+    def setdefault(
+        self,
+        entry,
+        nbytes = None,
+    ):
+        if entry not in self:
+            self[entry] = nbytes
+        return dict.__getitem__(self, entry)
+
+    def update(self, *args, **kwargs):
+        for entry, nbytes in dict(*args, **kwargs).items():
+            self[entry] = nbytes
+
+    def popitem(self):
+        entry, nbytes = dict.popitem(self)
+        self.total -= nbytes
+        return entry, nbytes
+
+    def clear(self):
+        dict.clear(self)
+        self.total = 0
+
+
 class _PinBudget:
     def __init__(self):
         self.limit = None
         self.read = False
-        self.pinned = {}
+        self.pinned = _PinCharges()
 
 
 def _unpin_at_end():
@@ -860,7 +906,7 @@ class _StateOffloader:
             budget.limit = _pin_budget_bytes()
         if budget.limit is None:
             return True
-        used = sum(self.pinned.values()) - self.pinned.get(entry, 0)
+        used = self.pinned.total - self.pinned.get(entry, 0)
         if used + nbytes <= budget.limit:
             return True
         self.pageable[entry] = _PIN_ATTEMPTS
@@ -874,7 +920,8 @@ class _StateOffloader:
         return False
 
     def release_pinned(self):
-        entries = {e for e in self.pinned if e in self.buffers and e in self.offloaded}
+        # This optimizer's own buffers: layerwise optimizers share the pinned table.
+        entries = {e for e in self.buffers if e in self.pinned and e in self.offloaded}
         if not entries or self.inside:
             return 0
         # The last step's non_blocking copies into the pinned buffers must have landed.

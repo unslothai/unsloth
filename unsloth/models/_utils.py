@@ -8117,6 +8117,50 @@ def guard_config_cp_after_patch_failure(trainer_cls, error):
     trainer_cls.__init__ = __init__
 
 
+def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
+    """Upcast before sharding: a later `param.data = ...` on a DTensor changes its dtype but not its local shard."""
+    holder = None
+    for candidate in (model, getattr(model, "base_model", None)):
+        if (
+            candidate is not None
+            and vars(candidate).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+        ):
+            holder = candidate
+            break
+    if holder is None or _prebuilt_optimizer(trainer, init, args, kwargs) is not None:
+        return 0
+    if any(hasattr(p, "placements") for p in model.parameters()):
+        return 0
+    override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+    if isinstance(override, (tuple, list)) and override:
+        torch_adamw = override[0] is torch.optim.AdamW
+    elif override is not None:
+        return 0
+    else:
+        from ..parallel_capabilities import _optimizer_name
+        training_args = _trainer_init_args(trainer, init, args, kwargs)
+        # No args: the Trainer's default optim is torch AdamW.
+        torch_adamw = training_args is None or _optimizer_name(training_args) in (
+            "adamw_torch",
+            "adamw_torch_fused",
+        )
+    try:
+        from unsloth_zoo.cpu.loader import _cast_lora_adapters
+        from unsloth_zoo.cpu.stochastic_rounding import cpu_bf16_stochastic_rounding_enabled
+    except ImportError:
+        return 0
+    if torch_adamw and cpu_bf16_stochastic_rounding_enabled():
+        return 0
+    count = _cast_lora_adapters(model, torch.float32)
+    holder._unsloth_cpu_lora_dtype = None
+    if count:
+        print(
+            f"Unsloth (CPU): this optimizer cannot round bfloat16 updates stochastically here, so the {count} "
+            "LoRA weights train in float32 (lora_dtype = torch.bfloat16 needs torch AdamW)."
+        )
+    return count
+
+
 def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from .. import fsdp2_launch as _launch
 
@@ -8137,6 +8181,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)
+        _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model)
     _refuse_unwrapped_config_cp(trainer, init, args, kwargs)
     if not any(
         os.environ.get(name, "").strip() not in ("", "1")
@@ -12492,7 +12537,11 @@ def _fp8_checkpoint_dequantizes_below_sm89():
         return False
 
 
-def verify_fp8_support_if_applicable(model_config, fast_inference = False):
+def verify_fp8_support_if_applicable(
+    model_config,
+    fast_inference = False,
+    keep_fp8_experts = False,
+):
     quant_method = get_quant_type(model_config)
     if quant_method == "fbgemm_fp8" and DEVICE_TYPE not in ("cuda", "xpu"):
         raise ValueError(
@@ -12520,6 +12569,11 @@ def verify_fp8_support_if_applicable(model_config, fast_inference = False):
             )
         if quant_method == "fp8" and major_version * 10 + minor_version < 89:
             # Only vLLM keeps FP8 weights; transformers dequantizes them.
+            if not fast_inference and keep_fp8_experts:
+                logger.warning_once(
+                    f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher); this checkpoint's FP8 MoE experts stay FP8 and are decoded inside Unsloth's grouped GEMM. This saves memory but is slower per step than 16-bit experts."
+                )
+                return
             if not fast_inference and _fp8_checkpoint_dequantizes_below_sm89():
                 logger.warning_once(
                     f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher), so this FP8 checkpoint is dequantized to 16-bit on load."

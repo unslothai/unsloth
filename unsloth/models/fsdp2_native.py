@@ -4955,6 +4955,49 @@ def _wait_packed_state(state):
     return rebuilt
 
 
+def _uneven_dtensor(value):
+    sizes = list(value.shape)
+    for axis, placement in enumerate(value.placements):
+        if placement.is_shard():
+            ways = value.device_mesh.size(axis)
+            if sizes[placement.dim] % ways:
+                return True
+            sizes[placement.dim] //= ways
+    return False
+
+
+def _float32_uneven_torchao_moments(optimizer, state_dict):
+    """Packing depends on local element count, so unevenly split torchao moments reach the gather as float32."""
+    from torch.distributed.tensor import DTensor
+    from .portable_resume import _TORCHAO_MOMENTS, _dense
+
+    changed = {}
+    for index, entry in (state_dict.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+            value = entry[key]
+            if (
+                isinstance(value, DTensor)
+                and type(value._local_tensor) is not torch.Tensor
+                and _uneven_dtensor(value)
+            ):
+                changed.setdefault(index, dict(entry))[key] = _dense(value)
+    if changed:
+        return {**state_dict, "state": {**state_dict["state"], **changed}}
+    return None
+
+
+@contextlib.contextmanager
+def _torchao_full_export(optimizer):
+    from .portable_resume import _torchao_low_bit
+    if not _torchao_low_bit(optimizer):
+        yield
+        return
+    with optimizer.register_state_dict_post_hook(_float32_uneven_torchao_moments):
+        yield
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -4975,7 +5018,7 @@ def native_save_optimizer(
     from .fsdp2_bnb_optim import full_cpu_state_export
 
     export = full_cpu_state_export(optimizer, writer_rank)
-    with export, _host_state_gatherable(optimizer):
+    with export, _host_state_gatherable(optimizer), _torchao_full_export(optimizer):
         state = get_optimizer_state_dict(
             model,
             optimizer,
@@ -5267,7 +5310,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
-    state = as_named_state(root, inner, state)
+    positional_packed = {}
+    state = as_named_state(root, inner, state, packed_out = positional_packed)
     if any(
         isinstance(e, dict) and "momentum_absmax" in e for e in (state.get("state") or {}).values()
     ):
@@ -5278,6 +5322,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
+    packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
@@ -5664,11 +5709,12 @@ def native_save_optimizer_sharded(
         raise RuntimeError(
             "Unsloth: the sharded optimizer checkpoint needs a process group spanning the model's mesh."
         )
-    state = get_optimizer_state_dict(
-        root,
-        _inner_optimizer(optimizer),
-        options = StateDictOptions(full_state_dict = False),
-    )
+    with _dcp_export(_inner_optimizer(optimizer)):
+        state = get_optimizer_state_dict(
+            root,
+            _inner_optimizer(optimizer),
+            options = StateDictOptions(full_state_dict = False),
+        )
     directory = os.fspath(directory).rstrip("/\\") or os.fspath(directory)
     distributed = dist.is_available() and dist.is_initialized()
     if step is None:
@@ -5810,7 +5856,7 @@ def _q8_local_dequantize(codes, absmax, dtype):
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
     except ImportError:
         from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
-    from ..optimizers.muon_8bit import _LEVELS, BLOCK
+    from ..optimizers.muon_8bit import _LEVELS, BLOCK, q8_blocks, q8_dequantize
 
     local = codes.to_local()
     shape = tuple(codes.shape)
@@ -5824,8 +5870,18 @@ def _q8_local_dequantize(codes, absmax, dtype):
         )
     if not local.numel():
         return torch.zeros(local.shape, dtype = dtype, device = local.device)
-    absmax = absmax.to(local.device)
     per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
+    if len(shape) in (2, 3) and tuple(local.shape[1:]) == shape[1:]:
+        # Whole rows / experts cover a contiguous run of scale blocks: block decode, no per-code index gather.
+        row_numel = math.prod(shape[1:])
+        if per_row:
+            scales = absmax.narrow(0, offset[0], local.shape[0])[:, : q8_blocks(row_numel)]
+            return q8_dequantize(local, scales.to(local.device), dtype)
+        start = offset[0] * row_numel
+        if start % BLOCK == 0:
+            scales = absmax.narrow(1, start // BLOCK, q8_blocks(local.numel()))
+            return q8_dequantize(local, scales.to(local.device), dtype)
+    absmax = absmax.to(local.device)
     first = 1 if per_row else 0
     inner = torch.zeros((), dtype = torch.long, device = local.device)
     stride = 1
@@ -5858,6 +5914,29 @@ def _q8_sharded_decode(state, decode):
         )
 
 
+@contextlib.contextmanager
+def _dcp_export(optimizer):
+    optimizer._unsloth_dcp_export = True
+    try:
+        yield
+    finally:
+        optimizer._unsloth_dcp_export = False
+
+
+def _per_shard_load_targets(optimizer, state, directory):
+    keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
+    if not keys:
+        return
+    metadata = _read_dcp_metadata(directory)
+    for fqn, entry in (state.get("state") or {}).items():
+        for key in keys:
+            value, md = entry.get(key), metadata.get(f"state.{fqn}.{key}")
+            size = getattr(md, "size", None)
+            dtype = getattr(getattr(md, "properties", None), "dtype", None)
+            if torch.is_tensor(value) and size is not None and tuple(value.shape) != tuple(size):
+                entry[key] = torch.empty(tuple(size), dtype = dtype or value.dtype)
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -5878,8 +5957,10 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     options = StateDictOptions(full_state_dict = False)
     error = None
     try:
-        state = get_optimizer_state_dict(root, optimizer, options = options)
+        with _dcp_export(optimizer):
+            state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
+        _per_shard_load_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
@@ -6673,6 +6754,13 @@ def _install_trainer_hooks():
 
     @functools.wraps(original_create_optimizer)
     def create_optimizer(self, *args, **kwargs):
+        if (
+            is_native_fsdp2(getattr(self, "model", None))
+            and getattr(self, "optimizer", None) is None
+        ):
+            # Eval/predict before train leave units gathered: the optimizer must bind shards, not copies.
+            from .fsdp2_save import _reshard_units, fsdp2_units
+            _reshard_units(fsdp2_units(self.model))
         optimizer = original_create_optimizer(self, *args, **kwargs)
         if is_native_fsdp2(getattr(self, "model", None)):
             # Before the LR scheduler records one base LR per group.
@@ -7983,6 +8071,50 @@ def native_fsdp2_shard_teachers(trainer):
     return [m for m in done.values() if is_native_fsdp2(m)]
 
 
+@torch.no_grad()
+def _sync_replicated_reference(model, target_model, alpha):
+    from .tp_native import _full, _param_layouts
+
+    # accelerate keeps torch.compile wrappers (`_orig_mod.` names) on either model.
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    while hasattr(target_model, "_orig_mod"):
+        target_model = target_model._orig_mod
+    policy = dict(model.named_parameters())
+    reference = dict(target_model.named_parameters())
+    if policy.keys() != reference.keys():
+        raise ValueError(
+            "Unsloth: reference sync needs matching policy and reference parameter names."
+        )
+    layouts = _param_layouts(model)
+    # Policy order: the gathers are collectives, so every rank must walk the same order.
+    for name, param in policy.items():
+        target = reference[name]
+        value = param.detach()
+        mesh = getattr(value, "device_mesh", None)
+        if mesh is not None and value.device.type != mesh.device_type:
+            # CPUOffloadPolicy keeps shards on host; NCCL meshes have no CPU collectives.
+            value = value.to(mesh.device_type)
+        value = _full(value, param, layouts.get(id(param)))
+        target.mul_(1.0 - alpha).add_(value.to(device = target.device), alpha = alpha)
+        del value
+
+
+def _install_reference_sync(trainer):
+    if not getattr(getattr(trainer, "args", None), "sync_ref_model", False):
+        return
+    from .tp_native import is_tensor_parallel
+
+    if not (is_tensor_parallel(trainer.model) or is_native_fsdp2(trainer.model)):
+        return
+    from trl.trainer.callbacks import SyncRefModelCallback
+
+    for callback in trainer.callback_handler.callbacks:
+        if type(callback) is SyncRefModelCallback and callback.ref_model is not None:
+            if not any(hasattr(p, "device_mesh") for p in callback.ref_model.parameters()):
+                callback.sync_target_model = _sync_replicated_reference
+
+
 def wrap_native_fsdp2_shard_reference(trainer_cls):
     original_init = trainer_cls.__init__
     if getattr(original_init, "_unsloth_fsdp2_shard_ref", False):
@@ -7993,6 +8125,7 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
         original_init(self, *args, **kwargs)
         native_fsdp2_shard_reference(self)
         native_fsdp2_shard_teachers(self)
+        _install_reference_sync(self)
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
@@ -8055,6 +8188,29 @@ def _hold_reference_root(function):
                     model.reshard()
 
     wrapped._unsloth_fsdp2_shard_ref = True
+    return wrapped
+
+
+def _restore_shards_after_eval(trainer, method):
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        model = trainer.model
+        if getattr(trainer, "is_in_train", False) or not is_native_fsdp2(model):
+            return method(*args, **kwargs)
+        from .fsdp2_save import _reshard_units, fsdp2_units
+
+        # Eval leaves units gathered; adapter switches can clear shard requires_grad.
+        units = fsdp2_units(model)
+        _reshard_units(units)
+        saved = [(p, p.requires_grad) for p in model.parameters()] if _is_peft(model) else ()
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _reshard_units(units)
+            for p, enabled in saved:
+                if p.requires_grad != enabled:
+                    p.requires_grad_(enabled)
+
     return wrapped
 
 
@@ -8127,4 +8283,9 @@ def native_fsdp2_trainer_setup(
         return shard_model(model, config)
     if trainer is not None and is_native_fsdp2(getattr(trainer, "model", None)):
         _scaler_for_native(trainer)
+        # Generated TRL trainers may already have captured the base Trainer methods.
+        for name in ("evaluate", "predict"):
+            method = getattr(trainer, name, None)
+            if callable(method):
+                setattr(trainer, name, _restore_shards_after_eval(trainer, method))
     return model
