@@ -32906,9 +32906,8 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns on the
-        # compaction turn (or whenever search_conversation is unavailable), matching _fit_external_context
-        # so replayed turns keep a stable prompt prefix for KV caching (#22817).
+        # As the evicting fit: a replay recalls inline only without search_conversation, or the
+        # block moves to each new question and breaks the prompt prefix cache (#22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
