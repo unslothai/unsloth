@@ -1473,6 +1473,17 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
         ('<p role="doc-pagebreak">12<p>B</p>', "12\nB"),
         ('<p role="doc-pagebreak">12<p hidden>Skip</p><p>B</p>', "12\nB"),
         ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
+        # a second <a> ends the first in a browser, so the marker's end is unknown
+        ('Amount <a role="doc-pagebreak">12<a href="#amount">34</a></a> USD', "Amount 1234 USD"),
+        (
+            '<p>Total <a href="#t"><span role="doc-pagebreak">12<a href="#x">34</a></span>'
+            "</a> due</p>",
+            "Total 1234 due",
+        ),
+        (
+            '<p>quick <span epub:type="pagebreak"><a href="#p12">12</a></span>brown</p>',
+            "quick brown",
+        ),
     ],
 )
 def test_html_print_page_markers_preserve_prose_and_spacing(tmp_path, body, expected):

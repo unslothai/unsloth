@@ -427,7 +427,9 @@ class _Stripper(HTMLParser):
             for sup in self._sups:
                 sup[3] = True
         if self._page_marker is not None:
-            if tag not in _HTML_PAGE_LABEL_TAGS:
+            # a browser ends an open <a> at the next <a>, so the marker's extent is no longer known
+            nested_link = tag == "a" and len(self._tag_positions["a"]) > 1
+            if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
                 self._page_marker = None
         elif tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
             attrs = dict(attrs)
