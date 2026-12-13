@@ -97,8 +97,11 @@ def _mul(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
 
 @triton.jit
 def _clip(
-    g, CLIP_SCALE, DTYPE: tl.constexpr, EXACT: tl.constexpr
-):  # DTYPE: gradient dtype; EXACT: bnb-exact PTX rounding
+    g,
+    CLIP_SCALE,
+    DTYPE: tl.constexpr,  # gradient dtype
+    EXACT: tl.constexpr,  # bnb-exact PTX rounding
+):
     # clip_grad_norm_'s in place `grad.mul_(coef)` folded in: the coefficient in the gradient dtype (the in place
     # multiply's result dtype), an fp32 product (torch's opmath, no flush to zero), rounded to the gradient dtype as
     # torch stores it, then read back as the unscaled path reads the gradient

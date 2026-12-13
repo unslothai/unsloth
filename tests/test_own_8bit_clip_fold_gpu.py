@@ -33,8 +33,8 @@ def _counts():
     _shim()
     mods = {
         id(m): m
-        for m in sys.modules.values()
-        if hasattr(m, "CLIP_FOLDED") and hasattr(m, "CLIP_DEFERRED")
+        for name, m in list(sys.modules.items())
+        if name.endswith("bitsandbytes.optim.optimizer") and hasattr(m, "CLIP_FOLDED")
     }
     return (
         sum(m.CLIP_DEFERRED[0] for m in mods.values()),
