@@ -357,6 +357,25 @@ def test_batch_size_seen_by_the_model(monkeypatch):
     assert memo._STATE["tokens"] == 300  # evaluation batches do not count
 
 
+def test_waits_while_a_checkpoint_skip_plan_is_pending(monkeypatch):
+    from unsloth.kernels import dequant_cache as dc
+
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
+    pending = [True]
+    monkeypatch.setattr(dc, "_checkpoint_skip_pending", lambda: pending[0])
+    model = _model("int8", monkeypatch, arm = False)
+    x = torch.randn(4, DIM)
+    _run(model, x)
+    _arm()
+    _run(model, x)
+    assert _memo_of(model).out is None
+    pending[0] = False
+    _arm()
+    _run(model, x)
+    assert _memo_of(model).out is not None
+    memo._STATE.pop("gc_skip_waits", None)
+
+
 def test_checkpoint_skip_planner_arms_one_step_later(monkeypatch):
     # UNSLOTH_GC_KEEP_LAYERS applies its plan from the second step: the cache waits for a step with it.
     monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "auto")
@@ -464,3 +483,47 @@ def test_switching_the_memo_off_mid_run_frees_the_cache(monkeypatch):
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     _run(model, x)
     assert memo.qat_weight_memo_stats()["cached_bytes"] == 0 and _memo_of(model).out is None
+
+
+def _int4_quantizer(monkeypatch):
+    from torchao.quantization.qat.fake_quantize_config import Int4WeightFakeQuantizeConfig
+    from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+
+    memo._patch_quantizer_class(Int4WeightFakeQuantizer)
+    quantizer = Int4WeightFakeQuantizer(
+        Int4WeightFakeQuantizeConfig(group_size = 128, activation_dtype = torch.bfloat16)
+    )
+    quantizer.__dict__[memo._BASE_WEIGHT] = True
+    rows = []
+    inner = quantizer._bf16_activations_forward
+
+    def spy(w):
+        rows.append(w.shape[0])
+        return inner(w)
+
+    monkeypatch.setattr(quantizer, "_bf16_activations_forward", spy)
+    return quantizer, rows
+
+
+def test_int4_vocabulary_weight_quantized_in_row_blocks(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    quantizer, rows = _int4_quantizer(monkeypatch)
+    torch.manual_seed(0)
+    w = torch.randn(32768 + 3, 256, dtype = torch.bfloat16)
+    ref = type(quantizer).forward.__wrapped__(quantizer, w)
+    rows.clear()
+    out = quantizer(w)
+    assert torch.equal(out, ref) and out.dtype == w.dtype
+    assert len(rows) > 1 and max(rows) <= w.shape[0] // 4 and sum(rows) == w.shape[0]
+
+
+def test_int4_row_blocks_skip_small_and_trainable_weights(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    quantizer, rows = _int4_quantizer(monkeypatch)
+    small = torch.randn(4096, 256, dtype = torch.bfloat16)
+    quantizer(small)
+    assert rows == [4096]
+    rows.clear()
+    trainable = torch.nn.Parameter(torch.randn(32768, 256, dtype = torch.bfloat16))
+    quantizer(trainable)
+    assert rows == [32768]

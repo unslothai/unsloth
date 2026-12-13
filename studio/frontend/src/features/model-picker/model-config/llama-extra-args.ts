@@ -8,6 +8,8 @@ const NEEDS_QUOTING = /[\s"'\\]/;
 const DOUBLE_QUOTE_ESCAPES = /(["\\$`])/g;
 const DIGIT = /[0-9]/;
 const UNDERSCORE = /_/g;
+/** What an unquoted backslash can usefully escape: parseExtraArgs's separators, quotes, itself. */
+const ESCAPABLE_UNQUOTED = /[ \t\r\n"'\\]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: mirroring the backend's own check
 // Same rule as CONTROL_IN_ARGV below and the backend's check.
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f]/;
@@ -56,6 +58,8 @@ export type ExtraArgsParse = {
   unterminatedQuote: '"' | "'" | null;
   /** Quoted token indices: `--chat-template '- hello'` must not read the value as a flag. */
   quotedIndices: ReadonlySet<number>;
+  /** Tokens that lost an unquoted backslash before an ordinary character, as `C:\Users` does. */
+  droppedBackslashIndices: ReadonlySet<number>;
 };
 
 /** Port of CPython list2cmdline (used by Popen): backslash runs before a quote double. */
@@ -325,6 +329,7 @@ export function dropManagedExtraArgs(
 export function parseExtraArgs(input: string): ExtraArgsParse {
   const tokens: string[] = [];
   const quotedIndices = new Set<number>();
+  const droppedBackslashIndices = new Set<number>();
   let current = "";
   let started = false;
   let currentQuoted = false;
@@ -362,6 +367,9 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
         i += 1;
         continue;
       }
+      if (quote === null && !ESCAPABLE_UNQUOTED.test(next)) {
+        droppedBackslashIndices.add(tokens.length);
+      }
       current += next;
       started = true;
       i += 1;
@@ -391,7 +399,12 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
     }
     tokens.push(current);
   }
-  return { tokens, unterminatedQuote: quote, quotedIndices };
+  return {
+    tokens,
+    unterminatedQuote: quote,
+    quotedIndices,
+    droppedBackslashIndices,
+  };
 }
 
 /** Must round-trip: quote only what needs it, or each reopen adds escaping. */
@@ -618,6 +631,16 @@ const RATIO_VALUE_FLAGS = new Set(["--tensor-split", "-ts"]);
 /** llama.cpp splits on this class, so "3/1" is "3,1". */
 const RATIO_DELIMITER = /[,/]+/;
 
+export function tensorSplitOverrideCount(tokens: readonly string[]): number | null {
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const flag = extraArgFlagName(tokens[i]);
+    if (flag === null || !RATIO_VALUE_FLAGS.has(flag)) continue;
+    const value = valueIsAttached(tokens[i], flag) ? tokens[i].split("=")[1] : tokens[i + 1];
+    return value?.split(RATIO_DELIMITER).filter((part) => part.trim() !== "").length ?? 0;
+  }
+  return null;
+}
+
 const NON_FINITE = /^[+-]?(nan|inf(inity)?)$/i;
 
 /** Python float() grammar: Number() accepts 0x/0b/0o and refuses PEP 515 `1_0`. */
@@ -741,7 +764,8 @@ export function diagnoseExtraArgs(
   const keepResident = context.keepResident ?? false;
   const noRamReserve = context.noRamReserve ?? false;
   const out: ExtraArgsDiagnostic[] = [];
-  const { tokens, unterminatedQuote, quotedIndices } = parseExtraArgs(input);
+  const { tokens, unterminatedQuote, quotedIndices, droppedBackslashIndices } =
+    parseExtraArgs(input);
   // Mirrors _should_strip_tensor_split: an extras -ngl is promoted first.
   const nglOverride = lastGpuLayersValue(tokens);
   const resolvedGpuLayers = nglOverride ?? context.gpuLayers ?? -1;
@@ -753,6 +777,17 @@ export function diagnoseExtraArgs(
     out.push({
       level: "error",
       message: `Unclosed ${unterminatedQuote === '"' ? "double" : "single"} quote.`,
+    });
+  }
+  if (droppedBackslashIndices.size > 0) {
+    // Usually a Windows path, and llama-server would only report a missing file.
+    const passed = [...droppedBackslashIndices]
+      .map((index) => `"${tokens[index]}"`)
+      .join(", ");
+    out.push({
+      level: "warning",
+      // Single, not double: double quotes still fold the \\ of a UNC path into one backslash.
+      message: `A backslash outside quotes is dropped, so this passes ${passed}. Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.`,
     });
   }
   if (tokens.length > EXTRA_ARGS_MAX_TOKENS) {

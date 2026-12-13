@@ -52,6 +52,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"OpenCodeReasoning",
 			"Cosmos-"
 		],
+		owners: ["nvidia"],
 	},
 
 	// `DeepSeek-R1-Distill-*` must beat Qwen/meta-llama.
@@ -68,6 +69,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"deepseek-llm-",
 			"deepseek-coder-",
 		],
+		owners: ["deepseek-ai"],
 	},
 
 	{
@@ -86,6 +88,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"phi-2",
 			"phi-",
 		],
+		owners: ["microsoft"],
 	},
 
 	{
@@ -95,6 +98,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["Qwen", "QwQ-", "QVQ-"],
+		owners: ["Qwen"],
 	},
 
 	{
@@ -105,6 +109,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["Kimi-", "Moonlight-"],
+		owners: ["moonshotai"],
 	},
 
 	{
@@ -115,6 +120,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["GLM-", "glm-", "chatglm", "codegeex"],
+		owners: ["zai-org"],
 	},
 
 	{
@@ -124,6 +130,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "mono-black",
 		background: "white",
 		prefixes: ["grok-"],
+		owners: ["xai-org"],
 	},
 
 	{
@@ -133,6 +140,81 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["MiniMax-"],
+		owners: ["MiniMaxAI"],
+	},
+
+	{
+		id: "liquidai",
+		name: "Liquid AI",
+		logoPath: "/provider-logos/liquid.svg",
+		treatment: "mono-black",
+		background: "white",
+		prefixes: ["LFM2", "LFM-"],
+		owners: ["LiquidAI"],
+	},
+
+	{
+		id: "thinkingmachines",
+		name: "Thinking Machines Lab",
+		logoPath: "/hub/profile/logo/thinkingmachines.png",
+		treatment: "original",
+		background: "white",
+		fit: "cover",
+		prefixes: ["Inkling-", "inkling-"],
+		owners: ["thinkingmachines"],
+	},
+
+	{
+		id: "black-forest-labs",
+		name: "Black Forest Labs",
+		logoPath: "/hub/profile/logo/black-forest-labs.png",
+		treatment: "original",
+		background: "white",
+		fit: "cover",
+		prefixes: ["FLUX.", "flux-"],
+		owners: ["black-forest-labs"],
+	},
+
+	{
+		id: "lightricks",
+		name: "LTX",
+		logoPath: "/hub/profile/logo/ltx.png",
+		treatment: "original",
+		background: "transparent",
+		fit: "cover",
+		prefixes: ["LTX-"],
+		owners: ["Lightricks"],
+	},
+
+	{
+		id: "openmoss",
+		name: "OpenMOSS",
+		logoPath: "/hub/profile/logo/openmoss.png",
+		treatment: "original",
+		background: "white",
+		prefixes: ["MOSS-"],
+		owners: ["OpenMOSS-Team"],
+	},
+
+	{
+		id: "ornith-ai",
+		name: "Ornith",
+		logoPath: "/hub/profile/logo/ornith.png",
+		treatment: "original",
+		background: "transparent",
+		fit: "cover",
+		prefixes: ["Ornith-"],
+		owners: ["ornith-ai"],
+	},
+
+	{
+		id: "recursivesi",
+		name: "Recursive Superintelligence",
+		logoPath: "/hub/profile/logo/recursivesi.png",
+		treatment: "mono-theme",
+		background: "transparent",
+		prefixes: ["flint-"],
+		owners: ["RecursiveSI"],
 	},
 
 	{
@@ -142,6 +224,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["SmolLM"],
+		owners: ["HuggingFaceTB"],
 	},
 
 	{
@@ -152,6 +235,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["granite-", "granitelib-"],
+		owners: ["ibm-granite"],
 	},
 
 	{
@@ -161,6 +245,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["c4ai-command", "aya-"],
+		owners: ["CohereLabs"],
 	},
 
 	{
@@ -170,6 +255,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "mono-theme",
 		background: "transparent",
 		prefixes: ["gpt-oss-"],
+		owners: ["openai"],
 	},
 
 	{
@@ -197,6 +283,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"bert-",
 		],
 		stems: ["gemma"],
+		owners: ["google"],
 	},
 
 	// After NVIDIA so `Mistral-NeMo-` wins.
@@ -207,6 +294,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["Mistral-", "Mixtral-", "Codestral-", "Pixtral-", "Devstral-", "Ministral-", "Voxtral-", "Magistral-"],
+		owners: ["mistralai"],
 	},
 
 	// Last among Llama-prefix providers so NVIDIA's Nemotron/Minitron match first.

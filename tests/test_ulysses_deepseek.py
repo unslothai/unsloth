@@ -13,6 +13,8 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn.functional as F
+from autograd_fork import fork_can_backward
+from real_accelerator import has_real_accelerator
 
 import unsloth  # noqa: F401
 from unsloth import context_parallel as cp
@@ -208,16 +210,18 @@ def _parity_worker(rank, world, kind, control):
 
 
 def _spawn(fn, world, *args):
-    # Fork: a spawned child would re-import unsloth without the conftest CUDA spoof.
+    # Fork: a spawned child would re-import unsloth without the conftest CUDA spoof. A real GPU host
+    # needs no spoof, and once this process ran a backward there, forked children refuse autograd.
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("needs the fork start method")
+    start_method = "fork" if not has_real_accelerator() or fork_can_backward() else "spawn"
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _entry,
             args = (world, os.path.join(d, "init"), fn, args),
             nprocs = world,
             join = True,
-            start_method = "fork",
+            start_method = start_method,
         )
 
 
@@ -662,3 +666,88 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
     for module in (modern, legacy):
         assert issubclass(module._ChunkedSinkAttention, torch.autograd.Function)
         assert issubclass(module._ChunkedSparseMLA, torch.autograd.Function)
+
+
+@pytest.mark.parametrize("chunk", ["100", "4"])
+def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sparse_attention = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sparse_attention, "sparse_gqa_attn"):
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", chunk)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    # Early rows list future keys, as the indexer's fill-in does; the kernel route must drop them.
+    rows = []
+    for i in range(12):
+        rest = torch.randperm(12, generator = g)
+        rows.append(torch.cat([torch.tensor([i]), rest[rest != i][:4]]))
+    topk = torch.stack(rows).unsqueeze(0).int()
+
+    def run(route):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        if route:
+
+            def fn(*args, backend = None):
+                return sparse_attention.sparse_gqa_attn(*args, backend = "torch")
+
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (fn, lambda *a: True))
+            monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+        else:
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+        return out.detach(), [x.grad for x in leaves]
+
+    out_ref, grads_ref = run(False)
+    out, grads = run(True)
+    torch.testing.assert_close(out, out_ref, rtol = 1e-5, atol = 1e-6)
+    for got, want in zip(grads, grads_ref):
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_sparse_mla_kernel_failure_falls_back_to_chunked(monkeypatch):
+    """A flex failure restores the chunked path (and stays there), never the zoo's per-head [K | V] torch fold."""
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sa = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sa, "sparse_gqa_attn"):
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
+    monkeypatch.delenv("UNSLOTH_SPARSE_ATTN_BACKEND", raising = False)
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "4")
+    monkeypatch.setattr(sa, "_FAILED", {})
+    monkeypatch.setattr(sa, "SPARSE_ATTN_STATS", dict.fromkeys(sa.SPARSE_ATTN_STATS, 0))
+    monkeypatch.setattr(ud, "_SPARSE_MLA_KERNEL_FAILED", {}, raising = False)
+    calls = []
+
+    def broken_flex(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("No valid triton configs")
+
+    # flex eligible (as on a GPU), then failing to compile.
+    monkeypatch.setattr(sa, "_flex_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(sa, "_sparse_gqa_flex", broken_flex)
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (sa.sparse_gqa_attn, lambda *a: True))
+    monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    topk = torch.stack([torch.randperm(12, generator = g)[:5] for _ in range(12)]).unsqueeze(0)
+    topk = torch.minimum(topk, torch.arange(12).view(-1, 1)).int()
+    for _ in range(2):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+    assert sa.SPARSE_ATTN_STATS["torch"] == 0
+    assert len(calls) == 1  # latched: the second call goes straight to the chunked path
+    ref_leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+    ref = ud._sparse_mla_attention(*ref_leaves, topk, 0.3, 0.0, True)
+    ref.square().sum().backward()
+    torch.testing.assert_close(out, ref)
+    for got, want in zip(leaves, ref_leaves):
+        torch.testing.assert_close(got.grad, want.grad)

@@ -30,9 +30,9 @@ def _request(**kwargs) -> TrainingStartRequest:
     )
 
 
-def test_offload_fields_default_to_off():
+def test_offload_fields_default_to_unset():
     r = _request()
-    assert r.offload_layers == 0 and r.offload_vram_gb is None and r.prefetch_depth == 2
+    assert r.offload_layers is None and r.offload_vram_gb is None and r.prefetch_depth == 2
 
 
 @pytest.mark.parametrize("value", [0, 14, "auto"])
@@ -85,7 +85,13 @@ def test_worker_config_carries_the_offload_fields():
         "auto",
     )
     off = _build_training_worker_config({"model_name": "org/model"})
-    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (0, None, 2)
+    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (None, None, 2)
+    assert (
+        _build_training_worker_config({"model_name": "org/model", "offload_layers": 0})[
+            "offload_layers"
+        ]
+        == 0
+    )
     assert off["offload_vram_gb_per_device"] is None
     per = _build_training_worker_config(
         {"model_name": "org/model", "offload_vram_gb_per_device": [10.0, None]}
@@ -186,6 +192,20 @@ def test_worker_routes_both_budgets_through_the_helper():
     assert "_apply_training_vram_budget(" in src
 
 
+def test_worker_defers_the_s3_budget_until_the_manifest_modality_is_known():
+    import inspect
+    from core.training import worker
+
+    src = inspect.getsource(worker.run_training_process)
+    assert (
+        'if not config.get("s3_config") or config.get("batch_members"):\n        _configure_training_vram_budget()'
+        in src
+    )
+    detected = src.index('config["is_dataset_audio"] = trainer._is_dataset_audio')
+    budget = src.index("_configure_training_vram_budget()", detected)
+    assert detected < budget < src.index('"Loading model..."', detected)
+
+
 def _trainer(
     offload_layers = 0,
     prefetch_depth = 2,
@@ -216,6 +236,15 @@ def test_a_fixed_count_on_several_gpus_waits_for_peft():
         assert _trainer("auto", 2)._offload_load_kwargs(device_map)["offload_layers"] == "auto"
         assert _trainer(8, 2)._offload_peft_kwargs() == {"offload_layers": 8, "prefetch_depth": 2}
     assert _trainer(8, 2)._offload_load_kwargs("sequential")["offload_layers"] == 8
+
+
+def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
+    # Rank 0 keeps the run's gpu_ids (an unsloth_balanced map) while the other ranks get "sequential"; Core pins
+    # either to the rank's own card, so every rank loads the same layers to host RAM.
+    from core.training import parallel_launch
+    monkeypatch.setattr(parallel_launch, "is_multi_process", lambda: True)
+    for device_map in ("unsloth_balanced", "balanced", "sequential"):
+        assert _trainer(8, 2)._offload_load_kwargs(device_map)["offload_layers"] == 8
 
 
 def test_every_offload_capable_load_path_passes_the_kwargs():
@@ -425,7 +454,7 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
         encoding = "utf-8"
     )
-    gate = src[src.index("# ── 2b. Training VRAM budget ──") :][:900]
+    gate = src[src.index("def _configure_training_vram_budget") :][:900]
     for needle in (
         'config.get("offload_layers") == "auto"',
         'config.get("is_decision")',
@@ -434,7 +463,7 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
     ):
         assert needle in gate
     # The budget lands before the decision / embedding branches return, so the gate has to.
-    assert src.index("# ── 2b. Training VRAM budget ──") < src.index(
+    assert src.index("def _configure_training_vram_budget") < src.index(
         'if config.get("is_decision", False):'
     )
 
@@ -515,3 +544,72 @@ def test_every_worker_load_passes_the_plan_shape():
         encoding = "utf-8"
     )
     assert src.count("offload_plan_shape = _offload_plan_shape(config),") == 2
+
+
+def _child_payload(monkeypatch, config) -> dict:
+    import io
+    import json
+    from core.training import diffusion_ddp, parallel_launch
+
+    sent = {}
+
+    class _Stdin:
+        def write(self, data):
+            sent.update(json.loads(data))
+
+        def close(self):
+            pass
+
+    class _Proc:
+        def __init__(self):
+            self.stdin, self.stdout = _Stdin(), io.BytesIO()
+
+        def poll(self):
+            return None
+
+    real_popen = parallel_launch.subprocess.Popen
+
+    def _popen(args, *rest, **kwargs):
+        if "rank_main" in " ".join(map(str, args)):
+            return _Proc()
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(parallel_launch.subprocess, "Popen", _popen)
+    monkeypatch.setattr(diffusion_ddp, "_loopback_store", lambda world: (None, 29500))
+    monkeypatch.setattr(parallel_launch, "_init_group", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.threading, "Thread", lambda *a, **k: SimpleNamespace(start = lambda: None)
+    )
+    monkeypatch.setattr(parallel_launch, "_PROCS", [])
+    import utils.cache_cleanup
+
+    monkeypatch.setattr(utils.cache_cleanup, "clear_unsloth_compiled_cache", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.os, "environ", {k: v for k, v in parallel_launch.os.environ.items()}
+    )
+    parallel_launch.os.environ.pop(parallel_launch.CHILD_ENV, None)
+    assert parallel_launch.launch_ranks(config, None) == 2
+    return sent["config"]
+
+
+def test_ddp_ranks_on_gpus_2_and_3_keep_their_own_budgets(monkeypatch, tmp_path):
+    # Ranks 1..N-1 inherit rank 0's mask without gpu_ids: they must not read GPUs 0,1's budgets.
+    per = [4.0, 5.0, 8.0, 12.0]
+    config = {
+        "parallel": {"launcher": "multi_process", "world_size": 2, "spec": "dp=2", "mode": "ddp"},
+        "resolved_gpu_ids": [2, 3],
+        "offload_layers": "auto",
+        "offload_vram_gb_per_device": per,
+        "output_dir": str(tmp_path),
+        "model_name": "unsloth/Qwen3-0.6B",
+    }
+    child = _child_payload(monkeypatch, dict(config))
+    assert child["resolved_gpu_ids"] is None
+    rank0 = _fake_torch([16 * GIB, 16 * GIB])
+    rank1 = _fake_torch([16 * GIB, 16 * GIB])
+    _apply_training_vram_budget(rank0, None, per, config["resolved_gpu_ids"])
+    _apply_training_vram_budget(
+        rank1, None, child["offload_vram_gb_per_device"], child["resolved_gpu_ids"]
+    )
+    assert rank0.cuda.set == pytest.approx({0: 0.5, 1: 0.75})
+    assert rank1.cuda.set == rank0.cuda.set

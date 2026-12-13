@@ -305,7 +305,15 @@ def run(args):
             dataset = _load_raw_text_file(
                 RawTextDataLoader, tokenizer, is_mlx, args, args.raw_text_file
             )
-        elif args.dataset.endswith((".txt", ".md", ".json", ".jsonl")):
+        elif (
+            RawTextDataLoader.supports_file(args.dataset)
+            and not os.path.isdir(args.dataset)
+            and (
+                os.path.isfile(args.dataset)
+                or os.path.isabs(args.dataset)
+                or args.dataset.startswith(("./", "../"))
+            )
+        ):
             dataset = _load_raw_text_file(RawTextDataLoader, tokenizer, is_mlx, args, args.dataset)
         else:
             use_modelscope = strtobool(os.environ.get("UNSLOTH_USE_MODELSCOPE", "False"))
@@ -615,7 +623,12 @@ if __name__ == "__main__":
         help = "Token for pushing the model to Hugging Face hub",
     )
 
-    parser.add_argument("--raw_text_file", type = str, help = "Path to raw text file for training")
+    parser.add_argument(
+        "--raw_text_file",
+        type = str,
+        help = "Path to raw text file for training. Each .json/.jsonl/.csv record is its own "
+        "document ending in EOS; add --packing for corpora of short records.",
+    )
     parser.add_argument(
         "--chunk_size", type = int, default = 2048, help = "Size of text chunks for training"
     )

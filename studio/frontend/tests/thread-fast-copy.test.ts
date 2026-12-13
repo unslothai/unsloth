@@ -1438,6 +1438,20 @@ test("a refused copy is neither prevented nor written to", () => {
   assert.deepEqual(copy.written, []);
 });
 
+test("an editable-origin copy never probes the engine", () => {
+  // The probe rewrites window.getSelection(); Chromium mirrors a focused control's selection
+  // through it, so probing this copy would erase its own highlight before the browser serialises.
+  const { viewport, dispatch, world } = fakeViewport();
+  attachThreadFastCopy(viewport as unknown as HTMLElement);
+  const copy = fakeCopyEvent({ target: { closest: () => ({}) } });
+
+  dispatch("copy", copy.event);
+
+  assert.equal(copy.prevented(), 0);
+  assert.deepEqual(copy.written, []);
+  assert.equal(world.documentReads(), 0);
+});
+
 test("an unmapped engine leaves the listener's copy to the browser", () => {
   const { viewport, dispatch } = fakeViewport({ userAgent: WEBKIT_UA });
   attachThreadFastCopy(viewport as unknown as HTMLElement);

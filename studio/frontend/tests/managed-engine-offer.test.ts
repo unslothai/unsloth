@@ -13,10 +13,10 @@ import { readText } from "./helpers/kit.ts";
 const OFFER = { quantization: "compressed-tensors", engines: ["vllm" as const] };
 const store = () => useManagedEngineOfferStore.getState();
 
-test("no offer, or an offer naming no engine this build knows, never opens the dialog", async () => {
+test("no offer, or an offer naming no engine, never opens the dialog", async () => {
   assert.equal(await confirmManagedEngineIfNeeded("m", null), null);
   assert.equal(await confirmManagedEngineIfNeeded("m", { quantization: "awq", engines: [] }), null);
-  const unknown = { quantization: "awq", engines: ["tgi"] } as unknown as typeof OFFER;
+  const unknown = { quantization: "awq", engines: ["", "auto", null] } as unknown as typeof OFFER;
   assert.equal(await confirmManagedEngineIfNeeded("m", unknown), null);
   assert.equal(store().open, false);
   assert.deepEqual(offeredEngines({ quantization: "gptq", engines: ["sglang", "vllm"] }), ["sglang", "vllm"]);

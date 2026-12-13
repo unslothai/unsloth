@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Default denoiser for a bare video GGUF repo id (no .gguf named). Must import nothing heavy."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
+_COMPANION_DIRS = frozenset(
+    {
+        "text_encoders",
+        "text_encoder",
+        "text_encoder_2",
+        "vae",
+        "vaes",
+        "clip",
+        "clip_vision",
+        "encoders",
+        "latent_upscale_models",
+        "loras",
+        "upscalers",
+    }
+)
+_COMPANION_TOKENS = (
+    "text_encoder",
+    "text-encoder",
+    "umt5",
+    "t5xxl",
+    "qwen",
+    "gemma",
+    "llava",
+    "mmproj",
+    "clip",
+    "vae",
+    "vocoder",
+    "upscaler",
+    "upsampler",
+)
+
+
+def bare_gguf_repo(repo_id: Optional[str]) -> bool:
+    text = str(repo_id or "").strip().rstrip("/\\")
+    return bool(text) and text.lower().endswith("-gguf")
+
+
+def _is_denoiser_name(path: str, h3_task: Optional[str]) -> bool:
+    rel = path.replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or not parts[-1].lower().endswith(".gguf"):
+        return False
+    name = parts[-1].lower()
+    if name.startswith("minimax_h3_"):
+        from .video_minimax_h3 import H3_TASK_REFERENCES
+        want = (
+            "minimax_h3_ref2va"
+            if (h3_task or "").strip().lower() == H3_TASK_REFERENCES
+            else "minimax_h3_fl2va"
+        )
+        return name.startswith(want)
+    if any(p.lower() in _COMPANION_DIRS for p in parts[:-1]):
+        return False
+    return not any(token in name for token in _COMPANION_TOKENS)
+
+
+def _first_split_shard_only(names: Iterable[str]) -> list[str]:
+    import re
+
+    shard = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+    out = []
+    for name in names:
+        m = shard.search(name)
+        if m and int(m.group(1)) != 1:
+            continue
+        out.append(name)
+    return out
+
+
+def pick_default_denoiser(
+    repo_id: str,
+    filenames: Iterable[str],
+    *,
+    h3_task: Optional[str] = None,
+) -> Optional[str]:
+    from hub.utils.gguf import default_gguf_scope, pick_best_gguf
+
+    names = _first_split_shard_only(
+        n for n in (str(f) for f in filenames) if _is_denoiser_name(n, h3_task)
+    )
+    if not names:
+        return None
+    scope = default_gguf_scope(names, repo_id)
+    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
+
+
+def _local_names(root: Path) -> list[str]:
+    from hub.utils.gguf import iter_gguf_files
+    return [p.relative_to(root).as_posix() for p in iter_gguf_files(root, recursive = True)]
+
+
+def _cached_names(repo_id: str) -> list[str]:
+    # All Studio cache roots; the import-time HF_HUB_CACHE goes stale when the folder moves.
+    try:
+        from hub.utils.gguf import iter_hf_cache_snapshots
+
+        out: list[str] = []
+        for snap in iter_hf_cache_snapshots(repo_id):
+            for name in _local_names(snap):
+                if name not in out:
+                    out.append(name)
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def resolve_default_video_gguf(
+    repo_id: Optional[str],
+    *,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    h3_task: Optional[str] = None,
+) -> Optional[str]:
+    if not repo_id:
+        return None
+    try:
+        local = Path(os.path.expanduser(str(repo_id)))
+        if local.is_dir():
+            return pick_default_denoiser(str(repo_id), _local_names(local), h3_task = h3_task)
+        if not bare_gguf_repo(repo_id):
+            return None
+        names: list[str] = []
+        if not local_files_only:
+            try:
+                from huggingface_hub import HfApi
+                names = [
+                    n
+                    for n in HfApi(token = hf_token).list_repo_files(str(repo_id))
+                    if n.lower().endswith(".gguf")
+                ]
+            except Exception as exc:  # noqa: BLE001 -- offline or gated
+                logger.info(
+                    "video.gguf_default: could not list %s (%s); reading the cache",
+                    repo_id,
+                    type(exc).__name__,
+                )
+        if not names:
+            names = _cached_names(str(repo_id))
+        return pick_default_denoiser(str(repo_id), names, h3_task = h3_task)
+    except Exception as exc:  # noqa: BLE001 -- None defers to the load's validation
+        logger.info("video.gguf_default: no default for %s (%s)", repo_id, type(exc).__name__)
+        return None
+
+
+def fill_default_video_gguf(
+    repo_id: Optional[str],
+    gguf_filename: Optional[str],
+    model_kind: Optional[str],
+    *,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    h3_task: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    kind = (model_kind or "").strip().lower()
+    if gguf_filename or kind not in ("", "auto", "gguf") or not bare_gguf_repo(repo_id):
+        return gguf_filename, model_kind
+    pick = resolve_default_video_gguf(
+        repo_id, hf_token = hf_token, local_files_only = local_files_only, h3_task = h3_task
+    )
+    if not pick:
+        return gguf_filename, model_kind
+    logger.info("video.gguf_default: %s names no .gguf file; loading its default %s", repo_id, pick)
+    return pick, "gguf"

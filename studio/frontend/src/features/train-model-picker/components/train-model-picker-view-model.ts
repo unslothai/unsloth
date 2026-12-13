@@ -34,6 +34,7 @@ export interface TrainModelDeviceItem extends TrainModelDisplayCandidate {
   readonly knownCached: boolean;
   readonly modelTypeFlags: ModelTypeCapabilityFlags;
   readonly sizeBytes?: number;
+  readonly disabledReason?: string;
 }
 
 function trainModelSourceWeight(source: LocalSource): number {

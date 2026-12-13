@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-const { claimUntitledForkTitle } = await import(
+const { claimUntitledForkTitle, claimUntitledRunTitle, noteRunStartTitle } = await import(
   "../src/features/chat/utils/untitled-fork-title.ts"
 );
 
@@ -55,9 +55,68 @@ test("titled forks and chats that are not forks are left alone", () => {
 test("the autosave asks for a title when a run ends in an untitled fork", () => {
   const source = readSrc("features/chat/runtime-provider.tsx");
   const runEnd = source.slice(source.indexOf('useAuiEvent("thread.runEnd"'));
-  assert.match(runEnd.slice(0, 300), /nameUntitledFork\(threadId\)/);
-  const helper = source.slice(source.indexOf("const nameUntitledFork"));
+  assert.match(runEnd.slice(0, 300), /nameUntitledThread\(threadId\)/);
+  const helper = source.slice(source.indexOf("const nameUntitledThread"));
   assert.match(helper, /status !== "regular"/);
   assert.match(helper, /claimUntitledForkTitle\(record\)/);
   assert.match(helper, /item\.generateTitle\(\)/);
+});
+
+test("a chat created before its first send is titled when that run ends (#22396)", () => {
+  noteRunStartTitle("rag", { status: "regular", remoteId: "r1" });
+  assert.equal(
+    claimUntitledRunTitle("rag", { status: "regular", remoteId: "r1" }),
+    true,
+  );
+  assert.equal(
+    claimUntitledRunTitle("rag", { status: "regular", remoteId: "r1" }),
+    false,
+  );
+
+  noteRunStartTitle("regen", { status: "regular", remoteId: "r2", title: "New Chat" });
+  assert.equal(
+    claimUntitledRunTitle("regen", { status: "regular", remoteId: "r2", title: "New Chat" }),
+    true,
+  );
+});
+
+test("fresh, titled and renamed-mid-run chats are left to their own titles", () => {
+  noteRunStartTitle("fresh", { status: "regular" });
+  assert.equal(
+    claimUntitledRunTitle("fresh", { status: "regular", remoteId: "r3" }),
+    false,
+  );
+
+  noteRunStartTitle("titled", { status: "regular", remoteId: "r4", title: "Falcon notes" });
+  assert.equal(
+    claimUntitledRunTitle("titled", { status: "regular", remoteId: "r4", title: "Falcon notes" }),
+    false,
+  );
+
+  noteRunStartTitle("renamed", { status: "regular", remoteId: "r5" });
+  assert.equal(
+    claimUntitledRunTitle("renamed", { status: "regular", remoteId: "r5", title: "Mine" }),
+    false,
+  );
+});
+
+test("every run start is recorded and checked when the run ends", () => {
+  const source = readSrc("features/chat/runtime-provider.tsx");
+  const runStart = source.slice(source.indexOf('useAuiEvent("thread.runStart"'));
+  assert.match(runStart.slice(0, 400), /noteRunStartTitle\(threadId, /);
+  const helper = source.slice(source.indexOf("const nameUntitledThread"));
+  assert.match(helper.slice(0, 900), /startedUntitled = claimUntitledRunTitle\(threadId, state\)/);
+  assert.match(
+    helper.slice(0, 1200),
+    /getStoredChatThread\(remoteId\)[\s\S]*?if \(!startedUntitled && !claimUntitledForkTitle\(record\)\) return;\s*await item\.generateTitle\(\)/,
+  );
+});
+
+test("a chat titled by assistant-ui and by the run-end check makes one title request", () => {
+  const source = readSrc("features/chat/runtime-provider.tsx");
+  const method = source.slice(source.indexOf("async generateTitle(remoteId: string"));
+  assert.match(
+    method.slice(0, 400),
+    /const pending =\s*titleByRemoteId\.get\(remoteId\) \?\? resolveTitle\(remoteId, messages\);\s*titleByRemoteId\.set\(remoteId, pending\);/,
+  );
 });

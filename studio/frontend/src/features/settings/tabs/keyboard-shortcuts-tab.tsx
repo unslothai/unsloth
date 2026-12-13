@@ -13,6 +13,11 @@ import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences
 import { composerShortcutLabels } from "@/features/chat/utils/composer-preferences";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
+import {
+  haystackHasTerms,
+  searchHaystack,
+  searchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import {
   EnergyRectangleIcon,
@@ -212,10 +217,11 @@ export function KeyboardShortcutsTab() {
     }
     const q = query.trim().toLowerCase();
     if (!q) return null;
+    const terms = searchTerms(q);
     return new Set(
       SHORTCUT_DEFS.filter((def) => {
-        const haystack = `${t(def.labelKey)} ${t(def.descriptionKey)}`;
-        if (haystack.toLowerCase().includes(q)) return true;
+        const haystack = searchHaystack(t(def.labelKey), t(def.descriptionKey));
+        if (haystackHasTerms(haystack, terms)) return true;
         return SHORTCUT_SLOTS.some((slot) => {
           const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
           return parsed ? bindingMatchesQuery(parsed, q, mac) : false;

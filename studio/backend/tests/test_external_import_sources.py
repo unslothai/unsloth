@@ -1,0 +1,597 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import json
+import os
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+import storage.studio_db as studio_db
+from core.external_import import claude, codex, opencode, project_id_for, project_root
+from core.external_import import run_import, sync, thread_id_for, unsloth
+
+from .test_external_import import _append, _messages, _rollout, _session, _write, c_asst, c_user
+from .test_external_import import claude_home, client, codex_home
+
+SCRATCH = "/Users/me/Library/Application Support/Claude/scratch-workspaces/a/b/scratch-1"
+OPENCODE_V1 = """
+CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT,
+    title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER,
+    time_updated INTEGER, data TEXT);
+CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
+    time_created INTEGER, time_updated INTEGER, data TEXT);
+INSERT INTO session (id, parent_id, directory, title, time_created, time_updated) VALUES
+    ('ses_1', NULL, '/Users/me/app', 'Fix login', 1000, 5000),
+    ('ses_2', NULL, '/Users/me/app', 'New session - 2026-08-25T01:07:08.571Z', 1000, 2000),
+    ('ses_sub', 'ses_1', '/Users/me/app', 'Subagent', 1000, 2000);
+INSERT INTO message VALUES
+    ('msg_1', 'ses_1', 9, 9, '{"role": "user", "time": {"created": 1100}}'),
+    ('msg_2', 'ses_1', 9, 9, '{"role": "assistant", "time": {"created": 1200}}'),
+    ('msg_3', 'ses_1', 9, 9, '{"role": "assistant", "summary": true, "time": {"created": 1300}}'),
+    ('msg_4', 'ses_2', 9, 9, '{"role": "user", "time": {"created": 1100}}');
+INSERT INTO part VALUES
+    ('prt_1', 'msg_1', 'ses_1', 9, 9, '{"type": "text", "text": "Fix the login"}'),
+    ('prt_2', 'msg_1', 'ses_1', 9, 9, '{"type": "text", "text": "context", "synthetic": true}'),
+    ('prt_3', 'msg_2', 'ses_1', 9, 9, '{"type": "reasoning", "text": "thinking"}'),
+    ('prt_4', 'msg_2', 'ses_1', 9, 9, '{"type": "tool", "callID": "call_1", "tool": "read",
+        "state": {"status": "completed", "input": {"path": "a.py"}, "output": "print(1)"}}'),
+    ('prt_5', 'msg_2', 'ses_1', 9, 9, '{"type": "text", "text": "Fixed."}'),
+    ('prt_6', 'msg_3', 'ses_1', 9, 9, '{"type": "text", "text": "Summary of the session"}'),
+    ('prt_7', 'msg_4', 'ses_2', 9, 9, '{"type": "text", "text": "Second chat"}');
+"""
+OPENCODE_V2 = """
+CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT,
+    time_created INTEGER, time_updated INTEGER);
+CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+    time_created INTEGER, time_updated INTEGER, data TEXT);
+CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+    call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+INSERT INTO session_v2 VALUES ('ses_1', NULL, '/Users/me/app', 'Fix login', 1000, 5000);
+INSERT INTO session_message VALUES
+    ('msg_a', 'ses_1', 'user', 1, 1100, 1100, '{"text": "Fix it (v2)"}'),
+    ('msg_b', 'ses_1', 'assistant', 2, 1200, 1200, '{}'),
+    ('msg_c', 'ses_1', 'shell', 3, 1300, 1300, '{"command": "ls", "output": "a.py\\n"}');
+INSERT INTO session_part VALUES
+    ('msg_b', 'ses_1', 0, 'tool', NULL, 1200, 1200, '{"type": "tool", "id": "c1", "name": "bash",
+        "state": {"status": "completed", "input": {"cmd": "ls"},
+        "content": [{"type": "text", "text": "a.py"}]}}'),
+    ('msg_b', 'ses_1', 1, 'text', NULL, 1200, 1200, '{"type": "text", "text": "Done (v2)."}');
+"""
+
+
+@pytest.fixture(autouse = True)
+def isolated_project_workspaces(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(tmp_path / "Documents"))
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: Path("/Users/me")))
+
+
+@pytest.fixture
+def opencode_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OPENCODE_HOME", str(tmp_path))
+    return _sql(tmp_path / "opencode.db", OPENCODE_V1)
+
+
+@pytest.fixture
+def app_and_api(claude_home):
+    _cwd_session(claude_home, "a", "/Users/me/app")
+    _cwd_session(claude_home, "b", "/Users/me/api")
+
+
+def _sql(db, script):
+    conn = sqlite3.connect(db)
+    conn.executescript(script)
+    conn.close()
+    return db
+
+
+def _ts(second):
+    return f"2026-08-01T10:00:{second:02d}Z"
+
+
+def _text(text):
+    return [{"type": "text", "text": text}]
+
+
+def _thread(source, sid):
+    return studio_db.get_chat_thread(thread_id_for(source, sid))
+
+
+def _project_name(source, sid):
+    return studio_db.get_chat_project(_thread(source, sid)["projectId"])["name"]
+
+
+def _texts(source, sid):
+    return [p["text"] for m in _messages(source, sid) for p in m["content"] if p["type"] == "text"]
+
+
+def _cwd_session(home, sid, cwd):
+    user = c_user("u1", f"hi from {sid}", cwd = cwd)
+    records = [user, c_asst("a1", _text("hey"), parent = "u1", cwd = cwd)]
+    _session(home, claude.dashed(cwd), sid, records)
+
+
+def _title_after(path, *titles):
+    kinds = {"ai": ("ai-title", "aiTitle"), "custom": ("custom-title", "customTitle")}
+    _append(path, [{"type": kinds[k][0], kinds[k][1]: t} for k, t in titles])
+    run_import(claude.SOURCE)
+    return _thread(claude.SOURCE, "s1")["title"]
+
+
+def test_claude_reads_claude_config_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CLAUDE_HOME", raising = False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "moved"))
+    _session(tmp_path / "moved")
+    assert claude.SOURCE.session_count() == 1
+
+
+def test_claude_titles_follow_rename_then_generated_title(claude_home):
+    path = _session(claude_home)
+    assert _title_after(path, ("ai", "Header fix")) == "Header fix"
+    assert _title_after(path, ("custom", "Renamed"), ("ai", "Later generated")) == "Renamed"
+    studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "s1"), {"title": "Mine"})
+    assert _title_after(path, ("custom", "Renamed again")) == "Mine"
+
+
+def test_claude_an_empty_rename_falls_back_to_the_generated_title(claude_home):
+    titles = [("custom", "Old"), ("ai", "Generated"), ("custom", "")]
+    assert _title_after(_session(claude_home), *titles) == "Generated"
+
+
+def test_claude_drops_injected_notes_and_shows_shell_runs(claude_home):
+    task = "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"
+    true = "<bash-input>true</bash-input><bash-stdout></bash-stdout>"
+    bash = "<bash-input>ls</bash-input><bash-stdout>a.txt</bash-stdout><bash-stderr></bash-stderr>"
+    records = [
+        c_user("u0", "<system-reminder>\nnotes\n</system-reminder>\nFix the header", ts = _ts(0)),
+        c_asst("a1", _text("Fixed it."), parent = "u0", ts = _ts(1)),
+        c_user("u2", task, parent = "a1", origin = {"kind": "task-notification"}, ts = _ts(2)),
+        c_user("u3", "[Request interrupted by user]", parent = "u2", ts = _ts(3)),
+        c_user("u4", bash, parent = "u3", ts = _ts(4)),
+        c_user("u5", true, parent = "u4", ts = _ts(5)),
+    ]
+    _session(claude_home, records = records)
+    run_import(claude.SOURCE)
+    expected = ["Fix the header", "Fixed it.", "!ls\n\n```\na.txt\n```", "!true"]
+    assert _texts(claude.SOURCE, "s1") == expected
+    assert _thread(claude.SOURCE, "s1")["title"] == "Fix the header"
+
+
+def test_claude_an_import_from_before_notes_were_dropped_only_gains_new_turns(
+    claude_home, monkeypatch
+):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "<system-reminder>x</system-reminder>\nFix it", ts = _ts(0)),
+            c_asst("a1", _text("Done."), parent = "u1", ts = _ts(1)),
+            c_user("u2", "<task-notification>t</task-notification>", parent = "a1", ts = _ts(2)),
+            c_asst("a2", _text("Noted."), parent = "u2", ts = _ts(3)),
+        ],
+    )
+    with monkeypatch.context() as old:
+        old.setattr(claude, "_visible", lambda parts, record: parts)
+        old.setattr(claude, "_REVISION", "commands")
+        run_import(claude.SOURCE)
+    assert len(_texts(claude.SOURCE, "s1")) == 4
+    assert _thread(claude.SOURCE, "s1")["title"].startswith("<system-reminder>")
+    new = [c_user("u3", "Next", parent = "a2", ts = _ts(4))]
+    _append(path, new + [c_asst("a3", _text("Ok."), parent = "u3", ts = _ts(5))])
+    assert run_import(claude.SOURCE).messages == 2
+    assert _texts(claude.SOURCE, "s1")[-2:] == ["Next", "Ok."]
+    assert _thread(claude.SOURCE, "s1")["title"] == "Fix it"
+    assert run_import(claude.SOURCE).messages == 0
+
+
+def test_claude_files_worktrees_with_their_checkout_and_scratch_folders_together(claude_home):
+    _cwd_session(claude_home, "main", "/Users/me/app")
+    _cwd_session(claude_home, "wt", "/Users/me/app/.claude/worktrees/fix")
+    _cwd_session(claude_home, "s1", SCRATCH)
+    _cwd_session(claude_home, "tmp", "/private/var/folders/x/T/tmp1")
+    expected = {"app": ["main", "wt"], "No folder": ["s1", "tmp"]}
+    projects = claude.list_projects(claude_home)
+    assert {p.name: sorted(s.stem for s in p.sessions) for p in projects} == expected
+
+
+def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_home, monkeypatch):
+    cwds = {"s1": SCRATCH, "s2": SCRATCH + "x", "main": "/Users/me/app"}
+    for sid, cwd in cwds.items():
+        _cwd_session(claude_home, sid, cwd)
+    with monkeypatch.context() as old:
+        old.setattr(claude, "_session_cwd", lambda path: "")
+        run_import(claude.SOURCE)
+    old_s1, old_s2, app = (project_id_for(claude.SOURCE, claude.dashed(c)) for c in cwds.values())
+    assert studio_db.get_chat_project(app)["name"] == "Claude · app"
+    studio_db.update_chat_project(old_s2, {"instructions": "keep me"})
+    studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "main"), {"projectId": None})
+    assert run_import(claude.SOURCE).new_chats == 0
+    nf = project_id_for(claude.SOURCE, claude.NO_FOLDER_SLUG)
+    assert [_thread(claude.SOURCE, s)["projectId"] for s in ("s1", "s2", "main")] == [nf, nf, None]
+    assert studio_db.get_chat_project(nf)["name"] == "Claude · No folder"
+    assert studio_db.get_chat_project(old_s1) is None
+    assert studio_db.get_chat_project(old_s2) is not None
+
+
+def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch):
+    import core.external_import as external_import
+
+    # tmp_path is itself a temp folder, which the default pattern treats as scratch.
+    monkeypatch.setattr(external_import, "_SCRATCH", re.compile(r"/Documents/Codex/"))
+    checkout, linked = tmp_path / "repo", tmp_path / "elsewhere" / "repo-feature"
+    linked.mkdir(parents = True)
+    (linked / ".git").write_text(f"gitdir: {checkout}/.git/worktrees/repo-feature\n")
+    assert project_root(str(linked)) == str(checkout)
+    assert project_root(str(tmp_path / "plain")) == str(tmp_path / "plain")
+    assert project_root("/Users/me/Documents/Codex/2026-07-01/fix-it") is None
+
+
+def test_codex_uses_its_own_thread_names_and_files_scratch_chats_together(codex_home):
+    _rollout(codex_home, sid = "a", cwd = "/Users/me/Documents/Codex/2026-07-01/fix-it")
+    _rollout(codex_home, sid = "b", cwd = "/Users/me/Documents/Codex/2026-07-02/other")
+    _rollout(codex_home, sid = "c", cwd = "/Users/me/app")
+    names = [("a", "First name"), ("a", "Renamed"), ("b", "")]
+    _write(codex_home / "session_index.jsonl", [{"id": i, "thread_name": n} for i, n in names])
+    assert run_import(codex.SOURCE).projects == 2
+    assert {_project_name(codex.SOURCE, s) for s in "abc"} == {"Codex · No folder", "Codex · app"}
+    assert _thread(codex.SOURCE, "a")["title"] == "Renamed"
+    assert _thread(codex.SOURCE, "b")["title"] not in ("", "Renamed")
+
+
+def test_opencode_imports_its_sqlite_sessions(opencode_db):
+    assert opencode.SOURCE.session_count() == 2
+    summary = run_import(opencode.SOURCE)
+    assert (summary.new_chats, summary.projects) == (2, 1)
+    titles = [_thread(opencode.SOURCE, s)["title"] for s in ("ses_1", "ses_2")]
+    assert titles == ["Fix login", "Second chat"]
+    user, assistant = _messages(opencode.SOURCE, "ses_1")
+    assert (user["role"], assistant["role"]) == ("user", "assistant")
+    assert user["content"] == _text("Fix the login")
+    call, reply = assistant["content"]
+    expected = ("read", {"path": "a.py"}, "print(1)", _text("Fixed.")[0])
+    assert (call["toolName"], call["args"], call["result"], reply) == expected
+    assert _project_name(opencode.SOURCE, "ses_1") == "OpenCode · app"
+    assert run_import(opencode.SOURCE).messages == 0
+
+
+def test_opencode_reads_the_2x_tables_first(opencode_db):
+    _sql(opencode_db, OPENCODE_V2)
+    run_import(opencode.SOURCE)
+    rows = _messages(opencode.SOURCE, "ses_1")
+    expected = ["Fix it (v2)", "a.py", "Done (v2).", "!ls\n\n```\na.py\n```"]
+    assert [p.get("text") or p.get("result") for m in rows for p in m["content"]] == expected
+
+
+def _msg(tid, n, parent, role, content, **extra):
+    msg = {"id": f"{tid}-m{n}", "threadId": tid, "parentId": parent, "role": role}
+    return {**msg, "content": content, "createdAt": 10 + n, **extra}
+
+
+@pytest.fixture
+def other(tmp_path, monkeypatch) -> Path:
+    (other := tmp_path / "other-studio").mkdir()
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        project = {"id": "p1", "name": "Research", "instructions": "Be brief"}
+        studio_db.upsert_chat_project({**project, "createdAt": 1, "updatedAt": 1})
+        thread = {"modelType": "base", "modelId": "unsloth/model-GGUF", "createdAt": 10}
+        for tid, pid, archived in (("t1", "p1", False), ("t2", None, True)):
+            meta = {"id": tid, "title": f"Chat {tid}", "projectId": pid, "archived": archived}
+            studio_db.upsert_chat_thread({**thread, **meta, "updatedAt": 20})
+            turns = [_msg(tid, 1, None, "user", _text("hello"))]
+            turns.append(_msg(tid, 2, f"{tid}-m1", "assistant", _text("hi")))
+            studio_db.sync_chat_messages(tid, turns)
+    return other
+
+
+def _add_source_reply(other, monkeypatch, parent, content, **extra):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        reply = _msg("t1", 3, parent, "assistant", content, **extra)
+        studio_db.sync_chat_messages("t1", [reply], prune_missing = False)
+
+
+def test_unsloth_merges_another_installs_chats_and_projects_by_path(tmp_path, other, client):
+    for bad in ("relative/path", str(tmp_path / "none")):
+        assert client.post("/api/import/unsloth", json = {"path": bad}).status_code == 400
+    body = client.post("/api/import/unsloth", json = {"path": str(other)}).json()
+    assert (body["new_chats"], body["messages"], body["projects"]) == (2, 4, 1)
+    assert client.get("/api/import/unsloth/candidates").status_code == 200
+
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    project = studio_db.get_chat_project(t1["projectId"])
+    assert (project["name"], project["instructions"]) == ("Research", "Be brief")
+    assert (t1["title"], t1["modelId"], t1["archived"]) == ("Chat t1", "unsloth/model-GGUF", False)
+    assert (t2["projectId"], t2["archived"]) == (None, True)
+    rows = studio_db.list_chat_messages(t1["id"])
+    assert rows[1]["parentId"] == rows[0]["id"]
+    assert run_import(unsloth.SOURCE, home = other).messages == 0
+    assert run_import(unsloth.SOURCE, home = other / "studio.db").new_chats == 0
+
+
+def test_unsloth_reimport_finds_new_turns_after_a_source_deletion(other, monkeypatch):
+    run_import(unsloth.SOURCE, home = other)
+    thread_id = _thread(unsloth.SOURCE, "t1")["id"]
+    first = studio_db.list_chat_messages(thread_id)[0]["id"]
+    studio_db.sync_chat_messages(thread_id, [], prune_missing = True)
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("DELETE FROM chat_messages WHERE id = 't1-m2'")
+    _add_source_reply(other, monkeypatch, "t1-m1", _text("again"))
+    assert run_import(unsloth.SOURCE, home = other).messages == 1
+    rows = studio_db.list_chat_messages(thread_id)
+    assert [(r["id"] == first, r["content"][0]["text"]) for r in rows] == [(False, "again")]
+
+
+def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
+    links = {"generationRunId": "run-1", "generationStatus": "running", "serverManaged": True}
+    content = [{"type": "text", "text": "report", "researchRunId": "r-1"}]
+    custom = {"researchRunId": "r-1", "keep": 1}
+    _add_source_reply(other, monkeypatch, "t1-m2", content, metadata = {**links, "custom": custom})
+    run_import(unsloth.SOURCE, home = other)
+    row = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])[-1]
+    assert (row["content"], row["metadata"]) == (_text("report"), {"custom": {"keep": 1}})
+
+
+def _add_source_pair_archive_and_fork(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid, model in (("c1", "model1"), ("c2", "model2")):
+            meta = {"id": tid, "title": "Compare q", "modelType": model, "pairId": "pair-1"}
+            studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        studio_db.update_chat_project("p1", {"archived": True})
+        settings = {"temperature": 0.2, "reasoningEnabled": False, "systemPrompt": "Pirate"}
+        settings |= {"fullAccess": True, "permissionMode": "off", "toolsEnabled": True}
+        studio_db.write_chat_thread_settings("t1", replace = settings)
+        ids = iter(["f1", "f1-m1", "f1-m2"])
+        studio_db.fork_chat_thread("t1", "t1-m2", "f1", 40, lambda: next(ids))
+
+
+def _sidebar():
+    return sorted(
+        (r["type"], r["title"], len(r["threadIds"]))
+        for r in studio_db.list_chat_sidebar_rows()["rows"]
+    )
+
+
+def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks(
+    other, monkeypatch
+):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+
+    c1, c2 = _thread(unsloth.SOURCE, "c1"), _thread(unsloth.SOURCE, "c2")
+    assert c1["pairId"] == c2["pairId"] and c1["pairId"] not in (None, "pair-1")
+    assert ("compare", "Compare q", 2) in _sidebar()
+    t1, fork = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "f1")
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is True
+    assert t1["settings"] == {"temperature": 0.2, "reasoningEnabled": False}
+    assert fork["settings"] == t1["settings"]
+    rows = studio_db.list_chat_messages(fork["id"])
+    assert fork["forkedFromThreadId"] == t1["id"]
+    assert fork["forkedFromMessageId"] == studio_db.list_chat_messages(t1["id"])[1]["id"]
+    assert (fork["forkBoundaryMessageId"], fork["forkTitleBase"]) == (rows[1]["id"], "Chat t1")
+
+    studio_db.update_chat_project(t1["projectId"], {"archived": False})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is False
+
+
+def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
+    ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
+    block = re.search(
+        r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]",
+        ts.read_text(encoding = "utf-8"),
+        re.S,
+    )
+    assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
+
+
+def test_unsloth_import_keeps_only_valid_allowlisted_settings(other):
+    valid = {"temperature": 0.5, "topK": -1, "reasoningEnabled": False, "seed": None}
+    settings = {
+        **valid,
+        "temperature": "0.5",
+        "topP": float("nan"),
+        "minP": 1.5,
+        "reasoningEffort": ["low"],
+        "systemPrompt": "Source prompt",
+        "fullAccess": True,
+        "permissionMode": "off",
+        "toolsEnabled": True,
+    }
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_threads SET settings_json = ? WHERE id = 't1'", (json.dumps(settings),)
+        )
+    run_import(unsloth.SOURCE, home = other)
+    assert _thread(unsloth.SOURCE, "t1")["settings"] == valid
+
+
+def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
+    db = _sql(
+        tmp_path / "studio.db",
+        """
+        CREATE TABLE chat_projects (id TEXT PRIMARY KEY, name TEXT, instructions TEXT,
+            archived INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE chat_threads (id TEXT PRIMARY KEY, title TEXT, model_type TEXT,
+            project_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
+        CREATE TABLE chat_messages (id TEXT PRIMARY KEY, thread_id TEXT, role TEXT,
+            content_json TEXT, metadata_json TEXT, created_at INTEGER);
+        INSERT INTO chat_projects VALUES ('p1', 'Legacy project', 'Be brief', 0);
+        INSERT INTO chat_threads VALUES ('old', 'Legacy chat', 'base', 'p1', 0, 10);
+        INSERT INTO chat_messages VALUES ('msg', 'old', 'user', '[]', NULL, 10);
+        """,
+    )
+    assert run_import(unsloth.SOURCE, home = db).new_chats == 1
+    thread = _thread(unsloth.SOURCE, "old")
+    assert (thread["pairId"], thread["forkedFromThreadId"], thread["settings"]) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
+    studio_db.list_chat_threads()  # creates this install's studio.db
+    with pytest.raises(ValueError):
+        run_import(unsloth.SOURCE, home = Path(os.environ["UNSLOTH_STUDIO_HOME"]))
+    with pytest.raises(FileNotFoundError):
+        run_import(unsloth.SOURCE, home = tmp_path / "nothing")
+
+
+def test_a_reviewed_import_leaves_out_unchecked_projects_and_remembers_it(
+    claude_home, app_and_api, client
+):
+    projects = client.get("/api/import/claude/projects").json()
+    expected = [("-Users-me-api", "api", 1), ("-Users-me-app", "app", 1)]
+    assert sorted((p["key"], p["name"], p["chats"]) for p in projects) == expected
+    body = client.post("/api/import/claude", json = {"excluded": ["-Users-me-api"]}).json()
+    assert (body["new_chats"], _thread(claude.SOURCE, "b")) == (1, None)
+    _cwd_session(claude_home, "c", "/Users/me/app")
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
+    assert _thread(claude.SOURCE, "b") is None
+    state = client.get("/api/import/overview").json()["sources"]["claude"]
+    assert state["excluded"] == ["-Users-me-api"] and state["lastImportedAt"] > 0
+
+
+def test_a_saved_selection_applies_to_the_next_import(app_and_api, client):
+    saved = client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]})
+    assert saved.json()["excluded"] == ["-Users-me-app"]
+    client.post("/api/import/claude")
+    assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None
+
+
+def test_sync_reimports_only_imported_sources_when_on_and_keeps_deleted_chats_deleted(
+    claude_home, codex_home, monkeypatch, client
+):
+    started = []
+    monkeypatch.setattr(sync, "start_sync_now", lambda: started.append(True))
+    path = _session(claude_home)
+    _rollout(codex_home, sid = "x")
+    client.post("/api/import/claude")
+    _append(path, [c_user("u9", "More", parent = "a1", ts = _ts(30))])
+    assert sync.sync_all() == {}  # off by default
+    assert client.put("/api/import/settings", json = {"autoSync": True}).json()["autoSync"] is True
+    assert started == [True]
+    results = sync.sync_all()
+    assert {k: v.messages for k, v in results.items()} == {"claude": 1}  # Codex never imported
+    assert _thread(codex.SOURCE, "x") is None
+    client.put("/api/import/settings", json = {"autoSync": True})
+    assert started == [True]  # already on: no second kick
+    # Chats deleted by clearing history stay deleted until a manual import.
+    studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()])
+    assert sync.sync_all()["claude"].new_chats == 0
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
+
+
+def test_a_selection_saved_during_a_sync_survives_it(claude_home, monkeypatch, client):
+    _cwd_session(claude_home, "a", "/Users/me/app")
+    client.post("/api/import/claude")
+    real = sync.run_import
+
+    def save_mid_import(*args, **kwargs):
+        client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "run_import", save_mid_import)
+    sync.import_source("claude", automatic = True)
+    assert sync.source_states()["claude"]["excluded"] == ["-Users-me-app"]
+
+
+def test_the_review_lists_chats_in_the_managed_codex_home(codex_home, client):
+    from utils.paths import auth_root
+    _rollout(auth_root() / "agents" / "codex", sid = "launched")
+    assert sum(p["chats"] for p in client.get("/api/import/codex/projects").json()) == 1
+
+
+def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(
+    claude_home, codex_home, client
+):
+    from core import agents_md
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    files = {"command": "npx", "args": ["-y", "server-files", "/tmp"], "env": {"TOKEN": "x"}}
+    docs = {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}}
+    servers = {"files": {"type": "stdio", **files}, "docs": {"type": "http", **docs}}
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    preview = client.get("/api/import/claude/setup").json()
+    assert preview["instructions"]["path"].endswith("CLAUDE.md")
+    assert preview["instructions"]["imported"] is False
+    found = {(s["name"], s["local"], s["added"]) for s in preview["mcpServers"]}
+    assert found == {("files", True, False), ("docs", False, False)}
+
+    def run():
+        request = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]}
+        body = client.post("/api/import/claude", json = request).json()
+        return body["new_chats"], body["instructions_added"], body["mcp_servers_added"]
+
+    assert run() == (0, True, 2)
+    assert "Always answer in haiku." in agents_md.read_memory()
+    servers = {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+    assert servers["files"]["url"] == "npx -y server-files /tmp"
+    assert json.loads(servers["files"]["headers_json"]) == {"TOKEN": "x"}
+    assert not servers["files"]["is_enabled"] and not servers["docs"]["is_enabled"]
+    assert run() == (0, False, 0)
+    assert agents_md.read_memory().count("haiku") == 1
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "AGENTS.md").write_text("Prefer small diffs.")
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repl]\ncommand = "node"\nargs = ["repl.js"]\n\n'
+        '[mcp_servers.off]\ncommand = "x"\nenabled = false\n'
+    )
+    codex_setup = client.get("/api/import/codex/setup").json()
+    assert [s["name"] for s in codex_setup["mcpServers"]] == ["repl"]
+    client.post("/api/import/codex", json = {"chats": False, "instructions": True})
+    memory = agents_md.read_memory()
+    assert all(
+        t in memory for t in ("Always answer in haiku.", "## From Codex", "Prefer small diffs.")
+    )
+
+
+def test_setup_imports_without_tomllib(tmp_path):
+    import subprocess
+    import sys
+
+    (tmp_path / "config.toml").write_text('[mcp_servers.repl]\ncommand = "node"\n')
+    code = (
+        "import sys; sys.modules['tomllib'] = sys.modules['tomli'] = None\n"
+        "from core.external_import import setup\n"
+        "assert setup.tomllib is None and setup.MCP_READERS['codex']() == []\n"
+    )
+    env = {**os.environ, "CODEX_HOME": str(tmp_path)}
+    cwd = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
+
+
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    servers = {
+        n: {"command": "npx", "args": ["srv"], "env": {"KEY": n}} for n in ("prod", "staging")
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["prod", "staging"]}
+    assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
+    assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
+
+
+def test_crlf_instructions_import_once(claude_home, client):
+    from core import agents_md
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_bytes(b"Line one.\r\nLine two.\r\n")
+    for _ in range(2):
+        client.post("/api/import/claude", json = {"chats": False, "instructions": True})
+    assert agents_md.read_memory().count("Line one.") == 1
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True

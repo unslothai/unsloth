@@ -15,6 +15,7 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_native_quant as nq
 import core.inference.diffusion_transformer_quant as tq
+import core.inference.rocm_bf16 as rocm_bf16
 
 
 def _target(device = "cuda", dtype = None):
@@ -25,6 +26,8 @@ def _target(device = "cuda", dtype = None):
 def rocm(monkeypatch):
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
+    # the measured RDNA arch (rdna_explicit_w8a8_reason reads the target card's gfx arch)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
 
 
 @pytest.fixture
@@ -458,6 +461,74 @@ def test_int_mm_matches_the_dense_layer():
     got = layer._forward_int_mm(x)
     assert got.shape == ref.shape and got.dtype == torch.bfloat16
     assert ((got.float() - ref).norm() / ref.norm()).item() < 0.03
+
+
+@pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("bias", [True, False])
+@torch.no_grad()
+def test_int_mm_chunks_write_one_output_without_a_cat(monkeypatch, dtype, bias):
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(64, 48, bias = bias).to(dtype)
+    layer = nq.native_linear_class()(lin, "int8", act_int8 = True)
+    x = torch.randn(3, 101, 64, dtype = dtype)  # 303 rows: uneven chunks
+    whole = layer._forward_int_mm(x)
+    seen = []
+    rows = layer._int_mm_rows
+    monkeypatch.setattr(
+        layer, "_int_mm_rows", lambda part: seen.append(part.shape[0]) or rows(part)
+    )
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 64 * 40)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = layer._forward_int_mm(x)
+    assert len(seen) > 1 and sum(seen) == 303 and min(seen) >= 17
+    assert not cats
+    assert got.dtype == dtype and got.shape == (3, 101, 48) and got.is_contiguous()
+    assert torch.equal(got, whole)
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")  # kill switch
+    assert torch.equal(layer._forward_int_mm(x), whole) and cats
+
+
+@pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
+def test_int_mm_keeps_the_cat_under_autograd(monkeypatch):
+    # slice writes would add one full-size CopySlices per chunk to the bias backward
+    torch.manual_seed(0)
+    layer = nq.native_linear_class()(
+        torch.nn.Linear(64, 48).to(torch.bfloat16), "int8", act_int8 = True
+    )
+    x = torch.randn(303, 64, dtype = torch.bfloat16)
+    whole = layer._forward_int_mm(x)
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 64 * 40)
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")
+    layer._forward_int_mm(x).float().sum().backward()
+    ref = layer.bias.grad.clone()
+    layer.bias.grad = None
+    monkeypatch.delenv(nq.NATIVE_INT8_OUT_BUFFER_ENV)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = layer._forward_int_mm(x)
+    assert cats and torch.equal(got, whole)
+    got.float().sum().backward()
+    assert torch.equal(layer.bias.grad, ref)
+
+
+@pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
+def test_int_mm_keeps_the_cat_where_one_chunk_outweighs_the_output(monkeypatch):
+    # wide input, narrow output: one chunk's temporaries outweigh the whole output
+    torch.manual_seed(0)
+    layer = nq.native_linear_class()(
+        torch.nn.Linear(512, 16).to(torch.bfloat16), "int8", act_int8 = True
+    )
+    x = torch.randn(80, 512, dtype = torch.bfloat16)
+    whole = layer._forward_int_mm(x)
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 40)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    assert torch.equal(layer._forward_int_mm(x), whole) and cats
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA torch._int_mm")

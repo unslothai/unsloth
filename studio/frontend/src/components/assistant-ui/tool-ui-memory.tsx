@@ -86,7 +86,7 @@ export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
                 type="button"
                 className="underline underline-offset-4 hover:text-foreground"
                 onClick={() =>
-                  useSettingsDialogStore.getState().openDialog("chat", {
+                  useSettingsDialogStore.getState().openDialog("personalization", {
                     scrollTarget: "chat-memory",
                     memoryScope: {
                       projectId: scope === "project" ? projectId : null,

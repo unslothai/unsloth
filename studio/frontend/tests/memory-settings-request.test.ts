@@ -8,13 +8,17 @@ test("Manage memory selects the requested scope, including personal after projec
     scrollTarget: "chat-memory",
     memoryScope: { projectId: "project-a" },
   });
-  assert.equal(store.getState().activeTab, "chat");
+  assert.equal(
+    store.getState().activeTab,
+    "personalization",
+    "an old Chat link lands on Personalization",
+  );
   assert.deepEqual(store.getState().memoryScopeRequested, {
     projectId: "project-a",
   });
   store.getState().consumeMemoryScopeRequest();
   assert.equal(store.getState().memoryScopeRequested, null);
-  store.getState().openDialog("chat", {
+  store.getState().openDialog("personalization", {
     scrollTarget: "chat-memory",
     memoryScope: { projectId: null },
   });
@@ -23,14 +27,14 @@ test("Manage memory selects the requested scope, including personal after projec
   assert.equal(store.getState().memoryScopeRequested, null);
 });
 
-test("a memory request survives lazy loading but not leaving Chat settings", () => {
+test("a memory request survives lazy loading but not leaving Personalization", () => {
   const open = () =>
-    store.getState().openDialog("chat", {
+    store.getState().openDialog("personalization", {
       scrollTarget: "chat-memory",
       memoryScope: { projectId: "project-a" },
     });
   open();
-  store.getState().setActiveTab("chat");
+  store.getState().setActiveTab("personalization");
   assert.deepEqual(store.getState().memoryScopeRequested, {
     projectId: "project-a",
   });

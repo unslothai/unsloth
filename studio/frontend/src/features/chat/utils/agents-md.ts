@@ -16,11 +16,11 @@ export function agentsMdEditCount(): number {
   return agentsMdEdits;
 }
 
-/** System prompt for one request. AGENTS.md first, so project instructions and the typed system prompt
- *  have the last word; with no AGENTS.md this is byte-identical to the prompt before AGENTS.md support. */
+/** The chat's typed system prompt goes last so it has the last word; empty extras keep the old bytes. */
 export function composeChatInstructions(parts: {
   agentsMd?: AgentsMdRecord;
   projectInstructions: string;
+  globalSystemPrompt?: string;
   systemPrompt: string;
 }): string {
   const agentsMd = parts.agentsMd?.text.trim() ?? "";
@@ -29,6 +29,7 @@ export function composeChatInstructions(parts: {
     parts.projectInstructions
       ? `<project_instructions>\n${parts.projectInstructions}\n</project_instructions>`
       : "",
+    parts.globalSystemPrompt?.trim() ?? "",
     parts.systemPrompt.trim(),
   ]
     .filter(Boolean)

@@ -124,6 +124,7 @@ function withVariant(
       ...meta,
       ggufVariant: variant.quant,
       ggufFilename: variant.filename,
+      ...(variant.is_strata_ple && { isStrataPle: true }),
     },
   };
 }
@@ -133,9 +134,16 @@ function resolveLocalTarget(
   listing: CachedVariantsResponse,
 ): RunConfigTarget {
   if (isStandaloneGgufPath(target.id)) {
+    const filename = target.id.split(/[\\/]/).pop()?.toLowerCase();
+    const isTable = listing.variants.some(
+      (v) => v.is_strata_ple === true && v.filename.toLowerCase() === filename,
+    );
     return {
       ...target,
-      meta: { ...target.meta, isGguf: true, ggufVariant: undefined },
+      meta: {
+        ...target.meta, isGguf: true, ggufVariant: undefined,
+        ...(isTable && { isStrataPle: true }),
+      },
     };
   }
   if (listing.variants.length === 0) {
@@ -159,6 +167,17 @@ export async function resolveCachedRunConfigTarget(
     return target;
   }
   if (target.meta.source !== "hub") {
+    // Shared links carry no header metadata. Inspect a possible companion before offering Load.
+    if (/(?:^|[\\/])Qwen4-35B-A3B-PLE-(?:Q4|Q8_0)\.gguf$/i.test(target.id)) {
+      try {
+        const listing = await listCachedVariants(target.id, target.id, options);
+        options.signal.throwIfAborted();
+        return resolveLocalTarget(target, listing);
+      } catch {
+        options.signal.throwIfAborted();
+        return target;
+      }
+    }
     if (isStandaloneGgufPath(target.id) || isOllamaModelId(target.id)) {
       return target;
     }

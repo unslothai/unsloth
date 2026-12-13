@@ -96,7 +96,7 @@ test("a row's leading dot starts where its section label does", () => {
 });
 
 test("the parameter and size columns are sized to the ink they hold", () => {
-  // formatBytes writes no space, so the widest size ("128GB") is 29.5px.
+  // compactBytes writes no space, so the widest size ("128GB") is 29.5px.
   assert.ok(PICKERS.includes('size: "min-w-min min-[560px]:w-[3.2em]"'));
   assert.match(
     PICKERS,
@@ -345,7 +345,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
   );
   // Pass raw devices to gpuSharedHostMemoryGb; pre-folding undercounted multi-socket hosts.
   assert.ok(
-    GPU_INFO.includes("gpuSharedHostMemoryGb(devices)"),
+    GPU_INFO.includes("gpuSharedHostMemoryGb(runnable)"),
     "the RAM tier folds unified in, on the raw devices",
   );
   assert.ok(

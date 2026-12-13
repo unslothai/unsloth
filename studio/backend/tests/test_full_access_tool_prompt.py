@@ -65,15 +65,20 @@ def test_full_access_descriptions_drop_the_isolation_claim(tool):
     assert "download link" in description
 
 
-def test_full_access_schemas_keep_name_and_parameters():
-    """Only descriptions may differ; a changed name or schema breaks dispatcher matching."""
-    for sandboxed, full in (
-        (PYTHON_TOOL, PYTHON_TOOL_FULL_ACCESS),
-        (TERMINAL_TOOL, TERMINAL_TOOL_FULL_ACCESS),
-    ):
-        assert full["type"] == sandboxed["type"]
-        assert full["function"]["name"] == sandboxed["function"]["name"]
-        assert full["function"]["parameters"] == sandboxed["function"]["parameters"]
+def test_full_access_keeps_python_schema_and_terminal_command_contract():
+    assert PYTHON_TOOL_FULL_ACCESS["type"] == PYTHON_TOOL["type"]
+    assert PYTHON_TOOL_FULL_ACCESS["function"]["name"] == PYTHON_TOOL["function"]["name"]
+    assert (
+        PYTHON_TOOL_FULL_ACCESS["function"]["parameters"] == PYTHON_TOOL["function"]["parameters"]
+    )
+    assert TERMINAL_TOOL_FULL_ACCESS["type"] == TERMINAL_TOOL["type"]
+    assert TERMINAL_TOOL_FULL_ACCESS["function"]["name"] == TERMINAL_TOOL["function"]["name"]
+    normal = TERMINAL_TOOL["function"]["parameters"]
+    full = TERMINAL_TOOL_FULL_ACCESS["function"]["parameters"]
+    assert full["required"] == normal["required"] == ["command"]
+    assert full["properties"]["command"] == normal["properties"]["command"]
+    assert "use_host_gh_config" not in normal["properties"]
+    assert full["properties"]["use_host_gh_config"]["type"] == "boolean"
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
@@ -324,7 +329,6 @@ def test_a_chosen_project_folder_is_named_in_every_mode(full_access):
     assert "rather than asking the user to upload or paste them" in nudge
     # A read can fail or an approval be denied: the model reports that, not a blanket "no access".
     assert "if a read fails or is denied, say what failed" in nudge
-    # Additive: nothing the nudge said before is dropped.
     assert nudge == plain + " " + _project_folder_tip({"python", "terminal"})
     assert ("where Unsloth Studio is running" in nudge) == full_access
 
@@ -369,8 +373,7 @@ def test_the_studio_tool_loop_paths_carry_the_folder_sentence(full_access):
 
 
 def test_every_nudge_call_site_passes_the_folder_flag():
-    """Structural on purpose: the eight call sites are completions and counts on different
-    backends, and one that drops the flag silently loses the sentence or skews the count."""
+    """Structural: call sites are spread over backends; a dropped flag fails silently."""
     import ast
     from pathlib import Path
 
@@ -475,8 +478,7 @@ def _sandbox_site_dir():
     reason = "root ignores a mode-500 directory",
 )
 def test_the_mkdir_clause_promises_an_attempt_not_a_created_directory(tmp_path):
-    """The mkdir clause promises only an attempt: os.makedirs is wrapped, but _makedirs calls only
-    _remap, so an unwritable path outside convention prefixes raises and creates nothing."""
+    """Mkdir only promises an attempt: an unwritable path outside convention prefixes raises."""
     import subprocess
 
     workdir = tmp_path / "work"

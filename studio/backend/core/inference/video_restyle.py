@@ -345,9 +345,8 @@ def binary_supports_cosmos3(binary: str) -> bool:
 
 
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
-    """sd-server flags for this host. On Metal, a build without IM2COL_3D runs the Wan2.2 VAE's conv3d through
-    ggml-metal's naive direct kernel, about 4.5x slower than Accelerate, so the VAE goes to the CPU there
-    (a paravirtual GPU is already all-CPU)."""
+    """sd-server flags. Metal without IM2COL_3D runs Wan2.2 VAE conv3d on ggml-metal's naive kernel
+    (~4.5x slower than Accelerate), so the VAE goes to CPU; paravirtual GPUs already do."""
     platform = sys.platform if platform is None else platform
     if platform != "darwin":
         return []
@@ -768,7 +767,27 @@ class RestyleRunner:
                 elif _DECODE_RE.search(line):
                     self._update(phase = "decode", eta_seconds = None)
 
-            avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
+            try:
+                avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
+            except RuntimeError as exc:
+                from core.inference.sd_cpp_args import metal_te_cpu_rung
+
+                # The text encoder on Metal hit an op ggml-metal cannot run: once more with it on the CPU.
+                if (
+                    self._cancel.is_set()
+                    or server.is_alive()
+                    or not metal_te_cpu_rung((), str(exc))
+                ):
+                    raise
+                logger.warning(
+                    "restyle: sd-server aborted on an op Metal cannot run; restarting it with the text "
+                    "encoder on the CPU: %s",
+                    str(exc)[:300],
+                )
+                first.clear()
+                server = self._ensure_server(job["files"])
+                self._update(phase = "generate")
+                avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             lease.close()
             self._update(phase = "export", eta_seconds = None)
             raw = workdir / "output.avi"

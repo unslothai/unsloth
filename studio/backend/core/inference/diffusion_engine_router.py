@@ -14,6 +14,7 @@ import re
 import platform
 import sys
 import threading
+import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -31,6 +32,7 @@ from core.inference.sd_cpp_backend import (
     _card_lookup_inventory,
     _install_allowed,
     _managed_tree_in_use,
+    _accelerator_changed,
     _pin_moved,
     _server_binary_runnable,
     NATIVE_FAILURE_DLL,
@@ -41,6 +43,7 @@ from core.inference.sd_cpp_backend import (
     last_native_start_failure,
     note_native_start_failure,
     ensure_sd_server_binary,
+    image_family_install_accelerator,
     note_unlaunchable_accelerator_build,
     off_torch_build_mismatch,
     preferred_accelerator,
@@ -154,8 +157,7 @@ _VULKAN_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64")})
 
 @functools.lru_cache(maxsize = 1)
 def _vulkan_loader_loads() -> bool:
-    """Whether the Vulkan loader library opens here. The Vulkan build links it, so without it
-    neither sd-cli nor sd-server would start."""
+    """Whether the Vulkan loader opens; without it neither sd-cli nor sd-server would start."""
     import ctypes
     try:
         if sys.platform == "win32":
@@ -183,14 +185,11 @@ def _masked_vendors() -> set:
         return {"amd", "intel", "nvidia"}
 
 
-# PCI vendors of the cards this route renders on.
 _RENDER_NODE_VENDORS = {"0x1002": "amd", "0x8086": "intel"}
 
 
 def _accessible_render_vendors(vendors) -> set:
-    """Which of ``vendors`` have a readable and writable /dev/dri render node. A container can list
-    a card in sysfs without mounting its node, and Vulkan then sees no device. Empty when another
-    vendor's GPU (virtio, VMware) also has an openable node, since unpinned sd.cpp could take it first."""
+    """Vendors with an openable /dev/dri node; empty if an unknown vendor's node opens first."""
     import glob
 
     found = set()
@@ -217,8 +216,7 @@ def _accessible_render_vendors(vendors) -> set:
 
 
 def _reachable_intel_arc_render_node() -> bool:
-    """True when this process can open the render node of an Intel Arc itself (PCI class per node), not
-    only some Intel node: beside a UHD iGPU, a container may mount the iGPU's node alone."""
+    """True if an Intel Arc render node (PCI class per node) is openable, not only an iGPU's."""
     import glob
 
     from utils.hardware.hardware import _intel_pci_device_is_xpu_class
@@ -284,8 +282,7 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
 
     gpus = [d for d in devices if d.get("vendor") in ("amd", "intel")]
     if sys.platform != "win32":
-        # Vulkan only sees cards whose render node this process can open (a container may mount
-        # one vendor's), and the node and the driver must belong to the same vendor.
+        # Only cards whose render node is openable count; node and driver share a vendor.
         reachable = _accessible_render_vendors({d.get("vendor") for d in gpus})
         gpus = [d for d in gpus if d.get("vendor") in reachable]
     masked = _masked_vendors()
@@ -308,9 +305,12 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
     return _hardware_vulkan_driver(rendering_vendors) and _vulkan_loader_loads()
 
 
-# The ICD manifests that drive each vendor's cards (RADV as radeon_icd or radv_icd, AMDVLK /
-# Adrenalin, ANV); a software rasteriser or another vendor's driver lists none of them.
-_VENDOR_ICD_NEEDLES = {"amd": ("radeon", "radv", "amd"), "intel": ("intel",)}
+# Substrings of each vendor's Vulkan ICD manifest names (RADV, ANV, NVIDIA's nv-vk*).
+_VENDOR_ICD_NEEDLES = {
+    "amd": ("radeon", "radv", "amd"),
+    "intel": ("intel",),
+    "nvidia": ("nv-vk", "nvidia"),
+}
 
 
 def _hardware_vulkan_driver(vendors) -> bool:
@@ -335,8 +335,7 @@ def _hardware_vulkan_driver(vendors) -> bool:
 
 
 def _nvidia_adapter_present() -> bool:
-    """An NVIDIA card nvidia-smi cannot see (Nouveau, no proprietary driver, no nvidia-smi) is still
-    a Vulkan device. Unanswerable counts as present."""
+    """Hidden NVIDIA cards still count as Vulkan devices; unanswerable counts as present."""
     if sys.platform == "win32":
         try:
             from utils.hardware.hardware import (
@@ -390,18 +389,66 @@ def _cuda_gpu_for_cpu_torch() -> bool:
     )
 
 
+def _windows_arm64_vulkan_gpu() -> bool:
+    """A Windows arm64 GPU takes the win-vulkan-arm64 bundle; without NVIDIA, only an explicit Vulkan request does."""
+    if not sd_cpp_vulkan_fallback_enabled():
+        return False
+    if (sys.platform, platform.machine().lower()) != ("win32", "arm64"):
+        return False
+    try:
+        from core.inference.sd_cpp_backend import _installer_module
+        ships = _installer_module().pinned_release_ships(
+            system = "Windows", machine = "ARM64", accelerator = "vulkan"
+        )
+    except Exception:  # noqa: BLE001
+        ships = None
+    if ships is not True:
+        return False
+    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
+    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+        return False
+    inventory = _physical_inventory()
+    if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):
+        return False
+    devices = [d for d in inventory.get("devices") or () if isinstance(d, dict)]
+    vendors = {d.get("vendor") for d in devices if d.get("vendor") in ("nvidia", "amd", "intel")}
+    if vendors & _masked_vendors():
+        return False
+    if "nvidia" not in vendors:
+        from utils.prebuilt.llama_backend import environment_backend_override
+        requested = environment_backend_override(
+            os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
+        )
+        if requested != "vulkan":
+            return False
+    return _hardware_vulkan_driver(vendors) and _vulkan_loader_loads()
+
+
 def image_install_accelerator(backend: str) -> str:
     """The sd.cpp build the IMAGE engine wants: the off-torch card's when one is set, else torch's,
-    else Vulkan for an eligible AMD or Intel GPU, or CUDA beside an NVIDIA card llama.cpp already
-    renders on. Video keeps ``_install_accelerator_for``, since torch places its loads."""
+    else Vulkan for an eligible GPU. Video keeps ``_install_accelerator_for``, since torch places its loads."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator
     if backend == "cpu" and _vulkan_gpu_for_cpu_torch():
         return "vulkan"
+    # CUDA torch on Windows arm64: native loads would otherwise ask for a CUDA build that does not exist.
+    if backend in ("cpu", "cuda") and _windows_arm64_vulkan_gpu():
+        return "vulkan"
     if backend == "cpu" and _cuda_gpu_for_cpu_torch():
         return "cuda"
     return _install_accelerator_for(backend)
+
+
+def image_build_accelerator(
+    backend: str,
+    card: Optional[str] = None,
+    fam: Optional[DiffusionFamily] = None,
+) -> str:
+    """The sd.cpp build an image load of ``fam`` installs, shared by every image site so none reinstalls another's."""
+    return image_family_install_accelerator(
+        preferred_accelerator(image_install_accelerator(backend), card), fam, card
+    )
 
 
 # The engine the current load committed to, and why a non-native choice was made. Mutated only under _lock.
@@ -454,7 +501,7 @@ def _mlx_host_refusal() -> Optional[str]:
 # mflux's own darwin mlx range plus the light deps install_python_stack.py installs beside it (mflux goes in --no-deps).
 _MLX_RUNTIME_REQUIREMENTS: tuple[str, ...] = (
     "mlx>=0.32.0,<0.33.0",
-    # Pillow 13.0.0 breaks every mflux import (PIL._typing), so it is refused here, not at load.
+    # Pillow 13.0.0 breaks every mflux 0.22 import (PIL._typing), so it is refused here, not at load.
     "pillow>=12.3.0,<13",
     "piexif>=1.1.3,<2",
     "platformdirs>=4,<5",
@@ -475,11 +522,14 @@ def _mlx_runtime_refusal() -> Optional[str]:
     missing = [name for name in ("mlx", "mflux") if importlib.util.find_spec(name) is None]
     if missing:
         return f"{' and '.join(missing)} not installed"
-    from core.inference.mlx_diffusion_convert import MFLUX_VERSION
+    from core.inference.mlx_diffusion_convert import MFLUX_COMPATIBLE_VERSIONS, MFLUX_VERSION
 
+    installed_mflux = _installed_version("mflux")
+    if installed_mflux not in MFLUX_COMPATIBLE_VERSIONS:
+        return f"the MLX engine needs mflux=={MFLUX_VERSION} (found {installed_mflux or 'none'})"
     try:
         from packaging.requirements import Requirement
-        for spec in (f"mflux=={MFLUX_VERSION}", *_MLX_RUNTIME_REQUIREMENTS):
+        for spec in _MLX_RUNTIME_REQUIREMENTS:
             requirement = Requirement(spec)
             installed = _installed_version(requirement.name)
             if installed is None or not requirement.specifier.contains(installed, prereleases = True):
@@ -644,8 +694,7 @@ def _engine_config(engine: Optional[str] = None) -> tuple[str, str, bool]:
 
 
 def engine_for(name: str) -> Any:
-    """The engine object a name refers to, WITHOUT activating it: activating unloads the resident
-    model, so /images/load's gated-repo preflight needs the pending engine before the switch."""
+    """Engine object for a name, WITHOUT activating it: activating unloads the resident model."""
     if name == ENGINE_SD_CPP:
         from core.inference.sd_cpp_backend import get_sd_cpp_backend
         return get_sd_cpp_backend()
@@ -682,7 +731,14 @@ def cancel_generation_for_account(account_id: str) -> bool:
     for module_name, attribute in _ENGINE_SINGLETONS:
         module = sys.modules.get(module_name)
         engine = getattr(module, attribute, None) if module is not None else None
-        if engine is None or engine._active_generate_account != account_id:
+        if engine is None:
+            continue
+        # The native engine's card replicas render beside its primary.
+        lanes = getattr(engine, "_replica_backends", None)
+        if engine._active_generate_account != account_id and not any(
+            getattr(lane, "_active_generate_account", None) == account_id
+            for lane in (lanes() if callable(lanes) else ())
+        ):
             continue
         # cancel_generate rechecks the owner under its lock.
         if engine.cancel_generate(expected_account = account_id):
@@ -771,8 +827,7 @@ def begin_load_on(expected_engine: Any, start: Callable[[], Any]) -> Any:
 
 
 def _selected_card(gpu_ordinal) -> Optional[str]:
-    """The card at an already RESOLVED ordinal, or ``None``, meaning every record applies. Never
-    re-derived from the id list: free-VRAM ranking can name a different card the second time."""
+    """Card at a RESOLVED ordinal (None = all); never re-derived, free-VRAM ranking may differ."""
     if gpu_ordinal is None:
         return None
     try:
@@ -788,14 +843,16 @@ _pending_engine_pick: Optional[tuple[Optional[str], Any, Any]] = None
 
 
 def _settle_engine_pick_locked() -> None:
-    """Commit the pending pick once its engine holds a NEW loaded state. A background load that fails before it
-    publishes keeps the old state resident, and with it the old pick; one that tore the old state down leaves nothing
-    loaded to label, and a later load replaces the pending entry."""
+    """Commit the pending pick once its engine holds a new loaded state; a load failing before
+    publish keeps the old pick; after a teardown, a later load replaces the pending entry."""
     global _engine_pick, _pending_engine_pick
     if _pending_engine_pick is None:
         return
     pick, engine, before = _pending_engine_pick
-    current = loaded_state_of(engine)
+    current = getattr(engine, "_state", None)
+    # A dead snapshot means the old state was torn down: any published state is the new load's.
+    if isinstance(before, weakref.ReferenceType):
+        before = before()
     if current is not None and current is not before:
         _engine_pick = pick
         _pending_engine_pick = None
@@ -805,8 +862,17 @@ _NO_SNAPSHOT = object()
 
 
 def loaded_state_of(engine: Any) -> Any:
-    """The engine's published load state (identity only), for ``note_engine_pick``'s before-load snapshot."""
-    return getattr(engine, "_state", None)
+    """The engine's published load state (identity only), for ``note_engine_pick``'s before-load snapshot.
+
+    Held weakly: the snapshot spans the next load, and a strong one pinned the old pipeline's VRAM past
+    ``_unload_locked``. A state that takes no weakref (test doubles) is kept as is."""
+    state = getattr(engine, "_state", None)
+    if state is None:
+        return None
+    try:
+        return weakref.ref(state)
+    except TypeError:
+        return state
 
 
 def note_engine_pick(
@@ -920,9 +986,7 @@ def select_and_activate_engine(
     if policy_eligible and fam_ok:
         # Once, so server and CLI cannot disagree.
         selected_card = _selected_card(gpu_ordinal)
-        install_accelerator = preferred_accelerator(
-            image_install_accelerator(backend), selected_card
-        )
+        install_accelerator = image_build_accelerator(backend, selected_card, fam)
         if off_torch is not None:
             install_accelerator = preferred_accelerator(off_torch.accelerator, selected_card)
         # Offline an ensure returns the condemned ROCm build; a deferred upgrade keeps native.
@@ -962,7 +1026,6 @@ def select_and_activate_engine(
                 logger.warning(
                     "sd-server at %s is present but not runnable; not using it", server_binary
                 )
-                # Held for the single recorder below.
                 unlaunchable_server = server_binary
                 server_binary = None
             # Probe runnability first, else a non-runnable binary fails inside the background load.
@@ -975,7 +1038,6 @@ def select_and_activate_engine(
             unlaunchable_cli: Optional[str] = None
             if binary and SdCppEngine(binary = binary).version() is None:
                 logger.warning("sd-cli at %s is present but not runnable; not using it", binary)
-                # Records the failure reason for the refusal.
                 _server_binary_runnable(binary)
                 unlaunchable_cli = binary
                 binary = None
@@ -988,7 +1050,7 @@ def select_and_activate_engine(
                 note_unlaunchable_accelerator_build(
                     unlaunchable_cli or unlaunchable_server, card = selected_card
                 )
-                stepped = preferred_accelerator(image_install_accelerator(backend), selected_card)
+                stepped = image_build_accelerator(backend, selected_card, fam)
                 if (
                     backend == "cpu"
                     and off_torch is None
@@ -1028,7 +1090,6 @@ def select_and_activate_engine(
         lora_guard(choice)
         return _activate(ENGINE_SD_CPP, None)
 
-    # Explain the diffusers choice for status/telemetry.
     if not policy_eligible:
         reason = f"GPU backend '{backend}' uses diffusers"
     elif not fam_ok:
@@ -1065,6 +1126,9 @@ CPU_GGUF_DIFFUSERS_FALLBACK_ENV = "UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK
 _CPU_GGUF_DIFFUSERS_PICKED = "diffusers picked"
 _CPU_GGUF_DIFFUSERS_PINNED = "diffusers pinned"
 _CPU_GGUF_NATIVE_DISABLED = "native disabled"
+
+# Native-GGUF image families with no GGUF row in model-catalog.ts: CPU refusal must not point at unlisted GGUFs.
+CPU_NO_CURATED_GGUF_IMAGE_FAMILIES = frozenset({"krea-2"})
 
 _VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
@@ -1106,10 +1170,15 @@ def refuse_cpu_dense_image_pick(fam: Optional[DiffusionFamily], model_kind: Opti
         return
     if resolve_diffusion_device_target().backend != "cpu":
         return
+    label = getattr(fam, "label", None) or fam.name
+    head = f"This device has no GPU PyTorch can use, so {label} runs only as a GGUF on the native engine (sd.cpp)."
+    if fam.name in CPU_NO_CURATED_GGUF_IMAGE_FAMILIES:
+        raise ValueError(
+            f"{head} Studio's model list has no {label} GGUF yet, so the picker offers nothing for it here: load a "
+            f"{label} GGUF from the Hub by its repo id, or use a machine with a supported GPU."
+        )
     raise ValueError(
-        "This device has no GPU PyTorch can use, so "
-        f"{getattr(fam, 'label', None) or fam.name} runs only as a GGUF on the native engine (sd.cpp). "
-        "Pick one of its GGUF files instead of the full-precision or FP8 / INT8 checkpoint."
+        f"{head} Pick one of its GGUF files instead of the full-precision or FP8 / INT8 checkpoint."
     )
 
 
@@ -1199,16 +1268,18 @@ def refuse_engine_pick(
 
 
 def native_binary_installed(
-    *, gpu_ordinal: Optional[int] = None, fam: Optional[DiffusionFamily] = None
+    *,
+    gpu_ordinal: Optional[int] = None,
+    fam: Optional[DiffusionFamily] = None,
+    build_for: Optional[DiffusionFamily] = None,
 ) -> bool:
-    """Answers whether a runnable sd.cpp binary exists on disk, never installing one, unlike the
-    prediction."""
+    """Whether a runnable sd.cpp binary exists; never installs one. ``build_for`` (default ``fam``) picks the build."""
     backend = resolve_diffusion_device_target().backend
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         gpu_ordinal = None
     selected_card = _selected_card(gpu_ordinal)
-    install_accelerator = preferred_accelerator(image_install_accelerator(backend), selected_card)
+    install_accelerator = image_build_accelerator(backend, selected_card, build_for or fam)
 
     def _usable(candidate):
         if off_torch_build_mismatch(off_torch, candidate):
@@ -1230,17 +1301,25 @@ def native_binary_installed(
     return bool(binary and SdCppEngine(binary = binary).version() is not None)
 
 
-def _resident_build_upgrades_on_load(gpu_ordinal: Optional[int]) -> bool:
+def _resident_build_upgrades_on_load(
+    gpu_ordinal: Optional[int], fam: Optional[DiffusionFamily] = None
+) -> bool:
     backend = resolve_diffusion_device_target().backend
     if off_torch_sd_cpp_device(backend) is not None:
         gpu_ordinal = None
-    accelerator = preferred_accelerator(
-        image_install_accelerator(backend), _selected_card(gpu_ordinal)
-    )
+    card = _selected_card(gpu_ordinal)
+    accelerator = image_build_accelerator(backend, card, fam)
     resident = ensure_sd_server_binary(
         allow_install = False, accelerator = accelerator
     ) or ensure_sd_cpp_binary(allow_install = False, accelerator = accelerator)
-    return bool(resident) and _pin_moved(resident, accelerator)
+    if not resident:
+        return False
+    if _pin_moved(resident, accelerator):
+        return True
+    # The family's mirror build replaces a resident build of the plain request (the upstream ROCm one).
+    return accelerator != preferred_accelerator(
+        image_install_accelerator(backend), card
+    ) and _accelerator_changed(resident, accelerator)
 
 
 def predict_engine(
@@ -1321,8 +1400,8 @@ def predict_engine(
     native_available = native_binary_installed(gpu_ordinal = gpu_ordinal, fam = fam) or (
         _install_allowed()
         and (
-            not native_binary_installed(gpu_ordinal = gpu_ordinal)
-            or _resident_build_upgrades_on_load(gpu_ordinal)
+            not native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
+            or _resident_build_upgrades_on_load(gpu_ordinal, fam)
         )
     )
     choice = select_diffusion_engine(
@@ -1330,7 +1409,7 @@ def predict_engine(
     )
     if choice != ENGINE_SD_CPP and cpu_gguf_native_only(fam, model_kind, backend):
         # Same refusal as selection, so the plan never stages the dense diffusers set.
-        installed = native_binary_installed(gpu_ordinal = gpu_ordinal)
+        installed = native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
         raise ValueError(
             cpu_gguf_refusal(
                 f"the installed sd.cpp build predates '{fam.name}' support"
@@ -1428,9 +1507,8 @@ def annotate_status(status: dict[str, Any]) -> dict[str, Any]:
 
 
 def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
-    """What the Images page needs to offer the engine choice for the loaded pick: the env pin (which wins over a pick),
-    whether the native engine can serve it (a GGUF of a family with sd.cpp assets; the binary is checked on reload, not
-    on a status poll), and whether reloading it there would enable LoRA where this engine cannot apply one."""
+    """Engine-choice status for the Images page: the env pin wins over the pick; native needs a GGUF
+    of an sd.cpp family (binary checked on reload, not on poll); reload may enable LoRA."""
     from .diffusion_lora import supports_lora
 
     fam = None

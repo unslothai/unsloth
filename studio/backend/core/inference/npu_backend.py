@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs FastFlowLM NPU models via a private Lemonade server; loads lemonade:<id>; GGUF unsupported;
-does not import the GPU stack."""
+"""Runs FastFlowLM NPU models, and on Windows AMD's ONNX Runtime GenAI (NPU or NPU + iGPU hybrid)
+models, via a private Lemonade server; loads lemonade:<id>; GGUF unsupported; does not import the
+GPU stack."""
 
 from __future__ import annotations
 
@@ -40,6 +41,11 @@ from core.inference.npu_flm_args import clamp_prefill_chunk, merge_flm_args
 from utils.code_integrity import code_integrity_block_reason, code_integrity_user_message
 from utils.hardware.npu import detect_amd_npu
 from utils.native_path_leases import child_env_without_native_path_secret
+from utils.npu_runtime_config import (
+    FLM_BINARY_ENV,
+    custom_runtime_configured,
+    local_flm_binary,
+)
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -55,6 +61,15 @@ _events = structlog.get_logger(__name__)
 
 MODEL_PREFIX = "lemonade:"
 PROVIDER_TYPE = "lemonade"
+FLM_RECIPE = "flm"
+# Lemonade's ONNX Runtime GenAI (OGA) recipe: ryzenai-server, Windows on XDNA 2 only. Its *-Hybrid
+# models prefill on the NPU and decode on the iGPU; its *-NPU models run on the NPU alone.
+ONNX_RECIPE = "ryzenai-llm"
+# Checkpoint suffixes of AMD's ryzenai-llm builds (amd/<name>-onnx-ryzenai-1.7-hybrid); *-cpu ones
+# run on the CPU, which GGUF already covers, so they are not NPU models.
+_ONNX_EXECUTION = (("-hybrid", "hybrid"), ("-npu", "npu"))
+_ONNX_REPO = re.compile(r"^amd/[^/:]+-onnx-ryzenai-[^/:]*$", re.IGNORECASE)
+_ONNX_NAME = re.compile(r"^[^/:]+-onnx-ryzenai-[^/:]*-(?:hybrid|npu)$", re.IGNORECASE)
 # FastFlowLM publishes its NPU builds as FastFlowLM/<name>-NPU2; Unsloth Studio shows <name>-NPU2.
 _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
@@ -189,6 +204,20 @@ class NpuModel:
     fits_memory: Optional[bool] = None
     # Set on a Q4NX folder converted in Unsloth Studio: {"folder", "base", "problem"}.
     local: Optional[dict[str, Any]] = None
+    # The Lemonade recipe that serves it: FastFlowLM, or ONNX Runtime GenAI (ONNX_RECIPE).
+    recipe: str = FLM_RECIPE
+
+    @property
+    def uses_flm(self) -> bool:
+        """Whether FastFlowLM runs it, so flm_args, its manifests and its catalog apply."""
+        return self.recipe == FLM_RECIPE
+
+    @property
+    def execution(self) -> str:
+        """Where it runs: "npu", or "hybrid" for an ONNX model that decodes on the iGPU."""
+        if self.uses_flm:
+            return "npu"
+        return onnx_execution(self.checkpoint) or "npu"
 
     @property
     def vision(self) -> bool:
@@ -242,6 +271,8 @@ class NpuModel:
             "memory_needed_gb": self.memory_needed_gb,
             "fits_memory": self.fits_memory,
             "local": self.local,
+            "recipe": self.recipe,
+            "execution": self.execution,
         }
 
 
@@ -259,6 +290,8 @@ class ManagedUpstream:
     supports_reasoning: bool
     context_length: Optional[int]
     sampling_model: Optional[str] = None
+    # ryzenai-server reads message content as a string only.
+    text_content_only: bool = False
 
 
 @dataclass
@@ -293,15 +326,28 @@ def is_npu_model_path(model_path: Optional[str]) -> bool:
     return isinstance(model_path, str) and model_path.startswith(MODEL_PREFIX)
 
 
+def onnx_execution(checkpoint: str) -> Optional[str]:
+    """ "hybrid" or "npu" for an AMD ryzenai-llm checkpoint, None for a CPU or unknown build."""
+    text = checkpoint.strip().lower()
+    return next((execution for suffix, execution in _ONNX_EXECUTION if text.endswith(suffix)), None)
+
+
 def looks_like_npu_display_name(name: Optional[str]) -> bool:
-    """A FastFlowLM repo (`FastFlowLM/<name>`) or a bare name ending in `-NPU<n>`, as shown in the app."""
+    """A FastFlowLM repo (`FastFlowLM/<name>`) or a bare name ending in `-NPU<n>`, as shown in the
+    app; or an AMD ONNX repo (`amd/<name>-onnx-ryzenai-...-hybrid`) or its bare name."""
     if not isinstance(name, str):
         return False
     text = name.strip()
+    if _ONNX_REPO.match(text):
+        return onnx_platform() and onnx_execution(text) is not None
     if text.lower().startswith(_REPO_OWNER):
         rest = text[len(_REPO_OWNER) :]
         return bool(rest) and "/" not in rest and ":" not in rest
-    return "/" not in text and ":" not in text and bool(_DISPLAY_NAME_SUFFIX.search(text))
+    if "/" in text or ":" in text:
+        return False
+    return bool(_DISPLAY_NAME_SUFFIX.search(text)) or (
+        onnx_platform() and bool(_ONNX_NAME.match(text))
+    )
 
 
 def model_id_from_path(model_path: str) -> str:
@@ -427,6 +473,20 @@ def _positive_int(value: Any) -> Optional[int]:
     return number if number > 0 else None
 
 
+def onnx_platform() -> bool:
+    """Whether Lemonade's ryzenai-server runs here: it ships for Windows only."""
+    return sys.platform == "win32"
+
+
+def _is_onnx_npu_row(row: dict[str, Any]) -> bool:
+    """An AMD ONNX model that needs the NPU, on a platform that can run it."""
+    return (
+        row.get("recipe") == ONNX_RECIPE
+        and onnx_platform()
+        and onnx_execution(str(row.get("checkpoint") or "")) is not None
+    )
+
+
 def _max_context_length(checkpoint: str, reported: Any) -> Optional[int]:
     reported = _positive_int(reported)
     limit = _FLM_CONTEXT_LIMITS.get(checkpoint)
@@ -478,6 +538,9 @@ class LemonadeNpuBackend:
         return _blocked_message(binary, message) if binary is not None else None
 
     def _flm_binary(self) -> Optional[Path]:
+        local = local_flm_binary()
+        if local is not None:
+            return local if local.is_absolute() and local.is_file() else None
         name = "flm.exe" if sys.platform == "win32" else "flm"
         base = self.root / "cache" / "bin" / "flm" / "npu"
         candidates = sorted(base.rglob(name)) if base.is_dir() else []
@@ -529,7 +592,19 @@ class LemonadeNpuBackend:
             marker = json.loads((self.root / _VALIDATED_MARKER).read_text(encoding = "utf-8"))
         except (OSError, ValueError):
             return None
-        return marker.get("lemond") if isinstance(marker, dict) else None
+        if isinstance(marker, dict) and marker.get("local_flm") == self._local_flm_identity():
+            return marker.get("lemond")
+        return None
+
+    def _local_flm_identity(self) -> Optional[list[Any]]:
+        path = local_flm_binary()
+        if path is None:
+            return None
+        try:
+            info = path.stat()
+        except OSError:
+            return [str(path)]
+        return [str(path), info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
     def _upgrade_pending(self, binary: Optional[Path]) -> bool:
         """Whether the NPU was enabled, but a Studio update has since moved the runtime's pins."""
@@ -612,7 +687,7 @@ class LemonadeNpuBackend:
         upgrade_pending = self._state == "idle" and self._upgrade_pending(binary)
         installed = binary is not None or upgrade_pending
         ready = (
-            self._state == "ready"
+            self._state in ("ready", "installing_onnx")
             or upgrade_pending
             or (self._state == "idle" and installed and validated == str(binary))
         )
@@ -637,6 +712,9 @@ class LemonadeNpuBackend:
         }
 
     def _server_for(self, binary: Path) -> LemonadeServer:
+        local = local_flm_binary()
+        if local is not None and self._flm_binary() is None:
+            raise NpuError(f"{FLM_BINARY_ENV} must be an absolute path to a FastFlowLM executable.")
         return LemonadeServer(
             binary,
             cache_dir = self.root / "cache",
@@ -644,6 +722,7 @@ class LemonadeNpuBackend:
             flm_model_dir = self._flm_model_dir,
             log_dir = self.root.parent / "logs" / "lemonade",
             flm_config_path = self._write_flm_list(),
+            flm_binary = local,
         )
 
     @property
@@ -674,18 +753,42 @@ class LemonadeNpuBackend:
 
     def _require_supported(self) -> None:
         hardware = self.hardware()
-        if not hardware.get("present"):
-            raise NpuError("No AMD Ryzen AI NPU was found on this machine.")
-        if hardware.get("family") == "XDNA2" and hardware.get("enabled") is False:
+        if hardware.get("enabled") is False and (
+            hardware.get("family") == "XDNA2" or custom_runtime_configured()
+        ):
             raise NpuError(
                 "The AMD NPU is turned off by UNSLOTH_STUDIO_ENABLE_NPU. Unset it or set it "
                 "to 1, then restart Unsloth Studio to use the NPU."
             )
-        if not hardware.get("supported"):
+        if hardware.get("supported"):
+            return
+        if not hardware.get("present"):
+            raise NpuError("No AMD Ryzen AI NPU was found on this machine.")
+        raise NpuError(
+            "FastFlowLM needs an XDNA 2 NPU (Ryzen AI 300/400 or Ryzen AI Max); "
+            "this NPU is XDNA 1."
+        )
+
+    def _runtime_npu_backend(self, server: LemonadeServer) -> dict[str, Any]:
+        response = server.request("GET", "/v1/system-info")
+        if _failed(response):
             raise NpuError(
-                "FastFlowLM needs an XDNA 2 NPU (Ryzen AI 300/400 or Ryzen AI Max); "
-                "this NPU is XDNA 1."
+                f"Checking the configured NPU runtime failed: {_error_message(response)}"
             )
+        try:
+            info = response.json()
+            device = info["devices"]["amd_npu"]
+            backend = info["recipes"]["flm"]["backends"]["npu"]
+            if not isinstance(device, dict) or not isinstance(backend, dict):
+                raise TypeError
+        except (KeyError, TypeError, ValueError) as exc:
+            raise NpuError(
+                "The configured Lemonade build did not report a FastFlowLM NPU backend."
+            ) from exc
+        if not device.get("available"):
+            detail = device.get("error") or backend.get("message") or "No usable AMD NPU was found."
+            raise NpuError(f"The configured NPU runtime cannot use this device: {detail}")
+        return backend
 
     def _ensure_running(self) -> LemonadeServer:
         """Start the installed runtime if needed and return its server."""
@@ -709,7 +812,15 @@ class LemonadeNpuBackend:
             self._server = self._server_for(binary)
             try:
                 self._server.start()
+                if custom_runtime_configured():
+                    self._runtime_npu_backend(self._server)
+            except NpuError:
+                self._server.close()
+                self._server = None
+                raise
             except (LemonadeUnavailable, OSError) as exc:
+                if self._server.is_alive():
+                    self._server.close()
                 self._server = None
                 raise NpuError(_lemonade_start_error(binary, exc)) from exc
             return self._server
@@ -729,34 +840,46 @@ class LemonadeNpuBackend:
                 binary = _installer_module().install(self.root, cancel = self._closing)
                 self._state = "starting"
                 server = self._ensure_running()
-                self._state = "installing_flm"
-                response = server.request(
-                    "POST",
-                    "/v1/install",
-                    json_body = {"recipe": "flm", "backend": "npu", "stream": False},
-                    timeout = 900.0,
-                )
-                if _failed(response):
-                    reason = _error_message(response)
-                    raise NpuError(
-                        self._flm_blocked(reason) or f"Installing FastFlowLM failed: {reason}"
+                if local_flm_binary() is None:
+                    self._state = "installing_flm"
+                    response = server.request(
+                        "POST",
+                        "/v1/install",
+                        json_body = {"recipe": "flm", "backend": "npu", "stream": False},
+                        timeout = 900.0,
                     )
-                # lemond keeps the old FastFlowLM and answers success when an update download fails.
-                expected, actual = _pinned_flm_version(), self._flm_version()
-                if expected and actual and actual != expected:
-                    raise NpuError(
-                        f"Updating FastFlowLM to v{expected} failed; v{actual} is still installed. "
-                        "Check the internet connection, then try again."
-                    )
+                    if _failed(response):
+                        reason = _error_message(response)
+                        raise NpuError(
+                            self._flm_blocked(reason) or f"Installing FastFlowLM failed: {reason}"
+                        )
                 self._state = "validating"
-                self._validation = self._validate()
+                if custom_runtime_configured():
+                    backend = self._runtime_npu_backend(server)
+                    if backend.get("state") != "installed":
+                        detail = backend.get("message") or "Lemonade did not install FastFlowLM."
+                        raise NpuError(f"The configured NPU runtime is not ready: {detail}")
+                    self._validation = {"ready": True, "problems": [], "report": backend}
+                else:
+                    # lemond can keep the old FastFlowLM when an update download fails.
+                    expected, actual = _pinned_flm_version(), self._flm_version()
+                    if expected and actual and actual != expected:
+                        raise NpuError(
+                            f"Updating FastFlowLM to v{expected} failed; v{actual} is still installed. "
+                            "Check the internet connection, then try again."
+                        )
+                    self._validation = self._validate()
                 if not self._validation.get("ready"):
                     raise NpuError(
                         " ".join(self._validation.get("problems") or ["NPU validation failed."])
                     )
                 marker = self.root / _VALIDATED_MARKER
                 tmp = marker.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps({"lemond": str(binary)}) + "\n", encoding = "utf-8")
+                tmp.write_text(
+                    json.dumps({"lemond": str(binary), "local_flm": self._local_flm_identity()})
+                    + "\n",
+                    encoding = "utf-8",
+                )
                 tmp.replace(marker)
                 self._state = "ready"
             except NpuError as exc:
@@ -847,8 +970,8 @@ class LemonadeNpuBackend:
                 self._state = "idle"
             self._closing.clear()
 
-    def _flm_rows(self) -> list[dict[str, Any]]:
-        """Every FastFlowLM model lemond knows, including the ones the catalog cannot chat with."""
+    def _rows(self) -> list[dict[str, Any]]:
+        """Every NPU model lemond knows, FastFlowLM's and the ONNX ones it can run here."""
         server = self._ensure_running()
         try:
             response = server.request("GET", "/v1/models?show_all=true", timeout = 60.0)
@@ -859,13 +982,49 @@ class LemonadeNpuBackend:
         return [
             row
             for row in response.json().get("data") or []
-            if isinstance(row, dict) and row.get("recipe") == "flm"
+            if isinstance(row, dict) and (row.get("recipe") == FLM_RECIPE or _is_onnx_npu_row(row))
         ]
 
+    def _flm_rows(self) -> list[dict[str, Any]]:
+        """Every FastFlowLM model lemond knows, including the ones the catalog cannot chat with."""
+        return [row for row in self._rows() if row.get("recipe") == FLM_RECIPE]
+
+    def _onnx_models(
+        self, rows: list[dict[str, Any]], window_gb: Optional[float]
+    ) -> list[NpuModel]:
+        """The ONNX Runtime GenAI chat models; lemond downloads them from Hugging Face itself."""
+        models = []
+        for row in rows:
+            # ryzenai-server takes string message content only, so no image input.
+            labels = tuple(str(label) for label in row.get("labels") or () if label != "vision")
+            if "chat" not in labels or _EXCLUDED_LABELS.intersection(labels):
+                continue
+            size = row.get("size")
+            size_gb = float(size) if isinstance(size, (int, float)) else None
+            checkpoint = str(row.get("checkpoint") or "")
+            models.append(
+                NpuModel(
+                    id = str(row.get("id")),
+                    checkpoint = checkpoint,
+                    size_gb = size_gb,
+                    downloaded = bool(row.get("downloaded")),
+                    labels = labels,
+                    max_context_length = _positive_int(row.get("max_context_window")),
+                    # The checkpoint is the Hugging Face repo lemond pulls (amd/<name>-onnx-...).
+                    hf_repo = checkpoint.partition(":")[0] or None,
+                    memory_needed_gb = npu_memory.npu_memory_needed_gb(size_gb),
+                    fits_memory = npu_memory.fits_npu_memory(size_gb, window_gb),
+                    recipe = ONNX_RECIPE,
+                )
+            )
+        return models
+
     def catalog(self) -> list[NpuModel]:
-        rows = self._flm_rows()
+        all_rows = self._rows()
+        rows = [row for row in all_rows if row.get("recipe") == FLM_RECIPE]
         models: list[NpuModel] = []
         flm_binary = self._flm_binary()
+        custom_runtime = custom_runtime_configured()
         window_gb = npu_memory.npu_memory_window_gb(npu_memory.system_ram_gb())
         for row in rows:
             # A registered conversion is listed from the acting account's exports below.
@@ -880,7 +1039,9 @@ class LemonadeNpuBackend:
             size_gb = float(size) if isinstance(size, (int, float)) else None
             checkpoint = str(row.get("checkpoint") or "")
             downloaded = bool(row.get("downloaded"))
-            files = None if downloaded else self._model_files(checkpoint, flm_binary)
+            files = (
+                None if downloaded or custom_runtime else self._model_files(checkpoint, flm_binary)
+            )
             hf_repo, hf_revision = read_model_repo(flm_binary, checkpoint)
             models.append(
                 NpuModel(
@@ -900,6 +1061,11 @@ class LemonadeNpuBackend:
                 )
             )
         models.extend(self._local_rows(models, window_gb))
+        models.extend(
+            self._onnx_models(
+                [row for row in all_rows if row.get("recipe") == ONNX_RECIPE], window_gb
+            )
+        )
         return sorted(models, key = lambda model: (not model.downloaded, model.id))
 
     def _local_rows(self, catalog: list[NpuModel], window_gb: Optional[float]) -> list[NpuModel]:
@@ -1110,7 +1276,7 @@ class LemonadeNpuBackend:
         for model in self.catalog():
             if model.id == model_id:
                 return model
-        raise NpuError(f"{model_id} is not in the FastFlowLM catalog.")
+        raise NpuError(f"{model_id} is not in the NPU catalog.")
 
     def _refuse_local_while_downloading(self) -> None:
         # Listing a conversion restarts lemond, which would kill a running pull.
@@ -1154,8 +1320,12 @@ class LemonadeNpuBackend:
             raise NpuError(f"{model_id} is a converted model already on this device.")
         model = self._model(model_id)
         server = self._ensure_running()
+        # lemond pulls ONNX models from Hugging Face itself, resuming partial files.
+        lemond_pulls = custom_runtime_configured() or not model.uses_flm
         files = (
-            None if model.downloaded else self._model_files(model.checkpoint, self._flm_binary())
+            None
+            if model.downloaded or lemond_pulls
+            else self._model_files(model.checkpoint, self._flm_binary())
         )
         if files is not None:
             try:
@@ -1165,7 +1335,7 @@ class LemonadeNpuBackend:
             except FlmDownloadError as exc:
                 raise NpuError(str(exc)) from exc
             yield {"event": "finishing", "percent": 99}
-        elif not model.downloaded:
+        elif not model.downloaded and not lemond_pulls:
             logger.warning(
                 "FastFlowLM's file list is unreadable; lemond downloads %s, without resume",
                 model.id,
@@ -1302,7 +1472,8 @@ class LemonadeNpuBackend:
         try:
             rows = [
                 row
-                for row in self._flm_rows()
+                # ONNX models too: lemond keeps their Hugging Face files in its own cache.
+                for row in self._rows()
                 if row.get("downloaded") or row.get("checkpoint") in on_disk
             ]
         except (NpuError, LemonadeUnavailable) as exc:
@@ -1359,29 +1530,38 @@ class LemonadeNpuBackend:
                     raise NpuError(str(model.local["problem"]))
                 if not model.downloaded:
                     raise NpuError(f"{model.id} is not downloaded yet.")
-                files = (
-                    self._local_files(local)
-                    if local is not None
-                    else self._model_files(model.checkpoint, self._flm_binary())
-                )
+                if local is not None:
+                    files = self._local_files(local)
+                elif model.uses_flm:
+                    files = self._model_files(model.checkpoint, self._flm_binary())
+                else:
+                    files = None
                 # Unload first so the free-RAM sample excludes the old weights and caches.
                 if self._loaded is not None:
                     replaced = True
                     self.unload()
                     self._raise_if_load_cancelled(model_id)
                 server = self._ensure_running()
-                plan = plan_context(model, files, context_length)
-                ctx = plan.context_length
+                if not model.uses_flm:
+                    self._install_onnx_runtime(server, model_id)
+                    self._raise_if_load_cancelled(model_id)
+                ctx, fits = self._context_for(model, files, context_length)
                 replaced = True
                 self._raise_if_load_cancelled(model_id)
-                json_body = {"model_name": model.id, "ctx_size": ctx, "save_options": False}
-                if flm_args:
+                json_body = {"model_name": model.id, "save_options": False}
+                if ctx is not None:
+                    json_body["ctx_size"] = ctx
+                if flm_args and model.uses_flm:
                     # lemond gets the chunk held to the context this load resolved (only the load
                     # knows it under Auto); the resident keeps the one asked for, as settings saved it.
                     json_body["flm_args"] = clamp_prefill_chunk(
                         merge_flm_args(self._saved_flm_args(server, model.id), flm_args), ctx
                     )
-                server.note(f"Loading {model.id} with a {ctx}-token context")
+                server.note(
+                    f"Loading {model.id} with a {ctx}-token context"
+                    if ctx is not None
+                    else f"Loading {model.id} with its default context"
+                )
                 window = server.open_window()
                 with server.backend_output(window):
                     response = server.request(
@@ -1405,8 +1585,8 @@ class LemonadeNpuBackend:
                         requested_context_length = (
                             context_length if context_length and context_length > 0 else None
                         ),
-                        flm_args = flm_args or None,
-                        fitted_context_length = plan.fits,
+                        flm_args = (flm_args or None) if model.uses_flm else None,
+                        fitted_context_length = fits,
                     )
                     self._loading = None
                     loaded = True
@@ -1422,6 +1602,43 @@ class LemonadeNpuBackend:
                 if replaced and not loaded and self._server is not None:
                     # lemond may have loaded the replacement before failing its health check.
                     self._server.stop()
+
+    @staticmethod
+    def _context_for(
+        model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
+    ) -> tuple[Optional[int], Optional[int]]:
+        """The context to load with and the free-memory fit, as ``plan_context`` gives them.
+        ONNX models have no FastFlowLM KV layout to price: they take the context asked for, held
+        to their limit, and otherwise lemond's default (None leaves ctx_size out)."""
+        if model.uses_flm:
+            plan = plan_context(model, files, requested)
+            return plan.context_length, plan.fits
+        if not requested or requested <= 0:
+            return None, None
+        limit = model.max_context_length
+        return (min(requested, limit) if limit else requested), None
+
+    def _install_onnx_runtime(self, server: LemonadeServer, model_id: str) -> None:
+        """Install ryzenai-server (ONNX Runtime GenAI) before the first ONNX load. lemond would
+        otherwise download it inside /v1/load, where a slow link looks like a hung load."""
+        previous, self._state = self._state, "installing_onnx"
+        try:
+            response = server.request(
+                "POST",
+                "/v1/install",
+                json_body = {"recipe": ONNX_RECIPE, "backend": "npu", "stream": False},
+                timeout = 900.0,
+            )
+        except LemonadeUnavailable as exc:
+            self._raise_if_load_cancelled(model_id)
+            raise NpuError(f"Installing the ONNX Runtime GenAI server failed: {exc}") from exc
+        finally:
+            self._state = previous
+        self._raise_if_load_cancelled(model_id)
+        if _failed(response):
+            raise NpuError(
+                f"Installing the ONNX Runtime GenAI server failed: {_error_message(response)}"
+            )
 
     def _raise_if_load_cancelled(self, model_id: str) -> None:
         if self._load_cancelled.is_set():
@@ -1524,6 +1741,7 @@ class LemonadeNpuBackend:
             supports_reasoning = model.reasoning,
             context_length = resident.context_length,
             sampling_model = model.sampling_id,
+            text_content_only = not model.uses_flm,
         )
 
 

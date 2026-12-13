@@ -13,6 +13,7 @@ import threading
 import types
 from functools import lru_cache
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MASTER_ENV = "UNSLOTH_H3_FLASHINFER"
 PRE_ENV = "UNSLOTH_H3_FI_PRE"
@@ -95,6 +96,9 @@ def flashinfer_unavailable(device: Any = None) -> Optional[str]:
     if cap != (12, 0):
         return f"FlashInfer's MiniMax-H3 operators are sm_120 only (this device is sm_{cap[0]}{cap[1]})"
     try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
         import flashinfer
         from flashinfer import diffusion_ops as fd
     except Exception as exc:  # noqa: BLE001
@@ -141,6 +145,9 @@ def _calibrated(key: tuple, amax_fn, margin: float, device: Any) -> tuple:
 def register_ops() -> bool:
     import torch
     import torch.nn.functional as F
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     from flashinfer import diffusion_ops as fd
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -615,7 +622,7 @@ def _fi_block_forward(
         attention_mask is not None
         or hidden_states.dim() != 3
         or hidden_states.dtype != torch.bfloat16
-        or (not torch.compiler.is_compiling() and mods[0].shape[0] > ADALN_ROWS)
+        or (not _thread_compiling() and mods[0].shape[0] > ADALN_ROWS)
     ):
         if _CFG["released"]:
             raise RuntimeError(

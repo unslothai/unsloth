@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import base64
 import dataclasses
 import gc
 import json
+import os
 import weakref
 from pathlib import Path
 
@@ -187,24 +189,30 @@ def _rollout(
     )
 
 
+@pytest.fixture(autouse = True)
+def isolated_project_workspaces(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(tmp_path / "Documents"))
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+
+
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def cursor_home(tmp_path, monkeypatch):
     home = tmp_path / "cursor"
-    monkeypatch.setenv(cursor.SOURCE.home_env, str(home))
+    monkeypatch.setenv(cursor.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -483,6 +491,89 @@ def test_claude_harness_records_and_compaction_keep_one_conversation(claude_home
     assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
 
 
+def _attachment(uuid, parent):
+    return {"type": "attachment", "uuid": uuid, "parentUuid": parent, "attachment": {}}
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at2", "at1"), _attachment("at1", "r1")],
+        [_attachment("at3", "at2"), _attachment("at2", "at1"), _attachment("at1", "r1")],
+        [
+            _attachment("at3", "at1"),
+            _attachment("other", "r1"),
+            _attachment("at1", "r1"),
+            _attachment("at2", "at3"),
+        ],
+    ],
+    ids = ["one-hop", "several-hops", "interleaved"],
+)
+def test_claude_attachments_written_before_their_parent_keep_one_conversation(
+    claude_home, attachments
+):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst(
+                "a1",
+                [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"cmd": "ls"}}],
+                parent = "u1",
+            ),
+            c_user(
+                "r1",
+                [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}],
+                parent = "a1",
+            ),
+            *attachments,
+            c_asst("a2", [{"type": "text", "text": "Done."}], parent = attachments[0]["uuid"]),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, ids[0], ids[1]]
+
+
+def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "u1"),
+            c_user("u2", "two", parent = "at1"),
+            _attachment("at1", "a1"),
+            c_asst("a2", [{"type": "text", "text": "B"}], parent = "u2"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at1", "at1")],
+        [_attachment("at1", "at2"), _attachment("at2", "at1")],
+    ],
+    ids = ["self", "cycle"],
+)
+def test_claude_cyclic_forward_parents_end_at_a_root(claude_home, attachments):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            *attachments,
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "at1"),
+            c_user("u2", "two", parent = "a1"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, None, ids[1]]
+
+
 def test_claude_rewind_compaction_uses_its_logical_parent(claude_home):
     path = _session(
         claude_home,
@@ -713,6 +804,52 @@ def test_cursor_reads_the_query_and_strips_injected_context(cursor_home):
     assert t.messages[1]["parentId"] == t.messages[0]["id"]
 
 
+def test_cursor_keeps_pasted_images(cursor_home):
+    project = cursor_home / "projects" / "p"
+    image = project / "assets" / "image-1.png"
+    image.parent.mkdir(parents = True)
+    image.write_bytes(base64.b64decode(PNG))
+    path = _write(
+        project / "agent-transcripts" / "s1" / "s1.jsonl",
+        [
+            k_turn(
+                "user",
+                "[Image]\n<image_files>\nThe following images were provided by the user and saved"
+                f" to the workspace for future use:\n1. {image}\n2. {project}/assets/gone.png\n"
+                "</image_files>\n<user_query>\nWhy does this button look broken?\n</user_query>",
+            ),
+            k_turn("assistant", "The padding is off."),
+        ],
+    )
+    t = cursor.read_transcript(path, "t", "s1")
+
+    assert t.messages[0]["content"] == [
+        {"type": "image", "image": f"data:image/png;base64,{PNG}"},
+        {"type": "text", "text": "Why does this button look broken?"},
+    ]
+    assert t.title == "Why does this button look broken?"
+
+
+def test_cursor_drops_the_placeholder_beside_an_image_only_paste(cursor_home):
+    project = cursor_home / "projects" / "p"
+    image = project / "assets" / "image-1.png"
+    image.parent.mkdir(parents = True)
+    image.write_bytes(base64.b64decode(PNG))
+    pasted = f"[Image]\n<image_files>\n1. {image}\n</image_files>\n<user_query>\n</user_query>"
+    path = _write(
+        project / "agent-transcripts" / "s1" / "s1.jsonl",
+        [
+            k_turn("user", pasted),
+            k_turn("assistant", "A button."),
+            k_turn("user", pasted.replace(str(image), str(project / "assets" / "gone.png"))),
+        ],
+    )
+    t = cursor.read_transcript(path, "t", "s1")
+
+    assert t.messages[0]["content"] == [{"type": "image", "image": f"data:image/png;base64,{PNG}"}]
+    assert len(t.messages) == 3 and t.messages[2]["content"][0]["type"] == "text"
+
+
 def test_codex_replays_events_not_the_injected_context(codex_home):
     t = codex.read_transcript(_rollout(codex_home), "t", "s1")
 
@@ -743,7 +880,7 @@ def test_codex_groups_by_cwd_and_skips_subagents(codex_home, monkeypatch):
     projects = {p.name: sorted(s.name for s in p.sessions) for p in codex.list_projects(codex_home)}
     assert projects == {
         "app": ["rollout-2026-09-22T12-00-00-a.jsonl", "rollout-2026-09-22T12-00-00-b.jsonl"],
-        "srv-api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
+        "/srv/api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
     }
 
 
@@ -767,7 +904,7 @@ def test_codex_without_a_zstd_decoder_warns_instead_of_failing(codex_home, monke
     real_import = builtins.__import__
 
     def no_zstd(name, *args, **kwargs):
-        if name in ("zstandard", "compression"):
+        if name in ("zstandard", "compression", "backports"):
             raise ImportError(name)
         return real_import(name, *args, **kwargs)
 
@@ -775,6 +912,102 @@ def test_codex_without_a_zstd_decoder_warns_instead_of_failing(codex_home, monke
     summary = run_import(codex.SOURCE)
     assert summary.new_chats == 0
     assert summary.warnings and "zstandard" in summary.warnings[0]
+
+
+def _fake_zstandard(monkeypatch, stream_reader):
+    import sys
+    import types
+
+    fake = types.ModuleType("zstandard")
+    fake.ZstdError = type("ZstdError", (Exception,), {})
+    fake.ZstdDecompressor = lambda: types.SimpleNamespace(stream_reader = stream_reader)
+    monkeypatch.setitem(sys.modules, "compression", None)
+    monkeypatch.setitem(sys.modules, "backports", None)
+    monkeypatch.setitem(sys.modules, "zstandard", fake)
+    return fake
+
+
+def _ends_badly(head: bytes, error: Exception):
+    import io
+    class EndsBadly(io.BytesIO):
+        def read(self, size = -1):
+            return super().read(size) or self._fail()
+
+        def read1(self, size = -1):
+            return super().read1(size) or self._fail()
+
+        def readinto(self, buf):
+            return super().readinto(buf) or self._fail()
+
+        def _fail(self):
+            raise error
+
+    return EndsBadly(head)
+
+
+def test_codex_a_corrupt_zst_rollout_is_skipped_without_crashing(client, codex_home, monkeypatch):
+    fake = _fake_zstandard(
+        monkeypatch, lambda _raw: _ends_badly(b"", fake.ZstdError("corrupt archive"))
+    )
+    _rollout(codex_home, sid = "ok")
+    bad = _rollout(codex_home, cwd = "/srv/api", sid = "bad")
+    bad.rename(bad.with_name(bad.name + ".zst"))
+
+    assert len(codex.list_projects(codex_home)) == 2
+    response = client.post("/api/import/codex")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["new_chats"], body["skipped"], body["warnings"]) == (1, 1, [])
+
+
+def test_codex_a_truncated_zst_rollout_keeps_its_decoded_prefix(codex_home, monkeypatch):
+    path = _rollout(codex_home)
+    head = b"".join(path.read_bytes().splitlines(keepends = True)[:4])
+    path.rename(path.with_name(path.name + ".zst"))
+    fake = _fake_zstandard(
+        monkeypatch, lambda _raw: _ends_badly(head, fake.ZstdError("truncated frame"))
+    )
+
+    summary = run_import(codex.SOURCE)
+
+    assert (summary.new_chats, summary.messages, summary.warnings) == (1, 1, [])
+    assert _messages(codex.SOURCE, "019a")[0]["content"] == [
+        {"type": "text", "text": "List the files"}
+    ]
+
+
+def _real_zstd():
+    for name in ("compression.zstd", "backports.zstd"):
+        try:
+            return __import__(name, fromlist = ["zstd"])
+        except ImportError:
+            pass
+    pytest.skip("no stdlib-style zstd module")
+
+
+@pytest.mark.parametrize("cut", [None, 0.5])
+def test_codex_a_real_zst_rollout_imports_with_the_installed_decoder(codex_home, cut):
+    zstd = _real_zstd()
+    path = _rollout(codex_home)
+    blob = zstd.compress(path.read_bytes())
+    path.with_name(path.name + ".zst").write_bytes(blob[: int(len(blob) * cut)] if cut else blob)
+    path.unlink()
+
+    summary = run_import(codex.SOURCE)
+
+    assert summary.warnings == []
+    assert summary.new_chats == (0 if cut else 1)
+
+
+def test_codex_a_valid_zst_rollout_still_imports(codex_home, monkeypatch):
+    _fake_zstandard(monkeypatch, lambda raw: raw)
+    path = _rollout(codex_home)
+    path.rename(path.with_name(path.name + ".zst"))
+
+    summary = run_import(codex.SOURCE)
+
+    assert (summary.new_chats, summary.messages, summary.warnings) == (1, 4, [])
 
 
 # Discovery
@@ -815,6 +1048,46 @@ def test_import_groups_by_project_and_a_second_run_is_a_no_op(claude_home):
     assert studio_db.get_chat_project(project_id_for(claude.SOURCE, "-Users-me-app"))[
         "name"
     ].startswith("Claude · ")
+
+
+@pytest.mark.parametrize("missing", ["root", "sandbox"])
+def test_reimport_continues_when_an_existing_workspace_is_unavailable(
+    claude_home, tmp_path, missing
+):
+    first = _session(claude_home)
+    second = _session(claude_home, slug = "-Users-me-zebra", sid = "s2")
+    run_import(claude.SOURCE)
+    project_id = project_id_for(claude.SOURCE, "-Users-me-app")
+    studio_db.update_chat_project(
+        project_id,
+        {"name": "Renamed", "instructions": "Keep these instructions", "archived": True},
+    )
+    before = studio_db.get_chat_project(project_id)
+    root = Path(before["rootPath"])
+    assert root.is_relative_to(tmp_path)
+    (root / "sandbox" / "keep.txt").write_text("Project files", encoding = "utf-8")
+    unavailable = root if missing == "root" else root / "sandbox"
+    moved = tmp_path / "disconnected"
+    unavailable.rename(moved)
+
+    for path in (first, second):
+        _append(path, [c_user("u2", "More", parent = "a1", ts = "2026-08-01T10:00:02Z")])
+    summary = run_import(claude.SOURCE)
+    again = run_import(claude.SOURCE)
+
+    assert (summary.projects, summary.chats, summary.new_chats, summary.messages) == (2, 2, 0, 2)
+    assert summary.warnings == []
+    assert (again.new_chats, again.messages, again.warnings) == (0, 0, [])
+    for sid in ("s1", "s2"):
+        messages = _messages(claude.SOURCE, sid)
+        assert len(messages) == 3
+        assert messages[-1]["content"] == [{"type": "text", "text": "More"}]
+    after = studio_db.get_chat_project(project_id)
+    for field in ("name", "instructions", "archived", "createdAt", "rootPath"):
+        assert after[field] == before[field]
+    assert not unavailable.exists()
+    preserved_sandbox = moved / "sandbox" if missing == "root" else moved
+    assert (preserved_sandbox / "keep.txt").read_text(encoding = "utf-8") == "Project files"
 
 
 def test_reimport_appends_new_turns_and_keeps_studio_edits(claude_home):
@@ -1103,6 +1376,112 @@ def test_codex_reads_archived_rollouts_once(codex_home):
         "rollout-2026-09-22T12-00-00-a.jsonl",
         "rollout-2026-09-22T12-00-00-b.jsonl",
     ]
+
+
+def test_codex_finds_chats_unsloth_start_persisted(client, codex_home):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    _rollout(codex_home, sid = "mine")
+    _rollout(managed, cwd = "/Users/me/other", sid = "launched")
+    _rollout(managed, sid = "mine")
+
+    assert client.get("/api/import/codex/status").json()["available"] is True
+    body = client.post("/api/import/codex").json()
+    assert (body["projects"], body["chats"], body["new_chats"]) == (2, 2, 2)
+    assert {t["id"] for t in studio_db.list_chat_threads()} == {
+        thread_id_for(codex.SOURCE, "mine"),
+        thread_id_for(codex.SOURCE, "launched"),
+    }
+    again = client.post("/api/import/codex").json()
+    assert (again["chats"], again["new_chats"], again["messages"]) == (2, 0, 0)
+
+
+def test_codex_home_pointing_at_the_managed_home_counts_once(client, monkeypatch):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(managed))
+    _rollout(managed, sid = "launched")
+
+    assert client.get("/api/import/codex/status").json() == {"available": True, "chats": 1}
+    assert client.post("/api/import/codex").json()["chats"] == 1
+
+
+def test_codex_without_a_managed_home_lists_only_the_default_home(codex_home):
+    _rollout(codex_home, sid = "mine")
+    listed = []
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listed.append(home) or codex.SOURCE.list_projects(home),
+    )
+
+    assert run_import(source).new_chats == 1
+    assert listed == [codex_home]
+
+
+def _longer_rollout(home, mtime):
+    path = _rollout(home, sid = "mine")
+    _append(
+        path,
+        [
+            x_line("event_msg", {"type": "user_message", "message": "One more"}),
+            x_line(
+                "response_item",
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "One more"}],
+                },
+            ),
+        ],
+    )
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.mark.parametrize("newer", ["managed", "default"])
+def test_codex_thread_in_both_homes_imports_the_newer_copy(codex_home, newer):
+    from utils.paths import auth_root
+
+    homes = {"managed": auth_root() / "agents" / "codex", "default": codex_home}
+    older = homes["default" if newer == "managed" else "managed"]
+    os.utime(_rollout(older, sid = "mine"), (1_000_000, 1_000_000))
+    _longer_rollout(homes[newer], 2_000_000)
+
+    summary = run_import(codex.SOURCE)
+    assert (summary.chats, summary.new_chats) == (1, 1)
+    assert "One more" in json.dumps(_messages(codex.SOURCE, "mine"))
+
+
+def test_codex_dangling_rollout_in_one_home_does_not_stop_the_import(client, codex_home):
+    from utils.paths import auth_root
+
+    _rollout(codex_home, sid = "mine")
+    gone = _rollout(auth_root() / "agents" / "codex", sid = "gone")
+    link = gone.with_name(gone.name.replace("gone", "dangling"))
+    link.symlink_to(gone.with_name("missing.jsonl"))
+
+    body = client.post("/api/import/codex").json()
+    assert (body["chats"], body["new_chats"]) == (2, 2)
+    assert [w.split(":")[0] for w in body["warnings"]] == [link.name]
+
+
+def test_claude_session_in_two_project_folders_keeps_the_longer_history(claude_home):
+    _session(claude_home, slug = "-Users-me-a")
+    _session(
+        claude_home,
+        slug = "-Users-me-b",
+        records = [
+            c_user("u1", "Fix the header"),
+            c_asst("a1", [{"type": "text", "text": "Fixed it."}], parent = "u1"),
+            c_user("u2", "And the footer", parent = "a1", ts = "2026-08-01T10:00:02Z"),
+            c_asst(
+                "a2", [{"type": "text", "text": "Done."}], parent = "u2", ts = "2026-08-01T10:00:03Z"
+            ),
+        ],
+    )
+    run_import(claude.SOURCE)
+    assert len(_messages(claude.SOURCE, "s1")) == 4
 
 
 def _continuation(home, name, thread, base_thread, cut, text):
@@ -1653,3 +2032,25 @@ def test_a_cyclic_parent_chain_reimports_instead_of_looping(claude_home):
     assert summary.messages == 2
     assert {"cycle-x", "cycle-y"} <= set(rows)
     assert all(m["parentId"] is None or m["parentId"] in rows for m in rows.values())
+
+
+def test_merging_homes_keeps_project_migration_details(tmp_path):
+    from core.external_import import SourceProject
+
+    mine, managed = tmp_path / "mine", tmp_path / "managed"
+    a, b = _write(mine / "a.jsonl", [{}]), _write(managed / "b.jsonl", [{}])
+    app = SourceProject(
+        "app", "Codex · app", [a], moved_from = {a: "old-slug"}, legacy_name = "Codex · -Users-me-app"
+    )
+    listings = {mine: [app], managed: [SourceProject("other", "Codex · other", [b])]}
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listings[home],
+        session_key = lambda path: path.name,
+        managed_homes = lambda: [managed],
+    )
+    assert {p.slug: p for p in source.projects(mine)}["app"].moved_from == {a: "old-slug"}
+    merged = dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    got = {p.slug: (p.moved_from, p.legacy_name, p.sessions) for p in merged}
+    assert got["app"][:2] == ({a: "old-slug"}, "Codex · -Users-me-app")
+    assert got["other"][2] == [b]

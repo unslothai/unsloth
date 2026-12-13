@@ -75,33 +75,43 @@ def _attn_chunk() -> int:
 def _sink_attention_chunk(
     q, kv, block_bias, sinks, q_start, full_seq, window, scaling, dropout_p, training
 ):
-    """Sink-softmax attention for query rows [q_start, q_start + q.shape[2]): q [B, H, rows, D], kv
-    [B, 1, full_seq + n_blocks, D] (K == V), block_bias [B, 1, rows, n_blocks]; returns [B, rows,
-    H, D]."""
+    """Sink-softmax attention for query rows from q_start: q [B, H, rows, D], kv [B, 1, full_seq +
+    n_blocks, D] (K == V), block_bias [B, 1, rows, n_blocks]; returns [B, rows, H, D]. Only the
+    causal / sliding-window token keys [lo, hi) and the compressed block keys are scored: every
+    other token key is masked to a zero probability, so dropping it gives the same output."""
     batch, _, rows, _ = q.shape
     dtype = q.dtype
+    hi = min(full_seq, q_start + rows)
+    lo = 0 if window is None else min(hi, max(0, q_start - window + 1))
+    width = hi - lo
+    extra = kv.shape[2] - full_seq
+    if lo == 0 and hi == full_seq:
+        keys = kv
+    elif extra > 0:
+        keys = torch.cat([kv[:, :, lo:hi], kv[:, :, full_seq:]], dim = 2)
+    else:
+        keys = kv[:, :, lo:hi]
     q_idx = torch.arange(q_start, q_start + rows, device = q.device)
-    k_idx = torch.arange(full_seq, device = q.device)
+    k_idx = torch.arange(lo, hi, device = q.device)
     diff = q_idx[:, None] - k_idx[None, :]
     keep = diff >= 0
     if window is not None:
         keep = keep & (diff < window)
-    mask = torch.zeros((1, 1, rows, full_seq), dtype = dtype, device = q.device)
-    mask.masked_fill_(~keep.view(1, 1, rows, full_seq), torch.finfo(dtype).min)
-    extra = kv.shape[2] - full_seq
+    mask = torch.zeros((1, 1, rows, width), dtype = dtype, device = q.device)
+    mask.masked_fill_(~keep.view(1, 1, rows, width), torch.finfo(dtype).min)
     if extra > 0:
         if block_bias is not None:
             mask = torch.cat([mask.expand(batch, -1, -1, -1), block_bias.to(dtype)], dim = -1)
         else:
             mask = F.pad(mask, (0, extra), value = 0.0)
 
-    logits = torch.matmul(q, kv.transpose(2, 3)) * scaling + mask
+    logits = torch.matmul(q, keys.transpose(2, 3)) * scaling + mask
     sink = sinks.reshape(1, -1, 1, 1).expand(batch, -1, rows, -1)
     combined = torch.cat([logits, sink], dim = -1)
     combined = combined - combined.max(dim = -1, keepdim = True).values
     probs = F.softmax(combined, dim = -1, dtype = combined.dtype)[..., :-1]
-    probs = F.dropout(probs, p = dropout_p, training = training).to(kv.dtype)
-    return torch.matmul(probs, kv).transpose(1, 2).contiguous()
+    probs = F.dropout(probs, p = dropout_p, training = training).to(keys.dtype)
+    return torch.matmul(probs, keys).transpose(1, 2).contiguous()
 
 
 def _refuse_dropout(dropout_p, training):
@@ -111,10 +121,17 @@ def _refuse_dropout(dropout_p, training):
         )
 
 
-def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, needs):
-    """Backward of a query-chunked op: recomputes each chunk and accumulates input grads; run(start,
-    end, *rows, *full) -> [B, rows, H, D]; row_inputs sliced on dim 2, full_inputs not; needs is
-    ctx.needs_input_grad for row_inputs + full_inputs."""
+def _recompute_rows(
+    chunk,
+    full_seq,
+    run,
+    grad_out,
+    row_inputs,
+    full_inputs,
+    needs,
+    first_spans = None,
+):
+    """first_spans(start, end) -> [(lo, hi), ...]: the only dim 2 ranges of full_inputs[0] a chunk reads."""
     row_need, full_need = needs[: len(row_inputs)], needs[len(row_inputs) :]
     row_grads = [torch.zeros_like(t) if n else None for t, n in zip(row_inputs, row_need)]
     full_grads = [
@@ -127,7 +144,19 @@ def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, nee
             rows = [
                 t[:, :, start:end].detach().requires_grad_(n) for t, n in zip(row_inputs, row_need)
             ]
-            full = [t.detach().requires_grad_(n) for t, n in zip(full_inputs, full_need)]
+            full = [t.detach() for t in full_inputs]
+            spans = None if first_spans is None else first_spans(start, end)
+            if spans is not None:
+                merged = []
+                for lo, hi in spans:
+                    if merged and merged[-1][1] == lo:
+                        merged[-1] = (merged[-1][0], hi)
+                    else:
+                        merged.append((lo, hi))
+                spans = merged
+                parts = [full[0][:, :, lo:hi] for lo, hi in spans]
+                full[0] = (parts[0] if len(parts) == 1 else torch.cat(parts, dim = 2)).detach()
+            full = [t.requires_grad_(n) for t, n in zip(full, full_need)]
             out = run(start, end, *rows, *full)
             wanted = [t for t in rows + full if t.requires_grad]
             grads = iter(torch.autograd.grad(out, wanted, grad_out[:, start:end]))
@@ -135,8 +164,17 @@ def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, nee
             if t.requires_grad:
                 row_grads[i][:, :, start:end] = next(grads)
         for i, t in enumerate(full):
-            if t.requires_grad:
-                full_grads[i] += next(grads).float()
+            if not t.requires_grad:
+                continue
+            grad = next(grads)
+            if i == 0 and spans is not None:
+                offset = 0
+                for lo, hi in spans:
+                    full_grads[0][:, :, lo:hi] += grad[:, :, offset : offset + hi - lo]
+                    offset += hi - lo
+            else:
+                full_grads[i] += grad.float()
+            del grad
     full_grads = [g if g is None else g.to(t.dtype) for g, t in zip(full_grads, full_inputs)]
     return row_grads, full_grads
 
@@ -176,15 +214,28 @@ class _ChunkedSinkAttention(torch.autograd.Function):
         q, kv, sinks, block_bias = ctx.saved_tensors
         full_seq = q.shape[2]
 
-        def run(start, end, q_rows, kv_full, sinks_full):
+        window = ctx.window
+        extra = kv.shape[2] - full_seq
+
+        def visible(start, end):
+            # As in _sink_attention_chunk.
+            return 0 if window is None else min(end, max(0, start - window + 1))
+
+        def spans(start, end):
+            lo = visible(start, end)
+            return [(lo, end), (full_seq, full_seq + extra)] if extra > 0 else [(lo, end)]
+
+        def run(start, end, q_rows, kv_rows, sinks_full):
+            # kv_rows = keys [lo, end) then the compressed tail; positions rebased by lo.
+            lo = visible(start, end)
             bias = None if block_bias is None else block_bias[:, :, start:end]
             return _sink_attention_chunk(
                 q_rows,
-                kv_full,
+                kv_rows,
                 bias,
                 sinks_full,
-                start,
-                full_seq,
+                start - lo,
+                end - lo,
                 ctx.window,
                 ctx.scaling,
                 0.0,
@@ -192,15 +243,14 @@ class _ChunkedSinkAttention(torch.autograd.Function):
             )
 
         (gq,), (gkv, gsinks) = _recompute_rows(
-            ctx.chunk, full_seq, run, grad_out, [q], [kv, sinks], ctx.needs_input_grad[:3]
+            ctx.chunk, full_seq, run, grad_out, [q], [kv, sinks], ctx.needs_input_grad[:3], spans
         )
         return gq, gkv, gsinks, None, None, None, None
 
 
 def _sink_attention(q, kv, block_bias, sinks, window, scaling, dropout_p, training):
-    """Query-chunked sink attention so the score matrix is [H/cp, chunk, S] rather than [H/cp, S,
-    S]; with grad, chunks are recomputed in backward (_ChunkedSinkAttention), keeping peak memory
-    O(chunk * S) per layer."""
+    """Query-chunked sink attention: scores are [H/cp, chunk, S] not [H/cp, S, S]; with grad, chunks
+    are recomputed in backward (_ChunkedSinkAttention) for O(chunk * S) memory."""
     _refuse_dropout(dropout_p, training)
     full_seq = q.shape[2]
     chunk = _attn_chunk()
@@ -226,6 +276,33 @@ def _sink_attention(q, kv, block_bias, sinks, window, scaling, dropout_p, traini
     return outs[0] if len(outs) == 1 else torch.cat(outs, dim = 1)
 
 
+def _gather_position_ids(position_ids, group):
+    pos_local = position_ids.contiguous()
+    pos_list = [torch.empty_like(pos_local) for _ in range(dist.get_world_size(group))]
+    dist.all_gather(pos_list, pos_local, group = group)
+    return torch.cat(pos_list, dim = -1)
+
+
+def _full_position_ids(position_ids, group):
+    """Full-sequence positions for the compressor. The CP manager keeps the step's unsharded
+    position_ids from before it shards the batch, so every compressor layer, and its gradient
+    checkpoint recompute, reads them with no collective. Only the shapes, which every rank in the
+    group shares, pick that route over an all-gather, so ranks never disagree on issuing one."""
+    from ..context_parallel import get_cp_manager
+
+    manager = get_cp_manager()
+    full = getattr(manager, "full_position_ids", None)
+    if (
+        isinstance(full, torch.Tensor)
+        and position_ids.ndim == 2
+        and full.shape
+        == (position_ids.shape[0], position_ids.shape[1] * dist.get_world_size(group))
+        and full.dtype == position_ids.dtype
+    ):
+        return full.to(position_ids.device)
+    return _gather_position_ids(position_ids, group)
+
+
 def ulysses_deepseek_v4_forward(
     module,
     hidden_states,
@@ -239,7 +316,7 @@ def ulysses_deepseek_v4_forward(
 ):
     """Training forward of a DeepSeek-V4 attention layer on a contiguous sequence shard."""
     cp = dist.get_world_size(group)
-    if past_key_values is not None:
+    if past_key_values is not None or kwargs.get("cache") is not None:
         raise RuntimeError("DeepSeek-V4 context parallel is the training path; cache is off.")
     if module.num_heads % cp != 0:
         raise RuntimeError(
@@ -270,10 +347,7 @@ def ulysses_deepseek_v4_forward(
     if module.compressor is not None:
         full_hidden = _gather_seq(hidden_states, group)
         full_q_res = _gather_seq(q_residual, group)
-        pos_local = position_ids.contiguous()
-        pos_list = [torch.empty_like(pos_local) for _ in range(cp)]
-        dist.all_gather(pos_list, pos_local, group = group)
-        full_pos_ids = torch.cat(pos_list, dim = -1)
+        full_pos_ids = _full_position_ids(position_ids, group)
         compressed_kv, block_bias = module.compressor(
             full_hidden, full_q_res, full_pos_ids, None, module.layer_idx
         )
@@ -300,13 +374,35 @@ def ulysses_deepseek_v4_forward(
     return output, None
 
 
+_SHORT_POSITIONS_MAX = 1 << 16
+
+
+def _position_dtype(full_seq):
+    return torch.int16 if full_seq <= _SHORT_POSITIONS_MAX else torch.int32
+
+
+def _all_gather_positions(local, group):
+    """All-gather positions; int16 travels as bytes (gloo/NCCL lack int16 collectives) and comes back as uint16."""
+    world = dist.get_world_size(group)
+    if local.dtype != torch.int16:
+        gathered = [torch.empty_like(local) for _ in range(world)]
+        dist.all_gather(gathered, local.contiguous(), group = group)
+        return torch.cat(gathered, dim = 1)
+    send = local.contiguous().view(torch.uint8)
+    gathered = [torch.empty_like(send) for _ in range(world)]
+    dist.all_gather(gathered, send, group = group)
+    batch, rows, k = local.shape
+    out = torch.cat([part.view(batch, rows, 2 * k) for part in gathered], dim = 1)
+    return out.view(torch.uint16)
+
+
 @torch.no_grad()
 def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group, module):
     """DSA indexer top-k for this rank's queries against the *full* key sequence, then gathered.
 
     Indexer keys are a single 128-d vector per token, so gathering them is cheap. Scores are
     ``[B, chunk, H_idx, S]`` in fp32, so queries are processed in chunks.
-    Returns int32 indices ``[B, S_full, topk]`` identical on every rank.
+    Returns ``[B, S_full, topk]`` positions, uint16 up to 65,536 tokens else int32, identical on every rank.
     """
     cp = dist.get_world_size(group)
     rank = dist.get_rank(group)
@@ -332,6 +428,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
+    # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
+    position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
 
@@ -344,30 +442,30 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
         q_pos = torch.arange(q_start + s, q_start + e, device = hidden_states.device)
         causal = q_pos[:, None] >= k_idx[None, :]
         index_scores = index_scores.masked_fill(~causal.unsqueeze(0), float("-inf"))
-        parts.append(index_scores.topk(topk, dim = -1).indices.to(torch.int32))
-    local_topk = torch.cat(parts, dim = 1).contiguous()
-
-    gathered = [torch.empty_like(local_topk) for _ in range(cp)]
-    dist.all_gather(gathered, local_topk, group = group)
-    return torch.cat(gathered, dim = 1)
+        parts.append(index_scores.topk(topk, dim = -1).indices.to(position_dtype))
+    local_topk = torch.cat(parts, dim = 1)
+    del parts
+    return _all_gather_positions(local_topk, group)
 
 
 def _sparse_mla_chunk(q, k, v, topk, q_start, scaling, dropout_p, training):
-    """Causal attention restricted to each query's indexer-selected keys. Returns [B, rows, H, Dv]."""
+    """Causal attention restricted to each query's indexer-selected keys. Returns [B, rows, H, Dv].
+    Keys past the chunk's last query are never kept, so only [0, hi) is scored."""
     batch, _, rows, _ = q.shape
-    full_seq = k.shape[2]
+    hi = min(k.shape[2], q_start + rows)
     q_idx = torch.arange(q_start, q_start + rows, device = q.device)
-    k_idx = torch.arange(full_seq, device = q.device)
+    k_idx = torch.arange(hi, device = q.device)
     causal = q_idx[:, None] >= k_idx[None, :]
-    selected = torch.zeros((batch, rows, full_seq), dtype = torch.bool, device = q.device)
-    selected.scatter_(-1, topk.long(), True)
-    keep = (selected & causal.unsqueeze(0)).unsqueeze(1)  # [B, 1, rows, S]
+    # Indices >= hi (future keys the indexer filled in for short rows) land in a dropped column.
+    selected = torch.zeros((batch, rows, hi + 1), dtype = torch.bool, device = q.device)
+    selected.scatter_(-1, topk.long().clamp(max = hi), True)
+    keep = (selected[..., :hi] & causal.unsqueeze(0)).unsqueeze(1)  # [B, 1, rows, hi]
 
-    logits = torch.matmul(q, k.transpose(2, 3)) * scaling
+    logits = torch.matmul(q, k[:, :, :hi].transpose(2, 3)) * scaling
     logits = logits.masked_fill(~keep, torch.finfo(logits.dtype).min)
     probs = F.softmax(logits, dim = -1, dtype = torch.float32).to(q.dtype)
     probs = F.dropout(probs, p = dropout_p, training = training)
-    return torch.matmul(probs, v).transpose(1, 2).contiguous()
+    return torch.matmul(probs, v[:, :, :hi]).transpose(1, 2).contiguous()
 
 
 class _ChunkedSparseMLA(torch.autograd.Function):
@@ -404,8 +502,76 @@ class _ChunkedSparseMLA(torch.autograd.Function):
         return gq, gk, gv, None, None, None
 
 
+_ZOO_SPARSE_GQA = None
+
+
+def _zoo_sparse_gqa():
+    global _ZOO_SPARSE_GQA
+    if os.environ.get("UNSLOTH_CP_SPARSE_MLA_KERNEL", "1") == "0":
+        return None
+    if _ZOO_SPARSE_GQA is None:
+        try:
+            from unsloth_zoo.sparse_attention import sparse_gqa_attn, sparse_gqa_fast_path
+            _ZOO_SPARSE_GQA = (sparse_gqa_attn, sparse_gqa_fast_path)
+        except Exception:
+            _ZOO_SPARSE_GQA = False
+    return _ZOO_SPARSE_GQA or None
+
+
+def _kernel_device_ok(q):
+    return q.is_cuda and q.dtype in (torch.float16, torch.bfloat16)
+
+
+# (device, dtype, dk, dv) whose flex kernel failed: the chunked path from then on.
+_SPARSE_MLA_KERNEL_FAILED = {}
+
+
+def _kernel_indices(topk):
+    """[B, S, K] positions -> signed int32 kernel indices, future fill-ins -1 (skipped); input is not mutated."""
+    idx = topk.to(torch.int32, copy = True)
+    q_pos = torch.arange(topk.shape[1], dtype = torch.int32, device = topk.device).view(1, -1, 1)
+    return idx.masked_fill_(idx > q_pos, -1)
+
+
+def _sparse_mla_kernel(q, k, v, topk, scaling):
+    """Zoo sparse-kernel attention, or None when it does not apply (CPU, sm75: no faster than chunked)."""
+    zoo = _zoo_sparse_gqa()
+    if zoo is None or not _kernel_device_ok(q):
+        return None
+    if k.dtype != q.dtype or v.dtype != q.dtype:
+        return None
+    key = (str(q.device), q.dtype, q.shape[-1], v.shape[-1])
+    if key in _SPARSE_MLA_KERNEL_FAILED:
+        return None
+    sparse_gqa_attn, sparse_gqa_fast_path = zoo
+    if not sparse_gqa_fast_path(q, k, v):
+        return None
+    # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
+    idx = _kernel_indices(topk)
+    if os.environ.get("UNSLOTH_SPARSE_ATTN_BACKEND", "").strip():
+        return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
+    # MLA's dk + dv (192 + 128) has no [K | V] fold kernel, so flex is the only kernel. Unforced, a flex failure
+    # would run the zoo's torch fold, which repeats the indices per head ([b * h, s, K]): far more memory than the
+    # chunked path. Force flex and fall back to chunked on its failure instead.
+    try:
+        return sparse_gqa_attn(q, k, v, idx, scaling, backend = "flex").contiguous()
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as error:
+        if q.is_cuda and torch.cuda.is_current_stream_capturing():
+            raise
+        _SPARSE_MLA_KERNEL_FAILED[key] = repr(error)[:500]
+        print(
+            f"Unsloth: DeepSeek-V3.2 sparse attention kernel failed, using the chunked path: {error}"
+        )
+        return None
+
+
 def _sparse_mla_attention(q, k, v, topk, scaling, dropout_p, training):
     _refuse_dropout(dropout_p, training)
+    out = _sparse_mla_kernel(q, k, v, topk, scaling)
+    if out is not None:
+        return out
     full_seq = q.shape[2]
     chunk = _attn_chunk()
     if torch.is_grad_enabled() and full_seq > chunk:
@@ -432,7 +598,7 @@ def ulysses_deepseek_v32_forward(
 ):
     """Training forward of DeepSeek-V3.2 MLA + DSA indexer on a contiguous sequence shard."""
     cp = dist.get_world_size(group)
-    if past_key_values is not None:
+    if past_key_values is not None or kwargs.get("cache") is not None:
         raise RuntimeError("DeepSeek-V3.2 context parallel is the training path; cache is off.")
     if module.num_heads % cp != 0:
         raise RuntimeError(
@@ -459,17 +625,23 @@ def ulysses_deepseek_v32_forward(
     k_pass = module.kv_a_layernorm(kv_pass).view(batch, 1, local_seq, module.kv_lora_rank)
     k_rot = k_rot.view(batch, 1, local_seq, module.qk_rope_head_dim)
     q_rot, k_rot = modeling.apply_rotary_pos_emb_interleave(q_rot, k_rot, cos, sin)
-    query_states = torch.cat((q_pass, q_rot), dim = -1)
     key_states, value_states = module.expand_kv(k_pass, k_rot)
+    del kv_pass, k_pass, k_rot
 
     topk = _v32_global_topk(
         module.indexer, hidden_states, q_resid, position_embeddings, group, modeling
     )
 
+    # Each local Q/K/V is dropped once exchanged; all-to-all saves nothing for backward.
     # [B, H, S_local, D] -> [B, H/cp, S_full, D]
+    query_states = torch.cat((q_pass, q_rot), dim = -1)
+    del q_states, q_pass, q_rot
     q = _AllToAll.apply(query_states, 1, 2, group)
+    del query_states
     k = _AllToAll.apply(key_states, 1, 2, group)
+    del key_states
     v = _AllToAll.apply(value_states, 1, 2, group)
+    del value_states
 
     attn_output = _sparse_mla_attention(
         q,
