@@ -17,6 +17,7 @@ from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
+from .diffusion_compiling import is_compiling as _thread_compiling
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -322,7 +323,7 @@ def _strided_processor_for(base: Any) -> Any:
                 elif (
                     self._unsloth_native_default
                     and hidden_states.dtype == torch.float16
-                    and not torch.compiler.is_compiling()
+                    and not _thread_compiling()
                     and _enabled(SHARED_QKV_ENV)
                 ):
                     from .diffusion_minimax_h3_image import _shared_fp16_qkv
