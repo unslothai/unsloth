@@ -1154,7 +1154,12 @@ def _adapt_torchao_adam(inner, saved):
     return dict(saved, state = state, param_groups = groups)
 
 
-def _check_merged_groups(group_names, group_of, first):
+def _check_merged_groups(
+    group_names,
+    group_of,
+    first,
+    merge_fp32_embeddings = False,
+):
     if first is None:
         return
     for n in group_names:
@@ -1163,6 +1168,15 @@ def _check_merged_groups(group_names, group_of, first):
             continue
         for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
             if key in first and key in other and _same_value(first[key], other[key]):
+                continue
+            if (
+                merge_fp32_embeddings
+                and key == "optim_bits"
+                and {first.get(key), other.get(key)} == {None, 32}
+                and _same_value(first.get("initial_lr"), other.get("initial_lr"))
+            ):
+                # AdamW4bit (embedding_bits = 32) split the embeddings off an otherwise equal group; the
+                # receiver keeps its own precision.
                 continue
             raise RuntimeError(
                 f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
@@ -1190,6 +1204,9 @@ def _load_named(
         ],
     }
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
+    merge_fp32 = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or isinstance(
+        inner, _adamw_4bit().AdamW4bitFromTrainer
+    )
     bnb = _is_bnb(inner)
     if bnb and not _is_bnb_adam(inner):
         raise RuntimeError(
@@ -1225,7 +1242,7 @@ def _load_named(
     for group in inner.param_groups:
         group_names = [names.get(id(p)) for p in group["params"]]
         saved = next((group_of[n] for n in group_names if n in group_of), None)
-        _check_merged_groups(group_names, group_of, saved)
+        _check_merged_groups(group_names, group_of, saved, merge_fp32_embeddings = merge_fp32)
         if saved is None and not group_names and empty:
             saved = named["param_groups"][empty.pop(0)]
         origin.append(
@@ -1404,14 +1421,17 @@ def _remap_embedding_bits(
     inner,
     state_dict,
     split_groups = None,
+    numels = None,
 ):
+    if numels is None:
+        numels = inner._embedding_numels
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
     def signature(groups):
         return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
 
-    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+    if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
     if any(
         "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
@@ -1437,7 +1457,7 @@ def _remap_embedding_bits(
     parts = []
     for emb in (False, True):
         for group in plain:
-            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            part = [p for p in group if (p.numel() in numels) == emb]
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
@@ -1451,7 +1471,9 @@ def _remap_embedding_bits(
             ]
 
         plain, parts = split(plain), split(parts)
-    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    before, after = (
+        (plain, parts) if getattr(inner, "embedding_bits", None) == 32 else (parts, plain)
+    )
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
             return state_dict
