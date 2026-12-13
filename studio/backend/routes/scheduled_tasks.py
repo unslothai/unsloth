@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.scheduled_tasks.schedule import InvalidSchedule, Schedule, next_run_after, parse_schedule
 from storage import scheduled_tasks_db as db
@@ -27,6 +28,12 @@ def _not_blank(value: str) -> str:
     return value
 
 
+def _unique(values: list) -> list:
+    if len(set(values)) != len(values):
+        raise ValueError("must not repeat")
+    return values
+
+
 Title = Annotated[str, Field(max_length = 120), AfterValidator(_not_blank)]
 Prompt = Annotated[str, Field(max_length = 20_000), AfterValidator(_not_blank)]
 TimeZoneName = Annotated[str, Field(max_length = 64)]
@@ -41,8 +48,32 @@ ProjectId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 McpServerId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 McpServerIds = Annotated[list[McpServerId], Field(max_length = 64)]
 ThreadId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
+Tool = Literal["web_search", "code", "computer"]
+Tools = Annotated[list[Tool], Field(max_length = 3), AfterValidator(_unique)]
+
+
+# Chat's skill name rule (SKILL_NAME_PATTERN in skills-api.ts).
+def _no_double_hyphen(value: str) -> str:
+    if "--" in value:
+        raise ValueError("skill names have no double hyphen")
+    return value
+
+
+SkillName = Annotated[
+    str,
+    Field(pattern = r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"),
+    AfterValidator(_no_double_hyphen),
+]
+# Never empty: read_skill would have nothing it may read.
+SkillNames = Annotated[list[SkillName], Field(min_length = 1, max_length = 64), AfterValidator(_unique)]
+# "*" is every enabled skill (chat's default), a list only those, null skills off.
+Skills = Optional[Union[Literal["*"], SkillNames]]
+Access = Literal["sandboxed", "full"]
+SandboxLevel = Literal["high", "low"]
+MaxToolCalls = Annotated[int, Field(ge = 1, le = 200)]
+MaxRunMinutes = Annotated[int, Field(ge = 1, le = 360)]
 # Fields an update may set back to null, unlike the rest, where null means unchanged.
-_CLEARABLE = ("model", "reasoningEffort", "projectId", "threadId")
+_CLEARABLE = ("model", "reasoningEffort", "projectId", "threadId", "skills")
 
 
 class ScheduledTaskCreate(BaseModel):
@@ -60,7 +91,12 @@ class ScheduledTaskCreate(BaseModel):
     allowModelLoad: bool = False
     archiveSuccessful: bool = False
     projectId: Optional[ProjectId] = None
-    webSearch: bool = False
+    tools: Tools = Field(default_factory = list)
+    skills: Skills = None
+    access: Access = "sandboxed"
+    sandboxLevel: SandboxLevel = "high"
+    maxToolCalls: MaxToolCalls = 50
+    maxRunMinutes: MaxRunMinutes = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[ThreadId] = None
 
@@ -80,7 +116,12 @@ class ScheduledTaskUpdate(BaseModel):
     allowModelLoad: Optional[bool] = None
     archiveSuccessful: Optional[bool] = None
     projectId: Optional[ProjectId] = None
-    webSearch: Optional[bool] = None
+    tools: Optional[Tools] = None
+    skills: Skills = None
+    access: Optional[Access] = None
+    sandboxLevel: Optional[SandboxLevel] = None
+    maxToolCalls: Optional[MaxToolCalls] = None
+    maxRunMinutes: Optional[MaxRunMinutes] = None
     mcpServerIds: Optional[McpServerIds] = None
     threadId: Optional[ThreadId] = None
 
@@ -102,7 +143,9 @@ class ScheduledTaskRun(BaseModel):
     finishedAt: Optional[int] = None
     threadId: Optional[str] = None
     model: Optional[str] = None
-    # no_model, model_not_loaded, model_load_failed, connection_unavailable, timeout, cancelled, interrupted or empty.
+    # no_model, model_not_loaded, model_load_failed, connection_unavailable, timeout, cancelled,
+    # interrupted, time_limit, tools_disabled, computer_busy, computer_off, computer_no_idle_time,
+    # computer_unavailable or empty.
     errorCode: Optional[str] = None
     error: Optional[str] = None
 
@@ -127,7 +170,13 @@ class ScheduledTask(BaseModel):
     allowModelLoad: bool = False
     archiveSuccessful: bool = False
     projectId: Optional[str] = None
-    webSearch: bool = False
+    tools: list[Tool] = Field(default_factory = list)
+    # Not the request rule: a row the rule has since tightened must still list.
+    skills: Optional[Union[Literal["*"], list[str]]] = None
+    access: Access = "sandboxed"
+    sandboxLevel: SandboxLevel = "high"
+    maxToolCalls: int = 50
+    maxRunMinutes: int = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[str] = None
     status: Literal["active", "paused", "completed"]
@@ -141,6 +190,9 @@ class ScheduledTaskList(BaseModel):
     tasks: list[ScheduledTask]
     # Server clock (nextRunAt and run times use it); clients time refreshes from it.
     now: int
+    computerUseUnavailable: Optional[str] = None
+    # The UI words off and no_idle_time; other shows computerUseUnavailable's text.
+    computerUseUnavailableCode: Optional[Literal["off", "no_idle_time", "other"]] = None
 
 
 class ScheduledTaskActivity(BaseModel):
@@ -218,6 +270,32 @@ def _require_ui_session(via_api_key: bool) -> None:
         )
 
 
+def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
+    """Judged on the task after the change, so a computer task can't switch to sandboxed."""
+    if changes.get("access") == "full" or "computer" in changes.get("tools", ()):
+        if not policy.full_access_permitted() or policy.api_full_access_refused():
+            raise HTTPException(
+                status_code = 403,
+                detail = "Only the installation owner can give a task Full access or computer use.",
+            )
+    task = {**(stored or {}), **changes}
+    if "computer" in task["tools"] and task["access"] != "full":
+        raise HTTPException(status_code = 422, detail = "Computer use needs Full access.")
+    # Only on turning it on: a task that has it can still be edited or turned off.
+    if "computer" in task["tools"] and "computer" not in (stored or {}).get("tools", ()):
+        reason = _computer_unavailable()
+        if reason:
+            raise HTTPException(status_code = 422, detail = reason)
+
+
+def _computer_unavailable() -> Optional[str]:
+    from core.inference.computer_use import policy as computer_policy
+    try:
+        return computer_policy.scheduled_unavailable_reason()
+    except Exception:  # noqa: BLE001
+        return computer_policy.NO_IDLE_TIME
+
+
 def _wake_scheduler(request: Request) -> None:
     scheduler = getattr(request.app.state, "scheduled_task_scheduler", None)
     if scheduler is not None:
@@ -226,9 +304,17 @@ def _wake_scheduler(request: Request) -> None:
 
 @router.get("", response_model = ScheduledTaskList)
 def list_scheduled_tasks(current_subject: str = Depends(get_current_subject)):
+    from core.inference.computer_use import policy as computer_policy
+
     tasks = db.list_tasks()
     live_chats = _live_chats(tasks)
-    return {"tasks": [_response(task, live_chats) for task in tasks], "now": db.now_ms()}
+    reason = _computer_unavailable()
+    return {
+        "tasks": [_response(task, live_chats) for task in tasks],
+        "now": db.now_ms(),
+        "computerUseUnavailable": reason,
+        "computerUseUnavailableCode": computer_policy.scheduled_unavailable_code(reason),
+    }
 
 
 @router.post("", status_code = 201, response_model = ScheduledTask)
@@ -255,12 +341,18 @@ def create_scheduled_task(
         "allowModelLoad": payload.allowModelLoad,
         "archiveSuccessful": payload.archiveSuccessful,
         "projectId": _existing_project(payload.projectId),
-        "webSearch": payload.webSearch,
+        "tools": payload.tools,
+        "skills": payload.skills,
+        "access": payload.access,
+        "sandboxLevel": payload.sandboxLevel,
+        "maxToolCalls": payload.maxToolCalls,
+        "maxRunMinutes": payload.maxRunMinutes,
         "mcpServerIds": list(dict.fromkeys(payload.mcpServerIds)),
         "threadId": _existing_chat(payload.threadId),
         "createdAt": now,
         "updatedAt": now,
     }
+    _check_tool_grants(None, task)
     task["nextRunAt"] = _next_run(task, now)
     try:
         created = db.create_task(task)
@@ -310,6 +402,10 @@ def update_scheduled_task(
         _existing_project(changes["projectId"])
     if changes.get("threadId") is not None:
         _existing_chat(changes["threadId"])
+    stored = db.get_task(task_id)
+    if stored is None:
+        raise HTTPException(status_code = 404, detail = _NOT_FOUND)
+    _check_tool_grants(stored, changes)
     now = db.now_ms()
     # Only on schedule, time zone or enabled changes: a rename or resent value keeps an overdue run due.
     updated = db.update_task(task_id, changes, lambda task: _next_run(task, now))

@@ -799,6 +799,13 @@ export const vi = {
     seedPlaceholder: "Mặc định của công cụ chạy",
     seedHelp:
       "Đặt seed ngẫu nhiên của công cụ chạy. Các cuộc trò chuyện đồng thời vẫn có thể làm thay đổi câu trả lời được lấy mẫu.",
+    strataMtp: "Lớp nháp (MTP)",
+    strataAuto: "Tự động",
+    strataOn: "Bật",
+    strataOff: "Tắt",
+    strataMtpHelp: "Đoán trước vài token để câu trả lời đến nhanh hơn. Tắt sẽ dùng ít hơn khoảng 1 GB bộ nhớ GPU.",
+    strataParallel: "Yêu cầu song song",
+    strataParallelHelp: "Số yêu cầu Strata trả lời cùng lúc. Tự động sẽ chọn theo GPU. Một số mô hình chỉ trả lời từng yêu cầu một.",
     default: "Mặc định",
     installRequired: "cần cài đặt",
     ownerRequired: "Hãy nhờ chủ sở hữu Unsloth cài đặt công cụ chạy này.",
@@ -1782,14 +1789,12 @@ export const vi = {
     },
     keyboardShortcuts: {
       title: "Phím tắt",
-      intro:
-        "Để thay đổi một phím tắt, hãy chọn tổ hợp phím rồi nhập các phím mới",
+      intro: "Xem và thay đổi phím tắt",
       searchPlaceholder: "Tìm kiếm phím tắt…",
       keystrokePlaceholder: "Nhấn phím tắt để tìm kiếm",
       searchByKeystrokes: "Tìm theo tổ hợp phím",
       searchByName: "Tìm theo tên",
       noResults: "Không có phím tắt nào khớp với tìm kiếm.",
-      unassigned: "không có",
       recording: "Nhấn chuỗi phím",
       needsModifier:
         "Thêm ⌘, Ctrl hoặc Alt. Một phím đơn sẽ chặn việc nhập văn bản.",
@@ -1804,6 +1809,10 @@ export const vi = {
       metaUnsupported: "Không thể dùng phím Windows trong phím tắt.",
       altGraphUnsupported: "Không thể dùng tổ hợp AltGr làm phím tắt.",
       desktopOnly: "Chỉ có trong ứng dụng máy tính",
+      all: "Tất cả",
+      addShortcut: "Thêm phím tắt",
+      remove: "Xóa phím tắt",
+      sendMultilineDescription: "Enter để gửi một dòng hoặc {mod} để gửi tin nhắn nhiều dòng",
       groups: {
         composer: "Khung soạn thảo",
         chat: "Trò chuyện",

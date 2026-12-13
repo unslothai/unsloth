@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import math
 import time
 from typing import Any, Optional
 
@@ -164,6 +165,10 @@ def _fenced(text: str) -> str:
     return f"<{_FENCE}>{text}</{_FENCE}>"
 
 
+class _UserBack(Exception):
+    """A scheduled run's user came back: the whole call answers with policy.USER_IS_BACK."""
+
+
 class _Halt(Exception):
     def __init__(
         self,
@@ -234,6 +239,8 @@ class _Run:
     def _failsafe(self) -> None:
         if self._stopped():
             raise _Halt("it was stopped.")
+        if policy.user_is_back(self.backend):
+            raise _UserBack()
         x, y = self.backend.cursor()
         ours = self.session.pointer
         if ours is not None and abs(x - ours[0]) <= _CORNER and abs(y - ours[1]) <= _CORNER:
@@ -244,6 +251,9 @@ class _Run:
             at_side = x <= display.x + _CORNER or x >= display.x + display.width - 1 - _CORNER
             at_end = y <= display.y + _CORNER or y >= display.y + display.height - 1 - _CORNER
             if at_side and at_end:
+                # A stop kept on a scheduled run's task or project key would refuse every later run.
+                if policy.in_scheduled_run():
+                    raise _UserBack()
                 self.state.stop(self.key)
                 raise _Halt(
                     "the user moved the pointer into a corner of the screen to take back "
@@ -314,7 +324,8 @@ class _Run:
         if policy.is_blocked(name):
             raise _Halt(_BLOCKED_APP.format(app = name))
         if self.allowed:
-            self.session.apps.add(name.casefold())
+            if not policy.in_scheduled_run():
+                self.session.apps.add(name.casefold())
         elif policy.asks_every_time(name, app_id) or not policy.app_allowed(name, self.session):
             raise _Halt(
                 f"{name} has not been allowed in this chat, and this call was not asked about. "
@@ -356,6 +367,21 @@ class _Run:
             )
         return gx, gy
 
+    def _post(self, send: Any, *args: Any) -> Any:
+        """Posts input, stamping it after the OS saw it, also when the call fails partway."""
+        # Rechecked just before posting, so a touch since the last check isn't posted over.
+        if policy.user_is_back(self.backend):
+            raise _UserBack()
+        # So an idle read on another thread mid-post doesn't take it for the user's.
+        self.backend.last_synthetic_input_at = math.inf
+        try:
+            return send(*args)
+        finally:
+            self.backend.last_synthetic_input_at = time.time()
+            if not policy.in_scheduled_run():
+                self.backend.last_chat_input_at = self.backend.last_synthetic_input_at
+            self._posted = True
+
     def _moved(self, x: float, y: float) -> None:
         self.session.pointer = (x, y)
 
@@ -386,7 +412,7 @@ class _Run:
             self._failsafe()
             # A part of a name can open another app, so the one that would start is checked.
             self._use_app(backend.resolve_app(action["name"]) or action["name"])
-            action["name"] = backend.open_app(action["name"])
+            action["name"] = self._post(backend.open_app, action["name"])
             self._sleep(_OPEN_APP_WAIT_S)
             opened = backend.front_window()
             if self.allowed or policy.blocked_window(opened):
@@ -395,13 +421,13 @@ class _Run:
             front = self._front(action)
             x, y = self._target(action["x"], action["y"], front)
             self._use(self._under(x, y, front))
-            backend.click(x, y, action["button"], action["count"], action["mods"])
+            self._post(backend.click, x, y, action["button"], action["count"], action["mods"])
             self._moved(x, y)
         elif op == "move":
             self._failsafe()
             # Hovering changes nothing, so it may pass over Unsloth's own window.
             x, y = self._target(action["x"], action["y"], FrontWindow(), guard = False)
-            backend.move(x, y)
+            self._post(backend.move, x, y)
             self._moved(x, y)
         elif op == "drag":
             front = self._front(action)
@@ -416,14 +442,14 @@ class _Run:
                 )
                 for step in range(_DRAG_STEPS + 1)
             ]
-            backend.drag(points)
+            self._post(backend.drag, points)
             self._moved(*end)
         elif op == "scroll":
             front = self._front(action)
             if "x" in action:
                 x, y = self._target(action["x"], action["y"], front)
                 self._use(self._under(x, y, front))
-                backend.move(x, y)
+                self._post(backend.move, x, y)
                 self._moved(x, y)
             elif self._on_own_window(*backend.cursor(), front):
                 raise _Halt(
@@ -432,7 +458,7 @@ class _Run:
                 )
             else:
                 self._use(self._under(*backend.cursor(), front))
-            backend.scroll(action["dx"], action["dy"])
+            self._post(backend.scroll, action["dx"], action["dy"])
         elif op == "type":
             # In pieces: a stop, a switch-off or another app coming forward must end a long text.
             text = action["text"]
@@ -442,9 +468,9 @@ class _Run:
                     raise _Halt("it was stopped.")
                 self._use(self._front(action))
                 if piece is None:
-                    backend.key((), "enter")
+                    self._post(backend.key, (), "enter")
                 elif piece:
-                    backend.type_text(piece)
+                    self._post(backend.type_text, piece)
         elif op == "key":
             for chord in action["chords"]:
                 if policy.blocked_chord(chord):
@@ -455,7 +481,7 @@ class _Run:
             for _ in range(action["repeat"]):
                 for mods, key in action["chords"]:
                     self._use(self._front(action))
-                    backend.key(mods, key)
+                    self._post(backend.key, mods, key)
                 if self._stopped():
                     break
 
@@ -475,8 +501,14 @@ class _Run:
             if self._stopped():
                 failed, failed_at = "it was stopped.", index
                 break
+            self._posted = False
             try:
                 self._do(action)
+            except _UserBack:
+                partly = [f"part of {describe(action)}"] if self._posted else []
+                if not done and not partly:
+                    raise
+                return "Error: " + policy.USER_IS_BACK_PARTWAY.format(done = "; ".join(done + partly))
             except _Halt as halt:
                 failed, failed_at = str(halt), index
                 if halt.shot is not None:
@@ -601,6 +633,8 @@ def execute_computer_tool(
         actions = parse_actions(arguments)
     except ValueError as exc:
         return f"Error: {exc}"
+    if policy.user_is_back(backend):
+        return f"Error: {policy.USER_IS_BACK}"
     key = state.session_key(session_id)
     halts = state.halts(key[0])
     if state.is_stopped(key) and not approved:
@@ -619,7 +653,9 @@ def execute_computer_tool(
                 "Error: computer use needs the user's go-ahead in this chat first, and this "
                 "request had no way to ask for it, so nothing was done."
             )
-        state.grant(key)
+        # A scheduled run's Full access is not the go-ahead of a project chat sharing its folder.
+        if not policy.in_scheduled_run():
+            state.grant(key)
     try:
         with state.control(key, cancel_event, take_over = approved):
             if state.halts(key[0]) != halts or not policy.settings()["enabled"]:
@@ -628,6 +664,8 @@ def execute_computer_tool(
                     "nothing was done. Do not try again; tell the user."
                 )
             return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+    except _UserBack:
+        return f"Error: {policy.USER_IS_BACK}"
     except state.ControlBusy as exc:
         return f"Error: {exc}"
     except BackendError as exc:

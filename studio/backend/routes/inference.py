@@ -91,7 +91,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -1818,7 +1818,7 @@ def _sf_heal_events_to_sse(
                 [
                     {
                         "index": state["idx"],
-                        "id": value["id"],
+                        "id": client_tool_call_id(value["id"]),
                         "type": "function",
                         "function": value["function"],
                     }
@@ -4096,6 +4096,7 @@ from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
     StreamToolCallHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     heal_openai_message_events,
@@ -6335,20 +6336,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, skill_in_scope
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
         cached_at, cached = _AGENT_SKILLS_CACHE.get(key, (0.0, []))
-        if time.monotonic() - cached_at < _AGENT_SKILLS_CACHE_TTL_S:
-            return cached
-        try:
-            current = enabled_skills()
-        except SkillError as exc:
-            logger.warning("Agent Skills unavailable: %s", exc)
-            current = []
-        _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
-        return current
+        if time.monotonic() - cached_at >= _AGENT_SKILLS_CACHE_TTL_S:
+            try:
+                cached = enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                cached = []
+            _AGENT_SKILLS_CACHE[key] = (time.monotonic(), cached)
+    return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
 def _skill_tool_tip(
@@ -6824,10 +6824,12 @@ async def _select_request_tools(
         ]
     if tools_on and payload.enabled_tools is not None:
         from core.inference.computer_use import COMPUTER_TOOL_NAME
+        from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown.
+            # Only where the approval card can be shown, or in a scheduled run (Full access only).
+            can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
-                _computer_use_tool, payload, ui_events and supports_vision, engine, encoder
+                _computer_use_tool, payload, can_show and supports_vision, engine, encoder
             )
             if computer is not None:
                 # First, or a small model with code tools scripts the mouse in Python instead.
@@ -19969,6 +19971,8 @@ _MANAGED_ENGINE_LAUNCH_DEFAULTS = {
     "engine_kv_cache_dtype": "auto",
     "engine_seed": None,
     "engine_gpu_memory_utilization": None,
+    "engine_mtp": "auto",
+    "engine_parallel_requests": None,
 }
 
 
@@ -21555,6 +21559,8 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
             kv_cache_dtype = getattr(request, "engine_kv_cache_dtype", "auto"),
             seed = getattr(request, "engine_seed", None),
             gpu_memory_utilization = getattr(request, "engine_gpu_memory_utilization", None),
+            mtp = getattr(request, "engine_mtp", "auto"),
+            parallel_requests = getattr(request, "engine_parallel_requests", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -25136,9 +25142,10 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 async def get_sampling_defaults(model: str, current_subject: str = Depends(get_current_subject)):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
 
-    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, then the
-    model's recommendation, then the schema default), so the API page's example request shows the
-    values a client would actually get. Off-loop: the first read of a model loads its YAML.
+    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, saved
+    sampling, the loaded model's Extra Arguments, its recommendation, then the schema default), so
+    the API page's example request shows the values a client would actually get.
+    Off-loop: the first read of a model loads its YAML.
     """
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
@@ -25168,8 +25175,22 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-            variant_kwargs = _loaded_variant_kwargs(llama_backend)
-    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+            variant_kwargs = {
+                **_loaded_variant_kwargs(llama_backend),
+                "extra_sampling": _loaded_extra_args_sampling(model_id),
+            }
+    effective = resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+    # An out-of-schema launch value (--top-k 200) would make the copied example a 400; omitted, the
+    # request still gets it from the default fill.
+    return {f: v for f, v in effective.items() if _fits_chat_request(f, v)}
+
+
+def _fits_chat_request(field: str, value) -> bool:
+    try:
+        ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], **{field: value})
+    except ValidationError:
+        return False
+    return True
 
 
 @studio_router.delete("/monitor")
@@ -26252,11 +26273,15 @@ def _audio_convert_problem(model_info: dict, label: str, run_inputs: dict) -> Op
     return None
 
 
+def _builtin_voice_names(options) -> list:
+    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
+    return [v for v in speakers or () if isinstance(v, str)]
+
+
 def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
     """Send a requested built-in speaker as the ``voice`` option when the loaded model lists it
     and the request set none."""
-    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
-    if voice in (speakers or ()) and "voice" not in (payload.audio_options or {}):
+    if voice in _builtin_voice_names(options) and "voice" not in (payload.audio_options or {}):
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
@@ -26620,6 +26645,9 @@ async def generate_audio(
     # /chat/completions hands its own request here: no saved voice, and the clip is kept.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
+    builtin_voice = (
+        payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
+    )
 
     run = None
     if voice_id:
@@ -26654,7 +26682,7 @@ async def generate_audio(
         if run is not None:
             return await _speak(run, request, current_subject, persist = persist, **tts_kwargs)
         wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-            text, payload, request, current_subject, **tts_kwargs
+            text, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
         )
         record = None
         if persist:
@@ -32919,8 +32947,8 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns the
-        # newest one asks about, within the prompt room left, as the evicting fit does.
+        # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
+        recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -32930,6 +32958,7 @@ async def _finish_external_compaction(
             query_messages = branch,
             thread_id = thread_id,
             style = "inline",
+            force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
             recall_budget_tokens = (
                 retrieval_budget(
@@ -35121,6 +35150,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         upstream.sampling_model or upstream.model,
         thinking = payload.enable_thinking if upstream.supports_reasoning else None,
+        use_extra_args = False,
     )
 
     wants_stream = bool(payload.stream)
@@ -35564,6 +35594,20 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_extra_args_sampling(model_id) -> dict:
+    """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
+    from utils.inference.inference_config import sampling_from_extra_args
+
+    backend = get_llama_cpp_backend()
+    if (
+        model_id
+        and getattr(backend, "is_loaded", False)
+        and getattr(backend, "model_identifier", None) == model_id
+    ):
+        return sampling_from_extra_args(getattr(backend, "extra_args", None))
+    return {}
+
+
 def _loaded_variant_kwargs(llama_backend) -> dict:
     """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
     variant = getattr(llama_backend, "hf_variant", None)
@@ -35584,15 +35628,27 @@ def _fill_recommended_sampling_openai(
     thinking = None,
     explicit = None,
     variant = None,
+    use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
+    extra_sampling = _loaded_extra_args_sampling(model_id) if use_extra_args else {}
+    effective = resolve_effective_sampling(
+        model_id, explicit, thinking = thinking, variant = variant, extra_sampling = extra_sampling
+    )
     for field, value in effective.items():
         setattr(payload, field, value)
+    # frequency_penalty is outside the shared resolution and always forwarded (default 0).
+    frequency = extra_sampling.get("frequency_penalty")
+    if (
+        hasattr(payload, "frequency_penalty")
+        and frequency is not None
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
+        payload.frequency_penalty = frequency
 
 
 # llama-server names it repeat_penalty; mirrors _build_passthrough_payload.
@@ -35608,7 +35664,13 @@ def _fill_recommended_sampling_completions(
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
+    effective = resolve_effective_sampling(
+        model_id,
+        explicit,
+        fill_defaults = False,
+        variant = variant,
+        extra_sampling = _loaded_extra_args_sampling(model_id),
+    )
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -36978,6 +37040,8 @@ async def produce_openai_chat_completions(
                     _audio_json_finish = "tool_calls"
                     if payload.parallel_tool_calls is False:
                         _audio_msg["tool_calls"] = _audio_msg["tool_calls"][:1]
+                    for _tc in _audio_msg["tool_calls"]:
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 _audio_calls = "; ".join(
                     f"{call['function']['name']}({call['function']['arguments']})"
                     for call in _audio_msg.get("tool_calls") or []
@@ -41154,6 +41218,8 @@ async def produce_openai_chat_completions(
                         _tcs = _msg.get("tool_calls")
                         if isinstance(_tcs, list) and len(_tcs) > 1:
                             _msg["tool_calls"] = _tcs[:1]
+                    for _tc in _msg.get("tool_calls") or ():
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 return _msg, _finish, stats_holder.get("stats")
 
             from core.inference.llama_server_args import PARALLEL_DEFAULT
@@ -41865,10 +41931,23 @@ def _openai_model_objects() -> list[dict]:
     return models
 
 
+def _add_audio_voices(
+    entry: dict,
+    options,
+    family: Optional[str] = None,
+) -> None:
+    voices = _builtin_voice_names(options)
+    if len(voices) > 1:
+        entry["audio_voices"] = voices
+        if family:
+            entry["audio_family"] = family
+
+
 def _slot_model_objects() -> list[dict]:
     """Shared by LIST and RETRIEVE so both report the same ids and shape; one per loaded local backend still answering to its advertised id"""
     from core.inference.audio_cpp_models import AUDIO_CPP_SEP_AUDIO_TYPE
     from core.inference.audio_workflows import status_audio_workflows
+    from core.inference.chat_template_helpers import tts_voice_options
 
     if (
         routed_slot.get() is None
@@ -41941,6 +42020,7 @@ def _slot_model_objects() -> list[dict]:
         ):
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
+            _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -41977,6 +42057,10 @@ def _slot_model_objects() -> list[dict]:
             entry["audio_workflows"] = model_info.get("audio_workflows") or (
                 status_audio_workflows(True, audio_type)
             )
+            if not is_sep:
+                _add_audio_voices(
+                    entry, model_info.get("audio_options"), model_info.get("audio_family")
+                )
 
         for _field in ("native_context_length", "max_context_length", "context_length_fitted"):
             _value = _positive_int_or_none(model_info.get(_field))
@@ -45900,7 +45984,7 @@ class _ResponsesStreamTranslator:
             return None
         tc = {
             "index": 1_000_000 + self.healed_tc_index,
-            "id": call["id"],
+            "id": client_tool_call_id(call["id"]),
             "type": "function",
             "function": call["function"],
         }
@@ -50696,6 +50780,7 @@ async def anthropic_messages(
     from utils.inference.inference_config import resolve_effective_sampling
 
     _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
         {
@@ -50707,6 +50792,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        extra_sampling = _anthropic_extra_sampling,
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
@@ -50715,6 +50801,8 @@ async def anthropic_messages(
     min_p = _anthropic_sampling["min_p"]
     repetition_penalty = _anthropic_sampling["repetition_penalty"]
     presence_penalty = _anthropic_sampling["presence_penalty"]
+    # Anthropic has no frequency_penalty, and the generate paths would send their 0.0 default.
+    frequency_penalty = _anthropic_extra_sampling.get("frequency_penalty", 0.0)
     stop = _normalize_stop_sequences(payload.stop_sequences)
 
     # Unset or unrecognized tool_choice falls back to "auto" after translation to OpenAI format.
@@ -51203,6 +51291,7 @@ async def anthropic_messages(
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
                 max_tokens = payload.max_tokens,
                 stop = stop,
                 seed = payload.seed,
@@ -51280,6 +51369,7 @@ async def anthropic_messages(
             min_p = min_p,
             repetition_penalty = repetition_penalty,
             presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
             max_tokens = payload.max_tokens,
             stop = stop,
             seed = payload.seed,
@@ -54697,6 +54787,8 @@ async def _openai_passthrough_non_streaming_upstream(
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"
+            for tc in msg["tool_calls"]:
+                tc["id"] = client_tool_call_id(tc["id"])
             changed = True
 
         # OpenAI requires content=null on a pure tool-call turn; llama-server emits content=''.

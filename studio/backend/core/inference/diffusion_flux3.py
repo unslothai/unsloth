@@ -916,6 +916,8 @@ class _Flux3KleinPipelineMixin:
             transformer = getattr(self, "transformer", None)
             if not self.is_distilled:
                 cond_blocks.begin_render(transformer, guided = lambda: _guider_runs_both(mp))
+            else:
+                cond_blocks.seed_klein_prefetch(transformer, kwargs.get("image") is not None)
             token = _ROW_TEXT.set(rows) if rows is not None else None
             try:
                 _reset_guider_step(mp)

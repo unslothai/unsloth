@@ -798,6 +798,13 @@ export const id = {
     seedPlaceholder: "Default engine",
     seedHelp:
       "Mengatur seed acak engine. Chat yang berjalan bersamaan tetap dapat mengubah balasan hasil sampling.",
+    strataMtp: "Lapisan draf (MTP)",
+    strataAuto: "Otomatis",
+    strataOn: "Aktif",
+    strataOff: "Nonaktif",
+    strataMtpHelp: "Menebak beberapa token lebih dulu agar balasan datang lebih cepat. Nonaktif memakai sekitar 1 GB memori GPU lebih sedikit.",
+    strataParallel: "Permintaan paralel",
+    strataParallelHelp: "Berapa banyak permintaan yang dijawab Strata sekaligus. Otomatis menyesuaikannya dengan GPU. Beberapa model menjawab satu per satu.",
     default: "Default",
     installRequired: "perlu diinstal",
     ownerRequired: "Minta pemilik Unsloth untuk menginstal engine ini.",
@@ -1780,14 +1787,12 @@ export const id = {
     },
     keyboardShortcuts: {
       title: "Pintasan keyboard",
-      intro:
-        "Untuk mengubah pintasan, pilih kombinasi tombol, lalu ketik tombol yang baru",
+      intro: "Tinjau dan ubah pintasan keyboard",
       searchPlaceholder: "Cari pintasan…",
       keystrokePlaceholder: "Tekan pintasan untuk mencari",
       searchByKeystrokes: "Cari berdasarkan tombol",
       searchByName: "Cari berdasarkan nama",
       noResults: "Tidak ada pintasan yang cocok dengan pencarian tersebut.",
-      unassigned: "tidak ada",
       recording: "Tekan urutan tombol",
       needsModifier:
         "Tambahkan ⌘, Ctrl, atau Alt. Tombol tunggal akan mengganggu pengetikan.",
@@ -1803,6 +1808,10 @@ export const id = {
       altGraphUnsupported:
         "Kombinasi AltGr tidak dapat digunakan sebagai pintasan.",
       desktopOnly: "Hanya aplikasi desktop",
+      all: "Semua",
+      addShortcut: "Tambah pintasan",
+      remove: "Hapus pintasan",
+      sendMultilineDescription: "Enter untuk mengirim satu baris atau {mod} untuk mengirim pesan multibaris",
       groups: {
         composer: "Kolom pesan",
         chat: "Chat",

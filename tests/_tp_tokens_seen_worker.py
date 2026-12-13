@@ -132,8 +132,8 @@ for mode in ("all", "non_padding"):
         for h in trainer.state.log_history
         if "loss" in h
     ]
-    with open(os.path.join(out, f"losses_{mode}_{rank}.json"), "w") as f:
+    with open(os.path.join(out, f"losses_{mode}_{rank}.json"), "w", encoding = "utf-8") as f:
         json.dump(losses, f)
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 dist.destroy_process_group()

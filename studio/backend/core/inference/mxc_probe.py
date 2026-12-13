@@ -310,9 +310,9 @@ def _probe(
         if (
             proc.returncode != 0
             or result.get("exitCode") != 0
-            or result.get("cleanup") != "complete"
+            or result.get("cleanup") not in {"complete", "deferred"}
         ):
-            if result.get("cleanup") == "complete" and _is_msys_namespace_failure(
+            if result.get("cleanup") in {"complete", "deferred"} and _is_msys_namespace_failure(
                 selected_executable, execution_kind, output
             ):
                 return False, MSYS_NAMESPACE_REASON

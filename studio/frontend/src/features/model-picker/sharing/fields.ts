@@ -63,6 +63,8 @@ export type SharedConfigKey = Exclude<
   | "engineKvCacheDtype"
   | "engineSeed"
   | "engineGpuMemoryUtilization"
+  | "engineMtp"
+  | "engineParallelRequests"
   | "loadIn4bit"
   // A named drafter can be a local directory.
   | "specDraftModel"

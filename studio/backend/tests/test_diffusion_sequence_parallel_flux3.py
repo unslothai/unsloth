@@ -630,6 +630,39 @@ def test_the_default_request_size_is_the_image_plus_one_text_window():
     assert sp.default_request_tokens(Klein(_model()), 768, 768) == (2304, 80)
 
 
+def test_studio_klein_splits_an_edit_before_any_text_to_image_render(monkeypatch):
+    from core.inference import diffusion_flux3 as f3
+
+    monkeypatch.delenv(mg.REPLICA_AT_LOAD_ENV, raising = False)
+    model = _model()
+    pipe = f3.flux3_pipeline_class()(
+        transformer = model,
+        vae = diffusers.AutoencoderKLFlux2(
+            block_out_channels = (32,) * 4, layers_per_block = 1, norm_num_groups = 8
+        ),
+        scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
+        text_encoder = None,
+        tokenizer = None,
+    )
+    image, text = sp.default_request_tokens(pipe, 1024, 1024) or (None, None)
+    mg.note_default_request(pipe, guided = False, tokens = image, text_tokens = text)
+    router, built = _router(model)
+    mg._CFG_ROUTERS[pipe] = router
+    try:
+        with monkeypatch.context() as off:
+            off.setenv(mg.REPLICA_AT_LOAD_ENV, "0")
+            assert mg.build_token_split_replica_at_load(pipe) == f"{mg.REPLICA_AT_LOAD_ENV}=0"
+        assert not built
+        assert mg.build_token_split_replica_at_load(pipe) is None
+        assert len(built) == 1 and router.admitted_tokens == 4096
+        assert pipe._modular is None
+        extra = _edit()
+        _assert_split_matches(_loop(model, extra = extra), _loop(_model(), extra = extra))
+        assert router.stats["sequence_splits"] == STEPS and len(built) == 1
+    finally:
+        mg.uninstall_cfg_parallel(pipe)
+
+
 def test_two_different_cards_are_not_paired(monkeypatch):
     monkeypatch.delenv(sp.SP_ENV)
     names = {0: ("Tesla T4", (7, 5)), 1: ("NVIDIA L4", (8, 9))}

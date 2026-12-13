@@ -213,6 +213,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -338,6 +339,7 @@ import {
   shortcutMatchingEvent,
   useKeyboardShortcutsStore,
   useShortcut,
+  useShortcutLabel,
   useShortcutAvailable,
   useSettingsDialogStore,
   isMacPlatform,
@@ -7357,6 +7359,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -7372,8 +7375,12 @@ const ComposerToolsMenu: FC<{
   const { startQueue } = useContext(PromptQueueContext);
   const { overlay: generatedImageOverlay } = useGeneratedImageOverlay();
   const menuIsDictating = useAuiState((s) => s.composer.dictation != null);
-  const composerHasText = useAuiState(
-    ({ composer }) => composer.text.trim().length > 0,
+  const composerHasDraft = useAuiState(
+    ({ composer }) =>
+      composer.text.trim().length > 0 ||
+      composer.attachments.some((attachment) =>
+        isPastedTextFile((attachment as { file?: File }).file),
+      ),
   );
 
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
@@ -7487,11 +7494,11 @@ const ComposerToolsMenu: FC<{
   const enhancePromptNode = (
     <PromptEnhanceSubmenu
       inputRef={inputRef}
-      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      disabled={!modelLoaded || !composerHasDraft || menuIsDictating || audioUploadBusy}
       disabledHint={
         !modelLoaded
           ? "Rewrites your message with the loaded model. Load a model first."
-          : !composerHasText
+          : !composerHasDraft
             ? "Rewrites your message with the loaded model: fix spelling and phrasing, or make it a clearer prompt. Type a message first."
             : undefined
       }
@@ -7752,6 +7759,7 @@ const ComposerToolsMenu: FC<{
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
           Add photos &amp; files
+          {attachShortcut ? <DropdownMenuShortcut>{attachShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={searchDisabled}

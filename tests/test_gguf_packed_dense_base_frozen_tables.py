@@ -92,9 +92,48 @@ def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
     saved = _saved(out)
     table_name = next(n for n in state if n.endswith("ngram_embedding.weight"))
     ngram = next(m for m in model.modules() if hasattr(m, "ngram_heads_offsets"))
-    assert table_name in saved, sorted(k for k in saved if "ngram" in k)
-    assert torch.equal(saved[table_name].float(), ngram.ngram_embedding._decode_all().float())
-    assert [k for k in saved if "ngram_embedding" in k and k.endswith("weight")] == [table_name]
+    # The checkpoint's sharded layout (llama.cpp's qwen4exp converter cannot map a fused table, #22973).
+    shards = _ngram_shards(saved, table_name)
+    config = json.load(open(os.path.join(out, "config.json")))
+    assert config["split_ngram_parts"] == len(shards)
+    assert torch.equal(
+        torch.cat([saved[k] for k in shards]).float(), ngram.ngram_embedding._decode_all().float()
+    )
+    _reload_matches(t._dense_experts(model), out, t._VOCAB, None)
+
+
+def _ngram_shards(saved, table_name):
+    prefix = table_name[: -len("weight")]
+    assert table_name not in saved, "the fused n-gram table name is not one the GGUF converter maps"
+    found = [k for k in saved if "ngram_embedding" in k and k.endswith("weight")]
+    assert found and all(k.startswith(prefix + "shard_") for k in found), found
+    return sorted(found, key = lambda k: int(k[len(prefix + "shard_") : -len(".weight")]))
+
+
+@pytest.mark.parametrize("parts", [1, 3, 512])
+def test_qwen4exp_dense_base_writes_the_configured_ngram_shards(tmp_path, parts):
+    import test_gguf_packed_qwen4exp as t
+
+    t._skip_unless_supported()
+    import unsloth  # noqa: F401
+    from unsloth.models import gguf_packed as gp
+
+    config, reference, state, tensors = t._build()
+    kv, _ = t._metadata(config, reference)
+    model = t._gguf_load(t._write_split(tmp_path, kv, tensors))
+    model.config.split_ngram_parts = parts
+    out = str(tmp_path / "dense_base")
+    # A small shard size spreads the table's shards over several files.
+    gp.write_gguf_dense_base(model, out, max_shard_bytes = 1 << 16)
+    saved = _saved(out)
+    table_name = next(n for n in state if n.endswith("ngram_embedding.weight"))
+    shards = _ngram_shards(saved, table_name)
+    rows = next(m for m in model.modules() if hasattr(m, "ngram_heads_offsets")).ngram_embedding
+    # torch.chunk, as transformers' save: never more shards than asked, and the config states how many there are.
+    assert 1 <= len(shards) <= parts
+    assert json.load(open(os.path.join(out, "config.json")))["split_ngram_parts"] == len(shards)
+    assert sum(saved[k].shape[0] for k in shards) == rows.num_embeddings
+    assert torch.equal(torch.cat([saved[k] for k in shards]).float(), rows._decode_all().float())
     _reload_matches(t._dense_experts(model), out, t._VOCAB, None)
 
 
