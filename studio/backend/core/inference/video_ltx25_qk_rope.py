@@ -552,8 +552,16 @@ def _norm_eps(norm: Any, dtype: Any) -> float:
 
 
 def _plain_rms_norm(norm: Any) -> bool:
+    """torch's own RMSNorm forward: a hooked norm or a patched instance / class forward keeps the module calls."""
     import torch
-    return type(norm) is torch.nn.RMSNorm and len(norm.normalized_shape) == 1
+
+    if type(norm) is not torch.nn.RMSNorm or len(norm.normalized_shape) != 1:
+        return False
+    if getattr(norm, "_forward_hooks", None) or getattr(norm, "_forward_pre_hooks", None):
+        return False
+    return "forward" not in vars(norm) and (
+        getattr(type(norm).forward, "__module__", "") == "torch.nn.modules.normalization"
+    )
 
 
 def norm_rope_unflatten(

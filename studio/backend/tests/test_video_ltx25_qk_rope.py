@@ -399,3 +399,32 @@ def test_fused_launch_enters_the_operand_device(monkeypatch):
     assert out is sentinel
     assert seen == [[torch.device("cuda", 1)]], seen
     assert Q.STATS["fused"] == before["fused"] + 1
+
+
+@pytest.mark.parametrize("which", ["hook", "pre_hook", "instance_forward"])
+def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
+    """A forward hook or a patched forward on norm_q must run: the fused op (and its functional stock fallback)
+    would skip it, so such norms take the stock module chain."""
+    heads, dim_head, dim, S = 4, 16, 64, 10
+    a = _attn(dim, heads, dim_head)
+    monkeypatch.setattr(Q, "_LTX2", ltx2)
+    monkeypatch.setattr(Q, "supported", lambda *args: True)
+    ops = []
+    monkeypatch.setattr(Q, "qk_norm_rope_impl", lambda *args: ops.append(1) or (None, None))
+    Q.qk_norm_rope_op()  # registered (the op body reads the module attribute at call time)
+    if which == "hook":
+        a.norm_q.register_forward_hook(lambda m, i, o: torch.zeros_like(o))
+    elif which == "pre_hook":
+        a.norm_q.register_forward_pre_hook(lambda m, i: (torch.zeros_like(i[0]),))
+    else:
+        a.norm_q.forward = lambda x: torch.zeros_like(x)
+    g = torch.Generator().manual_seed(9)
+    q = torch.randn(1, S, dim, generator = g).to(torch.bfloat16)
+    k = torch.randn(1, S, dim, generator = g).to(torch.bfloat16)
+    rope = _rope(S, heads, dim_head // 2, 3)
+    with torch.no_grad():
+        got_q, got_k = Q.norm_rope_unflatten(a, q, k, rope, None)
+        ref_q, ref_k = Q._stock(a, q, k, rope, None)
+    assert ops == []
+    assert torch.equal(got_q, ref_q) and torch.equal(got_k, ref_k)
+    assert got_q.abs().max().item() == 0.0
