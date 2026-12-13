@@ -17,7 +17,6 @@ from utils.paths import ensure_dir, workspace_root
 
 logger = logging.getLogger(__name__)
 
-# Codex's project_doc_max_bytes default.
 MAX_AGENTS_MD_BYTES = 32 * 1024
 TRUNCATED_NOTE = "\n[AGENTS.md truncated at 32 KiB]"
 _DISABLE_ENV = "UNSLOTH_STUDIO_AGENTS_MD"
@@ -185,7 +184,6 @@ _warned_truncations: set[tuple[str, ...]] = set()
 
 
 def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) -> str:
-    # Counts bytes, as Codex does, so a file the editor saved fits.
     sections, cut = [], []
     remaining = limit
     for candidates, confine in sources:
@@ -218,7 +216,6 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
 
 
 def agents_md_text(project: Optional[dict]) -> str:
-    """Global then project AGENTS.md, capped separately at max_agents_md_bytes(); "" if none."""
     if not agents_md_enabled():
         return ""
     limit = max_agents_md_bytes()

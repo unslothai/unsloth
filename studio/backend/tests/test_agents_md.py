@@ -100,7 +100,6 @@ def test_edits_are_seen_and_size_is_capped(home):
 
 
 def test_full_global_file_leaves_the_project_rules_in(home, caplog):
-    # #23175: a global file at the editor's limit used to push the project file out unseen.
     agents_md.write_memory(("- Finish the task.\n" * 2000)[: agents_md.MAX_AGENTS_MD_BYTES - 1])
     _write(home / "proj/AGENTS.md", "NEVER use approach X.")
     text = agents_md.agents_md_text(_project(home))
