@@ -162,6 +162,7 @@ from .diffusion_memory import (
     DEFAULT_BASE_OVERHEAD_MIB,
     DEFAULT_GROUP_BLOCKS,
     MEMORY_MODE_AUTO,
+    MEMORY_MODE_BALANCED,
     MEMORY_MODE_FAST,
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
@@ -6625,6 +6626,43 @@ def _video_single_card_for_sidecar(
     return fallback
 
 
+def _video_sidecar_balanced_fit(
+    fam: Any,
+    plan: Any,
+    logger: Any = None,
+) -> Any:
+    """Balanced streams a sidecar encoder over budget, as auto does; refine_balanced_plan_for_components skips sidecars."""
+    from .diffusion_memory import _balanced_fit_check_enabled
+
+    if (
+        getattr(fam, "name", None) not in _VIDEO_SIDECAR_ENCODER_FAMILIES
+        or not _balanced_fit_check_enabled()
+    ):
+        return plan
+    if (
+        getattr(plan, "requested_mode", None) != MEMORY_MODE_BALANCED
+        or getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or not bool(getattr(plan, "stream_transformer", True))
+        or bool(getattr(plan, "stream_text_encoders", False))
+        or getattr(plan, "secondary_ordinal", None) is not None
+    ):
+        return plan
+    estimates = getattr(plan, "estimates", None) or {}
+    floor = estimates.get("group_floor_mib")
+    budget = estimates.get("safe_device_budget_mib")
+    if floor is None or budget is None or int(floor) <= int(budget):
+        return plan
+    reason = (
+        f"balanced: the resident companions with the {fam.name} text encoder ({int(floor)} MiB) do not fit the "
+        f"{int(budget)} MiB budget; streaming the text encoders (they run once, before step 0)"
+    )
+    if logger is not None:
+        logger.info("video.memory: %s", reason)
+    return dataclasses.replace(
+        plan, stream_text_encoders = True, reasons = tuple(plan.reasons) + (reason,)
+    )
+
+
 def _video_sidecar_card_reserve_mib(pipe: Any, plan: Any = None) -> Optional[dict[int, int]]:
     """``{ordinal: MiB}`` peak the sidecar encoder holds, unseen by ``_loaded_component_mib``; None = unpriceable.
     On the primary a host-kept encoder reuses the denoise headroom (encode runs first). Waits for the worker's load
@@ -12658,7 +12696,11 @@ class VideoBackend:
                         replanned_for_quant = True
             # a sidecar-encoder family (LTX-2.5) keeps one card: a split cannot move its encoder
             return (
-                _video_single_card_for_sidecar(fam, planned, logger if log else None),
+                _video_sidecar_balanced_fit(
+                    fam,
+                    _video_single_card_for_sidecar(fam, planned, logger if log else None),
+                    logger if log else None,
+                ),
                 _video_single_card_for_sidecar(fam, dense_plan),
                 replanned_for_quant,
             )

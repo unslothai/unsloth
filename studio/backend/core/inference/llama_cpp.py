@@ -9879,6 +9879,16 @@ _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
 # Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
 _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
+# A 6 GiB card on the same weak link with fewer decode threads: Qwen4 keeps under 8% of its experts on the GPU, so most
+# cache lookups cross the link (RTX 2060, PCIe 3 x8, EPYC 7402P 24 cores; UD-Q4_K_XL 3.4% projected, 56.75% hits, 217 GiB
+# uploaded per run; UD-IQ3_XXS 6.4%, 73.2% hits). CPU experts at the same context and KV decoded 2.2-2.3x (Q4_K_XL) and
+# 1.34-1.38x (IQ3_XXS), 8K prefill 0.98x / 0.96x. Set to 0 to keep the cache.
+_QWEN4_THIN_CACHE_ENV = "UNSLOTH_QWEN4_THIN_CACHE"
+_QWEN4_THIN_CACHE_MIN_FREE_MIB = 5632
+_QWEN4_THIN_CACHE_MAX_FREE_MIB = 6144
+_QWEN4_THIN_CACHE_MAX_SHARE = 0.08
+_QWEN4_THIN_CACHE_QUANTS = ("ud-q4_k_xl", "ud-iq3_xxs")
+_QWEN4_THIN_CACHE_MIN_DECODE_THREADS = 24
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 
 
@@ -9895,6 +9905,29 @@ def _moe_cache_loses_to_cpu_experts(
         and link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
         and decode_threads is not None
         and decode_threads >= _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS
+    )
+
+
+def _qwen4_thin_cache_cpu(
+    resident_share: Optional[float],
+    link_gbps: Optional[float],
+    decode_threads: Optional[int],
+    free_mib: int,
+) -> bool:
+    """Whether a 6 GiB card on a weak link should drop the expert cache for the fit split's CPU experts.
+
+    The share is Studio's projected one (it includes the draft reserve), not the server's cache size. Hosts with 48 or
+    more decode threads take the ordinary weak-link rule instead."""
+    return (
+        _QWEN4_THIN_CACHE_MIN_FREE_MIB <= free_mib <= _QWEN4_THIN_CACHE_MAX_FREE_MIB
+        and resident_share is not None
+        and 0 < resident_share < _QWEN4_THIN_CACHE_MAX_SHARE
+        and link_gbps is not None
+        and 0 < link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
+        and decode_threads is not None
+        and _QWEN4_THIN_CACHE_MIN_DECODE_THREADS
+        <= decode_threads
+        < _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS
     )
 
 
@@ -40455,6 +40488,51 @@ class LlamaCppBackend:
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
+                # Decided after Auto has fixed the capped context, batch and spec flags: pricing "cache off"
+                # earlier would also change the KV type and the context.
+                if (
+                    _moe_switch(_QWEN4_THIN_CACHE_ENV) != "off"
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                    and _placed_by_fitter
+                    and _moe_cache_switch == "auto"
+                    and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+                    and not _moe_cache_lazy_table
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and not extra_args
+                    and not _user_named_batch
+                    and n_batch is None
+                    and n_ubatch is None
+                    and n_parallel == 1
+                    and _spill_cache_cap
+                    and not explicit_ctx
+                    and effective_ctx == 32768
+                    and _scratch_cache_type_kv == "f16"
+                    and _spec_canon_requested == "auto"
+                    and _spill_mtp_stands_down
+                    and spec_flags == ["--spec-type", "none"]
+                    and sys.platform.startswith("linux")
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and self._is_qwen4_model(model_path)
+                    and any(
+                        q in os.path.basename(model_path or "").lower()
+                        for q in _QWEN4_THIN_CACHE_QUANTS
+                    )
+                    and _qwen4_thin_cache_cpu(
+                        _moe_share,
+                        (self._nvidia_host_link() or (None, None))[0],
+                        _spilled_decode_threads(n_threads, extra_args),
+                        _detected_gpus[0][1],
+                    )
+                ):
+                    _moe_cache_candidate = False
+                    logger.info(
+                        "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
+                        "(set %s=0 to keep the expert cache).",
+                        100 * _moe_share,
+                        _QWEN4_THIN_CACHE_ENV,
+                    )
                 if (
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
