@@ -1498,9 +1498,8 @@ def _remap_embedding_bits(
 
 
 def _written_by_adamw_4bit(saved):
-    # Any one marks AdamW4bit, even with no packed slot (small / unstepped weights stay dense):
-    # packed codes, blockwise 8-bit beside dense moments, or only some groups at optim_bits 32.
-    # Inline, no unsloth.optimizers import: importing it probes the device, which a plain resume never needed.
+    # Any one signal marks AdamW4bit, even with no packed slot (small or unstepped weights stay dense).
+    # Inline, not via unsloth.optimizers: importing it probes the device, which a plain resume must not do.
     entries = [
         dict(v, **v[_BNB_WRAPPED]) if isinstance(v.get(_BNB_WRAPPED), dict) else v
         for v in (saved.get("state") or {}).values()
@@ -1510,7 +1509,7 @@ def _written_by_adamw_4bit(saved):
         return True
     codes = [torch.is_tensor(v.get("state1")) and v["state1"].dtype == torch.uint8 for v in entries]
     if any(torch.is_tensor(v.get("state1")) and not c for v, c in zip(entries, codes)):
-        return False  # float32 state1: bitsandbytes' own 32-bit state, never AdamW4bit's
+        return False
     if any(codes) and any("exp_avg" in v for v in entries):
         return True
     bits = [g.get("optim_bits") == 32 for g in saved.get("param_groups") or []]
@@ -1523,7 +1522,7 @@ def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
     if not torch_adam and not _is_bnb_adam(inner):
         return saved
-    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order before matching slots.
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
     if trainer is not None:
         saved = _remap_embedding_bits(
             trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
@@ -1532,10 +1531,10 @@ def _prepare_packed_adam(trainer, inner, saved):
 
     state = float_moments_of(inner, saved, dense_8bit = True)
     if not torch_adam:
-        return dict(saved, state = state)  # the torch -> bitsandbytes importer requantizes
+        return dict(saved, state = state)
     from .fsdp2_bnb_optim import _align_param_group_keys
 
-    # torch load copies saved groups over live ones: keep this run's amsgrad / fused / foreach.
+    # torch load overwrites live groups: keep this run's amsgrad / fused / foreach.
     groups = [dict(g) for g in saved["param_groups"]]
     _align_param_group_keys(inner, {"param_groups": groups})
     if len(groups) == len(inner.param_groups):
@@ -1545,7 +1544,7 @@ def _prepare_packed_adam(trainer, inner, saved):
                     group[key] = live[key]
     for group in groups:
         if group.get("amsgrad"):
-            # A non-empty entry skips torch's state init: seed the running max from the decoded second moment.
+            # A non-empty entry skips torch's amsgrad init: seed max_exp_avg_sq from exp_avg_sq.
             for i in group["params"]:
                 entry = state.get(i)
                 if isinstance(entry, dict) and "exp_avg_sq" in entry:
@@ -1646,7 +1645,7 @@ def install_portable_resume(trainer):
                         _named_from_positional(trainer.model, inner, state_dict),
                     )
                     if remap is not None:
-                        # The named load saw the already regrouped state. The scheduler did not.
+                        # The named load saw regrouped state; the scheduler did not.
                         inner._unsloth_portable_groups = remap
                     return result
                 from ..optimizers.cpu_offload_step import float_moments_of

@@ -181,7 +181,7 @@ def test_ep_adamw4bit_rank_state_resumes_into_torch_adamw_across_groups(bits):
 
 
 def _source_unpacked(bits):
-    # min_4bit_numel above every weight: AdamW4bit's layout without one packed slot
+    # min_4bit_numel above every weight: no tensor gets a packed slot
     from unsloth.optimizers.adamw_4bit import AdamW4bitFromTrainer, embedding_numels
 
     model = _Model()
@@ -249,7 +249,7 @@ def test_bnb_mixed_precision_checkpoint_is_not_taken_for_adamw4bit():
 
     model = _Model()
     groups = _groups(model)
-    groups[1]["optim_bits"] = 32  # a group key bitsandbytes keeps in its state dict
+    groups[1]["optim_bits"] = 32
     bnb.optim.GlobalOptimManager.get_instance().initialize()
     opt = bnb.optim.AdamW(groups, lr = 1e-3, eps = EPS, optim_bits = 8)
     bnb.optim.GlobalOptimManager.get_instance().override_config(model.norm.weight, "optim_bits", 32)
