@@ -55,7 +55,8 @@ __all__ = [
 
 _ATTR = "_unsloth_generic_decode_graphs"
 # Host length counters of static cache layers (4.57 sliding: cumulative_length; 5.x: cumulative_length_int).
-_COUNTERS = ("cumulative_length", "cumulative_length_int")
+# cumulative_length_linear: linear-attention layers (5.27+), a device counter Qwen4 reads as get_seq_length().
+_COUNTERS = ("cumulative_length", "cumulative_length_int", "cumulative_length_linear")
 _MAX_ARG_BYTES = 16 * 1024 * 1024
 _CONSTANTS = (bool, int, float, str, torch.dtype, torch.device)
 _MAX_KEYS = 4096
@@ -419,7 +420,13 @@ def _static_layer_types():
     from ._kv_cache import GrowableLayer
 
     full = tuple(
-        t for t in (getattr(cache_utils, "StaticLayer", None), GrowableLayer) if isinstance(t, type)
+        t
+        for t in (
+            getattr(cache_utils, "StaticLayer", None),
+            GrowableLayer,
+            getattr(cache_utils, "StaticCompressedLayer", None),
+        )
+        if isinstance(t, type)
     )
     sliding = tuple(
         t
@@ -433,6 +440,7 @@ def _static_layer_types():
 
 
 _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
+_COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
 
 
 def _linear_layer_types():
@@ -472,6 +480,16 @@ def _linear_states(layer):
             out.extend(states[i] for i in sorted(states) if isinstance(states[i], torch.Tensor))
         elif isinstance(states, (list, tuple)):
             out.extend(t for t in states if isinstance(t, torch.Tensor))
+    return out
+
+
+def _compressed_states(layer):
+    """Compressed streams + tails at fixed addresses; tails advance per step (not idempotent)."""
+    out = []
+    for name in ("compressed_states", "compression_tails"):
+        streams = layer.__dict__.get(name)
+        if isinstance(streams, dict):
+            out.extend(streams[k] for k in sorted(streams) if isinstance(streams[k], torch.Tensor))
     return out
 
 
@@ -805,6 +823,9 @@ class _State:
         self.cache_sig = None
         # Keys refused for the process (host sync in capture, host state, validation mismatch).
         self.refused = {}
+        # Non-OOM capture failures repeat per key: unlike `refused`, they outlive invalidate().
+        self.capture_failed = {}
+        self.call_eager = None
         self.validated = set()
         self.moved = None
         self.key_captures = collections.Counter()
@@ -891,6 +912,7 @@ def begin(
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
+    state.call_eager = None
     _unrotate_layers(state)
     state.ring_mask_ok = not attentions and (
         caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
@@ -903,6 +925,8 @@ def begin(
     if len(state.refused) + len(state.validated) > _MAX_KEYS:
         state.refused.clear()
         state.validated.clear()
+    if len(state.capture_failed) > _MAX_KEYS:
+        state.capture_failed.clear()
 
 
 def end(model, keep = False):
@@ -1382,6 +1406,8 @@ def _cache_reason(cache):
         # Exact types: 5.x linear-attention / indexed layers subclass StaticLayer.
         if kind not in _FULL_LAYERS and kind not in _SLIDING_LAYERS:
             return f"layer {kind.__name__}"
+        if getattr(layer, "record_past", False):
+            return "compressed layer recording its past"
         keys = getattr(layer, "keys", None)
         if not getattr(layer, "is_initialized", False) or not isinstance(keys, torch.Tensor):
             return "uninitialized layer"
@@ -1397,7 +1423,14 @@ def _linear_reason(layer):
     flags = getattr(layer, "has_previous_state", None)
     # Dict per state index (5.17+), else one bool plus is_*_initialized flags.
     if isinstance(flags, dict):
-        ready = bool(flags) and all(flags.values())
+        # Only slots in use (unused stay False forever); a conv slot must have had its prefill.
+        conv = getattr(layer, "is_conv_states_initialized", None)
+        rec = getattr(layer, "is_recurrent_states_initialized", None)
+        if isinstance(conv, dict) and isinstance(rec, dict):
+            used = [i for i in flags if conv.get(i) or rec.get(i)]
+            ready = bool(used) and all(flags[i] for i in used if conv.get(i))
+        else:
+            ready = bool(flags) and all(flags.values())
     else:
         ready = flags is True and all(
             getattr(layer, name, True)
@@ -1731,6 +1764,9 @@ def _snapshot(cache, rows = True):
             for t in _linear_states(layer):
                 device.append((t, t.clone(), False))
             continue
+        if rows:
+            for t in _compressed_states(layer):
+                device.append((t, t.clone(), False))
         if rows and type(layer) in _SLIDING_LAYERS:
             count = _host_counter(layer)
             if count is not None and count >= layer.max_cache_len:
@@ -2243,6 +2279,8 @@ def decode_step(
     ):
         return None
     state.step += 1
+    if state.call_eager is not None:
+        return _refusal(state, state.call_eager)
     if ids.shape[0] > MAX_BSZ:
         return _refusal(state, "batch over max")
     full_cache = get_cache_kwarg(kwargs)
@@ -2315,6 +2353,11 @@ def decode_step(
             tuple(layer.keys.shape),
             layer.keys.dtype,
         )
+        + (
+            tuple((tuple(t.shape), t.dtype) for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
+        )
         for layer in cache.layers
     ) + tuple(
         ("cross", layer.max_cache_len, tuple(layer.keys.shape), layer.keys.dtype) for layer in cross
@@ -2330,6 +2373,10 @@ def decode_step(
         eager_regions is not None,
     )
     refused = state.refused.get(key)
+    failed = state.capture_failed.get(key)
+    if failed is not None:
+        state.call_eager = failed
+        return _refusal(state, failed)
     if refused is not None:
         return _refusal(state, refused)
     # Graphs address this cache's tensors: a new cache re-captures; one reordered in place stays eager.
@@ -2337,6 +2384,11 @@ def decode_step(
         tuple(t.data_ptr() for t in _linear_states(layer))
         if type(layer) in _LINEAR_LAYERS
         else (layer.keys.data_ptr(), layer.values.data_ptr())
+        + (
+            tuple(t.data_ptr() for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
+        )
         for layer in (*cache.layers, *cross)
         if type(layer) not in _DUMMY_LAYERS
     )
@@ -2557,6 +2609,8 @@ def _capture(state, key, forward, kwargs, leaves, cache):
                 state.capture_errors.append((reason, _where(error)))
             state.pool = None
             state.refused[key] = reason
+            state.capture_failed[key] = reason
+            state.call_eager = reason
             state.refusals[reason] += 1
             _reset_rng_capture(_capture_cards(error))
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
