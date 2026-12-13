@@ -2158,8 +2158,8 @@ def _load_rank_optimizer(
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
         if cpu_step is None:
-            from .portable_resume import _adam_backend_switch
-
+            from .portable_resume import _adam_backend_switch, _prepare_packed_adam
+            saved = _prepare_packed_adam(trainer, inner, saved)
             # This rank's params are plain tensors: the TP rank loader converts the moments.
             if _adam_backend_switch(inner, saved):
                 return _tpn()._load_optimizer_local_state(optimizer, dict(saved, dtensor = []))
