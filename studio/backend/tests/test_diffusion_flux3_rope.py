@@ -35,6 +35,8 @@ class _Flux3Like:
 @pytest.fixture(autouse = True)
 def _restore(monkeypatch):
     monkeypatch.delenv(fr.FLUX3_FUSED_ROPE_ENV, raising = False)
+    # the ROCm path also reads the shared switch: a host setting must not decide these tests
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FUSED_ROPE", raising = False)
     fr.uninstall()
     yield
     fr.uninstall()
