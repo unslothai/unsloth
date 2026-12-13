@@ -9306,6 +9306,15 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt
 
 
+def _load_payload_mapped(path):
+    try:
+        return _resume_torch_load(path, map_location = "cpu", mmap = True)
+    except RuntimeError as e:
+        if "mmap can only be used" not in str(e):
+            raise
+    return _resume_torch_load(path, map_location = "cpu")
+
+
 def _tp_resume_payload(self, checkpoint):
     """This rank's checkpoint state on the saved layout, or _PORTABLE when any rank's layout differs (or has no
     rank file) and the checkpoint has the 1-GPU adapter + optimizer.pt (collective: every rank decides alike)."""
@@ -9330,7 +9339,11 @@ def _tp_resume_payload(self, checkpoint):
         refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
         try:
             # Voted on below, never raised: raising here would leave the peers waiting in the vote.
-            payload = _resume_torch_load(path, map_location = "cpu")
+            if self.__dict__.get("_unsloth_tp_best_load"):
+                # Best model: only the trainables are read; map the file so the optimizer state stays on disk.
+                payload = _load_payload_mapped(path)
+            else:
+                payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
         except Exception as exc:
             payload, got = None, None
@@ -9433,11 +9446,13 @@ def _tp_load_best_model(self):
                 "(their evaluation metrics differ), so no single checkpoint can be restored. Return the same "
                 "metric on every rank, or set load_best_model_at_end = False."
             )
+    self.__dict__["_unsloth_tp_best_load"] = True
     try:
         self._load_from_checkpoint(best)
     finally:
         # No optimizer load follows (unlike a resume) to drop the cached rank payload.
         self.__dict__.pop("_unsloth_tp_resume", None)
+        self.__dict__.pop("_unsloth_tp_best_load", None)
 
 
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):

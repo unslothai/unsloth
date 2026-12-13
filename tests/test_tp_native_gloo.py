@@ -1197,7 +1197,13 @@ def _case_load_best(rank, world, tmp, dp, lora):
     trainer = transformers.Trainer(
         model = model, args = args(), train_dataset = data, eval_dataset = data, callbacks = [Snap()]
     )
-    trainer.train()
+    mapped = []
+    load_mapped = tp_native._load_payload_mapped
+    tp_native._load_payload_mapped = lambda path: mapped.append(path) or load_mapped(path)
+    try:
+        trainer.train()
+    finally:
+        tp_native._load_payload_mapped = load_mapped
     best = trainer.state.best_global_step
     steps = sorted({int(s["step"]) for s in trainer.optimizer.state.values() if "step" in s})
     return {
@@ -1208,6 +1214,7 @@ def _case_load_best(rank, world, tmp, dp, lora):
         "cached": "_unsloth_tp_resume" in trainer.__dict__,
         "evals": [h["eval_loss"] for h in trainer.state.log_history if "eval_loss" in h],
         "refused": refused,
+        "mapped": len(mapped),
     }
 
 
@@ -2132,6 +2139,7 @@ def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
         assert any(not torch.equal(res["final"][n], last[n]) for n in last), rank
         assert res["optimizer_steps"] == [4] and not res["cached"], (rank, res["optimizer_steps"])
         assert "save_only_model" in (res["refused"] or ""), res["refused"]
+        assert res["mapped"] == 1, (rank, res["mapped"])
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():
