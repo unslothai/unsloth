@@ -404,12 +404,31 @@ def _is_mps(t: Any) -> bool:
     return t.device.type == "mps"
 
 
+def _modes() -> bool:
+    """A torch function / dispatch mode is active (DeviceContext aside): raw shader writes are invisible to it."""
+    import torch
+
+    depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if depth is not None and depth():
+        return True
+    on = getattr(torch._C, "_is_torch_function_mode_enabled", None)
+    if on is None or not on():
+        return False
+    try:
+        from torch.overrides import _get_current_function_mode_stack
+        from torch.utils._device import DeviceContext
+        return any(type(m) is not DeviceContext for m in _get_current_function_mode_stack())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _active(x: Any) -> bool:
     import torch
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
-    if _thread_compiling():
+    # Traced, fake or mode-wrapped calls take stock ops: the raw launch records no op for its output.
+    if _thread_compiling() or torch.jit.is_tracing() or type(x) is not torch.Tensor or _modes():
         return False
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():

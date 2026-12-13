@@ -641,6 +641,73 @@ def test_q21_weight_cast_misses_a_recycled_address(engaged):
         assert torch.equal(a, b)
 
 
+def _trace_inputs():
+    block = _q21_block(torch.bfloat16)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    return block, _q21_inputs(torch.bfloat16)
+
+
+def test_q21_declines_under_jit_trace(engaged):
+    block, (hs, modulation, freqs) = _trace_inputs()
+    block.requires_grad_(False)
+    with torch.no_grad():
+        block(hs, modulation, rotary_emb = freqs)
+        assert G.STATS["qk_norm_rope"] == 2  # eager engages
+        G.reset_stats()
+        # a raw shader write is invisible to the tracer: the traced graph must hold the stock ops
+        torch.jit.trace(
+            lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False
+        )
+    assert G.STATS["qk_norm_rope"] == 0 and G.STATS["adaln"] == 0
+
+
+@pytest.mark.parametrize("how", ["fake", "function_mode", "dispatch_mode"])
+def test_active_declines_fake_tensors_and_modes(engaged, how):
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    _trace_inputs()
+    hs = torch.randn(2, 4, 64).to(torch.bfloat16)
+    with torch.no_grad():
+        assert G._active(hs) is True
+
+        class _F(TorchFunctionMode):
+            def __torch_function__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                return func(*args, **(kwargs or {}))
+
+        class _D(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                return func(*args, **(kwargs or {}))
+
+        if how == "fake":
+            from torch._subclasses.fake_tensor import FakeTensorMode
+
+            mode = FakeTensorMode()
+            fake = mode.from_tensor(hs)
+            assert G._active(fake) is False
+            with mode:
+                assert G._active(fake) is False
+        elif how == "function_mode":
+            with _F():
+                assert G._active(hs) is False
+        else:
+            with _D():
+                assert G._active(hs) is False
+        assert G._active(hs) is True
+
+
 def test_launch_failure_latches_to_stock(engaged):
     def boom(*a, **k):
         raise RuntimeError("command buffer error")
