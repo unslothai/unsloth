@@ -33,7 +33,8 @@ OFFSET_STATE_KEY = "telegram_offset"
 BOUNDARY_PREFIX = "boundary:"
 USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
-# Conversations left with /new and not folded into memory yet: {thread id: failed tries}.
+# Conversations left with /new or compacted by Studio, not folded into memory yet:
+# {thread id: failed tries}.
 PENDING_KEY = "consolidate_pending"
 
 OUTBOX_RETRY_S = 20.0
@@ -47,7 +48,8 @@ JOB_POLL_S = 15.0
 ACK_AFTER_S = 20.0
 # Telegram sends an album as one update per photo, the caption with the first.
 ALBUM_WAIT_S = 2.0
-# Transcript budget for a summary when the model's window is unknown (a connection model).
+# A memory summary reads up to twice this many characters of transcript per request (fewer when
+# the model's window is smaller); also the window assumed for a connection model.
 SUMMARY_TOKENS = 32768
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
@@ -1007,7 +1009,12 @@ class ClawService:
                 tools = result.tool_names,
                 prompt_tokens = usage.get("prompt_tokens"),
             )
-            await self._maybe_consolidate(thread_id, result, state)
+            if (result.replay.get("contextTruncation") or {}).get("checkpoint_started"):
+                # Studio compacted the conversation: what left the model's view goes to memory,
+                # as a conversation left with /new does.
+                await asyncio.to_thread(self._set_pending, thread_id, 0)
+            if await asyncio.to_thread(store.get_state, PENDING_KEY):
+                self._spawn(self._fold_pending(), "claw-consolidate")
         except TurnFailed as failure:
             if failure.code == "cancelled":
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
@@ -1084,7 +1091,6 @@ class ClawService:
         queued: list[dict],
         with_tools: bool = True,
     ):
-        boundary = await asyncio.to_thread(store.get_state, BOUNDARY_PREFIX + thread_id)
         system = await asyncio.to_thread(
             prompt.system_prompt,
             "chat",
@@ -1093,7 +1099,7 @@ class ClawService:
             context.workspace,
         )
         history = await asyncio.to_thread(
-            lambda: prompt.history_messages(thread_id, boundary, with_tools = with_tools)
+            lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )
         # Answer the conversation up to its last message from the owner. A reply after it was
         # saved but never sent (a restart, or /retry after Telegram refused it) is answered
@@ -1126,8 +1132,8 @@ class ClawService:
             extra_fields = {
                 "thread_id": thread_id,
                 "session_id": workspace.session_id(),
+                # Compacted as Chat does with auto-compaction on: the server's policy, at the limit.
                 "context_overflow": "truncate_oldest",
-                "context_policy": "checkpoint",
                 # The replayed calls came from Studio's own tool loop, not a client contract.
                 **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
             },
@@ -1153,21 +1159,10 @@ class ClawService:
             return_rows = False,
         )
 
-    async def _maybe_consolidate(self, thread_id: str, result, state: dict) -> None:
-        # In the background: folding old turns into memory must not hold up the next message.
-        if await asyncio.to_thread(store.get_state, PENDING_KEY):
-            self._spawn(self._fold_pending(), "claw-consolidate")
-        context = state.get("context")
-        used = (result.usage or {}).get("prompt_tokens") or 0
-        share = float((self.config.get("memory") or {}).get("consolidate_at") or 0.6)
-        if not context or not used or used < share * context:
-            return
-        self._spawn(self.consolidate(thread_id, int(context)), "claw-consolidate")
-
     async def _fold_pending(self) -> None:
-        """Fold the conversations left with /new into memory. One that cannot be summarized now
-        (no model ready, a failed request) waits for the next answered turn; after three failed
-        tries a stub entry records it."""
+        """Fold the pending conversations into memory. One that cannot be summarized now (no
+        model ready, a failed request) waits for the next answered turn; after three failed tries
+        a stub entry records it."""
         state = await self.model_state()
         if not state["ready"]:
             return
@@ -1175,10 +1170,9 @@ class ClawService:
             failures = (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).get(thread_id)
             if failures is None:
                 continue  # folded meanwhile by another pass
-            done = await self.consolidate(
+            done = await self._consolidate(
                 thread_id,
-                int(state.get("context") or SUMMARY_TOKENS),
-                keep_tail = 0,
+                min(int(state.get("context") or SUMMARY_TOKENS), SUMMARY_TOKENS),
                 give_up = failures >= 2,
             )
             await asyncio.to_thread(self._set_pending, thread_id, None if done else failures + 1)
@@ -1191,74 +1185,77 @@ class ClawService:
             pending[thread_id] = failures
         store.set_state(PENDING_KEY, pending)
 
-    async def consolidate(
-        self,
-        thread_id: str,
-        context_tokens: int,
-        keep_tail: int = memory.KEEP_TAIL_MESSAGES,
-        give_up: bool = False,
-    ) -> bool:
-        """Fold the thread's older messages into HISTORY.md and MEMORY.md and move its boundary
-        past them. False when the summary failed: nothing moves, and it is tried again later,
-        unless `give_up`, which records a stub entry instead."""
-        async with self._memory_lock:  # two passes must not fold the same messages twice
-            return await self._consolidate(thread_id, context_tokens, keep_tail, give_up)
-
-    async def _consolidate(
-        self, thread_id: str, context_tokens: int, keep_tail: int, give_up: bool
-    ) -> bool:
+    async def _consolidate(self, thread_id: str, context_tokens: int, give_up: bool) -> bool:
+        """Fold the thread's messages past its boundary into HISTORY.md and MEMORY.md, one slice of
+        the transcript per request, moving the boundary past each slice. False when a summary
+        failed: the rest is tried again later, unless `give_up`, which records a stub entry."""
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
-        boundary = await asyncio.to_thread(store.get_state, BOUNDARY_PREFIX + thread_id)
-        branch = await asyncio.to_thread(
-            lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
-        )
-        fold, new_boundary = memory.split_for_consolidation(branch, boundary, keep_tail)
-        if not fold or new_boundary is None:
-            return True
-        messages = memory.build_request(fold, self.timezone, max_chars = int(context_tokens * 2))
-        self.emit("status", f"Consolidating {len(fold)} older messages into memory.")
-        try:
-            result = await run_turn(
-                self.app,
-                run_id = str(uuid.uuid4()),
-                owner_subject = self.owner_subject,
-                messages = messages,
-                tool_fields = {"tool_choice": "none", "enabled_tools": []},
-                model = self.config.get("model")
-                if _is_connection(self.config.get("model"))
-                else None,
-                timezone = self.timezone,
-                cancel_event = threading.Event(),
-                timeout_s = 600,
-                extra_fields = {"enable_thinking": False, "temperature": 0.3},
+        async with self._memory_lock:  # two passes must not fold the same messages twice
+            boundary = await asyncio.to_thread(store.get_state, BOUNDARY_PREFIX + thread_id)
+            branch = await asyncio.to_thread(
+                lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
             )
-            history, facts = memory.parse_output(result.content)
-        except TurnFailed as failure:
-            if not give_up:
-                self.emit(
-                    "notice", f"Memory update failed ({failure.code}); it will be tried again."
+            parts = memory.slices(
+                memory.unfolded(branch, boundary), self.timezone, context_tokens * 2
+            )
+            entries = added = full = 0
+            for index, (fold, transcript) in enumerate(parts):
+                if transcript:
+                    self.emit("status", f"Consolidating {len(fold)} messages into memory.")
+                    try:
+                        history, facts = await self._summarize(transcript)
+                    except TurnFailed as failure:
+                        if not give_up:
+                            self.emit(
+                                "notice",
+                                f"Memory update failed ({failure.code}); it will be tried again.",
+                            )
+                            return False
+                        # One stub entry stands for everything left.
+                        fold = [message for rest, _ in parts[index:] for message in rest]
+                        history = (
+                            f"[RAW] {len(fold)} messages could not be summarized ({failure.code})."
+                        )
+                        facts = []
+                    new, refused = await asyncio.to_thread(
+                        memory.apply,
+                        history,
+                        facts,
+                        fold[0].get("createdAt"),
+                        fold[-1].get("createdAt"),
+                        self.timezone,
+                    )
+                    entries, added, full = entries + 1, added + new, full + refused
+                await asyncio.to_thread(
+                    store.set_state, BOUNDARY_PREFIX + thread_id, fold[-1]["id"]
                 )
-                return False
-            history = f"[RAW] {len(fold)} messages could not be summarized ({failure.code})."
-            facts = []
-        added, full = await asyncio.to_thread(
-            memory.apply,
-            history,
-            facts,
-            fold[0].get("createdAt"),
-            fold[-1].get("createdAt"),
-            self.timezone,
-        )
-        await asyncio.to_thread(store.set_state, BOUNDARY_PREFIX + thread_id, new_boundary)
-        self.emit("status", f"Memory updated: 1 history entry, {added} new facts.")
+                if fold[-1] is branch[-1]:
+                    break
+        if entries:
+            self.emit("status", f"Memory updated: {entries} summaries, {added} new facts.")
         if full:
             await self.notify(
                 f"[claw] MEMORY.md is full: {full} new fact(s) were not saved. Prune it in "
                 f"{workspace.home() / workspace.MEMORY_FILE}."
             )
         return True
+
+    async def _summarize(self, transcript: str) -> tuple[str, list[str]]:
+        result = await run_turn(
+            self.app,
+            run_id = str(uuid.uuid4()),
+            owner_subject = self.owner_subject,
+            messages = memory.build_request(transcript),
+            tool_fields = {"tool_choice": "none", "enabled_tools": []},
+            model = self.config.get("model") if _is_connection(self.config.get("model")) else None,
+            timezone = self.timezone,
+            cancel_event = threading.Event(),
+            timeout_s = 600,
+            extra_fields = {"enable_thinking": False, "temperature": 0.3},
+        )
+        return memory.parse_output(result.content)
 
     # --- jobs ------------------------------------------------------------------------------------
 
@@ -1714,7 +1711,6 @@ class ClawService:
         state = await self.model_state()
         window = state.get("context")
         thread_id = await asyncio.to_thread(self._ensure_thread)
-        boundary = await asyncio.to_thread(store.get_state, BOUNDARY_PREFIX + thread_id)
         context = self._context("chat")
         system = await asyncio.to_thread(
             prompt.system_prompt,
@@ -1723,7 +1719,7 @@ class ClawService:
             self.timezone,
             context.workspace,
         )
-        history = await asyncio.to_thread(prompt.history_messages, thread_id, boundary)
+        history = await asyncio.to_thread(prompt.history_messages, thread_id)
         messages = [{"role": "system", "content": system}, *history]
         if len(messages) == 1:
             messages.append({"role": "user", "content": "."})
@@ -1732,6 +1728,8 @@ class ClawService:
             "messages": messages,
             "thread_id": thread_id,
             "session_id": workspace.session_id(),
+            # As the turn sends it, so a compacted conversation counts as the model sees it.
+            "context_overflow": "truncate_oldest",
             "breakdown": True,
             **self._tool_fields(CHAT_TOOLS, state.get("vision", False)),
             **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),

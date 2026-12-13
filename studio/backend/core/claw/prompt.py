@@ -255,22 +255,14 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
     return out
 
 
-def history_messages(
-    thread_id: str,
-    boundary_message_id: Optional[str],
-    *,
-    with_tools: bool = True,
-) -> list[dict]:
-    """The thread's shown branch after the boundary, opening on the user. Owner turns are merged
-    when consecutive; assistant turns replay their tool calls unless `with_tools` is off."""
+def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
+    """The thread's shown branch, opening on the user; Studio compacts it when it outgrows the
+    window. Owner turns are merged when consecutive; assistant turns replay their tool calls
+    unless `with_tools` is off."""
     from core.scheduled_tasks.scheduler import _shown_branch
     from storage import studio_db
 
     branch = _shown_branch(studio_db.list_chat_messages(thread_id))
-    if boundary_message_id:
-        ids = [message["id"] for message in branch]
-        if boundary_message_id in ids:
-            branch = branch[ids.index(boundary_message_id) + 1 :]
     turns: list[dict] = []
     counter = [0]
     for message in branch:

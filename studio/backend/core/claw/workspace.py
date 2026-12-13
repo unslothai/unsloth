@@ -165,7 +165,8 @@ def remember(fact: str, now: Optional[datetime] = None) -> str:
 
     Every chat prompt shows the whole file, up to MEMORY_CAP. A fact that would not fit is refused
     rather than hidden past the cap, as Studio's own memory refuses when full."""
-    fact = " ".join((fact or "").split())
+    # A model copying the file's format adds the date this line adds.
+    fact = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)$", "", " ".join((fact or "").split()))
     path = home() / MEMORY_FILE
     existing = path.read_text(encoding = "utf-8") if path.exists() else ""
     if fact and f"- {fact}" in existing:

@@ -37,7 +37,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "jobs": {"max_parallel": 2, "default_timeout_s": 900},
     "heartbeat": {"enabled": False, "every_minutes": 30},
-    "memory": {"consolidate_at": 0.6},
 }
 
 

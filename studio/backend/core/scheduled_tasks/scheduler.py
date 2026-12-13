@@ -951,6 +951,10 @@ class _ToolSteps:
                 yield line
                 continue
             nested = event.get("_toolEvent")
+            if isinstance(event.get("context_truncated"), dict):
+                self.replay["contextTruncation"] = _merge_truncation(
+                    self.replay.get("contextTruncation"), event["context_truncated"]
+                )
             if isinstance(event.get("type"), str):
                 self._tool_event(event)
                 if event["type"] in ("tool_start", "tool_end"):
@@ -1081,6 +1085,44 @@ _REPLAY_LEDGERS = {
     "openai_responses_reasoning": "openaiResponsesReasoning",
     "openai_codex_reasoning": "openaiCodexReasoning",
 }
+
+
+def _merge_truncation(current: Optional[dict], incoming: dict) -> dict:
+    """A turn's context fits merged as Chat saves them (`mergeContextTruncation`). Studio reads the
+    compaction boundary back from the saved reply, so the next turn keeps the epoch in force
+    instead of compacting again."""
+    if not current:
+        return dict(incoming)
+    merged = {
+        **current,
+        **incoming,
+        "dropped_messages": (current.get("dropped_messages") or 0)
+        + (incoming.get("dropped_messages") or 0),
+    }
+    if "checkpoint_started" in current or "checkpoint_started" in incoming:
+        merged["checkpoint_started"] = (
+            current.get("checkpoint_started") is True or incoming.get("checkpoint_started") is True
+        )
+    for key, first, second in (
+        ("prompt_tokens_before", current, incoming),
+        ("prompt_tokens_after", incoming, current),
+    ):
+        value = first.get(key) if first.get(key) is not None else second.get(key)
+        if value is not None:
+            merged[key] = value
+    for key in ("archived_messages", "recalled_chunks"):
+        if key in current or key in incoming:
+            merged[key] = (current.get(key) or 0) + (incoming.get(key) or 0)
+    if incoming.get("fits"):
+        # The diagnosis describes one failed fit.
+        for key in (
+            "irreducible_tokens",
+            "latest_turn_tokens",
+            "latest_turn_exact",
+            "shared_prompt_tokens",
+        ):
+            merged.pop(key, None)
+    return merged
 
 
 def _merge_provenance(call: dict, incoming: Any) -> None:

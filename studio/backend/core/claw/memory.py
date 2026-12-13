@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memory consolidation: fold older chat turns into HISTORY.md and new facts into MEMORY.md.
+"""Memory: what leaves the model's view, a conversation left with /new or the turns Studio compacted
+away, is folded into HISTORY.md and its new facts into MEMORY.md, which every chat prompt shows.
 
-Runs as a separate request, never as a chat message, so the owner never sees it. Plain-text output
+Runs as separate requests, never as chat messages, so the owner never sees them. Plain-text output
 with two labelled sections parses reliably even from small local models.
 """
 
@@ -16,7 +17,6 @@ from zoneinfo import ZoneInfo
 
 from core.claw import workspace
 
-KEEP_TAIL_MESSAGES = 6
 _TURN_CHARS = 2000
 
 INSTRUCTIONS = """You maintain the long-term memory of a personal assistant. Below is part of a conversation between the owner and the assistant, and the assistant's current memory file.
@@ -41,53 +41,50 @@ def _stamp(ms: Optional[int], tz: str) -> str:
     return moment.strftime("%Y-%m-%d %H:%M")
 
 
-def split_for_consolidation(
-    branch: list[dict],
-    boundary_id: Optional[str],
-    keep_tail: int = KEEP_TAIL_MESSAGES,
-) -> tuple[list[dict], Optional[str]]:
-    """Messages to fold (after the boundary, before the last `keep_tail`, which the next turn
-    still shows) and the new boundary id. A conversation left with /new keeps no tail."""
-    if boundary_id:
-        ids = [message["id"] for message in branch]
-        if boundary_id in ids:
-            branch = branch[ids.index(boundary_id) + 1 :]
-    if not branch or len(branch) <= keep_tail:
-        return [], None
-    fold = branch[: len(branch) - keep_tail]
-    # Cut before a user message so the kept tail opens on the owner.
-    while fold and len(fold) < len(branch) and branch[len(fold)].get("role") != "user":
-        fold = fold[:-1]
-    if not fold:
-        return [], None
-    return fold, fold[-1]["id"]
+def unfolded(branch: list[dict], boundary_id: Optional[str]) -> list[dict]:
+    """The messages after the boundary: the part of the conversation not in memory yet."""
+    ids = [message["id"] for message in branch]
+    return branch[ids.index(boundary_id) + 1 :] if boundary_id in ids else branch
 
 
-def transcript(messages: list[dict], tz: str, max_chars: int) -> str:
+def _line(message: dict, tz: str) -> str:
     from core.claw.prompt import _text_of, _tools_note, user_text
 
-    lines = []
+    if message.get("role") == "user":
+        text, label = user_text(message), "OWNER"
+    elif message.get("role") == "assistant":
+        text = _text_of(message.get("content"))
+        note = _tools_note(message.get("content"))
+        # Not the bracketed form: a summary that copied it would reach the chat prompt.
+        label = f"ASSISTANT (ran {note[len('[tools used: '):-1]})" if note else "ASSISTANT"
+    else:
+        return ""
+    if not text:
+        return ""
+    if len(text) > _TURN_CHARS:
+        text = text[:_TURN_CHARS] + " [...]"
+    return f"[{_stamp(message.get('createdAt'), tz)}] {label}: {text}"
+
+
+def slices(messages: list[dict], tz: str, max_chars: int) -> list[tuple[list[dict], str]]:
+    """The messages in order, cut into slices whose transcripts fit in `max_chars`, each with its
+    transcript: one summary request per slice, so a long conversation is read in full."""
+    out: list[tuple[list[dict], str]] = []
+    group: list[dict] = []
+    lines: list[str] = []
+    size = 0
     for message in messages:
-        role = message.get("role")
-        if role == "user":
-            text = user_text(message)
-            label = "OWNER"
-        elif role == "assistant":
-            text = _text_of(message.get("content"))
-            note = _tools_note(message.get("content"))
-            # Not the bracketed form: a summary that copied it would reach the chat prompt.
-            label = f"ASSISTANT (ran {note[len('[tools used: '):-1]})" if note else "ASSISTANT"
-        else:
-            continue
-        if not text:
-            continue
-        if len(text) > _TURN_CHARS:
-            text = text[:_TURN_CHARS] + " [...]"
-        lines.append(f"[{_stamp(message.get('createdAt'), tz)}] {label}: {text}")
-    joined = "\n\n".join(lines)
-    if len(joined) > max_chars:
-        joined = "[...]\n" + joined[-max_chars:]
-    return joined
+        line = _line(message, tz)
+        if line and lines and size + len(line) > max_chars:
+            out.append((group, "\n\n".join(lines)))
+            group, lines, size = [], [], 0
+        group.append(message)
+        if line:
+            lines.append(line)
+            size += len(line) + 2
+    if group:
+        out.append((group, "\n\n".join(lines)))
+    return out
 
 
 def parse_output(text: str) -> tuple[str, list[str]]:
@@ -104,11 +101,12 @@ def parse_output(text: str) -> tuple[str, list[str]]:
             line = line.strip().lstrip("-*•").strip()
             if not line or line.lower().rstrip(".") in ("none", "nothing new", "n/a"):
                 continue
-            facts.append(" ".join(line.split())[:300])
+            # Whole: a cut fact reads as complete and wrong. MEMORY_CAP bounds the file.
+            facts.append(" ".join(line.split()))
     return history, facts[:12]
 
 
-def build_request(messages: list[dict], tz: str, max_chars: int) -> list[dict]:
+def build_request(transcript: str) -> list[dict]:
     memory_text = workspace.read_capped(
         workspace.home() / workspace.MEMORY_FILE, workspace.MEMORY_CAP
     )
@@ -117,7 +115,7 @@ def build_request(messages: list[dict], tz: str, max_chars: int) -> list[dict]:
         {
             "role": "user",
             "content": f"CURRENT MEMORY FILE:\n{memory_text or '(empty)'}\n\nCONVERSATION:\n"
-            + transcript(messages, tz, max_chars),
+            + transcript,
         },
     ]
 

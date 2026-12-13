@@ -276,15 +276,17 @@ def test_remember_appends_under_inbox_and_dedupes(ws):
     token = tools.activate(_context(ws))
     try:
         assert tools.execute("remember", {"fact": "Prefers English, no emoji."}).startswith("Saved")
+        # Dated as the memory file shows facts, which the model may copy.
         assert (
-            tools.execute("remember", {"text": "Prefers English, no emoji."})
+            tools.execute("remember", {"text": "Prefers English, no emoji. (2026-01-02)"})
             == "Already in memory."
         )
+        assert tools.execute("remember", {"fact": "Lives near the coast. (2026-01-02)"})
     finally:
         tools.deactivate(token)
     text = (workspace.home() / "MEMORY.md").read_text()
     inbox = text.split("## Inbox", 1)[1]
-    assert inbox.count("Prefers English, no emoji.") == 1
+    assert inbox.count("Prefers English, no emoji.") == 1 and "(2026-01-02)" not in inbox
 
 
 def test_a_fact_that_would_not_fit_in_the_prompt_is_refused(ws):
@@ -364,7 +366,8 @@ def test_time_prefix_formats():
     assert "first message" in prompt.time_prefix(sent, "UTC", None)
 
 
-def test_history_messages_text_only_and_merged():
+def _thread(rows: list[tuple]) -> str:
+    """A saved chat of (id, role, content, metadata) rows, each the parent of the next."""
     from storage import studio_db
 
     thread = str(uuid.uuid4())
@@ -378,58 +381,48 @@ def test_history_messages_text_only_and_merged():
             "updatedAt": 1,
         }
     )
-    rows = [
-        (
-            "u1",
-            None,
-            "user",
-            [{"type": "text", "text": "hello"}],
-            {"claw": {"prefix": "[P1]", "modelText": "hello"}},
-            10,
-        ),
-        (
-            "u2",
-            "u1",
-            "user",
-            [{"type": "text", "text": "again"}],
-            {"claw": {"prefix": "[P2]", "modelText": "again"}},
-            20,
-        ),
-        (
-            "a1",
-            "u2",
-            "assistant",
-            [
-                {
-                    "type": "tool-call",
-                    "toolCallId": "c",
-                    "toolName": "python",
-                    "args": {},
-                    "argsText": "{}",
-                },
-                {"type": "text", "text": "done"},
-            ],
-            {},
-            30,
-        ),
+    messages = [
+        {
+            "id": i,
+            "threadId": thread,
+            "parentId": rows[n - 1][0] if n else None,
+            "role": r,
+            "content": c,
+            "metadata": m,
+            "createdAt": 10 * (n + 1),
+        }
+        for n, (i, r, c, m) in enumerate(rows)
     ]
-    studio_db.sync_chat_messages(
-        thread,
+    studio_db.sync_chat_messages(thread, messages, return_rows = False)
+    return thread
+
+
+def test_history_messages_text_only_and_merged():
+    call = {
+        "type": "tool-call",
+        "toolCallId": "c",
+        "toolName": "python",
+        "args": {},
+        "argsText": "{}",
+    }
+    thread = _thread(
         [
-            {
-                "id": i,
-                "threadId": thread,
-                "parentId": p,
-                "role": r,
-                "content": c,
-                "metadata": m,
-                "createdAt": t,
-            }
-            for i, p, r, c, m, t in rows
-        ],
-        return_rows = False,
+            (
+                "u1",
+                "user",
+                [{"type": "text", "text": "hello"}],
+                {"claw": {"prefix": "[P1]", "modelText": "hello"}},
+            ),
+            (
+                "u2",
+                "user",
+                [{"type": "text", "text": "again"}],
+                {"claw": {"prefix": "[P2]", "modelText": "again"}},
+            ),
+            ("a1", "assistant", [call, {"type": "text", "text": "done"}], {}),
+        ]
     )
-    history = prompt.history_messages(thread, None)
+    history = prompt.history_messages(thread)
     assert history == [
         {"role": "user", "content": "[P1]\nhello\n\n[P2]\nagain"},
         {
@@ -447,26 +440,83 @@ def test_history_messages_text_only_and_merged():
         {"role": "assistant", "content": "done"},
     ]
     assert prompt.has_tool_history(history)
-    assert prompt.history_messages(thread, None, with_tools = False)[-1] == {
+    assert prompt.history_messages(thread, with_tools = False)[-1] == {
         "role": "assistant",
         "content": "done",
     }
-    assert prompt.history_messages(thread, "u2") == []
 
 
-def test_memory_parse_and_split():
+def test_memory_parse_and_slices():
     history, facts = memory.parse_output(
         "<think>x</think>HISTORY: Trained a small model.\n\nFACTS:\n- Owner prefers short answers.\n- none\n"
     )
     assert history == "Trained a small model."
     assert facts == ["Owner prefers short answers."]
     assert memory.parse_output("Just some text")[0] == "Just some text"
-    branch = [{"id": str(i), "role": "user" if i % 2 == 0 else "assistant"} for i in range(10)]
-    fold, boundary = memory.split_for_consolidation(branch, None)
-    assert [m["id"] for m in fold] == ["0", "1", "2", "3"] and boundary == "3"
-    assert memory.split_for_consolidation(branch[:5], None) == ([], None)
-    fold, boundary = memory.split_for_consolidation(branch[:5], None, keep_tail = 0)
-    assert len(fold) == 5 and boundary == "4"
+    projects = ", ".join(f"Project {n} (lead {n}, budget {n}00 euros)" for n in range(20))
+    assert memory.parse_output(f"HISTORY: x\nFACTS:\n- Owner's projects: {projects}")[1] == [
+        f"Owner's projects: {projects}"
+    ]
+    branch = [
+        {
+            "id": str(i),
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": [{"type": "text", "text": f"m{i} " + "x" * 300}],
+        }
+        for i in range(10)
+    ]
+    assert memory.unfolded(branch, "3")[0]["id"] == "4" and memory.unfolded(branch, None) == branch
+    parts = memory.slices(branch, "UTC", max_chars = 1000)
+    assert [message["id"] for fold, _ in parts for message in fold] == [str(i) for i in range(10)]
+    assert len(parts) > 1 and all(len(text) <= 1000 for _, text in parts)
+    assert "m0 " in parts[0][1] and "m9 " in parts[-1][1]
+
+
+def test_a_compacted_reply_keeps_the_epoch_studio_started():
+    """Studio reads a thread's compaction boundary back from its last saved reply, as Chat saves
+    it. Without it, every turn past the window would compact the conversation again."""
+    import asyncio
+    import json
+
+    from core.inference.llama_cpp import _sticky_compaction_details
+    from core.scheduled_tasks.scheduler import Answer, _ToolSteps, answer_parts
+
+    fit = {"fits": True, "checkpoint": True, "boundary_messages": 4}
+    lines = [
+        "data: "
+        + json.dumps({"choices": [], "context_truncated": {**fit, "checkpoint_started": True}}),
+        "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "answer 2"}}]}),
+        # A later pass of the same turn replays the epoch it started.
+        "data: "
+        + json.dumps({"choices": [], "context_truncated": {**fit, "checkpoint_started": False}}),
+        "data: [DONE]",
+    ]
+
+    async def relay(steps):
+        async def stream():
+            for line in lines:
+                yield line
+
+        return [line async for line in steps.relay(stream())]
+
+    steps = _ToolSteps()
+    assert asyncio.run(relay(steps)) == lines
+    answer = Answer(content = steps.text, reasoning = "", model = "m", replay = steps.replay)
+    parts, metadata = answer_parts(answer, {"claw": {}}, "m", "m", 1, 2)
+    assert metadata["contextTruncation"]["checkpoint_started"] is True
+
+    texts = [
+        (role, f"{'question' if role == 'user' else 'answer'} {n}")
+        for n in range(3)
+        for role in ("user", "assistant")
+    ]
+    rows = [
+        (f"m{n}", role, [{"type": "text", "text": text}], {})
+        for n, (role, text) in enumerate(texts)
+    ]
+    thread = _thread([*rows[:-1], ("m5", "assistant", parts, metadata)])
+    wire = [{"role": role, "content": text} for role, text in [*texts, ("user", "question 3")]]
+    assert _sticky_compaction_details(thread, wire, context_policy = "checkpoint")[:2] == (4, True)
 
 
 def test_looks_like_error_and_repeat():

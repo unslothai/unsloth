@@ -20,7 +20,7 @@ import pytest_asyncio
 
 from core.claw import config as claw_config
 from core.claw import service as claw_service
-from core.claw import store, tools, workspace
+from core.claw import prompt, store, tools, workspace
 from core.claw.engine import TurnFailed, TurnResult
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID, FakeTelegram
 
@@ -38,6 +38,7 @@ class Script:
         self.delay = 0.0
         self.gate_cancelled = True
         self.finish_reason = None
+        self.replay: dict = {}
 
     async def __call__(
         self,
@@ -97,7 +98,7 @@ class Script:
             provider = None,
             steps = [],
             reasoning_durations = [],
-            replay = {},
+            replay = self.replay,
             usage = {"prompt_tokens": 100},
             started_at = now,
             finished_at = now + 1,
@@ -633,6 +634,8 @@ async def test_context_counts_like_the_ui_and_falls_back(claw, monkeypatch):
     assert "Conversation: 14.2k (2 messages since /new)" in text
     payload, offered = counted[-1]
     assert payload.breakdown and payload.messages[0].role == "system" and payload.enabled_tools
+    # Counted as the turn sends it, so a compacted conversation counts what the model sees.
+    assert payload.context_overflow == "truncate_oldest" and payload.thread_id
     assert "send_file" in offered
 
     async def refused(
@@ -1192,24 +1195,68 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_new_folds_the_whole_conversation_into_history(claw):
-    """A conversation left with /new is summarized in full: its last messages are exactly the
-    ones the next conversation would otherwise lose."""
+async def test_new_folds_the_whole_conversation_into_history(claw, monkeypatch):
+    """A conversation left with /new is read in full, one slice per summary when it is long, so
+    its first messages reach memory too. A slice that fails is retried without redoing the rest."""
     service, script, fake = claw
-    fake.inject_text("Create a job called price-watch")
-    await _sent(fake, 0)
+    monkeypatch.setattr(claw_service, "SUMMARY_TOKENS", 400)  # 800 characters per summary
+    summaries = []
+
+    def reply(messages, context, thread):
+        if context is None:  # a summary request
+            summaries.append(messages[-1]["content"])
+            if len(summaries) == 2:
+                return TurnFailed("busy", "the model is busy")
+            return "HISTORY: Took notes.\nFACTS:\n- none"
+        return "ok"
+
+    script.reply = reply
+    for n in range(4):
+        seq = len(fake.sent)
+        fake.inject_text(f"note {n}: " + "detail " * 60)
+        await _sent(fake, seq)
     seq = len(fake.sent)
     fake.inject_text("/new")
     await _sent(fake, seq)
     deadline = time.time() + 10
-    while time.time() < deadline and not any(call["kind"] is None for call in script.calls):
+    while time.time() < deadline and len(summaries) < 2:
         await asyncio.sleep(0.05)
-    summary = next(call for call in script.calls if call["kind"] is None)
-    assert "Create a job called price-watch" in summary["messages"][-1]["content"]
+    seq = len(fake.sent)
+    fake.inject_text("next")  # an answered turn retries the fold
+    await _sent(fake, seq)
+    while time.time() < deadline and store.get_state(claw_service.PENDING_KEY):
+        await asyncio.sleep(0.05)
+    assert not store.get_state(claw_service.PENDING_KEY)
+    folded = [text for n, text in enumerate(summaries) if n != 1]
+    for n in range(4):
+        assert sum(f"note {n}:" in text for text in folded) == 1
+    history = (workspace.home() / workspace.HISTORY_FILE).read_text()
+    assert history.count("\n[") == len(folded) > 2
+
+
+@pytest.mark.asyncio
+async def test_what_studio_compacts_away_goes_to_memory(claw):
+    """A reply on which Studio started a new compaction epoch folds the conversation into memory,
+    as /new does: the turns the model stops seeing stay in its prompt as summary and facts."""
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: (
+        "HISTORY: Talked about the beagle Biscuit.\nFACTS:\n- none" if context is None else "ok"
+    )
+    fake.inject_text("My dog Biscuit is a beagle.")
+    await _sent(fake, 0)
+    assert not any(call["kind"] is None for call in script.calls)
+    script.replay = {"contextTruncation": {"fits": True, "checkpoint_started": True}}
+    seq = len(fake.sent)
+    fake.inject_text("and he is three")
+    await _sent(fake, seq)
     history = workspace.home() / workspace.HISTORY_FILE
+    deadline = time.time() + 10
     while time.time() < deadline and not history.exists():
         await asyncio.sleep(0.05)
-    assert history.read_text().count("\n[") == 1
+    summary = next(call for call in script.calls if call["kind"] is None)
+    assert "My dog Biscuit is a beagle." in summary["messages"][-1]["content"]
+    assert "beagle Biscuit" in history.read_text()
+    assert "beagle Biscuit" in prompt.system_prompt("chat", "sandbox", "UTC", None)
 
 
 @pytest.mark.asyncio
