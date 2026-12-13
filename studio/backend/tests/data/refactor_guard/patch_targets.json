@@ -204,7 +204,6 @@
     "tests/test_diffusion_backend.py"
   ],
   "core.inference.diffusion_transformer_quant.apply_small_m_padding": [
-    "tests/test_diffusion_h3_trainer.py",
     "tests/test_diffusion_prequant.py",
     "tests/test_diffusion_prequant.py"
   ],
@@ -262,6 +261,11 @@
     "tests/test_llama_cpp_mtp_detection.py",
     "tests/test_llama_cpp_mtp_detection.py"
   ],
+  "core.inference.llama_cpp.download_free_bytes": [
+    "tests/test_gguf_load_cache_reuse.py",
+    "tests/test_gguf_load_cache_reuse.py",
+    "tests/test_gguf_load_cache_reuse.py"
+  ],
   "core.inference.llama_cpp.hf_hub_download_with_xet_fallback": [
     "tests/test_gguf_load_cache_reuse.py",
     "tests/test_gguf_load_cache_reuse.py",
@@ -303,9 +307,6 @@
     "tests/test_llama_cpp_tool_loop.py",
     "tests/test_llama_cpp_tool_loop.py",
     "tests/test_llama_cpp_tool_loop.py"
-  ],
-  "core.inference.llama_cpp.shutil.disk_usage": [
-    "tests/test_gguf_load_cache_reuse.py"
   ],
   "core.inference.llama_cpp.shutil.which": [
     "tests/test_llama_cpp_path_settings.py"
@@ -971,10 +972,6 @@
     "tests/test_cached_gguf_routes.py",
     "tests/test_cached_gguf_routes.py",
     "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
     "tests/test_local_model_format.py",
     "tests/test_mtp_drafter_companion.py",
     "tests/test_openai_auto_switch.py",
@@ -1390,9 +1387,6 @@
     "tests/test_stt_http_downloads.py"
   ],
   "utils.hf_cache_settings.known_hf_hub_caches": [
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
     "tests/test_models_get_model_config_case_resolution.py",
     "tests/test_models_get_model_config_case_resolution.py",
     "tests/test_models_get_model_config_case_resolution.py",
@@ -1431,9 +1425,6 @@
     "tests/test_cached_gguf_routes.py",
     "tests/test_cached_gguf_routes.py",
     "tests/test_cached_gguf_routes.py"
-  ],
-  "utils.models.model_config._env_offline": [
-    "tests/test_vision_cache.py"
   ],
   "utils.models.model_config._is_vision_model_subprocess": [
     "tests/test_vision_cache.py",
@@ -1501,6 +1492,9 @@
     "tests/test_training_transformers_upgrade_gate.py",
     "tests/test_training_transformers_upgrade_gate.py"
   ],
+  "utils.models.model_config.hf_env_offline": [
+    "tests/test_vision_cache.py"
+  ],
   "utils.models.model_config.is_audio_input_type": [
     "tests/test_trained_model_scan.py"
   ],
@@ -1562,26 +1556,11 @@
   "utils.paths.exports_root": [
     "tests/test_export_size_estimate.py"
   ],
-  "utils.paths.hf_default_cache_dir": [
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py"
-  ],
   "utils.paths.is_local_path": [
     "tests/test_file_security.py",
     "tests/test_file_security.py",
     "tests/test_file_security.py",
     "tests/test_trc_approval_cache.py"
-  ],
-  "utils.paths.legacy_hf_cache_dir": [
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py"
-  ],
-  "utils.paths.lmstudio_model_dirs": [
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py",
-    "tests/test_cached_gguf_routes.py"
   ],
   "utils.paths.normalize_path": [
     "tests/test_consent_gate.py"

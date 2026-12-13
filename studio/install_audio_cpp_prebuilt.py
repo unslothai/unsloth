@@ -83,8 +83,7 @@ def log(message: str) -> None:
     print(f"audio.cpp: {message}", file = sys.stderr, flush = True)
 
 
-# Late-binding seam for prebuilt_core: its downloader and release lookup read USER_AGENT, log and the
-# asset names above from here, and see a test's monkeypatch of any core name set on this module.
+# Late-bound seam: prebuilt_core reads USER_AGENT, log and asset names here, so patches apply.
 _OPS = core.ModuleOps(globals())
 
 _OS_TOKENS = {
@@ -115,8 +114,7 @@ def _pinned_tag() -> Optional[str]:
 
 
 def _user_picked_release() -> bool:
-    """The user chose the repo or tag, so a release without a sha256 index is theirs to trust
-    on GitHub's digest."""
+    """User picked the repo or tag, so an unindexed release is trusted on GitHub's digest."""
     return (
         bool((os.environ.get("UNSLOTH_AUDIO_CPP_REPO") or "").strip()) or _pinned_tag() is not None
     )
@@ -161,9 +159,7 @@ _GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
 
 
 def _glibc_below(min_os: Optional[str]) -> Optional[str]:
-    """The host glibc when it is older than a Linux bundle's manifest ``min_os`` (``glibc-2.35``),
-    else ``None``. Checked before the download: without it the start check fails after a full
-    download (~1 GB for CUDA) on every setup run. No manifest (a user-picked release) skips it."""
+    """Host glibc below min_os else None; pre-download so start cannot fail; no manifest skips."""
     if not sys.platform.startswith("linux") or not isinstance(min_os, str):
         return None
     floor = _GLIBC_MIN_OS.fullmatch(min_os.strip())
@@ -179,20 +175,21 @@ def _glibc_below(min_os: Optional[str]) -> Optional[str]:
     return version
 
 
-def _accelerator_from_env() -> str:
-    """``UNSLOTH_AUDIO_CPP_ACCELERATOR`` (auto|cpu|cuda|vulkan|metal), for hosts whose GPU is not visible
-    at install time (a Docker build). Set, it is an explicit request and never downgraded."""
+def _accelerator_from_env(install_dir: Path) -> str:
+    """``UNSLOTH_AUDIO_CPP_ACCELERATOR`` (auto|cpu|cuda|vulkan|metal), an explicit request never
+    downgraded (a Docker build whose GPU is not visible); unset or invalid, the request the install in
+    ``install_dir`` was made with, so an update keeps it."""
     raw = (os.environ.get("UNSLOTH_AUDIO_CPP_ACCELERATOR") or "").strip().lower()
-    if not raw:
-        return "auto"
-    if raw not in ACCELERATORS:
+    if raw in ACCELERATORS:
+        return raw
+    if raw:
         print(
             f"audio.cpp: ignoring UNSLOTH_AUDIO_CPP_ACCELERATOR={raw!r} (expected one of {', '.join(ACCELERATORS)})",
             file = sys.stderr,
             flush = True,
         )
-        return "auto"
-    return raw
+    recorded = read_install_record(install_dir).get("accelerator_request")
+    return recorded if recorded in ACCELERATORS else "auto"
 
 
 def _expected_sha256(release: dict, asset: dict) -> Optional[str]:
@@ -608,8 +605,7 @@ def resolve(
             repo,
             want,
             token = token,
-            # Trust follows the user's own repo/tag pick, so the in-app update can install the tag it
-            # offered from that repo too; the default fork release always publishes its index.
+            # User-picked repo/tag may be unindexed; the default fork release always has one.
             allow_unindexed = _user_picked_release(),
         )
     except core.ReleaseIntegrityError:
@@ -642,6 +638,7 @@ def resolve_for_request(
     detected: Optional[str],
     token: Optional[str],
     tag: Optional[str] = None,
+    supply_runtime: bool = True,
 ) -> tuple[str, str, Optional[dict], Optional[str]]:
     """``(accelerator, repo, release, asset)``. An auto-detected GPU the published bundles do not
     cover (an older driver, Linux arm64) falls back to the CPU build, which still runs every model;
@@ -650,6 +647,8 @@ def resolve_for_request(
     repo, release, chosen = resolve(accel, token, tag)
     if requested == "auto" and accel == "cuda" and chosen:
         major = _cuda_major(chosen)
+        if supply_runtime and not _linux_cuda_runtime_available(major):
+            _install_linux_cuda_runtime_wheels(major)
         if not _linux_cuda_runtime_available(major):
             # Linux CUDA bundles load cudart / cuBLAS from torch's nvidia-* wheels.
             print(
@@ -846,8 +845,7 @@ def _sweep_retired_trees(target: Path) -> None:
 
 
 def _retire_tree(target: Path, retired: Path) -> None:
-    """os.replace, or on EXDEV copy then remove: overlayfs will not rename an image-layer
-    directory, where the Docker image keeps audio.cpp (#17638)."""
+    """Copies aside on EXDEV: overlayfs cannot rename a Docker image layer dir (#17638)."""
     try:
         os.replace(target, retired)
         return
@@ -875,9 +873,7 @@ def _retire_tree(target: Path, retired: Path) -> None:
 
 
 def _is_unreadable(target: Path) -> bool:
-    """Whether this account cannot look inside ``target``: a tree an elevated run staged under
-    mkdtemp's Windows ACL is owned by Administrators and denies the same user unelevated (#14052).
-    Renaming it is refused too, so only an elevated shell can clear it."""
+    """Owned by Administrators (#14052): renames fail too; only an elevated shell clears it."""
     try:
         os.stat(target / OWNERSHIP_MARKER)
     except PermissionError:
@@ -902,7 +898,7 @@ def _server_in_use(server: Optional[Path]) -> bool:
 
 
 def _cuda_runtime_satisfied(record: dict) -> bool:
-    """A CUDA install that skipped its cudart archive still has torch's runtime to lean on."""
+    """A CUDA install that skipped its cudart archive still has torch's or the wheels' runtime to lean on."""
     if (
         record.get("backend") != "cuda"
         or record.get("cudart_asset")
@@ -910,7 +906,10 @@ def _cuda_runtime_satisfied(record: dict) -> bool:
     ):
         return True
     match = _CUDA_LINE.search(str(record.get("asset") or ""))
-    return bool(match) and torch_provides_cuda_runtime(int(match.group(1)))
+    if not match:
+        return False
+    major = int(match.group(1))
+    return torch_provides_cuda_runtime(major) or _windows_wheel_runtime_present(major)
 
 
 def _intact_install(target: Path, record: dict) -> Optional[Path]:
@@ -933,8 +932,7 @@ def _intact_install(target: Path, record: dict) -> Optional[Path]:
 
 
 def _record_fits_request(record: dict, requested: str, detected: Optional[str]) -> bool:
-    """The record was installed for the same accelerator request (and, for auto, the same detected
-    host), and is not a CPU fallback that torch's CUDA runtime, here now, would replace."""
+    """Same accelerator request (and host for auto); not a CPU fallback CUDA would now replace."""
     if record.get("accelerator_request") != requested:
         return False
     if requested == "auto" and record.get("detected_accelerator") != detected:
@@ -943,9 +941,12 @@ def _record_fits_request(record: dict, requested: str, detected: Optional[str]) 
         requested == "auto"
         and detected == "cuda"
         and record.get("accelerator") == "cpu"
-        and _linux_cuda_runtime_available(torch_cuda_major())
+        and (
+            _linux_cuda_runtime_available(torch_cuda_major())
+            or (_cuda_runtime_wheels_installable() and not record.get("cuda_runtime_wheels_tried"))
+        )
     ):
-        # Installed as the CPU fallback; torch's CUDA runtime is here now, so look up the GPU build.
+        # A CPU fallback whose CUDA runtime is here now, or a chat-only one from before the wheel step.
         return False
     return True
 
@@ -1012,9 +1013,8 @@ def _loader_env(server: Path, extra_dirs: Sequence[Path] = ()) -> dict:
 
 
 def _cuda_runtime_dirs(backend: str) -> list[str]:
-    """The CUDA libraries the backend's ``child_env`` puts after the bundle dir: the Linux CUDA server
-    links cuBLAS, cudart, cuFFT and NCCL dynamically and finds them in torch's nvidia-* wheels, and a
-    Windows bundle installed without its cudart archive uses torch's DLLs."""
+    """Dirs the backend's child_env adds after the bundle: Linux CUDA finds cuBLAS, cudart, cuFFT
+    and NCCL in torch's nvidia wheels; Windows without a cudart archive uses torch's DLLs."""
     if backend != "cuda" or sys.platform == "darwin":
         return []
     try:
@@ -1041,10 +1041,114 @@ def _ldconfig_libs() -> set[str]:
     return {line.split()[0] for line in out.splitlines()[1:] if line.strip()}
 
 
+# Chat-only (no torch) installs have no nvidia-* wheels; the CUDA bundles link these three.
+_LINUX_CUDA_RUNTIME_WHEELS = {
+    12: ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12", "nvidia-cufft-cu12"),
+    13: ("nvidia-cuda-runtime", "nvidia-cublas", "nvidia-cufft"),
+}
+
+
+def _cuda_runtime_wheels_installable() -> bool:
+    """Linux x86_64 without torch: the only hosts where the CUDA runtime comes from these wheels."""
+    return (
+        sys.platform.startswith("linux")
+        and platform.machine().lower() in ("x86_64", "amd64")
+        and torch_cuda_major() is None
+    )
+
+
+def _install_linux_cuda_runtime_wheels(major: Optional[int]) -> None:
+    """Never raises: the caller falls back to the CPU build."""
+    wheels = _LINUX_CUDA_RUNTIME_WHEELS.get(major or 0)
+    if not wheels or not _cuda_runtime_wheels_installable():
+        return
+    _pip_install_wheels(wheels, f"CUDA {major} runtime")
+
+
+def _pip_install_wheels(wheels: Sequence[str], what: str) -> None:
+    """Installs ``wheels`` into this env; never raises (each caller re-checks and falls back)."""
+    try:
+        if __package__:
+            from .install_llama_prebuilt import _uv_for_wheels
+        else:
+            from install_llama_prebuilt import _uv_for_wheels  # type: ignore[no-redef]
+        uv = _uv_for_wheels()
+    except Exception:  # noqa: BLE001
+        uv = shutil.which("uv")
+    cmd = (
+        [uv, "pip", "install", "--python", sys.executable]
+        if uv
+        else [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+    )
+    print(f"audio.cpp: no {what}; installing {', '.join(wheels)}", flush = True)
+    try:
+        result = subprocess.run([*cmd, "--only-binary", ":all:", *wheels], timeout = 1800)
+        if result.returncode != 0:
+            print(
+                f"audio.cpp: CUDA runtime wheel install failed (exit {result.returncode})",
+                flush = True,
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"audio.cpp: CUDA runtime wheel install failed ({exc})", flush = True)
+
+
+# Windows x64 chat-only: llama.cpp's step installed cudart + cuBLAS already; only cuFFT is missing.
+_WINDOWS_CUFFT_WHEELS = {12: "nvidia-cufft-cu12", 13: "nvidia-cufft"}
+_CUFFT_DLL = {12: "cufft64_11", 13: "cufft64_12"}
+
+
+def _windows_wheel_runtime_present(major: int, *, cufft: bool = True) -> bool:
+    """Whether the env's nvidia-* wheels (or torch) carry the DLLs a line-``major`` Windows bundle loads."""
+    if sys.platform != "win32":
+        return False
+    dirs = [Path(d) for d in _cuda_runtime_dirs("cuda")]
+    patterns = [f"cudart64_{major}*.dll", f"cublas64_{major}*.dll", f"cublasLt64_{major}*.dll"]
+    if cufft:
+        patterns.append(f"{_CUFFT_DLL.get(major, 'cufft64_')}*.dll")
+    return all(any(any(d.glob(pattern)) for d in dirs) for pattern in patterns)
+
+
+def _windows_runtime_from_wheels(major: Optional[int]) -> bool:
+    """True when llama.cpp's wheels for this line plus cuFFT replace the cudart archive. Never raises."""
+    if (
+        major not in _WINDOWS_CUFFT_WHEELS
+        or sys.platform != "win32"
+        or platform.machine().lower() not in ("amd64", "x86_64")
+        or torch_cuda_major() is not None
+        or not _windows_wheel_runtime_present(major, cufft = False)
+    ):
+        return False
+    if not _windows_wheel_runtime_present(major):
+        _pip_install_wheels((_WINDOWS_CUFFT_WHEELS[major],), f"cuFFT for CUDA {major}")
+    return _windows_wheel_runtime_present(major)
+
+
+def _runtime_wheels_marker(requested: str, detected: Optional[str]) -> bool:
+    return requested == "auto" and detected == "cuda" and _cuda_runtime_wheels_installable()
+
+
+def _refresh_kept_record(
+    target: Path, record: dict, requested: str, detected: Optional[str]
+) -> None:
+    """Record this run's request (and, for CPU, the wheel attempt) on a kept install."""
+    updated = {**record, "accelerator_request": requested, "detected_accelerator": detected}
+    if (
+        record.get("accelerator") == "cpu"
+        and not record.get("cuda_runtime_wheels_tried")
+        and _runtime_wheels_marker(requested, detected)
+    ):
+        updated["cuda_runtime_wheels_tried"] = True
+    if updated == record:
+        return
+    try:
+        (target / INSTALL_RECORD).write_text(json.dumps(updated, indent = 2), encoding = "utf-8")
+    except OSError:
+        pass
+
+
 def _linux_cuda_runtime_available(major: Optional[int]) -> bool:
-    """Whether the CUDA libraries a line-``major`` Linux bundle links but does not ship (cudart,
-    cuBLAS, cuFFT) are in torch's nvidia-* wheels or on the system loader path. True off Linux,
-    where the bundle (or its cudart archive) carries them."""
+    """Whether the CUDA libs (cudart, cuBLAS, cuFFT) a major-line Linux bundle links but does not
+    ship are in torch's nvidia wheels or on the loader path; always True off Linux."""
     if not sys.platform.startswith("linux"):
         return True
     if major is None:
@@ -1092,9 +1196,8 @@ def smoke_test_staged_server(
     extra_dirs: Sequence[Path] = (),
     require_vulkan_device: bool = False,
 ) -> Optional[str]:
-    """Start the staged server once with ``--help``: a bundle this host cannot load (a newer glibc, a
-    missing DLL) raises here, before it replaces a working tree. Returns its ``--version`` text
-    (build and enabled backends) when it prints one."""
+    """Runs the staged server with --help: a bundle this host cannot load (newer glibc, missing DLL)
+    raises before a working tree is replaced; returns --version text or None."""
     env = _loader_env(server, extra_dirs)
     if require_vulkan_device:
         try:
@@ -1221,8 +1324,7 @@ def _install_locked(
         and _record_is_current(existing.get("release_tag"), release_tag)
         and _record_fits_request(existing, requested, detected)
     ):
-        # Checked under the install lock: a setup run that got here first with a newer release wins over a
-        # stale offer the in-app update pinned.
+        # Under the install lock, a newer release from setup beats a stale in-app update offer.
         server = _intact_install(target, existing)
         if server is not None:
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
@@ -1239,7 +1341,14 @@ def _install_locked(
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     try:
         accel, repo, release, chosen = resolve_for_request(
-            requested, "cpu" if vulkan_unusable else detected, token, release_tag
+            requested,
+            "cpu" if vulkan_unusable else detected,
+            token,
+            release_tag,
+            # A CPU fallback that already tried the wheels does not retry them for every new release.
+            supply_runtime = not (
+                existing.get("accelerator") == "cpu" and existing.get("cuda_runtime_wheels_tried")
+            ),
         )
     except (ReleaseLookupUnavailable, GitHubRateLimited) as exc:
         # The lookup could not answer, which says nothing about the tree on disk. Keep a complete one
@@ -1274,6 +1383,7 @@ def _install_locked(
         and _intact_install(target, existing) is not None
     ):
         print(f"audio.cpp: already matches {chosen}", flush = True)
+        _refresh_kept_record(target, existing, requested, detected)
         return _intact_install(target, existing)
     if (
         not force
@@ -1286,12 +1396,18 @@ def _install_locked(
     ):
         # The lookup named an older release than the one installed: never downgrade to it.
         print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
+        _refresh_kept_record(target, existing, requested, detected)
         return _intact_install(target, existing)
 
     cudart = cudart_asset_for(list(assets), chosen)
     cuda_match = _CUDA_LINE.search(chosen)
     cuda_major = int(cuda_match.group(1)) if cuda_match else None
     torch_runtime = bool(cudart and cuda_major and torch_provides_cuda_runtime(cuda_major))
+    if cudart and not torch_runtime and _windows_runtime_from_wheels(cuda_major):
+        print(
+            f"audio.cpp: CUDA runtime from this env's nvidia wheels; skipping {cudart}", flush = True
+        )
+        cudart = None
     cudart_expected = (
         _expected_sha256(release, assets[cudart]) if cudart and not torch_runtime else None
     )
@@ -1356,6 +1472,7 @@ def _install_locked(
             "accelerator": accel,
             "accelerator_request": requested,
             "detected_accelerator": detected,
+            "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),
@@ -1391,10 +1508,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description = "Install a prebuilt audiocpp_server (audio.cpp).")
     p.add_argument(
         "--accelerator",
-        default = _accelerator_from_env(),
+        default = None,
         type = lambda value: value.strip().lower(),
         choices = list(ACCELERATORS),
-        help = "default: UNSLOTH_AUDIO_CPP_ACCELERATOR, else auto (detect; CPU when no bundle covers the GPU)",
+        help = "default: UNSLOTH_AUDIO_CPP_ACCELERATOR, else the installed request, else auto (detect; CPU when no bundle covers the GPU)",
     )
     p.add_argument("--install-dir", default = None)
     p.add_argument("--force", action = "store_true", help = "reinstall even when the bundle matches")
@@ -1412,17 +1529,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = p.parse_args(argv)
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     release_tag = (args.published_release_tag or "").strip() or None
+    install_dir = Path(args.install_dir).expanduser() if args.install_dir else None
+    accelerator = args.accelerator or _accelerator_from_env(install_dir or default_install_dir())
     try:
         if args.print_asset:
-            detected = detect_accelerator() if args.accelerator == "auto" else None
+            detected = detect_accelerator() if accelerator == "auto" else None
             _, repo, release, chosen = resolve_for_request(
-                args.accelerator, detected, token, release_tag
+                accelerator, detected, token, release_tag, supply_runtime = False
             )
             print(f"{repo} {release.get('tag_name') if release else '-'} {chosen or '(none)'}")
             return EXIT_OK if chosen else EXIT_FAILED
         install(
-            install_dir = Path(args.install_dir).expanduser() if args.install_dir else None,
-            accelerator = args.accelerator,
+            install_dir = install_dir,
+            accelerator = accelerator,
             force = args.force,
             release_tag = release_tag,
             keep_newer = args.keep_newer,

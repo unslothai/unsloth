@@ -203,6 +203,29 @@ export async function downloadUrlStreaming(
   return savedFileName;
 }
 
+/** Mint a short-lived download URL only once the native save chooser has closed. */
+export async function downloadShortLivedUrl(
+  filename: string,
+  getUrl: () => Promise<string>,
+): Promise<string | undefined> {
+  if (!isTauri) {
+    browserUrlDownload(await getUrl(), filename);
+    return;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const token = await invoke<string | null>("begin_native_file_save", {
+    fileName: filename,
+  });
+  if (token === null) throw new DownloadCancelledError();
+  try {
+    const url = await getUrl();
+    return await invoke<string>("finish_native_file_save_from_url", { token, url });
+  } catch (error) {
+    await invoke<void>("cancel_native_file_save", { token }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function downloadUrl(
   url: string,
   filename: string,
@@ -230,6 +253,29 @@ export async function pickNativeChatImport(): Promise<NativeChatImport | null> {
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<NativeChatImport | null>("pick_native_chat_import");
+}
+
+export interface NativeChatImportBatch {
+  token: string;
+  files: { name: string; size: number }[];
+}
+
+export async function pickNativeChatImportBatch(folder: boolean): Promise<NativeChatImportBatch | null> {
+  if (!isTauri) {
+    return null;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<NativeChatImportBatch | null>("pick_native_chat_import_batch", { folder });
+}
+
+export async function openNativeChatImportBatchFile(token: string, index: number): Promise<NativeChatImport> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<NativeChatImport>("open_native_chat_import_batch_file", { token, index });
+}
+
+export async function releaseNativeChatImportBatch(token: string): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke<void>("release_native_chat_import_batch", { token });
 }
 
 export async function pickNativeTrainingConfig(): Promise<NativeImportedTextFile | null> {

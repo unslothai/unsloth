@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -17,7 +17,7 @@ const SHOW_DELAY_MS = 120;
 // An empty title is one this layer holds.
 const TITLED = '[title]:not([title=""])';
 
-type Shown = { text: string; anchor: DOMRect };
+type Shown = { text: string; trigger: HTMLElement };
 
 /** Disabled buttons are `pointer-events: none`, so the hit lands on their parent. */
 function pointIn(el: Element, x: number, y: number): boolean {
@@ -27,10 +27,9 @@ function pointIn(el: Element, x: number, y: number): boolean {
 
 const DISABLED_TITLED = `${TITLED}:disabled, ${TITLED}[aria-disabled='true']`;
 
-/** Runs on every pointermove. With the pointer over the chat column's margins the hit is the thread
- *  viewport, so a subtree query would walk every message (~2.5 ms per move at 200 turns). A hit above
- *  the message rows means the point is in none of them (a row under it would have been the hit), so
- *  their subtrees are skipped. */
+/**
+ * Runs on every pointermove: over margins the hit is the viewport, so message subtrees are skipped.
+ */
 function disabledUnder(hit: Element | null, x: number, y: number): HTMLElement | null {
   if (!hit) return null;
   if (!hit.querySelector("[data-role]")) {
@@ -84,7 +83,7 @@ export function TitleTooltipLayer() {
       const title = el.getAttribute("title");
       if (title) {
         lift(el);
-        if (owned) setShown({ text: lifted ?? "", anchor: el.getBoundingClientRect() });
+        if (owned) setShown({ text: lifted ?? "", trigger: el });
         return;
       }
       // Our own lift writes "" over the old text; React clearing it removes it, or writes "" over "".
@@ -138,7 +137,7 @@ export function TitleTooltipLayer() {
       timer = window.setTimeout(() => {
         if (current !== el || !el.isConnected || lifted === null) return;
         owned = true;
-        setShown({ text: lifted, anchor: el.getBoundingClientRect() });
+        setShown({ text: lifted, trigger: el });
       }, SHOW_DELAY_MS);
     };
 
@@ -166,18 +165,26 @@ export function TitleTooltipLayer() {
     };
   }, []);
 
-  useEffect(() => {
+  const preferTop = shown?.trigger.dataset.tooltipSide === "top";
+  useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
-    roundIfSingleLine(tip);
-    setPos(
-      placeTitleTooltip(
-        shown.anchor,
-        { width: tip.offsetWidth, height: tip.offsetHeight },
+    const place = () => {
+      const anchor = shown.trigger.getBoundingClientRect();
+      roundIfSingleLine(tip);
+      setPos(placeTitleTooltip(
+        anchor,
+        tip.getBoundingClientRect(),
         { width: window.innerWidth, height: window.innerHeight },
-      ),
-    );
-  }, [shown]);
+        preferTop ? "top" : "bottom",
+      ));
+    };
+    place();
+    if (preferTop) {
+      window.addEventListener("resize", place);
+      return () => window.removeEventListener("resize", place);
+    }
+  }, [shown, preferTop]);
 
   if (!shown) return null;
   return createPortal(
@@ -185,7 +192,7 @@ export function TitleTooltipLayer() {
       ref={tipRef}
       role="tooltip"
       data-title-tooltip=""
-      className="tooltip-compact pointer-events-none fixed line-clamp-[12] w-fit max-w-xs break-words whitespace-pre-line"
+      className={`tooltip-compact pointer-events-none fixed w-fit max-w-xs ${preferTop ? "whitespace-nowrap" : "line-clamp-[12] break-words whitespace-pre-line"}`}
       style={{
         left: pos?.left ?? 0,
         top: pos?.top ?? 0,
@@ -193,7 +200,7 @@ export function TitleTooltipLayer() {
         zIndex: Z_LAYER.TOOLTIP,
       }}
     >
-      {shown.text}
+      <span>{shown.text}</span>
     </div>,
     document.body,
   );

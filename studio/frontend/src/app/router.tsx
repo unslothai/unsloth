@@ -8,6 +8,7 @@ import { useT } from "@/i18n";
 import { parseSearch, stringifySearch } from "./router-search";
 import { Route as rootRoute } from "./routes/__root";
 import { Route as apiMonitorRoute } from "./routes/api";
+import { Route as monitorRoute } from "./routes/monitor";
 import { Route as dataRecipesRoute } from "./routes/data-recipes";
 import { Route as dataRecipeRoute } from "./routes/data-recipes.$recipeId";
 import { Route as chatRoute } from "./routes/chat";
@@ -21,6 +22,10 @@ import { Route as hubRoute } from "./routes/hub";
 import { Route as projectsRoute } from "./routes/projects";
 import { Route as libraryRoute } from "./routes/library";
 import { Route as tasksRoute } from "./routes/tasks";
+import { Route as translateRoute } from "./routes/translate";
+import { Route as charactersRoute } from "./routes/characters";
+import { Route as characterRoute } from "./routes/characters.$characterId";
+import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
 import { Route as changePasswordRoute } from "./routes/change-password";
 import { Route as settingsRoute } from "./routes/settings";
 import { Route as studioRoute } from "./routes/studio";
@@ -36,6 +41,10 @@ const routeTree = rootRoute.addChildren([
   projectsRoute,
   libraryRoute,
   tasksRoute,
+  translateRoute,
+  charactersRoute,
+  characterRoute,
+  characterEditRoute,
   exportRoute,
   imagesRoute,
   videoRoute,
@@ -43,6 +52,7 @@ const routeTree = rootRoute.addChildren([
   dataRecipesRoute,
   dataRecipeRoute,
   apiMonitorRoute,
+  monitorRoute,
 ]);
 
 function DefaultNotFound() {

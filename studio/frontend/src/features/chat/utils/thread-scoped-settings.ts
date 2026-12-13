@@ -18,10 +18,28 @@ import {
   sanitizeRagSource,
 } from "./mirrored-chat-settings.ts";
 
-/** "full" (Full access) is session-only, so a thread never carries it. */
+/** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
 
-export interface ThreadScopedSettings {
+export const THREAD_SAMPLING_EDIT_MARKERS = {
+  temperature: "temperatureEdited",
+  topP: "topPEdited",
+  topK: "topKEdited",
+  minP: "minPEdited",
+  presencePenalty: "presencePenaltyEdited",
+} as const;
+
+type ThreadSamplingEditMarker =
+  (typeof THREAD_SAMPLING_EDIT_MARKERS)[keyof typeof THREAD_SAMPLING_EDIT_MARKERS];
+const samplingEditMarkerKeys = Object.values(THREAD_SAMPLING_EDIT_MARKERS);
+const samplingEditMarkers: ReadonlySet<string> = new Set(samplingEditMarkerKeys);
+
+export function isThreadSamplingEditMarker(key: string): key is ThreadSamplingEditMarker {
+  return samplingEditMarkers.has(key);
+}
+
+export interface ThreadScopedSettings
+  extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
   toolsEnabled?: boolean;
@@ -31,6 +49,8 @@ export interface ThreadScopedSettings {
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
   permissionMode?: ThreadPermissionMode;
+  /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
+  fullAccess?: boolean;
   ragEnabled?: boolean;
   ragSource?: RagSource;
   ragMode?: RagMode;
@@ -154,6 +174,7 @@ const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
 export function isThreadOwnedSettingKey(key: string): boolean {
   return (
     THREAD_SCOPED_SETTING_KEY_SET.has(key) ||
+    isThreadSamplingEditMarker(key) ||
     THREAD_DERIVED_SETTING_KEYS.has(key)
   );
 }
@@ -193,6 +214,9 @@ export function sanitizeThreadScopedSettings(
   for (const key of THREAD_SCOPED_BOOLEAN_KEYS) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
+  for (const key of samplingEditMarkerKeys) {
+    if (typeof value[key] === "boolean") target[key] = value[key];
+  }
   for (const [key, allowed] of Object.entries(THREAD_SCOPED_ENUM_VALUES)) {
     const candidate = value[key];
     if (
@@ -210,6 +234,7 @@ export function sanitizeThreadScopedSettings(
     if (typeof value[key] === "string") target[key] = value[key];
   }
   if (value.seed === null) settings.seed = null;
+  if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;
   return settings;
@@ -219,7 +244,10 @@ export function hasThreadScopedSettings(
   settings: ThreadScopedSettings | null | undefined,
 ): boolean {
   if (!settings) return false;
-  return THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined);
+  return (
+    THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined) ||
+    samplingEditMarkerKeys.some((key) => settings[key] !== undefined)
+  );
 }
 
 export function normalizeSavedThreadScopedSettings(

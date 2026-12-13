@@ -70,6 +70,7 @@ _SECRET_FOR = {
     "AZURE_CLIENT_SECRET": "AZURE_CLIENT_SECRET",
     "AZURE_TENANT_ID": "AZURE_TENANT_ID",
     "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME": "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME",
+    "DISCORD_RELEASES_WEBHOOK": "DISCORD_RELEASES_WEBHOOK",
     "DOCKER_API_KEY": "DOCKER_API_KEY",
     "GH_TOKEN": "GITHUB_TOKEN",
     "GITHUB_TOKEN": "GITHUB_TOKEN",
@@ -88,6 +89,7 @@ _INDEXED_FOR = {
 # The Tauri smoke build blanks the signing key on purpose so debug builds are never signed.
 _DELIBERATELY_BLANK = {
     ("studio-tauri-smoke.yml", "TAURI_SIGNING_PRIVATE_KEY"),
+    ("studio-tauri-native-ci.yml", "TAURI_SIGNING_PRIVATE_KEY"),
 }
 _INDEXED = re.compile(r"secrets\[\s*([^\]]+?)\s*\]")
 

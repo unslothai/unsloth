@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Estimated Memory Usage row against a stubbed estimate API; the row must hide when unavailable."""
+"""Max Memory Usage row against a stubbed estimate API; the row must hide when unavailable."""
 
 import json
 import re
@@ -17,6 +17,8 @@ from _playwright_robust import (  # noqa: E402
     chromium_launch_args,
     click_and_wait_for_response,
     dump_diagnostics,
+    expand_collapsed_model_picker,
+    RUN_SETTINGS_CONTEXT_LABEL,
     install_view_transition_killer,
     install_wall_clock_watchdog,
     is_benign_page_error,
@@ -426,6 +428,9 @@ with sync_playwright() as p:
         if _count(popover) == 0 or not popover.is_visible():
             page.locator(TRIGGER).first.click()
             popover = page.locator(POPOVER).first
+            popover.wait_for(state = "visible", timeout = 30_000)
+            # A loaded model opens the picker collapsed to its own row: no tabs, search or rows.
+            expand_collapsed_model_picker(popover)
         popover.wait_for(state = "visible", timeout = 30_000)
         return popover
 
@@ -545,14 +550,15 @@ with sync_playwright() as p:
 
     def context_input(popover):
         for role in ("textbox", "spinbutton"):
-            loc = popover.get_by_role(role, name = "Context Length").first
+            # Exact: "Context" is a prefix of other run settings names.
+            loc = popover.get_by_role(role, name = RUN_SETTINGS_CONTEXT_LABEL, exact = True).first
             if _count(loc):
                 return loc
-        loc = popover.locator('input[aria-label="Context Length"]').first
+        loc = popover.locator(f'input[aria-label="{RUN_SETTINGS_CONTEXT_LABEL}"]').first
         return loc if _count(loc) else None
 
     # Row helpers anchor on the toggle button: its parent is the header, aria-controls names the breakdown.
-    ESTIMATE_LABEL = re.compile(r"Estimated Memory Usage", re.I)
+    ESTIMATE_LABEL = re.compile(r"Max Memory Usage", re.I)
     # The picker keeps a hidden copy of the panel mounted, so take the first match actually on screen.
     _match_note: list[str] = []
 
@@ -740,13 +746,13 @@ with sync_playwright() as p:
     if not wait_for_row(True):
         _row_never_rendered[0] = True
         fail(
-            "the Estimated Memory Usage row never appeared for a GGUF target whose "
+            "the Max Memory Usage row never appeared for a GGUF target whose "
             f"estimate was stubbed available (exchanges={len(exchanges)}, "
             f"last={exchanges[-1:]!r})"
         )
-        diagnose("row-missing", "button[name=/Estimated Memory Usage/]")
+        diagnose("row-missing", "button[name=/Max Memory Usage/]")
     else:
-        info("OK row: Estimated Memory Usage rendered for the GGUF target")
+        info("OK row: Max Memory Usage rendered for the GGUF target")
         if "role=button" not in _match_note:
             # Found only by the structural locator: not reachable by role, hidden or misnamed; cause unproven.
             runtime_warn(
@@ -833,7 +839,7 @@ with sync_playwright() as p:
             except TimeoutError as exc:
                 info(f"WARN {exc}")
         except Exception as exc:
-            fail(f"could not expand the Estimated Memory Usage row: {exc}")
+            fail(f"could not expand the Max Memory Usage row: {exc}")
         detail = breakdown_text()
         info(f"row breakdown text: {detail!r}")
         if not detail:

@@ -103,3 +103,32 @@ test("the composer dock finds its column boxes by walking children, not by a sel
     "the dock's resize observer runs on every composer height change; a :scope child selector there visits every element of the thread",
   );
 });
+
+class SlotElement {
+  nextElementSibling: SlotElement | null = null;
+  firstElementChild: SlotElement | null = null;
+  readonly slot: string | null;
+  constructor(slot: string | null, children: SlotElement[] = []) {
+    this.slot = slot;
+    children.forEach((child, i) => { child.nextElementSibling = children[i + 1] ?? null; });
+    this.firstElementChild = children[0] ?? null;
+  }
+  getAttribute(name: string) { return name === "data-slot" ? this.slot : null; }
+}
+
+test("the status row is found among the composer's children even with the queue between it and the input", () => {
+  const { outputText } = ts.transpileModule(
+    `${declaration("childWithSlot")} exports.childWithSlot = childWithSlot;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  );
+  const context = { exports: {} as { childWithSlot: (parent: unknown, slot: string) => unknown } };
+  runInNewContext(outputText, context);
+  const { childWithSlot } = context.exports;
+  const status = new SlotElement("composer-tool-status");
+  const form = new SlotElement(null, [new SlotElement(null), new SlotElement("prompt-queue"), status, new SlotElement(null)]);
+  assert.equal(childWithSlot(form, "composer-tool-status"), status);
+  const nested = new SlotElement(null, [new SlotElement(null, [new SlotElement("composer-tool-status")])]);
+  assert.equal(childWithSlot(nested, "composer-tool-status"), null);
+  assert.equal(childWithSlot(null, "composer-tool-status"), null);
+  assert.equal(childWithSlot(undefined, "composer-tool-status"), null);
+});

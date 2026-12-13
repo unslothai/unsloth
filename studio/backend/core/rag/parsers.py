@@ -7,11 +7,13 @@ deps are lazy so importing never fails on a missing one."""
 from __future__ import annotations
 
 import codecs
+import functools
 import logging
 import os
 import re
 import secrets
 import struct
+import sys
 import threading
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -19,6 +21,18 @@ from html.parser import HTMLParser
 from . import config
 
 logger = logging.getLogger(__name__)
+
+# PyMuPDF shares one MuPDF context between threads, so two calls at once can crash the process.
+MUPDF_LOCK = threading.RLock()
+
+
+def mupdf_serialized(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with MUPDF_LOCK:
+            return fn(*args, **kwargs)
+
+    return locked
 
 
 @dataclass(frozen = True)
@@ -150,7 +164,11 @@ def _html_hidden(tag: str, attrs) -> bool:
     # any value but until-found (still searchable) hides the subtree; CSS is not evaluated
     for name, value in attrs:
         if name == "hidden":
-            return (value or "").lower() != "until-found" and tag not in _HTML_HIDDEN_IGNORED
+            return (
+                (value or "").lower() != "until-found"
+                and tag not in _HTML_HIDDEN_IGNORED
+                and "tabpanel" not in (dict(attrs).get("role") or "").lower().split()
+            )
     return False
 
 
@@ -175,6 +193,8 @@ class _Stripper(HTMLParser):
         self.labels: list[str] = []
         self.nonce = secrets.token_hex(4)
         self._label: str | None = None
+        self._sups: list[list] = []
+        self._anchor: tuple[int, list[str], int] | None = None
 
     def _in_table(self) -> bool:
         return bool(self._tables) and not self._skip and not self._deep
@@ -378,6 +398,25 @@ class _Stripper(HTMLParser):
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
             # absolute x/y coordinates start a separate SVG text label or line
             self._flush()
+        elif tag == "sup" and not self._skip:
+            from ..inference._html_to_md import _MAX_SUP_DEPTH, _note_reference
+
+            while self._sups and self._sups[-1][0] >= index:
+                self._sups.pop()
+            # a footnote link around or inside the sup (Pandoc, Python-Markdown, GitHub) is a reference
+            anchor = self._anchor
+            linked = (
+                anchor is not None
+                and anchor[0] in self._tag_positions.get("a", ())
+                and anchor[1] is self._line
+                and anchor[2] == len(self._line)
+            )
+            if len(self._sups) < _MAX_SUP_DEPTH and not linked and not _note_reference(dict(attrs)):
+                self._sups.append([index, self._line, len(self._line), False])
+        elif tag == "a" and not self._skip:
+            self._anchor = (index, self._line, len(self._line))
+            for sup in self._sups:
+                sup[3] = True
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -395,6 +434,8 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
             if muted:
                 return
+            if tag == "sup":
+                self._end_sup(index)
         elif self._hidden_at is not None:
             return
         if tag == "template":
@@ -427,6 +468,15 @@ class _Stripper(HTMLParser):
                     pass
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
+
+    def _end_sup(self, index: int) -> None:
+        from ..inference._html_to_md import _raise_superscript
+        while self._sups and self._sups[-1][0] > index:
+            self._sups.pop()
+        if self._sups and self._sups[-1][0] == index:
+            _, line, start, linked = self._sups.pop()
+            if line is self._line and not linked:
+                _raise_superscript(line, start)
 
     def handle_data(self, data):
         if not self._skip and self._hidden_at is None:
@@ -636,8 +686,7 @@ def _skips_table_search(doc, number: int) -> bool:
 
 
 def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> list | None:
-    """The plain path's to_markdown calls, each split into table-search and no-search pages
-    sharing one header table."""
+    """The plain path's to_markdown calls, each split into table-search and no-search pages."""
     # Bake as to_markdown would, so the guard sees the same page.
     if doc.is_form_pdf or (doc.is_pdf and doc.has_annots()):
         doc.bake()
@@ -761,6 +810,7 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
+@mupdf_serialized
 def _pdf(
     source: str | bytes,
     want_images: bool,
@@ -850,6 +900,7 @@ def parse_pdf_bytes(data: bytes, *, max_pages: int | None = None) -> tuple[list[
     return pages, total_pages
 
 
+@mupdf_serialized
 def mupdf_document_text(path: str) -> str:
     """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf
@@ -916,6 +967,7 @@ def _figure_boxes(
     return keep
 
 
+@mupdf_serialized
 def pages_with_figures(
     path: str,
     *,
@@ -948,6 +1000,7 @@ def pages_with_figures(
         doc.close()
 
 
+@mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
     page_numbers,
@@ -1017,6 +1070,7 @@ def render_pdf_figure_tiles(
         doc.close()
 
 
+@mupdf_serialized
 def render_pdf_pages(
     path: str,
     page_numbers,
@@ -1037,12 +1091,10 @@ def render_pdf_pages(
         return {}
     out: dict[int, bytes] = {}
     try:
-        for i, page in enumerate(doc):
-            num = i + 1
-            if num not in wanted:
-                continue
+        # Loads only the wanted pages: Translate renders one page per call.
+        for num in sorted(n for n in wanted if 1 <= n <= doc.page_count):
             try:
-                pix = page.get_pixmap(dpi = dpi)
+                pix = doc[num - 1].get_pixmap(dpi = dpi)
                 out[num] = pix.tobytes("png")
             except Exception:
                 continue
@@ -1287,14 +1339,60 @@ def _docx_run_text(run) -> str:
     )
 
 
+_DOCX_LEADING_SPACE = re.compile(r"\s")
+
+
+def _docx_superscripts(p) -> list:
+    find = getattr(_docx_xpath, "superscripts", None)
+    if find is None:
+        from lxml import etree
+        find = _docx_xpath.superscripts = etree.XPath(
+            ".//w:r[w:rPr/w:vertAlign/@w:val = 'superscript']"
+            "[not(w:footnoteReference | w:endnoteReference)]",
+            namespaces = {"w": _W[1:-1]},
+        )
+    return find(p)
+
+
 def _docx_paragraph_text(paragraph) -> str:
     """Paragraph.text skips runs wrapped in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
     p = paragraph._p
-    return "".join(
-        _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+    nodes = (
+        node
         for node in p.iter(_W + "r", *_DOCX_MATH)
         if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
     )
+    superscripts = _docx_superscripts(p)
+    if not superscripts:
+        return "".join(
+            _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+            for node in nodes
+        )
+    from ..inference._html_to_md import _raise_superscript
+
+    superscripts = set(superscripts)
+    parts: list[str] = []
+    raised = None
+
+    def raise_from(start: int) -> None:
+        # Word whitespace is content, not layout: a group opening with a space, tab or break is no exponent
+        if not _DOCX_LEADING_SPACE.match("".join(parts[start:])):
+            _raise_superscript(parts, start)
+
+    for node in nodes:
+        text = _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+        if not text:
+            continue
+        superscript = node in superscripts
+        if raised is not None and not superscript:
+            raise_from(raised)
+            raised = None
+        elif raised is None and superscript:
+            raised = len(parts)
+        parts.append(text)
+    if raised is not None:
+        raise_from(raised)
+    return "".join(parts)
 
 
 def _docx_int(value) -> int:
@@ -1514,11 +1612,45 @@ def _docx_number_lists(document) -> None:
             p_pr.addnext(run)
 
 
+# Word allows 63 columns; a declared span past this is never real layout, only a memory bomb.
+_DOCX_GRID_MAX = 1000
+_DOCX_GRID_TAGS = (_W + "gridSpan", _W + "gridBefore", _W + "gridAfter")
+
+
+def _docx_row_grid_elements(tr):
+    """This row's own gridBefore / gridAfter / gridSpan, not those of rows in nested tables."""
+    for child in tr:
+        if child.tag == _W + "trPr":
+            yield from (el for el in child if el.tag in _DOCX_GRID_TAGS)
+        elif child.tag == _W + "tc":
+            for tc_pr in child:
+                if tc_pr.tag == _W + "tcPr":
+                    yield from (el for el in tc_pr if el.tag in _DOCX_GRID_TAGS)
+
+
+def _docx_clamp_grid(tbl) -> None:
+    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
+    # iter() still reaches nested tables' rows, but each row only spends its own declarations.
+    for tr in tbl.iter(_W + "tr"):
+        budget = _DOCX_GRID_MAX
+        for el in _docx_row_grid_elements(tr):
+            try:
+                value = int(el.get(_W + "val"))
+            except (TypeError, ValueError):
+                continue
+            floor = 1 if el.tag == _W + "gridSpan" else 0
+            clamped = min(value, max(budget, floor))
+            if clamped != value:
+                el.set(_W + "val", str(clamped))
+            budget = max(0, budget - max(clamped, 0))
+
+
 def _docx_table_rows(table) -> list[str]:
     """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    _docx_clamp_grid(table._tbl)
     rows: list[str] = []
     seen: set = set()
     for row in table.rows:
@@ -1716,6 +1848,7 @@ def _docx_mark_notes(document):
 
 
 _HIGH_BYTES = bytes(range(0x80, 0x100))
+_ASCII_BYTES = bytes(range(0x80))
 _ASCII_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _HIGH_RUN = re.compile(rb"[\x80-\xff]+")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
@@ -1725,6 +1858,125 @@ def _declared_charset(data: bytes) -> str | None:
     # Lazy: tools is heavy, and only HTML that is not UTF-8 gets here.
     from ..inference.tools import _META_CHARSET_SCAN_BYTES, _sniff_meta_charset
     return _sniff_meta_charset(data[:_META_CHARSET_SCAN_BYTES], "text/html")
+
+
+def _alphabets(*languages: str) -> tuple[frozenset[str], ...]:
+    return tuple(frozenset(letters + letters.upper()) for letters in languages)
+
+
+# Accented letters of the languages each Latin-script Windows "ANSI" code page serves. Files in
+# the non-Latin code pages (Cyrillic, Greek, East Asian) are told apart by their bytes instead.
+_LATIN_ALPHABETS = {
+    "cp1252": _alphabets(
+        "äöüßé",  # German
+        "àâæçéèêëîïôœùûüÿ",  # French
+        "áéíñóúü",  # Spanish
+        "áâãàçéêíóôõú",  # Portuguese
+        "àèéìíîòóùú",  # Italian
+        "àçéèíïóòúü",  # Catalan
+        "áäèéêëíîïóôöúûü",  # Dutch, Afrikaans
+        "æøåéèêóòô",  # Danish, Norwegian
+        "åäöéü",  # Swedish
+        "äöåšž",  # Finnish
+        "áðéíóúýþæö",  # Icelandic
+        "áðíóúýæø",  # Faroese
+    ),
+    "cp1250": _alphabets(
+        "ąćęłńóśźż",  # Polish
+        "áčďéěíňóřšťúůýž",  # Czech
+        "áäčďéíĺľňóôŕšťúýž",  # Slovak
+        "áéíóöőúüű",  # Hungarian
+        "čćđšž",  # Croatian, Bosnian, Serbian, Slovenian
+        "ăâîşţ",  # Romanian
+        "çë",  # Albanian
+    ),
+    "cp1254": _alphabets("çğıİöşüâîû"),  # Turkish
+    "cp1257": _alphabets(
+        "ąčęėįšųūž",  # Lithuanian
+        "āčēģīķļņšūž",  # Latvian
+        "õäöüšž",  # Estonian
+    ),
+}
+# Ordinal, micro and florin signs pass str.isalpha() but are no language's letters.
+_SIGNS_LIKE_LETTERS = frozenset("ªºµƒ")
+
+
+@functools.lru_cache(maxsize = None)
+def _ansi_code_page() -> str:
+    """Notepad's "ANSI" code page on this machine when it is a Latin one, else cp1252."""
+    if sys.platform != "win32":
+        return "cp1252"
+    try:
+        import ctypes
+        name = codecs.lookup(f"cp{ctypes.windll.kernel32.GetACP()}").name
+    except Exception:  # noqa: BLE001 - keep the cp1252 default
+        return "cp1252"
+    return name if name in _LATIN_ALPHABETS else "cp1252"
+
+
+def _latin_letter(byte: int, code_page: str) -> str | None:
+    ch = bytes((byte,)).decode(code_page, "replace")
+    return ch if ch.isalpha() and ch not in _SIGNS_LIKE_LETTERS else None
+
+
+@functools.lru_cache(maxsize = None)
+def _signs_in_words(code_page: str) -> tuple[frozenset[int], re.Pattern[bytes]] | None:
+    """Bytes that are this code page's letters but cp1252 signs, between letters ("zosta³o", not "x³y")."""
+    signs = bytes(
+        b
+        for b in range(0x80, 0x100)
+        if _latin_letter(b, code_page)
+        and not _latin_letter(b, "cp1252")
+        # "NºCliente" and "1ªFila" put cp1252's ordinals beside letters too.
+        and bytes((b,)).decode("cp1252", "replace") not in _SIGNS_LIKE_LETTERS
+    )
+    if not signs:
+        return None
+    byte = b"[" + b"".join(re.escape(bytes((b,))) for b in signs) + b"]"
+    # Byte first so the scan skips ahead to candidates instead of trying lookbehinds everywhere.
+    return frozenset(signs), re.compile(
+        byte + rb"(?:(?<=[A-Za-z]{2}.)(?=[A-Za-z])|(?<=[A-Za-z].)(?=[A-Za-z]{2}))", re.DOTALL
+    )
+
+
+_MATH_FUNCTIONS = frozenset(
+    b"sin cos tan cot sec csc sinh cosh tanh coth arcsin arccos arctan log ln lg exp".split()
+)
+_WORD_END = re.compile(rb"[A-Za-z]+\Z")
+
+
+def _after_math_function(data: bytes, pos: int) -> bool:
+    """Whether the byte at pos is a power after a function name, as in "sin³x"."""
+    window = data[max(0, pos - 7) : pos]
+    word = _WORD_END.search(window)
+    return word is not None and len(word[0]) < 7 and word[0].lower() in _MATH_FUNCTIONS
+
+
+def _spells_one_language(high: set[int], code_page: str) -> bool:
+    """Whether the accented letters, read in this code page, all belong to one of its languages."""
+    # No editor saves a byte its code page leaves undefined (cp1257 has no 0x9C, cp1252's "œ").
+    try:
+        bytes(high).decode(code_page)
+    except UnicodeDecodeError:
+        return False
+    letters = {ch for byte in high if (ch := _latin_letter(byte, code_page))}
+    return any(letters <= alphabet for alphabet in _LATIN_ALPHABETS[code_page])
+
+
+def _in_machine_code_page(data: bytes, code_page: str) -> bool:
+    """Whether a Latin file reads as one of this code page's languages, not one of cp1252's."""
+    high = set(data.translate(None, _ASCII_BYTES))
+    try:
+        bytes(high).decode(code_page)
+    except UnicodeDecodeError:
+        return False
+    # cp1252 putting signs inside words ("zosta³o") settles it, even beside a quoted "Müller".
+    signs = _signs_in_words(code_page)
+    if signs is not None and not high.isdisjoint(signs[0]):
+        found = (m for m in signs[1].finditer(data) if not _after_math_function(data, m.start()))
+        if next(found, None) and next(found, None):
+            return True
+    return _spells_one_language(high, code_page) and not _spells_one_language(high, "cp1252")
 
 
 def _decode_text(data: bytes, *, html: bool = False) -> str:
@@ -1813,6 +2065,10 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
                 plausible = len(guess) < len(data)
             if not tied and plausible:
                 return guess
+    # A Polish, Czech, Turkish or Baltic Windows saves "ANSI" text in its own Latin code page.
+    code_page = _ansi_code_page()
+    if code_page != "cp1252" and _in_machine_code_page(data, code_page):
+        return data.decode(code_page, errors = "replace")
     return data.decode("cp1252", errors = "replace")
 
 

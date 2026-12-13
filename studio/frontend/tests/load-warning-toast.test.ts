@@ -35,6 +35,7 @@ function chatApi(body: Record<string, unknown>) {
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
       ),
+      "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
         authFetch: async () => ({
           status: 200,
@@ -61,6 +62,7 @@ function chatApi(body: Record<string, unknown>) {
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
+      "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => ({ proceed: true }) },
       "@/features/igpu-carveout": {
         dismissCarveoutAdviceForModel: () => {},

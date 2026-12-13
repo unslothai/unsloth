@@ -17,6 +17,9 @@ _tool_policy_default: Optional[bool] = None
 _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_force_disabled", default = False
 )
+_direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_policy_direct_local", default = False
+)
 
 
 def require_tool_access(
@@ -71,6 +74,11 @@ def normalize_tool_permissions(
 OS_SANDBOXED_TOOLS = frozenset({"python", "terminal"})
 
 
+def _is_computer_tool(name: str) -> bool:
+    from core.inference.computer_use import is_computer_tool
+    return is_computer_tool(name)
+
+
 SANDBOX_LEVELS = ("high", "low")
 
 
@@ -95,6 +103,9 @@ def off_mode_still_gates(
     session_id: Optional[str] = None,
 ) -> bool:
     """Whether "off" must still ask for this tool. Cached only; unknown counts as not isolated."""
+    # The desktop is outside every sandbox, so "off" keeps asking about what is risky there.
+    if _is_computer_tool(name):
+        return True
     if name not in OS_SANDBOXED_TOOLS:
         return False
     if runs_without_os_sandbox(name, sandbox_level):
@@ -136,6 +147,8 @@ def needs_tool_confirmation(
     never_needs = None,
     sandbox_level: Optional[str] = None,
     session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    python_analyses = None,
 ) -> bool:
     if is_high_risk is None or never_needs is None:
         from core.inference import tools
@@ -143,20 +156,35 @@ def needs_tool_confirmation(
         never_needs = never_needs or tools.never_needs_approval
     if not confirm_tool_calls or bypass_permissions or never_needs(name):
         return False
+    if permission_mode in ("off", "auto") and _is_computer_tool(name):
+        from core.inference.computer_use import policy as computer_policy
+
+        # Per conversation: a project's chats share session_id, and each asks for itself.
+        return computer_policy.needs_confirmation(arguments, thread_id or session_id)
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
-            is_high_risk, name, arguments, sandbox_level
+            is_high_risk, name, arguments, sandbox_level, python_analyses
         )
     if permission_mode == "auto":
-        return _classify(is_high_risk, name, arguments, sandbox_level)
+        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
     return True
 
 
-def _classify(is_high_risk, name: str, arguments, sandbox_level: Optional[str]) -> bool:
+def _classify(
+    is_high_risk,
+    name: str,
+    arguments,
+    sandbox_level: Optional[str],
+    python_analyses = None,
+) -> bool:
     """The risk check, told the level: under Low the Terminal's shell is the host's."""
-    from core.inference.tools import classifying_under
-    with classifying_under(sandbox_level):
-        return bool(is_high_risk(name, arguments))
+    from core.inference.tools import classifying_under, using_python_call_analyses
+    with classifying_under(sandbox_level), using_python_call_analyses(python_analyses):
+        try:
+            return bool(is_high_risk(name, arguments))
+        except RecursionError:
+            # Too deep to analyse counts as high risk.
+            return True
 
 
 def requires_os_isolation(
@@ -169,6 +197,7 @@ def requires_os_isolation(
     prompted: bool,
     is_high_risk = None,
     sandbox_level: Optional[str] = None,
+    python_analyses = None,
 ) -> bool:
     """Whether the call must launch with tool_execution_mode required (no software fallback); prompted is passed in to avoid a cache race."""
     if prompted or not confirm_tool_calls or bypass_permissions or permission_mode != "off":
@@ -177,7 +206,7 @@ def requires_os_isolation(
         return False
     if is_high_risk is None:
         from core.inference.tools import is_high_risk_tool_call as is_high_risk
-    return _classify(is_high_risk, name, arguments, sandbox_level)
+    return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
 
 
 def account_tool_stream(stream):
@@ -200,10 +229,41 @@ def account_tool_stream(stream):
     return scoped
 
 
-def get_tool_policy() -> Optional[bool]:
+def _tunnel_blocks_tools() -> bool:
+    from utils.host_policy import tunnel_connector_active
+
+    if _direct_local.get() or not tunnel_connector_active():
+        return False
+    from utils.remote_access_settings import remote_access_allows_tools
+
+    return not remote_access_allows_tools()
+
+
+def get_cli_tool_policy() -> Optional[bool]:
+    """The operator's --enable-tools / --disable-tools alone, without the tunnel's tool-call block."""
     if _force_disabled.get():
         return False
     return _tool_policy
+
+
+def get_tool_policy() -> Optional[bool]:
+    if _force_disabled.get() or _tunnel_blocks_tools():
+        return False
+    return _tool_policy
+
+
+def tool_calls_paused() -> bool:
+    return get_cli_tool_policy() is not False and _tunnel_blocks_tools()
+
+
+TOOL_CALLS_PAUSED_MESSAGE = (
+    "Tool calls are paused while Cloudflare HTTPS is on. "
+    "Turn on Allow tool calls in the Cloudflare HTTPS settings to run them."
+)
+
+
+def tools_off_message() -> str:
+    return TOOL_CALLS_PAUSED_MESSAGE if tool_calls_paused() else "Tools are disabled on this server"
 
 
 def get_tool_policy_default() -> Optional[bool]:
@@ -218,6 +278,11 @@ def conversation_recall_allowed() -> bool:
     return not _force_disabled.get()
 
 
+def force_disable_tools_for_request() -> None:
+    """Hard-disable server-side tools for the rest of this request's context, as the account binding lasts."""
+    _force_disabled.set(True)
+
+
 @contextmanager
 def tools_force_disabled() -> Iterator[None]:
     """Hard-disable server-side tools for the current async context."""
@@ -226,6 +291,24 @@ def tools_force_disabled() -> Iterator[None]:
         yield
     finally:
         _force_disabled.reset(token)
+
+
+class DirectLocalToolsMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        from starlette.requests import HTTPConnection
+        from utils.client_ip import is_direct_local_request
+
+        token = _direct_local.set(is_direct_local_request(HTTPConnection(scope)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _direct_local.reset(token)
 
 
 def set_tool_policy(value: Optional[bool]) -> None:

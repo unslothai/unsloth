@@ -103,6 +103,14 @@ def test_valid_config_still_loads(tmp_path):
     assert cfg.lora.lora_r == 8
 
 
+def test_cli_periodic_saves_keep_every_checkpoint(tmp_path):
+    config = load_config(_write(tmp_path, "training:\n  save_steps: 30\n"))
+    kwargs = config.training_kwargs()
+
+    assert kwargs["save_steps"] == 30
+    assert kwargs["save_total_limit"] == 0
+
+
 @pytest.mark.parametrize("name", ["full_finetune.yaml", "lora_text.yaml", "vision_lora.yaml"])
 def test_shipped_example_configs_still_load(name):
     assert load_config(_SHIPPED_CONFIGS / name).model

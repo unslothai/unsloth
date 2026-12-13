@@ -714,6 +714,26 @@ def test_the_load_is_pinned_to_the_plan_that_scoped_the_pull(monkeypatch, hub):
     assert PREQUANT_REPO in backend.loading_repo_ids() or backend._loading is None
 
 
+def test_an_unseeded_dit_swap_is_the_fp16_card_hosted_int8_read(monkeypatch, hub):
+    """No seed, yet the plan staged a hosted file in place of the DiT shards (the fp16-card int8 ConvRot read): the
+    load is told so, the file is fetched with the plan's accounting, and the dense shards are left out."""
+    backend, seen, fetched = _run_load_backend(monkeypatch, planned = None)
+    entry = ("unsloth/Z-Image-Turbo-FP8", "Z-Image-Turbo-INT8-ConvRot.safetensors", PREQUANT_BYTES)
+    monkeypatch.setattr(DiffusionBackend, "_dit_prequant_plan_source", lambda *_a, **_k: entry)
+    backend._run_load(repo_id = Z_IMAGE_REPO, model_kind = "pipeline", _load_token = 1)
+
+    assert seen["_fp16_hosted_planned"] is True
+    assert seen["_pipeline_prequant_planned"] is None
+    assert seen["_pipeline_prequant_skipped"] == tuple(DENOISER_SHARDS)
+    assert fetched == [entry]
+
+
+def test_a_seeded_dit_swap_is_not_the_fp16_card_hosted_int8_read(monkeypatch, hub):
+    backend, seen, _fetched = _run_load_backend(monkeypatch, planned = "fp8")
+    backend._run_load(repo_id = Z_IMAGE_REPO, model_kind = "pipeline", _load_token = 1)
+    assert seen["_fp16_hosted_planned"] is False
+
+
 def test_an_artifact_that_does_not_resolve_keeps_the_released_shards(monkeypatch, hub):
     """An artifact that does not resolve on the Hub keeps the released shards in the pull."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = "fp8", verified = False)
@@ -1925,6 +1945,48 @@ def test_a_small_dit_kept_bf16_compiles_from_render_1(
 
 
 @pytest.mark.parametrize(
+    "reason, speed, expect_speed, expect_deferred",
+    [
+        ("eager measured host-bound", None, "default", False),
+        # an explicit speed request wins
+        ("eager measured host-bound", "off", "off", False),
+        # no measured reason: the deferred profile (eager for two images, compiled from the 3rd)
+        (None, None, "off", True),
+    ],
+)
+def test_a_family_measured_slow_eager_compiles_bf16_from_render_1(
+    fake_runtime, monkeypatch, reason, speed, expect_speed, expect_deferred
+):
+    backend, spy = _load_backend(monkeypatch)
+    monkeypatch.setattr(dmod, "compile_from_render_one_reason", lambda _fam: reason)
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *_a, **_k: True)
+    monkeypatch.setattr(dmod, "fp16_compile_explicit_only", lambda _t: False)
+    status = _load(
+        backend,
+        speed_mode = speed,
+        transformer_quant = "none",
+        _pipeline_prequant_planned = None,
+        _pipeline_prequant_skipped = (),
+    )
+
+    assert spy.quantised == [] and spy.seeds == []
+    assert status["resolved"]["transformer_quant"]["value"] == "off"
+    assert backend._state.speed_mode == expect_speed
+    assert backend._state.speed_deferred is expect_deferred
+    if reason is not None and speed is None:
+        assert reason in status["resolved"]["speed_mode"]["reason"]
+
+
+def test_only_moss_image_carries_the_render_1_compile_reason():
+    from core.inference.diffusion_families import _FAMILIES
+    from core.inference.family_profile import compile_from_render_one_reason
+
+    carried = {f.name for f in _FAMILIES if compile_from_render_one_reason(f)}
+    assert carried == {"moss-image"}
+    assert compile_from_render_one_reason(None) is None
+
+
+@pytest.mark.parametrize(
     "repo, kept",
     [
         ("black-forest-labs/FLUX.2-klein-4B", True),
@@ -2001,9 +2063,33 @@ def _turing_host(monkeypatch, reason):
     monkeypatch.setattr(
         dmod,
         "fp16_card_native_scheme",
-        lambda _t, requested, family = None: "int8" if requested == "int8" else None,
+        _matching_stub(
+            dmod.fp16_card_native_scheme,
+            lambda _t, requested, family = None: "int8" if requested == "int8" else None,
+        ),
     )
-    monkeypatch.setattr(dmod, "turing_auto_int8_reason", lambda _t, _family: reason)
+    monkeypatch.setattr(
+        dmod,
+        "turing_auto_int8_reason",
+        _matching_stub(dmod.turing_auto_int8_reason, lambda *args, **kwargs: reason),
+    )
+
+
+def _matching_stub(real, answer):
+    """A stand-in that accepts exactly the calls `real` accepts: the call site gaining an argument the
+    real function takes (#22412 passed base=) keeps working, and one the real function would refuse
+    fails here as a TypeError instead of slipping past the stub."""
+    import inspect
+
+    signature = inspect.signature(real)
+
+    def stub(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return answer(*args, **kwargs)
+
+    stub.__signature__ = signature
+    return stub
 
 
 @pytest.mark.parametrize("request_", [None, "auto"])

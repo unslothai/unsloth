@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { TrainingMethod } from "@/types/training";
+import { formatBytes } from "../hub/lib/format.ts";
 
 export type ExportMethod = "merged" | "lora" | "gguf";
 
@@ -235,21 +236,6 @@ export const GGUF_BPW: Record<string, number> = {
 
 const FP16_BPW = 16;
 
-/** Base-1024 to match the model picker; the base-1000 hub formatBytes would disagree. */
-export function formatModelSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "";
-  }
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  // bytes < 1 would give a negative index.
-  const i = Math.max(
-    0,
-    Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1),
-  );
-  const value = bytes / 1024 ** i;
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[i]}`;
-}
-
 export function estimateQuantBytes(
   fp16Bytes: number | null | undefined,
   quant: string,
@@ -269,7 +255,7 @@ export function formatQuantSize(
   quant: string,
 ): string {
   const bytes = estimateQuantBytes(fp16Bytes, quant);
-  return bytes == null ? "" : `~${formatModelSize(bytes)}`;
+  return bytes == null ? "" : `~${formatBytes(bytes)}`;
 }
 
 export function buildQuantSizeLabels(
@@ -282,10 +268,49 @@ export function buildQuantSizeLabels(
   return out;
 }
 
+export const MOE_GGUF_ADAPTER_HINT =
+  "This adapter trains MoE expert weights. If your llama.cpp cannot convert those yet, the export stops and says so; the full-model GGUF export works either way.";
+
+export interface AdapterSizeInfo {
+  params?: number | null;
+  bytes?: number | null;
+  rank?: number | null;
+  ggufOuttype?: string | null;
+}
+
+// lora_A always quantizes to Q8_0; lora_B (rank-long rows) only when rank is a multiple of 32.
+function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
+  switch (outtype.toLowerCase()) {
+    case "q8_0":
+      return rank != null && rank % 32 === 0 ? 34 / 32 : (34 / 32 + 2) / 2;
+    case "f16":
+    case "bf16":
+      return 2;
+    case "f32":
+      return 4;
+    default:
+      return null;
+  }
+}
+
+export function estimateAdapterBytes(adapter: AdapterSizeInfo | null | undefined): number | null {
+  if (!adapter) {
+    return null;
+  }
+  if (adapter.ggufOuttype) {
+    const perParam = loraGgufBytesPerParam(adapter.ggufOuttype, adapter.rank);
+    return perParam != null && adapter.params && adapter.params > 0
+      ? Math.round(adapter.params * perParam)
+      : null;
+  }
+  return adapter.bytes && adapter.bytes > 0 ? adapter.bytes : null;
+}
+
 export function getEstimatedSize(
   method: ExportMethod | null,
   quantLevels: string[],
   fp16Bytes: number | null | undefined,
+  adapter?: AdapterSizeInfo | null,
 ): string {
   if (method === "gguf" && quantLevels.length > 0) {
     const perQuant = quantLevels.map((q) => estimateQuantBytes(fp16Bytes, q));
@@ -296,16 +321,19 @@ export function getEstimatedSize(
     for (const b of perQuant) {
       total += b ?? 0;
     }
-    const label = `~${formatModelSize(total)}`;
+    const label = `~${formatBytes(total)}`;
     return quantLevels.length === 1
       ? label
       : `${label} (${quantLevels.length} files)`;
   }
   if (method === "merged") {
-    return fp16Bytes && fp16Bytes > 0 ? `~${formatModelSize(fp16Bytes)}` : "";
+    return fp16Bytes && fp16Bytes > 0 ? `~${formatBytes(fp16Bytes)}` : "";
   }
   if (method === "lora") {
-    // Adapter size is bounded by LoRA rank, not the base model size.
+    const adapterBytes = estimateAdapterBytes(adapter);
+    if (adapterBytes != null) {
+      return `~${formatBytes(adapterBytes)}`;
+    }
     return "~100 MB";
   }
   return "";
@@ -388,4 +416,10 @@ export function adapterCompatibilityTip(
 // The image LoRA route reports a path relative to the exports folder unless the user typed an absolute one.
 export function savedLabel(path: string): string {
   return /^([a-zA-Z]:[\\/]|[\\/])/.test(path) ? path : `exports/${path}`;
+}
+
+export type ExportTab = "llm" | "diffusion-lora" | "q4nx";
+
+export function resolveExportTab(tab: ExportTab, hasNpu: boolean): ExportTab {
+  return tab === "q4nx" && !hasNpu ? "llm" : tab;
 }

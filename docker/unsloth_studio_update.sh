@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Update Unsloth Studio in place, inside a running container, without pulling a
-# new image. Updates ONLY the Studio Python packages (the backend code and the
+# new image. Updates the Studio Python packages (the backend code and the
 # pre-built frontend, which ships inside the unsloth wheel) and restarts the
 # Studio service. The torch/CUDA stack is left untouched.
+#
+# llama.cpp goes to the newest release first (unsloth-llama-update --if-newer); if that
+# fails the previous build stays and the Studio update goes on.
 #
 #   docker exec <container> unsloth-studio-update              # latest PyPI release
 #   docker exec <container> unsloth-studio-update --ref main   # latest git main (builds its frontend)
 #   docker exec <container> unsloth-studio-update --with-deps  # also update deps (torch/CUDA stay pinned)
 #   docker exec <container> unsloth-studio-update --no-restart # update, restart later
+#   docker exec <container> unsloth-studio-update --no-llama   # leave llama.cpp as it is
 #   --zoo-ref <ref>      unsloth-zoo ref to pair with --ref (default: the same ref, else main)
 #   --packages "<specs>" what a release update installs (default: unsloth unsloth_zoo)
 #   --recover            only finish the restore a killed update left (the container
@@ -37,6 +41,8 @@ ZOO_REF=""
 NO_DEPS="--no-deps"
 RESTART=1
 RECOVER_ONLY=0
+UPDATE_LLAMA=1
+LLAMA_FAILED=0
 PACKAGES="unsloth unsloth_zoo"
 
 # the header comment, up to the first line that is not one
@@ -49,6 +55,7 @@ while [ $# -gt 0 ]; do
         --with-deps)   NO_DEPS=""; shift;;
         --no-restart)  RESTART=0; shift;;
         --recover)     RECOVER_ONLY=1; shift;;
+        --no-llama)    UPDATE_LLAMA=0; shift;;
         --packages)    PACKAGES="$2"; shift 2;;
         -h|--help)     usage; exit 0;;
         *) echo "unsloth-studio-update: unknown argument: $1" >&2; usage; exit 2;;
@@ -209,6 +216,19 @@ if [ "$RECOVER_ONLY" = "1" ]; then
     if [ "${_recovered:-0}" = "1" ]; then log "recovery done"; else log "nothing to recover"; fi
     exit 0
 fi
+
+# Called after every "nothing was changed" exit and before Studio's files move.
+update_llama_cpp() {
+    [ "$UPDATE_LLAMA" = "1" ] || return 0
+    local updater
+    updater="$(command -v unsloth-llama-update || true)"
+    if [ -z "$updater" ]; then
+        log "no unsloth-llama-update here; llama.cpp was left as it is"
+    elif ! "$updater" --if-newer; then
+        LLAMA_FAILED=1
+        log "WARNING: llama.cpp was not updated (see above); the previous build stays"
+    fi
+}
 
 # The tree must import AND have studio/frontend/dist: without it `unsloth studio` exits
 # and supervisord parks it FATAL. From /, so a `studio` dir in the cwd cannot answer.
@@ -443,6 +463,7 @@ if [ -n "$REF" ]; then
         echo "unsloth-studio-update: the frontend for '${REF}' did not build; nothing was changed." >&2
         exit 1
     fi
+    update_llama_cpp
     # a fresh name (mktemp) and -T: an existing directory of the same name would make mv
     # nest the tree inside it, and restore would then move that wrapper over src
     PREV_SRC="$(mktemp -d "$SRC_DIR/.src-prev.XXXXXX")" && rmdir "$PREV_SRC"
@@ -452,7 +473,7 @@ if [ -n "$REF" ]; then
     mv -T "$SRC" "$PREV_SRC"
     if ! mv -T "$STAGE" "$SRC"; then
         mv -T "$PREV_SRC" "$SRC" && SWAPPED=0
-        echo "unsloth-studio-update: could not move the new source tree into place; nothing was changed." >&2
+        echo "unsloth-studio-update: could not move the new source tree into place; Unsloth Studio was not changed." >&2
         exit 1
     fi
     STAGE=""
@@ -474,6 +495,7 @@ else
             | sed -E 's/^unsloth\[([^]]*)\]/unsloth[studio,\1]/; t; s/^unsloth([=<>!~;@ ]|$)/unsloth[studio]\1/' \
             | tr '\n' ' ')"
     fi
+    update_llama_cpp
     log "installing latest release of: $_pkgs"
     keep_record
     INSTALLING=1
@@ -604,4 +626,7 @@ else
     log "  docker exec <container> supervisorctl restart studio"
 fi
 
+if [ "$LLAMA_FAILED" = "1" ]; then
+    log "WARNING: llama.cpp was not updated; retry with: docker exec <container> unsloth-llama-update"
+fi
 log "done"

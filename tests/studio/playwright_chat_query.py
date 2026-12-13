@@ -31,7 +31,7 @@ def fixture(
     existing_draft = False,
     password_change = False,
 ):
-    context = browser.new_context()
+    context = browser.new_context(locale = "en-US")
     values = {}
     if authenticated:
         values["unsloth_auth_token"] = "query-test-token"

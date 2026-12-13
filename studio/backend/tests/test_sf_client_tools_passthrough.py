@@ -2596,3 +2596,52 @@ def test_audio_beside_a_clip_is_refused_before_any_dispatch(monkeypatch):
     assert exc.value.status_code == 400
     assert exc.value.detail == inf._AUDIO_VIDEO_INPUT_DETAIL
     assert backend.calls == []
+
+
+def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
+    from core.inference.chat_template_helpers import ThoughtSpans
+
+    def snap(text):
+        out = ThoughtSpans(text)
+        out.thought_spans = ()
+        return out
+
+    replies = iter(
+        [[snap('<tool_call>{"name": "lookup"')], [snap("Use <think>x</think>." + _CALL_XML)]]
+    )
+    backend = _ScriptedBackend(lambda messages, tools: next(replies))
+    backend.models["sf-model"]["chat_template_info"]["template"] = (
+        "<tool_call> <|content_thinking|>{{ r }}<|end_message|>"
+    )
+    payload = _request(
+        tools = [LOOKUP_TOOL], stream = False, nudge_tool_calls = True, reasoning_effort = "none"
+    )
+    message = _json_body(_call(payload, monkeypatch, backend, supports_reasoning = True))["choices"][
+        0
+    ]["message"]
+    assert len(backend.calls) == 2
+    assert message["tool_calls"][0]["function"]["name"] == "lookup"
+    assert (message["content"], message.get("reasoning_content")) == ("Use <think>x</think>.", None)
+
+
+@pytest.mark.parametrize(
+    "tool_choice, offered",
+    [
+        ("auto", ["lookup", "search"]),
+        ("required", ["lookup", "search"]),
+        ({"type": "function", "function": {"name": "search"}}, ["search"]),
+    ],
+)
+def test_python_renderer_forces_a_call_best_effort(monkeypatch, tool_choice, offered):
+    """No template text means no call prefix, as for templates without a known call opener."""
+    backend = _ScriptedBackend(_fixed(_SEARCH_XML))
+    backend.models["sf-model"]["chat_template_info"] = {
+        "template": None,
+        "renderer_tools": {"supports_tools": True},
+    }
+    payload = _request(tools = [LOOKUP_TOOL, SEARCH_TOOL], tool_choice = tool_choice, stream = False)
+    choice = _json_body(_call(payload, monkeypatch, backend))["choices"][0]
+
+    assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
+    assert backend.calls[0]["messages"][-1]["role"] == "user"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "search"

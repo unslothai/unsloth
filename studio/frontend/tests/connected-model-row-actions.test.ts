@@ -203,7 +203,7 @@ test("the row menu carries the connected actions", () => {
 });
 
 test("the name sort flattens the list without dropping a model", () => {
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
   assert.match(
     pickers,
     /for \(const model of connectedMatches\) \{\s*if \(pinnedConnectedSet\.has\(model\.id\)\) continue;/,
@@ -254,7 +254,11 @@ test("the gear opens the model's own settings", () => {
 test("the connected sort and modality filter drive the list", () => {
   assert.match(pickers, /CONNECTED_SORT_OPTIONS/);
   assert.match(pickers, /CONNECTED_MODALITY_OPTIONS/);
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
+  assert.match(
+    pickers,
+    /connectedSort === "recent"\s*\? loadedAt\(loadTimes, b\.id\) - loadedAt\(loadTimes, a\.id\)/,
+  );
 });
 
 test("per-model prompt and cap reuse the memory Chat already keeps", () => {
@@ -340,7 +344,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /\? clampReasoningEffortToLevels\(effortToClamp, reasoningEffortLevels\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   // parseInt stops at "e", so 1e5 read as 1.
@@ -394,14 +398,14 @@ test("the cap offers the bounds every request is clamped to", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /getExternalMaxOutputTokens\(/);
-  assert.match(adapter, /getExternalMinOutputTokens\(externalProvider\?\.providerType\),/);
+  assert.match(adapter, /externalRequestMaxTokens\(\s*externalProvider\?\.providerType,/);
   assert.match(
     settingsDialog,
     /const minCap = getExternalMinOutputTokens\(providerType\);/,
   );
   assert.match(
     settingsDialog,
-    /const maxCap = getExternalMaxOutputTokens\(\s*providerType,\s*modelId,\s*connectionMaxOutputTokens,\s*\)/,
+    /const maxCap = getExternalMaxOutputTokens\(\s*providerType,\s*modelId,\s*connectionMaxOutputTokens,\s*connection,\s*\)/,
   );
   assert.match(
     settingsDialog,
@@ -601,10 +605,7 @@ test("the published context window reaches the row and the info box", () => {
     "features/model-picker/components/model-selector/connected-model-info-dialog.tsx",
   );
   assert.match(snapshot, /context\?: number;/);
-  assert.match(
-    catalog,
-    /if \(entry\.contextLength != null \|\| !snapshot\) return entry;/,
-  );
+  assert.match(catalog, /const contextLength =\n\s*entry\.contextLength \?\?/);
   assert.match(
     catalog,
     /\.find\(\(context\) => typeof context === "number" && context > 0\)/,

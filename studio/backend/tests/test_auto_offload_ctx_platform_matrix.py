@@ -79,6 +79,20 @@ SITE_A_AWARD = max(_AWARDS)
 SITE_B = _one_anchor("if use_fit and not explicit_ctx:")
 
 
+def _walk_codes(code) -> set:
+    """load_model's Auto walk runs in a nested function (the KV step probes it); trace it too."""
+    found = set()
+    for const in code.co_consts:
+        if isinstance(const, type(code)):
+            if const.co_name == "_auto_walk":
+                found.add(const)
+            found |= _walk_codes(const)
+    return found
+
+
+_TRACED_CODES = frozenset({_LOAD_MODEL.__code__, *_walk_codes(_LOAD_MODEL.__code__)})
+
+
 def _traced(call):
     """Run ``call`` and return ``(result, executed_line_numbers)`` for load_model."""
     hits: set[int] = set()
@@ -89,7 +103,7 @@ def _traced(call):
         return _local
 
     def _global(frame, _event, _arg):
-        return _local if frame.f_code is _LOAD_MODEL.__code__ else None
+        return _local if frame.f_code in _TRACED_CODES else None
 
     previous = sys.gettrace()
     sys.settrace(_global)
@@ -183,6 +197,10 @@ def _subdir(tmp_path, name):
     return path
 
 
+# Generous host RAM, so no cell's outcome depends on how much memory the machine running it has free.
+HOST_RAM_MIB = 256 * 1024
+
+
 def cell_backend(
     tmp_path,
     monkeypatch,
@@ -203,6 +221,11 @@ def cell_backend(
         LlamaCppBackend,
         "_apple_metal_memory_budget_bytes",
         staticmethod(lambda: accelerator.apple_budget_bytes),
+    )
+    # The cells are about placement, so host RAM is stated rather than read: the Windows commit pre-check
+    # (ref 19784) refuses a CPU-layer load when the runner itself has little free RAM.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: HOST_RAM_MIB)
     )
     backend, gguf = _backend(tmp_path, vulkan = accelerator.vulkan, memory = list(accelerator.memory))
 

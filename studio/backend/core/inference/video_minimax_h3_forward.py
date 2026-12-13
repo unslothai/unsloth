@@ -20,6 +20,7 @@ import os
 import threading
 import types
 from typing import Any, Iterator, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 REFINER_CACHE_ENV = "UNSLOTH_H3_REFINER_CACHE"
 INPLACE_PACK_ENV = "UNSLOTH_H3_INPLACE_PACK"
@@ -61,9 +62,15 @@ def _forward_sha(cls: type) -> Optional[str]:
 
 
 def _compiling() -> bool:
+    return _thread_compiling()
+
+
+def _capturing() -> bool:
     import torch
-    is_compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
-    return bool(is_compiling is not None and is_compiling())
+    try:
+        return bool(torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _stats(module: Any) -> dict:
@@ -100,7 +107,8 @@ def _text_rows(
 
     dtype = get_parameter_dtype(self.context_embedder)
     cache = self.__dict__.get(_SCOPE_ATTR)
-    if cache is None or not refiner_cache_enabled():
+    # A recording graph would bake the cached rows' storage (dropped with the render) or keep its own pool's rows.
+    if cache is None or not refiner_cache_enabled() or _capturing():
         text_embeds = self.context_embedder(encoder_hidden_states.to(dtype))
         return self.token_refiner(text_embeds)
     # the LoRA scale apply_lora_scale applied to this call scales the refiner's adapters too

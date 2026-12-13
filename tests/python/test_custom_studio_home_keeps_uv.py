@@ -34,7 +34,10 @@ def _between(source: str, start: str, end: str) -> str:
 def _uv_stub(directory: Path) -> None:
     name = "uv.exe" if os.name == "nt" else "uv"
     directory.mkdir(parents = True, exist_ok = True)
-    (directory / name).write_text("#!/bin/sh\n")
+    # Lists venv under --help as astral's uv does, or it is refused as another program (#21474).
+    (directory / name).write_text(
+        '#!/bin/sh\n[ "$1" = --help ] && echo "  venv  Create a virtual environment"\nexit 0\n'
+    )
     (directory / name).chmod(0o755)
 
 
@@ -181,9 +184,14 @@ def _sh(
         '_STUDIO_UV_DIR=""\n',
         'if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE"',
     )
+    is_astral = "\n".join(
+        _between(INSTALL_SH, f"{name}() {{", "\n}\n") + "\n}"
+        for name in ("_uv_signal_target", "_uv_probe_terminate", "_uv_probe_exec", "_uv_is_astral")
+    )
     script = f"""
 set -e
-_uv_version_ok() {{ "$1" --version >/dev/null 2>&1; }}
+{is_astral}
+_uv_version_ok() {{ _uv_is_astral "$1" && "$1" --version >/dev/null 2>&1; }}
 _STUDIO_HOME_REDIRECT={redirect}
 STUDIO_HOME='{studio_home}'
 {keeps}
@@ -277,11 +285,14 @@ def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
     monkeypatch.delenv("UV_PYTHON_INSTALL_DIR", raising = False)
 
     legacy = home / ".unsloth" / "studio"
-    _uv_stub(legacy / "uv")
     monkeypatch.setattr(storage_roots, "studio_root", lambda: legacy)
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(mine)
+    _uv_stub(legacy / "uv")
+    storage_roots._use_studio_uv_tools()
+    assert os.environ["PATH"] == str(legacy / "uv") + os.pathsep + str(mine)
     assert "UV_PYTHON_INSTALL_DIR" not in os.environ
+    monkeypatch.setenv("PATH", str(mine))
 
     # A custom root the opt-in installer never touched (UNSLOTH_HOME alone, say) is left alone.
     studio = tmp_path / "drive" / "studio"

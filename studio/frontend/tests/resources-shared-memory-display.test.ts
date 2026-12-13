@@ -48,7 +48,7 @@ test("the Live Monitor shows -- for RAM until the host has been read", () => {
   );
   assert.match(
     floatingMonitor,
-    /percent=\{ramKnown \? ramPercent : null\}/,
+    /percent=\{ramSegments \? undefined : ramKnown \? ramPercent : null\}/,
   );
   assert.match(floatingMonitor, /: "-- \/ --";/);
 });
