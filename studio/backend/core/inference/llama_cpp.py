@@ -9850,6 +9850,28 @@ def _moe_resident_expert_share(
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
 _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
+# A spilled gemma-4 MoE whose Auto MTP sidecar alone puts the resident expert share under the cache floor
+# (_MOE_CACHE_MIN_RESIDENT_SHARE) drops the drafter so the expert cache runs. RTX 3080 10 GB, gemma-4-26B-A4B
+# UD-Q4_K_XL, 146K q8_0: MTP n2 and no cache 36.9 / 34.6 / 45.0 tok/s (d0 / 16K / chat), 709 tok/s 8K prefill;
+# no drafter with the cache 54.5 / 54.8 / 53.4, 1502 tok/s; MTP with the cache 41.9 / 38.9 / 41.9 (the drafter
+# costs ~1 GB of cache, 86% -> 74% hits). Set to 0 to keep the drafter.
+_GEMMA_SPILL_MTP_CACHE_ENV = "UNSLOTH_GEMMA_SPILL_MTP_CACHE"
+
+
+def _drafter_alone_blocks_cache(
+    share_with: Optional[float], share_without: Optional[float]
+) -> bool:
+    """Whether the drafter's own VRAM is what puts the resident expert share under the cache band."""
+    return (
+        share_with is not None
+        and share_without is not None
+        and share_with
+        < _MOE_CACHE_MIN_RESIDENT_SHARE
+        <= share_without
+        <= _MOE_CACHE_MAX_RESIDENT_SHARE
+    )
+
+
 # Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
 # Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
@@ -32023,6 +32045,7 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
+                _gemma_mtp_dropped_for_cache = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
@@ -36565,6 +36588,61 @@ class LlamaCppBackend:
                             gpu_indices, _detected_gpus, _shared_gpu_ids
                         )
                     )
+                    # Before the micro-batch raise and the cache gate price it: see _GEMMA_SPILL_MTP_CACHE_ENV.
+                    if (
+                        _mtp_will_engage
+                        and _mtp_reserves_gpu
+                        and mtp_overhead_fn is not None
+                        and not _flat_mtp_engages
+                        and mtp_draft_path
+                        and _spec_canon_requested == "auto"
+                        and not explicit_ctx
+                        and not extra_args
+                        and self.n_moe_layers > 0
+                        and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
+                        and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                        and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and sys.platform.startswith("linux")
+                        and self._moe_cache_auto_eligible(
+                            caps = server_caps,
+                            gpu_memory_mode = gpu_memory_mode,
+                            use_fit = use_fit,
+                            experts_on_host = _moe_experts_on_host,
+                            discrete_gpu = _moe_spill_discrete_gpu,
+                            gpu_indices = gpu_indices,
+                            detected_gpus = _detected_gpus,
+                            is_vulkan_backend = is_vulkan_backend,
+                            tensor_parallel = tensor_parallel,
+                            extra_args = extra_args,
+                            env = os.environ,
+                        )
+                    ):
+                        _gm_with = _moe_resident_share_now()
+                        _gm_held = (mtp_overhead_fn, model_size_fit, _soft_overhead)
+                        _mtp_will_engage = False
+                        mtp_overhead_fn = None
+                        model_size_fit -= self._MTP_DRAFT_COMPUTE_BYTES
+                        _soft_overhead -= self._MTP_DRAFT_COMPUTE_BYTES
+                        _gm_without = _moe_resident_share_now()
+                        if _drafter_alone_blocks_cache(_gm_with, _gm_without):
+                            _gemma_mtp_dropped_for_cache = True
+                            _mtp_reserves_gpu = False
+                            _mtp_kv_unsized = False
+                            _mtp_gpu_bytes_remain = False
+                            logger.info(
+                                "Auto: the MTP drafter would keep the GPU's share of the routed experts at "
+                                "%.1f%%, under the %.0f%% the expert cache needs (%.1f%% without it), so it "
+                                "is dropped for --moe-cache-mib. Choose MTP in the Speculative Decoding "
+                                "dropdown to force it (%s=0 keeps it).",
+                                100 * _gm_with,
+                                100 * _MOE_CACHE_MIN_RESIDENT_SHARE,
+                                100 * _gm_without,
+                                _GEMMA_SPILL_MTP_CACHE_ENV,
+                            )
+                        else:
+                            _mtp_will_engage = True
+                            mtp_overhead_fn, model_size_fit, _soft_overhead = _gm_held
                     _spill_n_batch, _spill_n_ubatch = _moe_spill_batch_ubatch(
                         n_batch,
                         n_ubatch,
@@ -39759,7 +39837,7 @@ class LlamaCppBackend:
                             _spec_placement_extras, env = _spec_placement_env
                         )
                     ),
-                    speculative_type = speculative_type,
+                    speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
                     model_identifier = model_identifier,
