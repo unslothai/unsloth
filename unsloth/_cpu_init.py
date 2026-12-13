@@ -647,6 +647,27 @@ def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
 
 
 _install_cpu_adamw_4bit()
+
+
+def _install_cpu_max_steps_none(config_cls = _SFTConfig):
+    # max_steps = None builds but crashes Trainer.__init__ (`args.max_steps > 0`); -1 is the no limit value.
+    import functools
+
+    if not isinstance(config_cls, type) or getattr(config_cls, "_unsloth_max_steps_none", False):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        if "max_steps" in kwargs and kwargs["max_steps"] is None:
+            kwargs["max_steps"] = -1
+        original_init(self, *args, **kwargs)
+
+    config_cls.__init__ = __init__
+    config_cls._unsloth_max_steps_none = True
+
+
+_install_cpu_max_steps_none()
 for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
     try:
         _config = getattr(sys.modules.get("trl"), _name, None)
@@ -655,7 +676,8 @@ for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig",
     if isinstance(_config, type):
         _install_cpu_muon(_config)
         _install_cpu_adamw_4bit(_config)
-del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit
+        _install_cpu_max_steps_none(_config)
+del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit, _install_cpu_max_steps_none
 
 
 class UnslothTrainingArguments(_SFTConfig):

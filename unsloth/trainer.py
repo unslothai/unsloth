@@ -1473,6 +1473,9 @@ class UnslothTrainingArguments(TrainingArguments):
             )
         if q_galore_config is not None and loraplus_lr_ratio is not None:
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
+        # max_steps = None crashes Trainer.__init__ (`args.max_steps > 0`); -1 is the documented no limit value.
+        if kwargs.get("max_steps", -1) is None:
+            kwargs["max_steps"] = -1
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
