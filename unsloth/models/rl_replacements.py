@@ -8856,7 +8856,6 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_scalerl_hooks)
 
 
 def rl_trainer_resumable_repeat_sampler(function_name, function):
-    """Make the train sampler's RepeatSampler resumable; forward set_epoch through Accelerate's BatchSamplerShard."""
     if function_name == "get_train_dataloader":
         signature = re.search(r"^([ \t]*)def get_train_dataloader\(self\b", function, re.MULTILINE)
         if signature is None or "_unsloth_trl_get_train_dataloader" in function:

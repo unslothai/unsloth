@@ -15,7 +15,6 @@ __all__ = [
 
 
 def repeat_sampler_set_epoch(sampler, epoch):
-    """set_epoch for TRL's RepeatSampler: consecutive epochs continue its stream, a jump redraws skipped permutations."""
     previous, state = getattr(sampler, "_unsloth_epoch_state", (0, None))
     epoch = int(epoch)
     if state is not None and epoch == previous:
