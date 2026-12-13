@@ -1818,7 +1818,7 @@ def _sf_heal_events_to_sse(
                 [
                     {
                         "index": state["idx"],
-                        "id": value["id"],
+                        "id": client_tool_call_id(value["id"]),
                         "type": "function",
                         "function": value["function"],
                     }
@@ -4096,6 +4096,7 @@ from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
     StreamToolCallHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     heal_openai_message_events,
@@ -6335,20 +6336,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, skill_in_scope
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
         cached_at, cached = _AGENT_SKILLS_CACHE.get(key, (0.0, []))
-        if time.monotonic() - cached_at < _AGENT_SKILLS_CACHE_TTL_S:
-            return cached
-        try:
-            current = enabled_skills()
-        except SkillError as exc:
-            logger.warning("Agent Skills unavailable: %s", exc)
-            current = []
-        _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
-        return current
+        if time.monotonic() - cached_at >= _AGENT_SKILLS_CACHE_TTL_S:
+            try:
+                cached = enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                cached = []
+            _AGENT_SKILLS_CACHE[key] = (time.monotonic(), cached)
+    return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
 def _skill_tool_tip(
@@ -6824,10 +6824,12 @@ async def _select_request_tools(
         ]
     if tools_on and payload.enabled_tools is not None:
         from core.inference.computer_use import COMPUTER_TOOL_NAME
+        from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown.
+            # Only where the approval card can be shown, or in a scheduled run (Full access only).
+            can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
-                _computer_use_tool, payload, ui_events and supports_vision, engine, encoder
+                _computer_use_tool, payload, can_show and supports_vision, engine, encoder
             )
             if computer is not None:
                 # First, or a small model with code tools scripts the mouse in Python instead.
@@ -26271,11 +26273,15 @@ def _audio_convert_problem(model_info: dict, label: str, run_inputs: dict) -> Op
     return None
 
 
+def _builtin_voice_names(options) -> list:
+    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
+    return [v for v in speakers or () if isinstance(v, str)]
+
+
 def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
     """Send a requested built-in speaker as the ``voice`` option when the loaded model lists it
     and the request set none."""
-    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
-    if voice in (speakers or ()) and "voice" not in (payload.audio_options or {}):
+    if voice in _builtin_voice_names(options) and "voice" not in (payload.audio_options or {}):
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
@@ -26639,6 +26645,9 @@ async def generate_audio(
     # /chat/completions hands its own request here: no saved voice, and the clip is kept.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
+    builtin_voice = (
+        payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
+    )
 
     run = None
     if voice_id:
@@ -26673,7 +26682,7 @@ async def generate_audio(
         if run is not None:
             return await _speak(run, request, current_subject, persist = persist, **tts_kwargs)
         wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-            text, payload, request, current_subject, **tts_kwargs
+            text, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
         )
         record = None
         if persist:
@@ -32938,8 +32947,8 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns the
-        # newest one asks about, within the prompt room left, as the evicting fit does.
+        # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
+        recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -32949,6 +32958,7 @@ async def _finish_external_compaction(
             query_messages = branch,
             thread_id = thread_id,
             style = "inline",
+            force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
             recall_budget_tokens = (
                 retrieval_budget(
@@ -37030,6 +37040,8 @@ async def produce_openai_chat_completions(
                     _audio_json_finish = "tool_calls"
                     if payload.parallel_tool_calls is False:
                         _audio_msg["tool_calls"] = _audio_msg["tool_calls"][:1]
+                    for _tc in _audio_msg["tool_calls"]:
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 _audio_calls = "; ".join(
                     f"{call['function']['name']}({call['function']['arguments']})"
                     for call in _audio_msg.get("tool_calls") or []
@@ -41206,6 +41218,8 @@ async def produce_openai_chat_completions(
                         _tcs = _msg.get("tool_calls")
                         if isinstance(_tcs, list) and len(_tcs) > 1:
                             _msg["tool_calls"] = _tcs[:1]
+                    for _tc in _msg.get("tool_calls") or ():
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 return _msg, _finish, stats_holder.get("stats")
 
             from core.inference.llama_server_args import PARALLEL_DEFAULT
@@ -41917,10 +41931,23 @@ def _openai_model_objects() -> list[dict]:
     return models
 
 
+def _add_audio_voices(
+    entry: dict,
+    options,
+    family: Optional[str] = None,
+) -> None:
+    voices = _builtin_voice_names(options)
+    if len(voices) > 1:
+        entry["audio_voices"] = voices
+        if family:
+            entry["audio_family"] = family
+
+
 def _slot_model_objects() -> list[dict]:
     """Shared by LIST and RETRIEVE so both report the same ids and shape; one per loaded local backend still answering to its advertised id"""
     from core.inference.audio_cpp_models import AUDIO_CPP_SEP_AUDIO_TYPE
     from core.inference.audio_workflows import status_audio_workflows
+    from core.inference.chat_template_helpers import tts_voice_options
 
     if (
         routed_slot.get() is None
@@ -41993,6 +42020,7 @@ def _slot_model_objects() -> list[dict]:
         ):
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
+            _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -42029,6 +42057,10 @@ def _slot_model_objects() -> list[dict]:
             entry["audio_workflows"] = model_info.get("audio_workflows") or (
                 status_audio_workflows(True, audio_type)
             )
+            if not is_sep:
+                _add_audio_voices(
+                    entry, model_info.get("audio_options"), model_info.get("audio_family")
+                )
 
         for _field in ("native_context_length", "max_context_length", "context_length_fitted"):
             _value = _positive_int_or_none(model_info.get(_field))
@@ -45952,7 +45984,7 @@ class _ResponsesStreamTranslator:
             return None
         tc = {
             "index": 1_000_000 + self.healed_tc_index,
-            "id": call["id"],
+            "id": client_tool_call_id(call["id"]),
             "type": "function",
             "function": call["function"],
         }
@@ -54755,6 +54787,8 @@ async def _openai_passthrough_non_streaming_upstream(
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"
+            for tc in msg["tool_calls"]:
+                tc["id"] = client_tool_call_id(tc["id"])
             changed = True
 
         # OpenAI requires content=null on a pure tool-call turn; llama-server emits content=''.

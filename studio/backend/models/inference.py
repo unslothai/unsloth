@@ -3224,6 +3224,8 @@ class ChatCompletionRequest(BaseModel):
     _website_policy: Optional[dict] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
+    # None: every enabled skill.
+    _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
     _scheduled_seed: Optional[int] = PrivateAttr(default = None)
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
@@ -7479,6 +7481,9 @@ class AudioGenerateRequest(ChatCompletionRequest):
     )
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
+    )
+    voice: Optional[str] = Field(
+        None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
     )
 
 

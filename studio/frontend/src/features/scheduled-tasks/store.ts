@@ -7,6 +7,7 @@ import { notifyChatHistoryUpdated } from "@/features/chat";
 import {
   type ScheduledTask,
   type ScheduledTaskInput,
+  type ScheduledTaskList,
   type ScheduledTaskPatch,
   createScheduledTask,
   deleteScheduledTask,
@@ -36,6 +37,9 @@ interface ScheduledTasksState {
   tasks: ScheduledTask[];
   /** The server's clock less this browser's, as of the last refresh. */
   serverOffset: number;
+  /** null when it can; undefined before the first list. */
+  computerUseUnavailable: string | null | undefined;
+  computerUseUnavailableCode: ScheduledTaskList["computerUseUnavailableCode"];
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
   refresh: () => Promise<void>;
@@ -86,6 +90,8 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
   return {
     tasks: [],
     serverOffset: 0,
+    computerUseUnavailable: undefined,
+    computerUseUnavailableCode: null,
     status: "idle",
     error: null,
     refresh: async () => {
@@ -98,6 +104,8 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
         set({
           tasks: list.tasks,
           serverOffset: list.now - Date.now(),
+          computerUseUnavailable: list.computerUseUnavailable ?? null,
+          computerUseUnavailableCode: list.computerUseUnavailableCode ?? null,
           status: "ready",
           error: null,
         });
@@ -152,6 +160,13 @@ if (typeof window !== "undefined") {
   // Module state: a sign-out must drop it or the next account sees these tasks.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     refreshGeneration += 1;
-    useScheduledTasksStore.setState({ tasks: [], serverOffset: 0, status: "idle", error: null });
+    useScheduledTasksStore.setState({
+      tasks: [],
+      serverOffset: 0,
+      computerUseUnavailable: undefined,
+      computerUseUnavailableCode: null,
+      status: "idle",
+      error: null,
+    });
   });
 }

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Optional
 
 from .base import Backend, BackendError, Display, FrontWindow
@@ -33,10 +34,24 @@ class VirtualBackend(Backend):
             self.focused = False
             self.scrolled = 0
             self.events: list[tuple] = []
+            self.last_input_at: Optional[float] = None
             self.behind: list[FrontWindow] = []
             self.front = FrontWindow(
                 app = "Notes", app_id = "virtual.notes", title = "Untitled", pid = 1, bounds = WINDOW
             )
+
+    def user_input(self, seconds_ago: float = 0.0) -> None:
+        """Test hook: the user touched the mouse or keyboard; turns idle reporting on."""
+        with self._lock:
+            self.last_input_at = time.time() - seconds_ago
+
+    def _seen(self) -> None:
+        if self.last_input_at is not None:
+            self.last_input_at = time.time()
+
+    def _seconds_since_any_input(self) -> Optional[float]:
+        with self._lock:
+            return None if self.last_input_at is None else time.time() - self.last_input_at
 
     def displays(self) -> list[Display]:
         return [Display(1, 0, 0, WIDTH, HEIGHT, True)]
@@ -85,11 +100,13 @@ class VirtualBackend(Backend):
         with self._lock:
             self.pointer = (x, y)
             self.events.append(("move", x, y))
+            self._seen()
 
     def click(self, x: float, y: float, button: str, count: int, mods: tuple[str, ...]) -> None:
         with self._lock:
             self.pointer = (x, y)
             self.events.append(("click", x, y, button, count, mods))
+            self._seen()
             if button != "left":
                 return
             if BUTTON[0] <= x < BUTTON[2] and BUTTON[1] <= y < BUTTON[3]:
@@ -100,21 +117,25 @@ class VirtualBackend(Backend):
         with self._lock:
             self.pointer = points[-1]
             self.events.append(("drag", points[0], points[-1]))
+            self._seen()
 
     def scroll(self, dx: int, dy: int) -> None:
         with self._lock:
             self.scrolled += dy
             self.events.append(("scroll", dx, dy))
+            self._seen()
 
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
         with self._lock:
             self.events.append(("key", mods, key))
+            self._seen()
             if self.focused and not mods and key == "backspace":
                 self.text = self.text[:-1]
 
     def type_text(self, text: str) -> None:
         with self._lock:
             self.events.append(("type", text))
+            self._seen()
             if self.focused:
                 self.text += text
 

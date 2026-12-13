@@ -15,6 +15,8 @@ type ApiOpenAIModelList = {
     quant?: unknown;
     task?: unknown;
     audio_workflows?: unknown;
+    audio_voices?: unknown;
+    audio_family?: unknown;
   }[];
 };
 
@@ -31,6 +33,8 @@ export type AudioApiModel = {
   // text-to-speech also covers music models, which /v1/audio/speech serves too.
   task: AudioApiTask;
   workflows?: string[];
+  voices?: string[];
+  family?: string;
 };
 
 const AUDIO_TASKS = new Set<string>([
@@ -81,10 +85,72 @@ export function audioModelsFromCatalog(body: unknown): AudioApiModel[] {
                   ),
                 }
               : {}),
+            ...(Array.isArray(entry.audio_voices)
+              ? {
+                  voices: entry.audio_voices.filter(
+                    (item): item is string => typeof item === "string" && item !== "",
+                  ),
+                }
+              : {}),
+            ...(typeof entry.audio_family === "string" && entry.audio_family
+              ? { family: entry.audio_family }
+              : {}),
           },
         ]
       : [],
   );
+}
+
+/** Quant pins mirror GGUF_QUANT_RE in studio/backend/utils/gguf_names.py. */
+export function speechModelKey(model: string | null | undefined): string {
+  return (model ?? "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/:(?:ud-)?(?:(?:(?:mx|nv)fp|[ip]?t?q)\d[\w-]*|bf16|f16|f32)$/i, "")
+    .toLowerCase();
+}
+
+export function builtinVoiceFor(
+  voices: Readonly<Record<string, string>> | undefined,
+  model: string | null | undefined,
+): string {
+  return voices?.[speechModelKey(model)] ?? "";
+}
+
+export function builtinVoiceTarget(
+  models: readonly AudioApiModel[],
+  lastModel: string,
+): { model: string | null; voices: string[]; family: string | null } {
+  const speaking = loadedSpeechModelId([...models], false);
+  const info = models.find((model) => model.id === speaking);
+  return {
+    model: speaking ?? (lastModel || null),
+    voices: info?.voices ?? [],
+    family: info?.family ?? null,
+  };
+}
+
+export function studioVoiceValue(savedVoiceId: string, builtinVoice: string): string {
+  if (savedVoiceId) return `saved:${savedVoiceId}`;
+  return builtinVoice ? `builtin:${builtinVoice}` : "model";
+}
+
+export function applyStudioVoicePick(
+  value: string,
+  target: { model: string | null; family: string | null },
+  store: {
+    setTtsStudioVoiceId: (value: string) => void;
+    setTtsStudioBuiltinVoice: (model: string, voice: string, family?: string | null) => void;
+  },
+): void {
+  if (value.startsWith("saved:")) {
+    store.setTtsStudioVoiceId(value.slice("saved:".length));
+    return;
+  }
+  store.setTtsStudioVoiceId("");
+  if (!target.model) return;
+  const voice = value.startsWith("builtin:") ? value.slice("builtin:".length) : "";
+  store.setTtsStudioBuiltinVoice(target.model, voice, target.family);
 }
 
 /** A loaded TTS model that can "speak"; a saved voice prefers one that can "clone", which the

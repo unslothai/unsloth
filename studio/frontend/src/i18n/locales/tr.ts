@@ -1786,14 +1786,12 @@ export const tr = {
     },
     keyboardShortcuts: {
       title: "Klavye kısayolları",
-      intro:
-        "Bir kısayolu değiştirmek için tuş bileşimini seçin ve ardından yeni tuşlara basın",
+      intro: "Klavye kısayollarını gözden geçirin ve değiştirin",
       searchPlaceholder: "Kısayollarda ara…",
       keystrokePlaceholder: "Aramak için kısayola basın",
       searchByKeystrokes: "Tuş vuruşlarına göre ara",
       searchByName: "Ada göre ara",
       noResults: "Bu aramayla eşleşen kısayol yok.",
-      unassigned: "yok",
       recording: "Tuş dizisine basın",
       needsModifier:
         "⌘, Ctrl veya Alt ekleyin. Tek başına bir tuş yazmayı engeller.",
@@ -1808,6 +1806,10 @@ export const tr = {
       metaUnsupported: "Windows tuşu kısayollarda kullanılamaz.",
       altGraphUnsupported: "AltGr tuş bileşimleri kısayol olarak kullanılamaz.",
       desktopOnly: "Yalnızca masaüstü uygulaması",
+      all: "Tümü",
+      addShortcut: "Kısayol ekle",
+      remove: "Kısayolu kaldır",
+      sendMultilineDescription: "Tek satır göndermek için Enter, çok satırlı mesaj göndermek için {mod}",
       groups: {
         composer: "Yazma alanı",
         chat: "Sohbet",

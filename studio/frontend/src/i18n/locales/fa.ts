@@ -1778,14 +1778,12 @@ export const fa = {
     },
     keyboardShortcuts: {
       title: "میان‌برهای صفحه‌کلید",
-      intro:
-        "برای تغییر یک میان‌بر، ترکیب کلید را انتخاب کنید و سپس کلیدهای جدید را تایپ کنید",
+      intro: "میان‌برهای صفحه‌کلید را ببینید و تغییر دهید",
       searchPlaceholder: "جستجوی میان‌برها…",
       keystrokePlaceholder: "برای جستجو میان‌بر را فشار دهید",
       searchByKeystrokes: "جستجو بر اساس کلیدها",
       searchByName: "جستجو بر اساس نام",
       noResults: "هیچ میان‌بری با این جستجو مطابقت ندارد.",
-      unassigned: "هیچ",
       recording: "دنبالهٔ کلیدها را فشار دهید",
       needsModifier:
         "⌘، Ctrl یا Alt را اضافه کنید. یک کلید تنها مانع تایپ می‌شود.",
@@ -1801,6 +1799,10 @@ export const fa = {
       altGraphUnsupported:
         "ترکیب‌های AltGr را نمی‌توان به‌عنوان میان‌بر استفاده کرد.",
       desktopOnly: "فقط برنامهٔ دسکتاپ",
+      all: "همه",
+      addShortcut: "افزودن میان‌بر",
+      remove: "حذف میان‌بر",
+      sendMultilineDescription: "Enter برای ارسال یک خط یا {mod} برای ارسال پیام چندخطی",
       groups: {
         composer: "کادر نوشتن",
         chat: "گفتگو",

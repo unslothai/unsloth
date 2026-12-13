@@ -1803,14 +1803,12 @@ export const nl = {
     },
     keyboardShortcuts: {
       title: "Sneltoetsen",
-      intro:
-        "Om een sneltoets te wijzigen, selecteer je de toetscombinatie en typ je daarna de nieuwe toetsen",
+      intro: "Bekijk en wijzig sneltoetsen",
       searchPlaceholder: "Sneltoetsen zoeken…",
       keystrokePlaceholder: "Druk op een sneltoets om te zoeken",
       searchByKeystrokes: "Zoeken op toetsaanslagen",
       searchByName: "Zoeken op naam",
       noResults: "Geen sneltoetsen komen overeen met die zoekopdracht.",
-      unassigned: "geen",
       recording: "Druk op een toetsreeks",
       needsModifier:
         "Voeg ⌘, Ctrl of Alt toe. Een losse toets zou typen onderscheppen.",
@@ -1827,6 +1825,10 @@ export const nl = {
       altGraphUnsupported:
         "Combinaties met AltGr kunnen niet als sneltoets worden gebruikt.",
       desktopOnly: "Alleen desktopapp",
+      all: "Alle",
+      addShortcut: "Sneltoets toevoegen",
+      remove: "Sneltoets verwijderen",
+      sendMultilineDescription: "Enter om één regel te versturen of {mod} om een bericht met meerdere regels te versturen",
       groups: {
         composer: "Invoerveld",
         chat: "Chat",

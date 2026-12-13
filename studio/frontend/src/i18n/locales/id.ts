@@ -1787,14 +1787,12 @@ export const id = {
     },
     keyboardShortcuts: {
       title: "Pintasan keyboard",
-      intro:
-        "Untuk mengubah pintasan, pilih kombinasi tombol, lalu ketik tombol yang baru",
+      intro: "Tinjau dan ubah pintasan keyboard",
       searchPlaceholder: "Cari pintasan…",
       keystrokePlaceholder: "Tekan pintasan untuk mencari",
       searchByKeystrokes: "Cari berdasarkan tombol",
       searchByName: "Cari berdasarkan nama",
       noResults: "Tidak ada pintasan yang cocok dengan pencarian tersebut.",
-      unassigned: "tidak ada",
       recording: "Tekan urutan tombol",
       needsModifier:
         "Tambahkan ⌘, Ctrl, atau Alt. Tombol tunggal akan mengganggu pengetikan.",
@@ -1810,6 +1808,10 @@ export const id = {
       altGraphUnsupported:
         "Kombinasi AltGr tidak dapat digunakan sebagai pintasan.",
       desktopOnly: "Hanya aplikasi desktop",
+      all: "Semua",
+      addShortcut: "Tambah pintasan",
+      remove: "Hapus pintasan",
+      sendMultilineDescription: "Enter untuk mengirim satu baris atau {mod} untuk mengirim pesan multibaris",
       groups: {
         composer: "Kolom pesan",
         chat: "Chat",

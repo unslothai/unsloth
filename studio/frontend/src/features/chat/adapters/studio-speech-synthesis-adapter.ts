@@ -9,6 +9,7 @@ import { toast } from "@/lib/toast";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import {
   audioModelsFromCatalog,
+  builtinVoiceFor,
   loadedSpeechModelId,
 } from "../../settings/api/openai-model-catalog";
 import { encryptProviderApiKey } from "../api/providers-api";
@@ -286,6 +287,24 @@ async function resolveReadAloudModel(
   }
 }
 
+function isLocalModelPath(path: string): boolean {
+  return /^(?:[/~]|[A-Za-z]:[\\/]|\\\\)/.test(path);
+}
+
+async function soleLoadedSpeechModelId(signal?: AbortSignal): Promise<string | null> {
+  try {
+    const res = await authFetch("/api/inference/loaded-models", { signal });
+    if (!res.ok) return null;
+    const speakers = audioModelsFromCatalog(await res.json()).filter(
+      (m) => m.loaded && m.task === "text-to-speech" && m.workflows?.includes("speak"),
+    );
+    return speakers.length === 1 ? speakers[0].id : null;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
 const NO_SPEECH_MODEL =
   /speech model (is loaded|for read aloud is no longer loaded)/i;
 
@@ -315,7 +334,7 @@ function readAloudError(
     }
     useVoiceSettingsStore.getState().setTtsStudioVoiceId("");
     return new Error(
-      "The saved voice for read aloud no longer exists. Read aloud now uses the model's own voice.",
+      "The saved voice for read aloud no longer exists. Read aloud now uses the model's own voice, or the speaker picked for it in Settings → Voice.",
     );
   }
   if (voiceId && /can clone a voice/i.test(detail)) {
@@ -336,6 +355,29 @@ export async function generateStudioTtsAudio(
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
+  // Read after the load: a voice picked meanwhile applies.
+  const settings = useVoiceSettingsStore.getState();
+  if (model && !speechModel && model !== settings.ttsStudioLastModel) {
+    settings.setTtsStudioLastModel(model);
+  }
+  let builtinVoice = "";
+  if (!ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
+    const voices = settings.ttsStudioBuiltinVoices;
+    builtinVoice = builtinVoiceFor(
+      voices,
+      speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
+    );
+    // A character may name its model by a local load path; speakers are keyed by the public id,
+    // which is only known for sure when one speech model is loaded.
+    if (
+      !builtinVoice &&
+      speechModel &&
+      isLocalModelPath(speechModel.path) &&
+      Object.keys(voices).length > 0
+    ) {
+      builtinVoice = builtinVoiceFor(voices, await soleLoadedSpeechModelId(signal));
+    }
+  }
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -347,6 +389,7 @@ export async function generateStudioTtsAudio(
       max_tokens: TTS_MAX_TOKENS,
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
+      ...(builtinVoice ? { voice: builtinVoice } : {}),
     }),
     signal,
   });
