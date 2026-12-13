@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4."""
+"""Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
+down-bank DMA overlap for the Gemma-4 MoE cache."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import core.inference.llama_cpp as lc  # noqa: E402
 
 SPLIT_D = {"GGML_CUDA_FA_Q8_SPLIT_D": "1", "GGML_CUDA_FA_Q8_COMPACT_RESERVE": "1"}
 DOWN = {"GGML_CUDA_MOE_DOWN_OVERLAP": "1"}
+GDMA = {"LLAMA_MOE_CACHE_GEMMA_DMA": "1"}
 
 GEMMA_CMD = [
     "llama-server",
@@ -44,6 +46,15 @@ QWEN4_CMD = [
     "Qwen4-35B-A3B-UD-Q4_K_XL.gguf",
     "--parallel",
     "1",
+    "--fit",
+    "on",
+    "--moe-cache-mib",
+    "auto",
+]
+GEMMA_CACHE_CMD = [
+    "llama-server",
+    "-m",
+    "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
     "--fit",
     "on",
     "--moe-cache-mib",
@@ -137,9 +148,10 @@ def test_inherited_down_overlap_value_wins(value):
 def test_other_models_untouched():
     assert _pin(GEMMA_CMD) is None
     assert _pin(QWEN4_CMD) is None
-    # The Gemma gate never fires on Qwen4 and the reverse.
+    # The Gemma split-D gate never fires on a Qwen4-shaped launch and the reverse; the model flag
+    # alone picks the MoE cache pin (Gemma DMA, not the Qwen4 overlap).
     assert _pin(GEMMA_CMD, qwen4 = True) is None
-    assert _pin(QWEN4_CMD, gemma4 = True) is None
+    assert _pin(QWEN4_CMD, gemma4 = True) == GDMA
 
 
 @pytest.mark.parametrize(
@@ -174,10 +186,65 @@ def test_qwen4_gate_needs_moe_cache_auto(tail):
     assert _pin([*QWEN4_CMD[:-2], *tail], qwen4 = True) is None
 
 
-def test_both_pins_compose_with_other_child_env():
+def test_all_pins_compose_with_other_child_env():
     env = {"GGML_OP_OFFLOAD_MIN_BATCH": "48"}
     out = _pin([*GEMMA_CMD, "--moe-cache-mib", "auto"], env, gemma4 = True, qwen4 = True)
-    assert out == {**env, **SPLIT_D, **DOWN}
+    assert out == {**env, **SPLIT_D, **DOWN, **GDMA}
+
+
+def test_gemma_moe_cache_gets_down_dma():
+    # No MTP, F16 K/V, default slots: the DMA pin does not need the split-D conditions.
+    assert _pin(GEMMA_CACHE_CMD, gemma4 = True) == GDMA
+    assert _pin([*GEMMA_CACHE_CMD[:-2], "--moe-cache-mib=auto"], gemma4 = True) == GDMA
+    assert _pin([*GEMMA_CMD, "--moe-cache-mib", "auto"], gemma4 = True) == {**SPLIT_D, **GDMA}
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_gemma_down_dma_kill_switch(value):
+    assert _pin(GEMMA_CACHE_CMD, gemma4 = True, switch = {"UNSLOTH_GEMMA_DOWN_DMA": value}) is None
+    cmd = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    assert _pin(cmd, gemma4 = True, switch = {"UNSLOTH_GEMMA_DOWN_DMA": value}) == SPLIT_D
+    assert _pin(cmd, gemma4 = True, switch = {"UNSLOTH_GEMMA_Q8_SPLIT_D": value}) == GDMA
+
+
+def test_gemma_down_dma_kill_switch_read_from_process_env(monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            GEMMA_CACHE_CMD, {}, gpu_backend = "cuda", single_gpu = True, gemma4 = True, qwen4 = False
+        )
+
+    assert run() == GDMA
+    monkeypatch.setenv("UNSLOTH_GEMMA_DOWN_DMA", "0")
+    assert run() is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_gemma_dma_value_wins(value):
+    assert _pin(GEMMA_CACHE_CMD, {"LLAMA_MOE_CACHE_GEMMA_DMA": value}, gemma4 = True) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_gemma_down_dma_needs_plain_cuda(backend):
+    assert _pin(GEMMA_CACHE_CMD, gemma4 = True, backend = backend) is None
+
+
+def test_gemma_down_dma_needs_one_device():
+    assert _pin(GEMMA_CACHE_CMD, gemma4 = True, single = False) is None
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [[], ["--moe-cache-mib", "4096"], ["--moe-cache-mib", "auto", "--moe-cache-mib", "0"]],
+)
+def test_gemma_down_dma_needs_moe_cache_auto(tail):
+    assert _pin([*GEMMA_CACHE_CMD[:-2], *tail], gemma4 = True) is None
+
+
+def test_gemma_down_dma_skips_other_models():
+    assert _pin(GEMMA_CACHE_CMD) is None
+    assert _pin(QWEN4_CMD) is None
+    # Qwen4 gets its own overlap pin, never the Gemma DMA one.
+    assert _pin(QWEN4_CMD, qwen4 = True) == DOWN
 
 
 def test_spawn_survives_gpu_selection_failure(tmp_path):
