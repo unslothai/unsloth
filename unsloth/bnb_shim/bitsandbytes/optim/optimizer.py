@@ -19,6 +19,7 @@ LAMB and LARS refuse."""
 
 import os
 import struct
+import weakref
 from collections import abc as container_abcs, defaultdict
 from copy import deepcopy
 from itertools import chain
@@ -311,13 +312,17 @@ class _PendingClip:
 
     def __init__(self, scale, records):
         self.scale = scale
-        self.records = records  # [(param, grad, grad._version)] at clip time
+        # [(param, weakref(grad), grad._version)] at clip time: a step GradScaler skipped must not keep the old
+        # gradients alive through the next backward
+        self.records = [(p, weakref.ref(g), v) for p, g, v in records]
 
     def take(self, optimizer):
         """The scale to fold into this step, or None. Gradients replaced or changed in place since the clip (zero_grad
         after a step GradScaler skipped, with or without set_to_none) drop it, as their multiplied values were dropped;
         the same unchanged gradients but a different set with gradients get the multiply now and step as before."""
-        if any(p.grad is not g or g._version != v for p, g, v in self.records):
+        if any(
+            p.grad is None or p.grad is not g() or p.grad._version != v for p, g, v in self.records
+        ):
             self.records = []
             return None
         current = {
@@ -331,8 +336,9 @@ class _PendingClip:
     def apply(self):
         """The in place multiply clip_grad_norm_ skipped (once)."""
         records, self.records = self.records, []
-        if records:
-            _scale_grads([g for _, g, _ in records], self.scale)
+        grads = [g() for _, g, _ in records]
+        if grads and all(g is not None for g in grads):
+            _scale_grads(grads, self.scale)
 
 
 def _unwrapped(fn):
@@ -346,17 +352,24 @@ def _unwrapped(fn):
 
 
 def _trainer_in_stack(frame):
-    """transformers' Trainer whose training loop called this clip (None: some other caller, never deferred)."""
+    """transformers' Trainer whose own gradient clip (its training loop, Unsloth's rewrite of it included, or its
+    _clip_grad_norm) made this call through torch / accelerate only; None for any other caller (a clip inside a custom
+    training_step, a callback, user code), which is never deferred."""
     depth = 0
     while frame is not None and depth < 12:
-        if frame.f_code.co_name in ("_clip_grad_norm", "_inner_training_loop"):
+        module = frame.f_globals.get("__name__") or ""
+        if module.split(".")[0] in ("torch", "accelerate"):
+            frame = frame.f_back
+            depth += 1
+            continue
+        name = frame.f_code.co_name
+        if name == "_clip_grad_norm" or name.endswith("_inner_training_loop"):
             trainer = frame.f_locals.get("self")
             if any(c.__name__ == "Trainer" for c in type(trainer).__mro__) and hasattr(
                 trainer, "callback_handler"
             ):
                 return trainer
-        frame = frame.f_back
-        depth += 1
+        return None
     return None
 
 
@@ -387,11 +400,10 @@ def _defer_target(trainer, params, total_norm):
     # on_pre_optimizer_step runs between the clip and the step, on_optimizer_step after the step but before
     # zero_grad: either may read the gradients, which keep their unscaled values when the multiply is folded in
     for cb in getattr(trainer.callback_handler, "callbacks", ()):
-        if (
-            type(cb).on_pre_optimizer_step is not callback.on_pre_optimizer_step
-            or type(cb).on_optimizer_step is not callback.on_optimizer_step
-        ):
-            return None
+        for event in ("on_pre_optimizer_step", "on_optimizer_step"):
+            # the bound method transformers calls, instance overrides included
+            if getattr(getattr(cb, event, None), "__func__", None) is not getattr(callback, event):
+                return None
     optimizer = getattr(trainer, "optimizer", None)
     for _ in range(4):
         inner = getattr(optimizer, "optimizer", None)
@@ -470,7 +482,7 @@ def _deferring_clip(original):
         total_norm,
         foreach = None,
     ):
-        if not _defer_clip_wanted():
+        if torch.compiler.is_compiling() or not _defer_clip_wanted():
             return original(parameters, max_norm, total_norm, foreach)
         parameters = [parameters] if isinstance(parameters, torch.Tensor) else list(parameters)
         trainer = _trainer_in_stack(sys._getframe(1))
@@ -478,10 +490,10 @@ def _deferring_clip(original):
         if target is None:
             return original(parameters, max_norm, total_norm, foreach)
         optimizer, records = target
-        # a clip with no step since: replaced gradients drop it, the same ones get its multiply
-        flush_pending_clip(optimizer)
-        # that multiply bumped the gradients' versions: record them after it
-        records = [(p, g, g._version) for p, g, _ in records]
+        # a clip with no step since: replaced gradients drop it; the same ones get its multiply now, but total_norm
+        # was measured before it, so this clip runs as torch's
+        if flush_pending_clip(optimizer):
+            return original(parameters, max_norm, total_norm, foreach)
         with torch.no_grad():
             # torch's own coefficient, same ops and dtypes (checked against its source at install)
             clip_coef = float(max_norm) / (total_norm + 1e-6)
@@ -499,9 +511,9 @@ def _install_clip_deferral():
     _deferring_clip. Once, after the first multi-tensor launch; skipped when torch's multiply is not the one the
     kernel reproduces."""
     global _CLIP_PATCHED
-    _CLIP_PATCHED = True
     if not _defer_clip_wanted():
-        return
+        return  # retried at a later launch, once enabled
+    _CLIP_PATCHED = True
     try:
         import inspect
 
@@ -560,6 +572,8 @@ def flush_pending_clip(optimizer):
     pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
     if pending is not None and pending.take(optimizer) is not None:
         pending.apply()
+        return True
+    return False
 
 
 def _multi_tensor_launch(

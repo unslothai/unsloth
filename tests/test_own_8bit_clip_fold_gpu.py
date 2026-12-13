@@ -25,8 +25,26 @@ def _shim():
     return _stand_in()
 
 
+def _counts():
+    """CLIP_DEFERRED / CLIP_FOLDED summed over every loaded copy of the stand-in (the forced stand-in loads it a
+    second time as bitsandbytes' own module)."""
+    import sys
+
+    _shim()
+    mods = {
+        id(m): m
+        for m in sys.modules.values()
+        if hasattr(m, "CLIP_FOLDED") and hasattr(m, "CLIP_DEFERRED")
+    }
+    return (
+        sum(m.CLIP_DEFERRED[0] for m in mods.values()),
+        sum(m.CLIP_FOLDED[0] for m in mods.values()),
+    )
+
+
 def _dtypes():
-    bf16 = torch.cuda.get_device_capability()[0] >= 8
+    # evaluated at collection: no CUDA query on a host without it (the module is skipped there)
+    bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8
     return [torch.float32, torch.float16] + ([torch.bfloat16] if bf16 else [])
 
 
@@ -79,7 +97,7 @@ def _run(
 ):
     S = _shim()
     params, opt = _build(dtype, 0)
-    folded = S.CLIP_FOLDED[0]
+    folded = _counts()[1]
     for step, coef in enumerate(coefs):
         for p, g in zip(params, _grads(params, step, special)):
             p.grad = g
@@ -100,7 +118,7 @@ def _run(
             torch._foreach_mul_(grads, scale)
         opt.step()
     torch.cuda.synchronize()
-    return _state(params, opt), S.CLIP_FOLDED[0] - folded
+    return _state(params, opt), _counts()[1] - folded
 
 
 @pytest.mark.parametrize("dtype", _dtypes(), ids = str)
@@ -128,13 +146,13 @@ def test_replaced_or_changed_grads_fall_back():
     for p, g in zip(params, _grads(params, 1, False)):
         p.grad = g
     before = [p.grad.clone() for p in params]
-    folded = S.CLIP_FOLDED[0]
+    folded = _counts()[1]
     # a different set of gradients than the clip saw: multiplied now, not folded
     opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
         scale, [(p, p.grad, p.grad._version) for p in params[1:]]
     )
     S.flush_pending_clip(opt)
-    assert S.CLIP_FOLDED[0] == folded
+    assert _counts()[1] == folded
     assert torch.equal(params[0].grad, before[0])
     for p, b in zip(params[1:], before[1:]):
         assert torch.equal(p.grad, b * 0.25)
@@ -154,7 +172,7 @@ def test_replaced_or_changed_grads_fall_back():
     for p in params:
         p.grad = torch.ones_like(p)
     opt.step()
-    assert S.CLIP_FOLDED[0] == folded
+    assert _counts()[1] == folded
 
 
 def _train(
@@ -164,6 +182,7 @@ def _train(
     callbacks = None,
     fp16 = False,
     inf_at = None,
+    inner_clip = None,
 ):
     import unsloth  # noqa: F401
     from datasets import Dataset
@@ -216,8 +235,17 @@ def _train(
         dataloader_num_workers = 0,
         remove_unused_columns = False,
     )
-    deferred, folded = S.CLIP_DEFERRED[0], S.CLIP_FOLDED[0]
-    trainer = Trainer(model = model, args = args, train_dataset = ds, callbacks = callbacks)
+    deferred, folded = _counts()
+
+    class ClipsInStep(Trainer):
+        def training_step(self, *a, **k):
+            loss = super().training_step(*a, **k)
+            # a clip of its own: never deferred, as total_norm of the Trainer's clip reads its result
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), inner_clip)
+            return loss
+
+    cls = Trainer if inner_clip is None else ClipsInStep
+    trainer = cls(model = model, args = args, train_dataset = ds, callbacks = callbacks)
     trainer.train()
     torch.cuda.synchronize()
     out = [p.detach().clone() for p in model.parameters()]
@@ -225,7 +253,8 @@ def _train(
     for p in model.parameters():
         out += [v.detach().clone() for k, v in sorted(opt.state[p].items()) if torch.is_tensor(v)]
     norms = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h]
-    return out, norms, S.CLIP_DEFERRED[0] - deferred, S.CLIP_FOLDED[0] - folded
+    d, f = _counts()
+    return out, norms, d - deferred, f - folded
 
 
 @pytest.mark.parametrize("ga", [1, 2])
@@ -287,6 +316,12 @@ def test_gradient_readers_after_the_step_disable_deferral(tmp_path):
     _, _, d, f = _with_defer(lambda: _train(tmp_path, True, 1, callbacks = [ReadsGrads()]))
     assert seen and (d, f) == (0, 0)
 
+    # assigned on the instance: transformers calls it, the class method is the stock one
+    instance = TrainerCallback()
+    instance.on_pre_optimizer_step = lambda *a, **k: seen.append(2)
+    _, _, d, f = _with_defer(lambda: _train(tmp_path, True, 1, callbacks = [instance]))
+    assert 2 in seen and (d, f) == (0, 0)
+
     def post_hook(optimizer, args, kwargs):
         return None
 
@@ -298,3 +333,50 @@ def test_gradient_readers_after_the_step_disable_deferral(tmp_path):
     finally:
         handle.remove()
     assert (d, f) == (0, 0)
+
+
+def test_clip_inside_training_step_is_not_deferred(tmp_path):
+    ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, inner_clip = 0.02))
+    got, norms, d, f = _with_defer(lambda: _train(tmp_path, True, 1, inner_clip = 0.02))
+    # only the Trainer's own clip is deferred, and its norm is the one after the inner clip's multiply
+    assert d == f == 5, (d, f)
+    assert norms == ref_norms
+    for a, b in zip(ref, got):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def test_pending_clip_keeps_no_gradient_alive():
+    import gc
+    import weakref
+
+    S = _shim()
+    p = torch.nn.Parameter(torch.zeros(1024, device = "cuda"))
+    p.grad = torch.ones_like(p)
+    alive = weakref.ref(p.grad)
+    pending = S._PendingClip(torch.tensor(0.5, device = "cuda"), [(p, p.grad, p.grad._version)])
+    p.grad = None  # zero_grad after a step GradScaler skipped
+    gc.collect()
+    assert alive() is None
+    p.grad = torch.ones_like(p)
+    assert (
+        pending.records
+        and pending.take(type("O", (), {"param_groups": [{"params": [p]}]})()) is None
+    )
+
+
+def test_installed_clip_still_compiles_fullgraph():
+    import torch.nn.utils.clip_grad as clip_grad
+
+    _run(torch.float32, True, [1.0, 0.5], False)  # a multi-tensor launch installs the deferral
+    if not getattr(clip_grad._clip_grads_with_norm_, "_unsloth_deferring_clip", False):
+        pytest.skip("deferral not installed on this torch")
+    p = torch.nn.Parameter(torch.ones(8, device = "cuda"))
+    p.grad = torch.full_like(p, 2.0)
+
+    def f(p, norm):
+        torch.nn.utils.clip_grads_with_norm_([p], 1.0, norm)
+        return p.grad + 1
+
+    torch._dynamo.reset()
+    out = torch.compile(f, backend = "eager", fullgraph = True)(p, torch.tensor(4.0, device = "cuda"))
+    assert torch.allclose(out, torch.full_like(out, 1.0 + 2.0 / (4.0 + 1e-6)))
