@@ -74,6 +74,8 @@ PROFILES = {
         "disable_vision": True,
         "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
     },
+    # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
+    "igpu": {"igpu": True},
 }
 
 
@@ -143,6 +145,9 @@ def cells(full = None):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
+    for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        for vram in (16, 24):
+            add("vulkan-linux", model, vram, 4, 32, "igpu")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
@@ -621,9 +626,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             dict(
                 index = 0,
                 free_mib = free,
-                is_igpu = False,
+                is_igpu = bool(PROFILES[cell["profile"]].get("igpu")),
                 total_mib = total,
-                name = AMD_CARDS[cell["vram_gb"]],
+                name = "AMD Radeon 780M Graphics"
+                if PROFILES[cell["profile"]].get("igpu")
+                else AMD_CARDS[cell["vram_gb"]],
                 type_known = True,
                 pci_id = "",
             )

@@ -32348,6 +32348,10 @@ class LlamaCppBackend:
                         if is_vulkan_backend
                         else set()
                     )
+
+                    def _ranked_all_shared(subset) -> bool:
+                        return bool(subset) and all(g[0] in _shared_gpu_ids for g in subset)
+
                     # Checkpoints are host RAM; discrete cards never hold them but unified-memory
                     # GPUs pay; any shared candidate keeps the charge: Auto may pick it alone.
                     _gpu_ids_now = [idx for idx, _free in gpus]
@@ -34894,6 +34898,8 @@ class LlamaCppBackend:
                                             and not intent.cpu_fallback
                                             and not tensor_parallel
                                             and 0 < effective_ctx < _floor_t
+                                            # An iGPU's "host RAM" is its own pool: the raise only moves layers to the CPU.
+                                            and not _ranked_all_shared(ranked)
                                         ):
                                             _floor_host_mib = self._available_system_memory_mib()
                                             _floor_need_mib = (

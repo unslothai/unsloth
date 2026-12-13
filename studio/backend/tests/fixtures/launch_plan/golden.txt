@@ -457,7 +457,9 @@ vulkan-linux|inkling2_mini_q4kxl|v08|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- f
 vulkan-linux|inkling2_mini_q4kxl|v10|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|inkling2_mini_q4kxl|v12|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|inkling2_mini_q4kxl|v16|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
+vulkan-linux|inkling2_mini_q4kxl|v16|g4|r32|igpu  c=30208 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=- ckpt=19 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|inkling2_mini_q4kxl|v24|g4|r32|auto  c=44288 np=4 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=4 load=none mmproj=mmproj-F16.gguf
+vulkan-linux|inkling2_mini_q4kxl|v24|g4|r32|igpu  c=31488 np=4 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=4 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|inkling2_mini_q4kxl|v32|g4|r32|auto  c=113664 np=4 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=4 load=none mmproj=mmproj-F16.gguf
 vulkan-linux|qwen36_35b_a3b_q4kxl|v06|g4|r32|auto  c=97536 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=2304 ckpt=26 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen36_35b_a3b_q4kxl|v08|g4|r32|auto  c=134400 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=2955 ckpt=26 load=- mmproj=mmproj-F16.gguf
@@ -481,8 +483,10 @@ vulkan-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=137216 np=1 b=- ub=- kv=q8_
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=26 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=13 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|i22854  c=131968 np=2 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
+vulkan-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|igpu  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=- ckpt=26 load=mmap mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r32|auto  c=167936 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=26 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r32|i22854  c=131968 np=4 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=6 load=- mmproj=mmproj-F16.gguf
+vulkan-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r32|igpu  c=150784 np=4 b=- ub=- kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=- ckpt=6 load=mmap mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_iq3xxs|v32|g4|r32|auto  c=424192 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=11096 ckpt=26 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_q4kxl|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=806 ckpt=26 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|qwen4_35b_a3b_q4kxl|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=1575 ckpt=26 load=- mmproj=mmproj-F16.gguf
