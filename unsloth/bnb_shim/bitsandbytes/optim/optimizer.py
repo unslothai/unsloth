@@ -360,6 +360,12 @@ def _trainer_in_stack(frame):
     return None
 
 
+def _step_observer(hook):
+    return getattr(hook, "_unsloth_step_observer", False) is True or (
+        getattr(hook, "__module__", None) or ""
+    ).startswith("unsloth.")
+
+
 def _defer_target(trainer, params, total_norm):
     """The optimizer the next optimizer.step() of `trainer` runs, when it is this multi-tensor launch and nothing
     between the clip and its step reads or changes the gradients; else None."""
@@ -378,9 +384,13 @@ def _defer_target(trainer, params, total_norm):
         return None
     if getattr(accelerator, "_optimizers", None) is not None and len(accelerator._optimizers) != 1:
         return None
-    # on_pre_optimizer_step runs between the clip and the step and may read the gradients
+    # on_pre_optimizer_step runs between the clip and the step, on_optimizer_step after the step but before
+    # zero_grad: either may read the gradients, which keep their unscaled values when the multiply is folded in
     for cb in getattr(trainer.callback_handler, "callbacks", ()):
-        if type(cb).on_pre_optimizer_step is not callback.on_pre_optimizer_step:
+        if (
+            type(cb).on_pre_optimizer_step is not callback.on_pre_optimizer_step
+            or type(cb).on_optimizer_step is not callback.on_optimizer_step
+        ):
             return None
     optimizer = getattr(trainer, "optimizer", None)
     for _ in range(4):
@@ -411,6 +421,12 @@ def _defer_target(trainer, params, total_norm):
 
     if getattr(optimizer, "_optimizer_step_pre_hooks", None) or getattr(
         optim_module, "_global_optimizer_pre_hooks", None
+    ):
+        return None
+    # post hooks see the gradients after the step: only Unsloth's own step counters, which never read them
+    if getattr(optimizer, "_optimizer_step_post_hooks", None) or any(
+        not _step_observer(h)
+        for h in (getattr(optim_module, "_global_optimizer_post_hooks", None) or {}).values()
     ):
         return None
     if not (torch.is_tensor(total_norm) and total_norm.numel() == 1 and total_norm.is_cuda):

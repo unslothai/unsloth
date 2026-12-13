@@ -157,7 +157,14 @@ def test_replaced_or_changed_grads_fall_back():
     assert S.CLIP_FOLDED[0] == folded
 
 
-def _train(tmp_path, defer, ga):
+def _train(
+    tmp_path,
+    defer,
+    ga,
+    callbacks = None,
+    fp16 = False,
+    inf_at = None,
+):
     import unsloth  # noqa: F401
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
@@ -184,6 +191,9 @@ def _train(tmp_path, defer, ga):
             h = self.norm(self.l2(torch.nn.functional.gelu(self.l1(self.emb(input_ids)))))
             logits = self.head(h).float()
             loss = torch.nn.functional.cross_entropy(logits.view(-1, 512), labels.view(-1))
+            self.calls = getattr(self, "calls", 0) + 1
+            if self.calls == inf_at:
+                loss = loss * float("inf")  # GradScaler skips this step
             return {"loss": loss, "logits": logits}
 
     model = Tiny().cuda()
@@ -191,7 +201,8 @@ def _train(tmp_path, defer, ga):
     ids = torch.randint(0, 512, (64, 32), generator = g)
     ds = Dataset.from_dict({"input_ids": ids.tolist(), "labels": ids.roll(1, 1).tolist()})
     args = TrainingArguments(
-        output_dir = str(tmp_path / f"out_{defer}_{ga}"),
+        output_dir = str(tmp_path / f"out_{defer}_{ga}_{fp16}"),
+        fp16 = fp16,
         per_device_train_batch_size = 4,
         gradient_accumulation_steps = ga,
         max_steps = 6,
@@ -206,7 +217,7 @@ def _train(tmp_path, defer, ga):
         remove_unused_columns = False,
     )
     deferred, folded = S.CLIP_DEFERRED[0], S.CLIP_FOLDED[0]
-    trainer = Trainer(model = model, args = args, train_dataset = ds)
+    trainer = Trainer(model = model, args = args, train_dataset = ds, callbacks = callbacks)
     trainer.train()
     torch.cuda.synchronize()
     out = [p.detach().clone() for p in model.parameters()]
@@ -234,3 +245,56 @@ def test_trainer_deferred_clip_bitwise_equal(tmp_path, ga):
     assert norms == ref_norms
     for a, b in zip(ref, got):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def _with_defer(fn):
+    old = os.environ.get("UNSLOTH_DEFER_GRAD_CLIP")
+    try:
+        return fn()
+    finally:
+        if old is None:
+            os.environ.pop("UNSLOTH_DEFER_GRAD_CLIP", None)
+        else:
+            os.environ["UNSLOTH_DEFER_GRAD_CLIP"] = old
+
+
+def test_trainer_grad_scaler_skipped_step_drops_deferred_scale(tmp_path):
+    ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, fp16 = True, inf_at = 3))
+    got, norms, d1, f1 = _with_defer(lambda: _train(tmp_path, True, 1, fp16 = True, inf_at = 3))
+    # the skipped step's deferred scale is dropped, never folded into a later step
+    assert d1 >= 4 and 1 <= f1 <= d1 - 1, (d1, f1)
+    assert [str(x) for x in norms] == [str(x) for x in ref_norms]
+    for a, b in zip(ref, got):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def test_gradient_readers_after_the_step_disable_deferral(tmp_path):
+    from transformers import TrainerCallback
+
+    seen = []
+
+    class ReadsGrads(TrainerCallback):
+        def on_optimizer_step(
+            self,
+            args,
+            state,
+            control,
+            model = None,
+            **kw,
+        ):
+            seen.append(1)
+
+    _, _, d, f = _with_defer(lambda: _train(tmp_path, True, 1, callbacks = [ReadsGrads()]))
+    assert seen and (d, f) == (0, 0)
+
+    def post_hook(optimizer, args, kwargs):
+        return None
+
+    from torch.optim.optimizer import register_optimizer_step_post_hook
+
+    handle = register_optimizer_step_post_hook(post_hook)
+    try:
+        _, _, d, f = _with_defer(lambda: _train(tmp_path, True, 1))
+    finally:
+        handle.remove()
+    assert (d, f) == (0, 0)
