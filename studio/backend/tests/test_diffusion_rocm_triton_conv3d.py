@@ -1269,3 +1269,73 @@ def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
         assert R.COUNTS["routed"] == 1
     for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
         R._STATE.pop(k)
+
+
+def _hip_refusal_holding(store):
+    """A Triton launch that allocated its output, then got a HIP code-2 refusal: the tensor lives in its frame."""
+
+    def conv3d(x, w, b, stride, padding, dilation):
+        import weakref
+
+        out = torch.empty(4096)
+        store.append(weakref.ref(out))
+        raise RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+
+    return conv3d
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_hip_runtime_oom_fallback_frees_the_failed_launch_and_clears_the_error(
+    gpu, monkeypatch, check
+):
+    from core.inference import host_pinning
+
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            monkeypatch.delitem(R._STATE, k)
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    store, alive = [], []
+    monkeypatch.setattr(gpu, "conv3d", _hip_refusal_holding(store))
+    stock = torch.nn.Conv3d._conv_forward
+
+    def miopen(self, input, weight, bias):
+        alive.append(
+            store[-1]() is not None
+        )  # MIOpen allocates now: the failed output must be gone
+        return stock(self, input, weight, bias)
+
+    monkeypatch.setattr(torch.nn.Conv3d, "_conv_forward", miopen)
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        out = vae.conv(x)
+    assert torch.equal(out, ref)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    assert alive == [False], "MIOpen ran while the failed Triton launch still held its tensors"
+    assert consumed == [1], "the HIP refusal must not stay pending for MIOpen's launch"
+    if check:
+        assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            R._STATE.pop(k)
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_hip_runtime_oom_in_conv_child_clears_the_pending_error(cold, monkeypatch, check):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    monkeypatch.setattr(R, "_child_device", lambda *_: torch.device("cpu"))
+    job = _job(cold, _TINY64[:1])
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        job.update(selfcheck = ["bfloat16"], specs = [])
+    cold.fail = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    assert R._prebuild_child_run(job) == 0
+    R._child_exit(0)
+    assert consumed == [1], "the next variant's launch would raise the pending HIP refusal"

@@ -265,6 +265,12 @@ def _hip_oom(exc: BaseException) -> bool:
     )
 
 
+def _consume_hip_error() -> None:
+    """Triton's HIP launcher raises without clearing the runtime error: left pending, the next launch raises it."""
+    from .host_pinning import consume_cuda_error
+    consume_cuda_error()
+
+
 def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
     """One small conv per route against F.conv3d in fp32, once per (device, dtype); a miss keeps MIOpen."""
     key = ("selfcheck", str(device), str(dtype), bool(getattr(mod, "ALLOW_WINOGRAD", False)))
@@ -300,6 +306,7 @@ def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
             raise
         except Exception as exc:  # noqa: BLE001 - no Triton HIP backend, compile failure, ...
             if _hip_oom(exc):
+                _consume_hip_error()
                 raise torch.OutOfMemoryError(str(exc)[:500]) from exc
             ok = False
             _STATE["selfcheck_error"] = repr(exc)[:300]
@@ -365,6 +372,9 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except torch.OutOfMemoryError as exc:
             if not _hip_oom(exc.__cause__):
                 raise
+            checked = None
+        if checked is None:
+            # MIOpen runs after the handler: the traceback no longer holds the failed check's tensors
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
@@ -416,18 +426,22 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except Exception as exc:  # noqa: BLE001 - MIOpen for this shape from now on
             if _reraise(torch, exc):
                 raise
+            y = None
             if _hip_oom(exc):
+                _consume_hip_error()
                 COUNTS["fallback_memory"] += 1
-                return original(input, weight, bias)
-            _FAILED.add(key)
-            COUNTS["fallback_error"] += 1
-            if logger is not None:
-                logger.warning(
-                    "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
-                    key[0],
-                    key[1],
-                    repr(exc)[:300],
-                )
+            else:
+                _FAILED.add(key)
+                COUNTS["fallback_error"] += 1
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
+                        key[0],
+                        key[1],
+                        repr(exc)[:300],
+                    )
+        if y is None:
+            # MIOpen runs after the handler: the traceback no longer holds the failed launch's output / packed input
             return original(input, weight, bias)
         COUNTS["routed"] += 1
         return y
@@ -1226,6 +1240,8 @@ def _prebuild_child_run(job: dict) -> int:
                 del x, w, b
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, torch.OutOfMemoryError) or _hip_oom(exc):
+                    if _hip_oom(exc):
+                        _consume_hip_error()
                     torch.cuda.empty_cache()
                     report["oom"].append(spec["key"])
                     report["current"] = None
