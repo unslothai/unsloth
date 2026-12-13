@@ -1005,8 +1005,17 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
     calls = [_local_url(index, host, local_sites) for index, host in enumerate("abc")]
     slow = _SlowPages(monkeypatch, seconds = 30)
     cancel = threading.Event()
-    threading.Timer(0.3, cancel.set).start()
     started = time.monotonic()
+
+    def cancel_once_all_reads_started():
+        # Cancel once the three reads overlap, not after a fixed delay: on a loaded runner the third
+        # read can start after 0.3 s, and a serial loop never reaches three, so it is cancelled at 3 s
+        # and fails the peak check below.
+        while slow.peak < 3 and time.monotonic() < started + 3:
+            time.sleep(0.01)
+        cancel.set()
+
+    threading.Thread(target = cancel_once_all_reads_started, daemon = True).start()
 
     _in_process_turn(monkeypatch, calls, cancel_event = cancel)
 
