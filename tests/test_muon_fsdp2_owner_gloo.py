@@ -177,8 +177,60 @@ def _worker(rank, world, port, out, case):
                 sharded.step()
             bumped.append(all(p._version > v for p, v in zip(shards, versions)))
             comms.append((comm.get_total_counts(), M._SHARDED_CALLS["rounds"] - before["rounds"]))
+        # 1-D params step with torch AdamW on each local shard: compare against torch AdamW on the same shard, as
+        # torch's own elementwise lerp_/add_ can round a chunk differently from the whole tensor (Windows CPU).
+        adamw = next((g for g in sharded.param_groups if not g.get("use_muon")), None)
+        local, own = {}, {}
+        for i, p in enumerate(shards):
+            if p.ndim >= 2 or adamw is None:
+                continue
+            ref = (
+                distribute_tensor(_params()[keep[i]].clone(), mesh, p.placements).to_local().clone()
+            )
+            ref = torch.nn.Parameter(ref)
+            opt = torch.optim.AdamW(
+                [ref],
+                lr = adamw["lr"],
+                betas = adamw["betas"],
+                eps = adamw["eps"],
+                weight_decay = adamw["weight_decay"],
+                foreach = False,
+            )
+            for step in range(STEPS):
+                ref.grad = distribute_tensor(
+                    _grads(step)[keep[i]].clone(), mesh, p.placements
+                ).to_local()
+                opt.step()
+            local[i], own[i] = M._local_of(p).detach().clone(), ref.detach().clone()
+        # Muon weights: whether torch's momentum lerp on this rank's shard rounds exactly like on the whole tensor.
+        # Where it does, the sharded weight must be bitwise equal to the single process one.
+        chunk_exact = {}
+        for i, p in enumerate(shards):
+            if p.ndim < 2:
+                continue
+            buf_whole = torch.zeros(SHAPES[keep[i]])
+            buf_local = torch.zeros_like(M._local_of(p))
+            exact = True
+            for step in range(STEPS):
+                g_whole = _grads(step)[keep[i]]
+                g_local = distribute_tensor(g_whole.clone(), mesh, p.placements).to_local()
+                buf_whole.lerp_(g_whole, 1 - MOMENTUM)
+                buf_local.lerp_(g_local, 1 - MOMENTUM)
+                pairs = [(buf_whole, buf_local)]
+                if case["nesterov"]:
+                    pairs.append(
+                        (g_whole.lerp(buf_whole, MOMENTUM), g_local.lerp(buf_local, MOMENTUM))
+                    )
+                for w, l in pairs:
+                    exact &= torch.equal(
+                        distribute_tensor(w.clone(), mesh, p.placements).to_local(), l
+                    )
+            chunk_exact[i] = exact
         torch.save(
             {
+                "local": local,
+                "own": own,
+                "chunk_exact": chunk_exact,
                 "whole": [p.detach().clone() for p in whole],
                 "sharded": [p.detach().full_tensor() for p in shards],
                 "comms": comms,
@@ -235,8 +287,16 @@ def test_row_shards_step_like_one_process(name):
     oracle = _oracle(case["nesterov"])
     first = results[0]
     for r in results:
-        for whole, sharded in zip(first["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+        for i, (whole, sharded) in enumerate(zip(first["whole"], r["sharded"])):
+            if whole.ndim < 2:
+                # torch AdamW on a shard: bitwise vs torch AdamW on the same shard, close to the whole tensor step.
+                assert torch.equal(r["local"][i], r["own"][i]), SHAPES[i]
+                assert (whole - sharded).norm() <= 1e-6 * whole.norm(), SHAPES[i]
+            elif all(q["chunk_exact"][i] for q in results):
+                assert torch.equal(whole, sharded), SHAPES[i]
+            else:
+                # Only torch's own momentum lerp rounds the shard differently: one ulp, carried through 3 steps.
+                assert (whole - sharded).norm() <= 1e-5 * whole.norm(), SHAPES[i]
     # A strided and a contiguous CPU add can round differently (Windows CPU builds), so layouts must match.
     for r in results:
         layouts = r["layouts"]
