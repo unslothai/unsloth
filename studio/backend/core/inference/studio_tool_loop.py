@@ -1920,7 +1920,7 @@ async def _stream_with_studio_tools(
             provider_failed
             and provider_retries < retry_limit
             and _is_transient_provider_error(provider_error)
-            # Only reasoning reached the client: no text, card or replay envelope to duplicate.
+            # Only reasoning reached the client, so a retry duplicates nothing else.
             and not (
                 turn.text
                 or turn.by_index
