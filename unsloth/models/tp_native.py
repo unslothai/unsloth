@@ -4564,6 +4564,25 @@ def _check_vocab_labels(labels, vocab):
         )
 
 
+class _VocabCELocal(torch.autograd.Function):
+    """Row sum of exp(logits - m) and the target logit share one dense gradient; autograd would add a second tile."""
+
+    @staticmethod
+    def forward(ctx, logits, m, index):
+        mass = (logits - m.unsqueeze(-1)).exp_()
+        ctx.save_for_backward(mass, index)
+        return mass.sum(-1), logits.gather(-1, index).squeeze(-1)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad_sum, grad_picked):
+        mass, index = ctx.saved_tensors
+        # A fresh tile: the saved mass stays intact for a retained graph.
+        grad = mass * grad_sum.unsqueeze(-1)
+        grad.scatter_add_(-1, index, grad_picked.unsqueeze(-1))
+        return grad, None, None
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width, max_cache):
     """Checkpoint the projection and local statistics, retaining only the global row maxima for replay."""
     logits = _vocab_head_local(head, x).float()
@@ -4581,8 +4600,8 @@ def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width, max_cache
     valid = labels != -100
     local = labels - lo
     owned = valid & (local >= 0) & (local < width)
-    picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
-    return m, torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0), valid
+    mass, picked = _VocabCELocal.apply(logits, m, torch.where(owned, local, 0).unsqueeze(-1))
+    return m, mass, torch.where(owned, picked, 0.0), valid
 
 
 def vocab_parallel_active(head) -> bool:
