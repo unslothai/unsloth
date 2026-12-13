@@ -1022,6 +1022,7 @@ def _take_detached_locked() -> tuple:
 def handoff_studio_tunnel(
     port: int, *, admission: Tuple[int, int], origin_host: str
 ) -> Optional[str]:
+    """Replace the online tunnel; the old one serves for a grace, or comes back if the new one fails."""
     global _active_tunnel
 
     with _active_lock:
