@@ -3,6 +3,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
@@ -277,6 +278,43 @@ def test_pi_imports_shell_executions(monkeypatch, tmp_path):
             "Ran `false`\n```\nerror\n```\n\nCommand exited with code 7\n\n"
             "[Output truncated. Full output: /tmp/pi-bash-output.log]"
         ),
+        "Done",
+    ]
+
+
+def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    shell = {
+        "type": "message",
+        "id": "e2",
+        "parentId": "e1",
+        "message": {
+            "role": "bashExecution",
+            "command": "printf ok",
+            "output": "ok",
+            "exitCode": 0,
+        },
+    }
+    _write(
+        path,
+        [_PI_HEAD, _pi("e1", None, "user", "Run it"), shell, _pi("e3", "e2", "assistant", "Done")],
+    )
+
+    def old_reader(path, thread_id, session_id):
+        transcript = pi.read_transcript(path, thread_id, session_id)
+        transcript.messages = [transcript.messages[0], transcript.messages[2]]
+        transcript.messages[1] = {**transcript.messages[1], "parentId": transcript.messages[0]["id"]}
+        transcript.revision = transcript.revision.partition(":")[0]
+        transcript.reread = frozenset()
+        return transcript
+
+    run_import(replace(pi.SOURCE, read_transcript = old_reader))
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == ["Run it", "Done"]
+
+    run_import(pi.SOURCE)
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == [
+        "Run it",
+        "Ran `printf ok`\n```\nok\n```",
         "Done",
     ]
 

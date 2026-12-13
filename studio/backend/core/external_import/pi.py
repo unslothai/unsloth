@@ -20,9 +20,13 @@ from core.external_import import (
     iso_ms,
     linear_transcript,
     read_jsonl,
+    stable_id,
     text_part,
     tool_call,
 )
+
+# Ledger revision: the untagged reader skipped bashExecution messages.
+_REVISION = "shell"
 
 
 def _roots(home: Path) -> list[Path]:
@@ -136,6 +140,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             name = str(entry.get("name") or "")  # an empty name clears it
     turns = []
     calls: dict[str, dict] = {}
+    reread: set[str] = set()
     branch = _active_branch(entries)
     forks = _forks(entries, branch)
     inherited = 0
@@ -163,7 +168,9 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 )
             continue
         if role == "bashExecution":
-            turns.append((str(entry.get("id") or len(turns)), "user", _bash_parts(message), stamp))
+            message_id = str(entry.get("id") or len(turns))
+            turns.append((message_id, "user", _bash_parts(message), stamp))
+            reread.add(stable_id("pi", session_id, message_id, length = 16))
             continue
         if role not in ("user", "assistant"):
             continue
@@ -183,6 +190,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     if forks:
         transcript.revision = str(branch[forks[-1]]["id"])
         transcript.inherited = inherited
+    transcript.revision += f":{_REVISION}"
+    transcript.reread = frozenset(reread)
     return transcript
 
 
