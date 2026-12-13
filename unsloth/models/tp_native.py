@@ -5454,6 +5454,13 @@ def install_vocab_parallel_rl_scorers():
     _VOCAB_RL_INSTALLED.append(True)
 
 
+def _unsloth_imported():
+    """`import unsloth` ran: a bare tp_native load has no Trainer integration, and importing _utils there
+    would run the device detection the package import sets up."""
+    import sys
+    return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5495,7 +5502,7 @@ def apply_tensor_parallel(
 
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
-    if tp > 1 and tp_mesh.device_type == "cpu":
+    if tp > 1 and tp_mesh.device_type == "cpu" and _unsloth_imported():
         # The CPU loader never installs the Trainer integration the GPU loader does, and an explicit mesh has no
         # UNSLOTH_TP_SIZE flag to install it at import: Accelerate would then wrap the tp ranks in DDP.
         from transformers import Trainer
