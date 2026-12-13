@@ -236,6 +236,11 @@ class McpConnectorResponse(BaseModel):
     unavailable_reason: Optional[str] = None
 
 
+class McpGoogleApproval(BaseModel):
+    session_id: StrictStr
+    decision: Literal["allow", "deny", "dismiss"]
+
+
 class McpGoogleClientUpdate(BaseModel):
     previous_client_id: StrictStr = Field(min_length = 1)
     client_id: StrictStr = Field(min_length = 1)

@@ -1016,6 +1016,22 @@ def _oauth(
     return auth
 
 
+async def _granted_tools(url, oauth):
+    from core.inference.mcp_connectors import scoped_tools
+
+    tokens = await _oauth(url, **oauth).token_storage_adapter.get_tokens()
+    if tokens is None or not tokens.access_token:
+        raise PermissionError("Sign in to Google before using this connector.")
+    return scoped_tools(url, tokens.scope)
+
+
+async def _check_tool_grant(url, name, oauth):
+    if oauth.get("oauth_scopes"):
+        allowed = await _granted_tools(url, oauth)
+        if allowed is not None and name not in allowed:
+            raise PermissionError("This tool is outside the permissions granted to this Google app.")
+
+
 async def oauth_sign_in_state(url: str, **oauth) -> str:
     """signed_in, expired (a token that cannot refresh) or signed_out; never raises."""
     try:
@@ -2216,9 +2232,7 @@ async def list_tools_async(
                     raise
                 raw_tools = []
             if oauth.get("oauth_scopes"):
-                from core.inference.mcp_connectors import scoped_tools
-
-                allowed = scoped_tools(url)
+                allowed = await _granted_tools(url, oauth)
                 if allowed is not None:
                     raw_tools = [tool for tool in raw_tools if tool.name in allowed]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
@@ -3042,6 +3056,7 @@ def call_tool_sync(
     scope: Optional[str] = None,
     config_check = None,
     ui_resource_uri: Optional[str] = None,
+    google_approval = None,
     **oauth,
 ) -> str:
     """Never raises: failures return as Error strings; OAuth or scope-less HTTP connects once per call."""
@@ -3060,8 +3075,19 @@ def call_tool_sync(
         )
 
     async def _one_shot() -> Any:
-        async with _client(url, headers, use_oauth, **oauth) as client:
-            # Connecting (OAuth included) can outlast an edit or delete of the server row.
+        connection = _client(url, headers, use_oauth, **oauth)
+        if use_oauth and oauth.get("oauth_scopes") and google_approval is not None:
+            from core.inference.mcp_connectors import google_approval_handler, google_connector
+
+            entry = google_connector(url)
+            if entry is not None:
+                session_id, output_callback = google_approval
+                connection.set_elicitation_callback(
+                    google_approval_handler(entry, name, session_id, output_callback, cancel_event, config_check)
+                )
+        async with connection as client:
+            await _check_tool_grant(url, name, oauth)
+            # Connecting and checking the grant can outlast a server edit or deletion.
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.
@@ -3187,7 +3213,8 @@ def _ui_request_sync(
         if config_check is not None and not config_check():
             raise RuntimeError("MCP server was updated or removed during the call")
         async with _client(url, headers, use_oauth, **oauth) as client:
-            # Connecting (OAuth included) can outlast an edit, as in call_tool_sync.
+            if rpc and rpc[0] == "tools/call":
+                await _check_tool_grant(url, rpc[1], oauth)
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             return await dispatch(client)

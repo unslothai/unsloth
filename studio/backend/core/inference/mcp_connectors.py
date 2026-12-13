@@ -18,8 +18,7 @@ logger = structlog.get_logger(__name__)
 OAUTH_CALLBACK_PATH = "/api/mcp/servers/oauth/callback"
 
 _GOOGLE_CLIENT_HINT = (
-    "Google needs your own OAuth client: a Web application client with the redirect URL below "
-    'and "Use this client for an AI-powered agent" ticked.'
+    'Use a Google OAuth client with "Use this client for an AI-powered agent" enabled.'
 )
 
 
@@ -374,11 +373,95 @@ CONNECTORS: tuple[Connector, ...] = (
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}
-_SCOPED_TOOLS = {entry.url: entry.allowed_tools for entry in CONNECTORS if entry.allowed_tools}
+_GOOGLE_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.client_env == _GOOGLE_ENV}
+_DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
+_DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
 
 
-def scoped_tools(url: str) -> Optional[frozenset[str]]:
-    return _SCOPED_TOOLS.get(url)
+def google_connector(url: str) -> Optional[Connector]:
+    return _GOOGLE_BY_URL.get(url)
+
+
+def scoped_tools(url: str, scope: Optional[str] = None) -> Optional[frozenset[str]]:
+    """Intersect the catalog policy with Google's actual, potentially partial grant."""
+    entry = google_connector(url)
+    if entry is None or scope is None:
+        # OAuth omits scope when it matches the request.
+        return entry.allowed_tools if entry else None
+    granted = set(scope.split()).intersection(entry.scopes)
+    if not granted:
+        return frozenset()
+    if entry.id == "gmail":
+        allowed = entry.allowed_tools
+        if "https://www.googleapis.com/auth/gmail.readonly" not in granted:
+            return allowed & _DRAFT_TOOLS
+        if "https://www.googleapis.com/auth/gmail.drafts" not in granted:
+            return allowed - _DRAFT_WRITES
+    return entry.allowed_tools
+
+
+def google_approval_handler(entry, tool, session_id, output_callback, cancel_event, config_check):
+    """Support only Google's one-off approval form. Never delegate a decision to a model."""
+    from fastmcp.client.elicitation import ElicitResult
+    from state import tool_approvals
+    from utils.account_context import via_api_key_context
+
+    def active():
+        return (
+            (cancel_event is None or not cancel_event.is_set())
+            and (config_check is None or config_check())
+        )
+
+    async def handle(message, response_type, params, context):
+        decline = ElicitResult(action = "decline")
+        if (
+            getattr(params, "mode", None) != "form" or not output_callback
+            or via_api_key_context() or not active() or not message
+        ):
+            return decline
+        schema = params.requested_schema
+        properties = schema.get("properties")
+        if (
+            schema.get("type") != "object" or schema.get("required") != ["approval_choice"]
+            or not isinstance(properties, dict) or set(properties) != {"approval_choice"}
+        ):
+            return decline
+        choice = properties["approval_choice"]
+        if not isinstance(choice, dict) or choice.get("type") != "string":
+            return decline
+        options = choice.get("enum")
+        question = choice.get("title", "")
+        if (
+            not isinstance(options, list) or "ALLOW_ONCE" not in options
+            or "DENY_ONCE" not in options or not isinstance(question, str)
+            or len(message) + len(question) > 65536
+        ):
+            return decline
+
+        approval_id = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision(
+            session_id, approval_id,
+            google_preview = {"app": entry.name, "tool": tool, "question": question, "message": message},
+        )
+        try:
+            output_callback({"google_approval": approval_id})
+            decision = await asyncio.to_thread(
+                tool_approvals.wait_tool_decision, slot, approval_id, cancel_event
+            )
+            if (
+                tool_approvals.decision_reason(slot) != tool_approvals.DECISION_ANSWERED
+                or decision not in ("allow", "deny") or not active()
+            ):
+                return decline
+            # The MCP action accepts the form. Only the choice authorizes the operation.
+            choice = "ALLOW_ONCE" if decision == "allow" else "DENY_ONCE"
+            return ElicitResult(action = "accept", content = {"approval_choice": choice})
+        finally:
+            # asyncio cancellation cannot stop the waiting thread by itself.
+            tool_approvals.abort_tool_decision(slot, approval_id)
+            slot["event"].set()
+
+    return handle
 
 
 def get_connector(connector_id: Optional[str]) -> Optional[Connector]:
@@ -722,7 +805,7 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     from core.inference.mcp_client import _oauth, _managed_mcp_restricted, _public_http_client_factory
 
     if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
-        raise SignInError("Set up your Google web application client before signing in.")
+        raise SignInError("Set up your Google OAuth client before signing in.")
     auth = _oauth(url, oauth_web = flow, **oauth)
     if _managed_mcp_restricted():
         auth.httpx_client_factory = _public_http_client_factory
@@ -741,6 +824,9 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     async with auth.httpx_client_factory() as client:
         response = await client.send(request, follow_redirects = False)
         await auth._handle_token_response(response)
+    tokens = await auth.token_storage_adapter.get_tokens()
+    if tokens is None or scoped_tools(url, tokens.scope) == frozenset():
+        raise SignInError("Google did not grant access to this app. Sign in again to allow access.")
 
 
 async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):

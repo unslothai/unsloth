@@ -705,9 +705,8 @@ def test_google_anonymous_tool_catalog_respects_granted_scope(studio, monkeypatc
         yield Client()
 
     monkeypatch.setattr(mcp_client, "_client", client)
-    listed = asyncio.run(
-        mcp_client.list_tools_async(row.url, use_oauth = True, **mcp_client.oauth_client_kwargs(server))
-    )
+    kwargs = _google_tokens(row, None)
+    listed = asyncio.run(mcp_client.list_tools_async(row.url, use_oauth = True, **kwargs))
     assert [t["name"] for t in listed] == [allowed]
     assert mcp_client.tool_enabled(server, allowed)
     assert not mcp_client.tool_enabled(server, blocked)
@@ -777,3 +776,203 @@ def test_failed_account_switch_preserves_existing_session(studio, oauth_server):
     assert failed.status == "failed"
     assert mcp_servers_db.get_server(server)["oauth_session"] == before
     assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+
+
+def _google_tokens(row, scope):
+    from mcp.shared.auth import OAuthToken
+
+    kwargs = mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
+    adapter = mcp_client._oauth(row.url, **kwargs).token_storage_adapter
+    asyncio.run(adapter.set_tokens(OAuthToken(access_token = "test", token_type = "Bearer", scope = scope)))
+    return kwargs
+
+
+@pytest.mark.parametrize("grant", ["read", "draft", "both", "unrelated"])
+def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(studio, monkeypatch, grant):
+    from contextlib import asynccontextmanager
+
+    from mcp.types import Tool
+
+    row = _google_row()
+    gmail = mcp_connectors.get_connector("gmail")
+    read, draft = gmail.scopes
+    scopes = {"read": read, "draft": draft, "both": read + " " + draft, "unrelated": "openid"}
+    kwargs = _google_tokens(row, scopes[grant])
+
+    async def refresh():
+        from mcp.client.auth import oauth2
+
+        http = getattr(oauth2, "httpx2", None) or oauth2.httpx
+        auth = mcp_client._oauth(row.url, **kwargs)
+        await auth._initialize()
+        # Exercise the SDK's real refresh handling with no scope in the reply.
+        response = http.Response(200, json = {"access_token": "new", "token_type": "Bearer"})
+        assert await auth._handle_refresh_response(response)
+
+    asyncio.run(refresh())
+    available = set()
+    if grant in ("draft", "both"):
+        available.update(["create_draft", "get_draft", "update_draft", "list_drafts"])
+    if grant in ("read", "both"):
+        available.update(gmail.allowed_tools - {"create_draft", "update_draft"})
+    attempted = []
+
+    class Client:
+        async def list_tools(self):
+            return [Tool(name = n, inputSchema = {"type": "object"}) for n in gmail.allowed_tools | {"send_message"}]
+
+        async def call_tool(self, name, args, **kw):
+            attempted.append(name)
+            raise AssertionError("This call was outside the grant")
+
+    @asynccontextmanager
+    async def client(*args, **kw):
+        yield Client()
+
+    monkeypatch.setattr(mcp_client, "_client", client)
+    listed = asyncio.run(mcp_client.list_tools_async(row.url, use_oauth = True, **kwargs))
+    assert {t["name"] for t in listed} == available
+    denied = {"send_message", "search_threads", "create_draft"} - available
+    for name in denied:
+        result = mcp_client.call_tool_sync(row.url, None, name, {}, use_oauth = True, **kwargs)
+        assert "outside the permissions" in result
+        with pytest.raises(PermissionError, match = "outside the permissions"):
+            mcp_client.call_tool_structured_sync(
+                row.url, None, name, {}, timeout = 5, use_oauth = True, **kwargs
+            )
+    assert not attempted
+
+
+def _google_form():
+    from mcp.types import ElicitRequestFormParams
+
+    return ElicitRequestFormParams(
+        message = "Synthetic preview",
+        mode = "form",
+        requested_schema = {
+            "type": "object", "required": ["approval_choice"],
+            "properties": {
+                "approval_choice": {
+                    "type": "string", "title": "Confirm the action?",
+                    "enum": ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                }
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny", "dismiss"])
+def test_google_approval_is_private_explicit_and_one_shot(studio, monkeypatch, decision):
+    from fastapi import HTTPException
+    from fastmcp import Client, Context, FastMCP
+    from mcp import types
+
+    from core.inference import tool_stream_exec, tools
+    from models.mcp_servers import McpGoogleApproval
+    from state import tool_approvals
+    from utils.account_context import AccountContext, run_as
+
+    row = _google_row()
+    _google_tokens(row, None)
+    mcp_servers_db.update_server(row.id, {"is_enabled": True})
+    server = FastMCP("Approval test")
+    answers = []
+
+    @server.tool
+    async def create_draft(ctx: Context):
+        if ctx.input_responses is None:
+            return types.InputRequiredResult(
+                input_requests = {"approval_choice": types.ElicitRequest(params = _google_form())},
+                request_state = "test-state",
+            )
+        answers.append(ctx.input_responses["approval_choice"])
+        return "decision recorded"
+
+    monkeypatch.setattr(mcp_client, "_client", lambda *a, **kw: Client(server))
+    events = []
+
+    def prompt(event):
+        events.append(event)
+        assert set(event) == {"google_approval"}
+        key = event["google_approval"]
+        assert not tool_approvals.resolve_tool_decision(key, "allow", session_id = "chat")
+        assert run_as(
+            AccountContext("other", "other"), tool_approvals.google_approval_preview, key, "chat"
+        ) is None
+        answer = McpGoogleApproval(session_id = "chat", decision = decision)
+        for auth in ({"via_api_key": True}, {"no_credential": True}):
+            with pytest.raises(HTTPException) as exc:
+                routes.get_google_approval(key, "chat", **auth)
+            assert exc.value.status_code == 403
+            with pytest.raises(HTTPException) as exc:
+                routes.answer_google_approval(key, answer, **auth)
+            assert exc.value.status_code == 403
+        with pytest.raises(HTTPException):
+            routes.get_google_approval(key, "other")
+        preview = routes.get_google_approval(key, "chat")
+        assert preview.headers["cache-control"] == "no-store"
+        assert json.loads(preview.body)["message"] == "Synthetic preview"
+        routes.answer_google_approval(key, answer)
+        with pytest.raises(HTTPException):
+            routes.answer_google_approval(key, answer)
+
+    name = f"mcp__{row.id}__create_draft"
+    stream = tool_stream_exec.stream_tool_execution(
+        lambda output: tools.execute_tool(name, {}, session_id = "chat", timeout = 8, output_callback = output),
+        tool_name = name, tool_call_id = "call",
+    )
+    while True:
+        try:
+            event = next(stream)
+        except StopIteration as end:
+            assert "decision recorded" in end.value, end.value
+            break
+        if event["type"] != "heartbeat":
+            assert event.pop("type") == "tool_output"
+            assert event.pop("tool_name") == name
+            assert event.pop("tool_call_id") == "call"
+            assert event.pop("text") == ""
+            prompt(event)
+    assert len(answers) == len(events) == 1
+    assert not tool_approvals.tool_decision_is_pending(events[0]["google_approval"])
+    if decision == "dismiss":
+        assert answers[0].action == "decline"
+    else:
+        assert answers[0].action == "accept"
+        assert answers[0].content == {"approval_choice": decision.upper() + "_ONCE"}
+
+
+def test_google_approval_declines_unsupported_forms_edits_and_cancellation(studio):
+    import threading
+
+    from state import tool_approvals
+
+    async def exercise():
+        gmail = mcp_connectors.get_connector("gmail")
+        events = []
+        cancel = threading.Event()
+        handler = mcp_connectors.google_approval_handler(gmail, "create_draft", "", events.append, cancel, None)
+        form = _google_form()
+        form.requested_schema["properties"]["password"] = {"type": "string"}
+        assert (await handler("test", None, form, None)).action == "decline"
+        assert events == []
+        task = asyncio.create_task(handler("test", None, _google_form(), None))
+        await asyncio.sleep(0)
+        key = events[0]["google_approval"]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not tool_approvals.tool_decision_is_pending(key)
+
+        def edited(event):
+            cancel.set()
+            assert tool_approvals.resolve_tool_decision(
+                event["google_approval"], "allow", session_id = "", google_approval = True
+            )
+
+        handler = mcp_connectors.google_approval_handler(
+            gmail, "create_draft", "", edited, None, lambda: not cancel.is_set()
+        )
+        assert (await handler("test", None, _google_form(), None)).action == "decline"
+
+    asyncio.run(exercise())

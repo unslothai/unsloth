@@ -8,10 +8,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
 import { SettingsSection } from "@/features/settings";
+import { isTauri } from "@/lib/api-base";
+import { googlePersonalSetup, parseGoogleClient } from "./google-client";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { CopyField, FieldRow, SubpageHeader } from "./connector-layout";
 import { ConnectorLogo } from "./connector-logo";
@@ -99,9 +101,12 @@ export function GoogleWorkspace({
   const editing = !saved || editingSaved;
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
-  const ready = !needsClient || (editing
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [importError, setImportError] = useState(false);
+  const [reading, setReading] = useState(false);
+  const ready = !needsClient || (!reading && !importError && (editing
     ? Boolean(clientId.trim() && clientSecret)
-    : Boolean(saved.has_oauth_client_secret));
+    : Boolean(saved.has_oauth_client_secret)));
   const connected = [...servers.values()].filter((row) => authState[row.id] === "signed_in").length;
 
   return (
@@ -128,31 +133,48 @@ export function GoogleWorkspace({
               <ol className="flex flex-col">
                 <Step
                   n={1}
-                  title={t("settings.connectors.project")}
-                  link={{ label: "Google Cloud", url: "https://console.cloud.google.com/projectcreate" }}
-                />
-                <Step
-                  n={2}
-                  title={t("settings.connectors.apis")}
-                  link={{ label: t("shell.search.footer.open"), url: ENABLE_APIS_URL }}
+                  title={t("settings.connectors.personal")}
+                  link={{ label: "Google Cloud", url: googlePersonalSetup(isTauri) }}
                 >
-                  Gmail · Drive · Calendar · Sheets · Docs · Slides
+                  {isTauri ? "Desktop app · AI-powered agent" : t("settings.connectors.client")}
+                  {!isTauri && <CopyField id="google-redirect" value={callbackUrl} />}
                 </Step>
-                <Step
-                  n={3}
-                  title={t("settings.connectors.consent")}
-                  link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/branding" }}
-                >
-                  Unsloth Studio · Google Auth Platform → Audience
+                <Step n={2} title={t("settings.connectors.paste")}>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept=".json,application/json"
+                    hidden
+                    onChange={async (event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      event.target.value = "";
+                      setReading(true);
+                      setClientId("");
+                      setClientSecret("");
+                      try {
+                        const text = file.size <= 64 * 1024 ? await file.text() : "";
+                        const client = parseGoogleClient(text, isTauri, callbackUrl);
+                        setImportError(!client);
+                        if (client) {
+                          setClientId(client.id);
+                          setClientSecret(client.secret);
+                        }
+                      } catch {
+                        setImportError(true);
+                      } finally {
+                        setReading(false);
+                      }
+                    }}
+                  />
+                  <Button type="button" className="mt-1" size="sm" variant="outline"
+                    disabled={busy || reading} onClick={() => fileInput.current?.click()}>
+                    {t("settings.connectors.importClient")}
+                  </Button>
+                  {importError && <p role="alert" className="mt-2 text-destructive">
+                    {t("settings.connectors.invalidClient")}
+                  </p>}
                 </Step>
-                <Step
-                  n={4}
-                  title={t("settings.connectors.client")}
-                  link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/clients" }}
-                >
-                  <CopyField id="google-redirect" value={callbackUrl} />
-                </Step>
-                <Step n={5} title={t("settings.connectors.paste")} />
               </ol>
               <FieldRow id="google-client-id" label="Client ID">
                 <Input
@@ -160,7 +182,12 @@ export function GoogleWorkspace({
                   value={clientId}
                   spellCheck={false}
                   placeholder="1234-abc.apps.googleusercontent.com"
-                  onChange={(event) => setClientId(event.target.value)}
+                  autoComplete="off"
+                  disabled={busy || reading}
+                  onChange={(event) => {
+                    setImportError(false);
+                    setClientId(event.target.value);
+                  }}
                   className="h-9 font-mono text-sm"
                 />
               </FieldRow>
@@ -174,15 +201,51 @@ export function GoogleWorkspace({
                   type="password"
                   autoComplete="off"
                   value={clientSecret}
-                  onChange={(event) => setClientSecret(event.target.value)}
+                  disabled={busy || reading}
+                  onChange={(event) => {
+                    setImportError(false);
+                    setClientSecret(event.target.value);
+                  }}
                   className="h-9 text-sm"
                 />
               </FieldRow>
+              <details className="text-sm">
+                <summary className="cursor-pointer">Google Cloud · Web OAuth 2.0</summary>
+                <ol className="flex flex-col">
+                  <Step
+                    n={1}
+                    title={t("settings.connectors.project")}
+                    link={{ label: "Google Cloud", url: "https://console.cloud.google.com/projectcreate" }}
+                  />
+                  <Step
+                    n={2}
+                    title={t("settings.connectors.apis")}
+                    link={{ label: t("shell.search.footer.open"), url: ENABLE_APIS_URL }}
+                  >
+                    Gmail · Drive · Calendar · Sheets · Docs · Slides
+                  </Step>
+                  <Step
+                    n={3}
+                    title={t("settings.connectors.consent")}
+                    link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/branding" }}
+                  >
+                    Unsloth Studio · Google Auth Platform → Audience
+                  </Step>
+                  <Step
+                    n={4}
+                    title={t("settings.connectors.client")}
+                    link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/clients" }}
+                  >
+                    <CopyField id="google-web-redirect" value={callbackUrl} />
+                  </Step>
+                </ol>
+              </details>
               {saved ? (
                 <div className="flex justify-end">
-                  <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => {
+                  <Button type="button" size="sm" variant="ghost" disabled={busy || reading} onClick={() => {
                     setClientId(saved.oauth_client_id ?? "");
                     setClientSecret("");
+                    setImportError(false);
                     setEditing(false);
                   }}>
                     {t("common.cancel")}

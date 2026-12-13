@@ -6518,6 +6518,7 @@ export function createOpenAIStreamAdapter(
         provenance?: ToolCallProvenance;
       };
       const toolCallParts: PositionedToolCallPart[] = [];
+      const googleReviews = new Map<string, AbortController>();
       // Ids reserved for id-less calls; cards mint before joining toolCallParts, risking duplicates.
       const reservedToolCallIds = new Set<string>();
       // Provider-sent ids; a split marks all but the last card to keep late ids off claimed calls.
@@ -8205,6 +8206,30 @@ export function createOpenAIStreamAdapter(
                   };
                   continue;
                 }
+                if (toolEvent.type === "tool_output" && typeof toolEvent.google_approval === "string") {
+                  const callId = String(toolEvent.tool_call_id ?? "");
+                  const id = toolEvent.google_approval;
+                  const review = new AbortController();
+                  googleReviews.get(callId)?.abort();
+                  googleReviews.set(callId, review);
+                  const stop = () => review.abort();
+                  runSignal.addEventListener("abort", stop, { once: true });
+                  if (runSignal.aborted) stop();
+                  void import("@/features/connectors/google-approval")
+                    .then(({ reviewGoogleAction }) =>
+                      reviewGoogleAction(id, sandboxSessionId ?? "", review.signal, authEpoch),
+                    )
+                    .catch(() => {
+                      if (!review.signal.aborted && getAuthSessionEpoch() === authEpoch) {
+                        toast.error(translate("settings.connectors.failed"));
+                      }
+                    })
+                    .finally(() => {
+                      runSignal.removeEventListener("abort", stop);
+                      if (googleReviews.get(callId) === review) googleReviews.delete(callId);
+                    });
+                  continue;
+                }
                 if (toolEvent.type === "tool_output" && toolEvent.browser_action) {
                   // A browser tool asking this tab to act; it answers on its own request, so the stream never waits.
                   const request = toolEvent.browser_action;
@@ -8426,6 +8451,7 @@ export function createOpenAIStreamAdapter(
                     }
                   }
                 } else if (toolEvent.type === "tool_end") {
+                  googleReviews.get(String(toolEvent.tool_call_id ?? ""))?.abort();
                   // The round boundary: the last pass's prompt and decode figures must not stand in for the next one's.
                   runtime.clearLiveGenerationForThread(liveThreadKey(serverCancel));
                   const backendToolCallId =
@@ -9809,6 +9835,7 @@ export function createOpenAIStreamAdapter(
         }
         throw err;
       } finally {
+        for (const review of googleReviews.values()) review.abort();
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
         // Release both ids unconditionally; a run left claimed after its stream died is never recovered.
         releaseLiveGenerationRun(cancelId);

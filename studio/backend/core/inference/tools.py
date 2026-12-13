@@ -16160,6 +16160,9 @@ def execute_tool(
             return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
 
         def _call(call_name: str, call_args: dict) -> str:
+            options = oauth_client_kwargs(server)
+            if output_callback and options.get("oauth_scopes"):
+                options["google_approval"] = (session_id, output_callback)
             return call_tool_sync(
                 url = url,
                 headers = headers,
@@ -16169,7 +16172,7 @@ def execute_tool(
                 use_oauth = use_oauth,
                 cancel_event = cancel_event,
                 scope = mcp_scope,
-                **oauth_client_kwargs(server),
+                **options,
                 config_check = _config_current,
                 ui_resource_uri = tool_ui_resource_uri(mcp_tool_definition(server_id, call_name)),
             )

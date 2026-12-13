@@ -130,7 +130,7 @@ def new_approval_id() -> str:
     return secrets.token_urlsafe(16)
 
 
-def begin_tool_decision(session_id, approval_id) -> dict:
+def begin_tool_decision(session_id, approval_id, *, google_preview = None) -> dict:
     """Register a pending decision slot and return it. Call this *before* yielding the ``tool_start`` event so the waiter always exists by the time the user's confirmation can arrive."""
     from utils.account_context import current_account_id
 
@@ -142,9 +142,26 @@ def begin_tool_decision(session_id, approval_id) -> dict:
         # Filled in by wait_tool_decision; read back with decision_reason().
         "reason": None,
     }
+    if google_preview is not None:
+        slot["google_preview"] = google_preview
     with _lock:
         _pending[approval_id] = slot
     return slot
+
+
+def google_approval_preview(approval_id, session_id):
+    """The preview is private to the waiting session, never part of the chat stream."""
+    from utils.account_context import current_account_id
+
+    with _lock:
+        slot = _pending.get(approval_id)
+        if (
+            slot and slot["account_id"] == current_account_id()
+            and slot["session"] == session_id
+            and not slot["event"].is_set() and slot["reason"] is None
+        ):
+            return slot.get("google_preview")
+    return None
 
 
 def note_host_access(approval_id, tool_name, arguments) -> None:
@@ -286,6 +303,7 @@ def resolve_tool_decision(
     session_id = None,
     *,
     full_access = False,
+    google_approval = False,
 ) -> bool:
     """Record the user's "allow"/"deny" decision and unblock the loop. Returns ``True`` if a pending call matched, ``False`` otherwise (a stale or duplicate confirmation, or a session-scope mismatch). The first decision wins: once a slot's event is set, a later confirmation for the same id is rejected without mutating the recorded decision, so an Allow can never be flipped to Deny in the window before the waiter reads ``slot["decision"]`` and pops the slot."""
     if not approval_id:
@@ -300,6 +318,8 @@ def resolve_tool_decision(
 
         if (
             slot.get("account_id") != current_account_id()
+            # A remembered general approval must never answer a Google prompt.
+            or ("google_preview" in slot) != google_approval
             or slot["event"].is_set()
             or slot.get("reason") is not None
         ):

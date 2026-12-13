@@ -82,6 +82,7 @@ from models.mcp_servers import (
     McpServerUpdate,
     McpStdioCommand,
     McpAuthState,
+    McpGoogleApproval,
     McpGoogleClientUpdate,
     McpConnectorResponse,
     McpOAuthFlowResponse,
@@ -1253,6 +1254,43 @@ async def call_mcp_ui_tool(
 @router.get("/connectors", response_model = list[McpConnectorResponse])
 def list_connectors(current_subject: str = Depends(get_current_subject)):
     return mcp_connectors.catalog()
+
+
+@router.get("/connectors/google-approval/{approval_id}")
+def get_google_approval(
+    approval_id: str,
+    session_id: str,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    from fastapi.responses import JSONResponse
+    from state.tool_approvals import google_approval_preview
+
+    if via_api_key or no_credential:
+        raise HTTPException(status_code = 403, detail = "Review Google actions in Studio.")
+    preview = google_approval_preview(approval_id, session_id)
+    if preview is None:
+        raise HTTPException(status_code = 404, detail = "No pending Google action.")
+    return JSONResponse(preview, headers = {"Cache-Control": "no-store"})
+
+
+@router.post("/connectors/google-approval/{approval_id}", status_code = 204)
+def answer_google_approval(
+    approval_id: str,
+    payload: McpGoogleApproval,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    from state.tool_approvals import resolve_tool_decision
+
+    if via_api_key or no_credential:
+        raise HTTPException(status_code = 403, detail = "Review Google actions in Studio.")
+    if not resolve_tool_decision(
+        approval_id, payload.decision, session_id = payload.session_id, google_approval = True
+    ):
+        raise HTTPException(status_code = 404, detail = "No pending Google action.")
 
 
 @router.put("/connectors/google-client", status_code = 204)
