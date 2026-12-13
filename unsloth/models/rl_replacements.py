@@ -6702,8 +6702,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             if _pg_r.shape[1] > _pg_w:
                                 _pg_r = _pg_r[:, -_pg_w:]
                             elif _pg_r.shape[1] < _pg_w:
-                                # Micro-batch scoring widens max_left_pad to the batch's; the layout
-                                # sized its window from these rows. The extra columns are prompt slots.
+                                # Rows were sized from the micro-batch's own pad; the extra left columns are prompt slots.
                                 _pg_r = torch.nn.functional.pad(_pg_r, (_pg_w - _pg_r.shape[1], 0))
                             return _pg_r
 
