@@ -2058,13 +2058,32 @@ def _generation_chunks(
     if rows_alone:
         if not rows_pairs:
             return [[job] for job in jobs]
-        # _flux3_rows_pairs: two rows of one prompt per call, one per card at batch 1; an odd last row alone
+        # Keep existing same-prompt pairs first. Each denoiser still sees batch 1.
         chunks, i = [], 0
         while i < len(jobs):
             take = 2 if i + 1 < len(jobs) and jobs[i][0] == jobs[i + 1][0] else 1
             chunks.append(list(jobs[i : i + take]))
             i += take
-        return chunks
+        if len(chunks) < 2 or not getattr(pipe, "is_distilled", False):
+            return chunks
+        from .diffusion_flux3 import batch_rows_disabled, flux3_row_key
+
+        if (
+            batch_rows_disabled()
+            or (os.environ.get("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS") or "").strip() == "0"
+        ):
+            return chunks
+        # The modular bridge encodes each prompt alone and rechecks actual embedding shapes.
+        # Pair only adjacent singletons with the same padded text window, never reorder jobs.
+        paired = []
+        for chunk in chunks:
+            if len(chunk) == 1 and paired and len(paired[-1]) == 1:
+                key = flux3_row_key(pipe, paired[-1][0][0])
+                if key is not None and key == flux3_row_key(pipe, chunk[0][0]):
+                    paired[-1].extend(chunk)
+                    continue
+            paired.append(chunk)
+        return paired
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
