@@ -103,17 +103,61 @@ export const useChatRuntimeStore = {
   getState: () => ({ params: { checkpoint: null }, clearCheckpoint() {} }),
 };
 
-export async function getDiffusionStatus() {
-  return { loaded: false };
+export const mediaState = {
+  diffusion: null as null | { repo_id: string; load_id: string },
+  video: null as null | { repo_id: string; load_id: string },
+  diffusionUnloads: [] as (string | null | undefined)[],
+  videoUnloads: [] as (string | null | undefined)[],
+  swapOnNextStatus: null as null | "diffusion" | "video",
+};
+
+function mediaStatus(slot: "diffusion" | "video") {
+  const resident = mediaState[slot];
+  if (!resident) return { loaded: false, repo_id: null, load_id: null, resident_load_id: null };
+  return { loaded: true, repo_id: resident.repo_id, load_id: resident.load_id, resident_load_id: resident.load_id };
 }
-export async function unloadDiffusionModel() {
-  return { loaded: false };
+
+function maybeSwap(slot: "diffusion" | "video") {
+  if (mediaState.swapOnNextStatus !== slot) return;
+  mediaState.swapOnNextStatus = null;
+  mediaState[slot] = { repo_id: "replacement/model", load_id: "load-b" };
+}
+
+export async function getDiffusionStatus() {
+  const status = mediaStatus("diffusion");
+  maybeSwap("diffusion");
+  return status;
+}
+export async function unloadDiffusionModel(expectedLoadId?: string | null) {
+  mediaState.diffusionUnloads.push(expectedLoadId);
+  const resident = mediaState.diffusion;
+  if (expectedLoadId && resident?.load_id !== expectedLoadId) {
+    return { unloaded: false, outcome: "superseded" as const };
+  }
+  mediaState.diffusion = null;
+  return { loaded: false, repo_id: resident?.repo_id ?? null };
 }
 export async function getVideoStatus() {
-  return { loaded: false };
+  const status = mediaStatus("video");
+  maybeSwap("video");
+  return status;
 }
-export async function unloadVideoModel() {
-  return { loaded: false };
+export async function unloadVideoModel(expectedLoadId?: string | null) {
+  mediaState.videoUnloads.push(expectedLoadId);
+  const resident = mediaState.video;
+  if (expectedLoadId && resident?.load_id !== expectedLoadId) {
+    return { unloaded: false, outcome: "superseded" as const };
+  }
+  mediaState.video = null;
+  return { loaded: false, repo_id: resident?.repo_id ?? null };
+}
+
+export function resetMediaStub() {
+  mediaState.diffusion = null;
+  mediaState.video = null;
+  mediaState.diffusionUnloads = [];
+  mediaState.videoUnloads = [];
+  mediaState.swapOnNextStatus = null;
 }
 
 export async function unloadEmbeddingModel() {

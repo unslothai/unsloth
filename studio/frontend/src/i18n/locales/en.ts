@@ -7010,6 +7010,7 @@ export const en = {
       answerTokens: "Answer tokens",
       prompt: "Prompt",
       total: "Total",
+      finished: "Finished",
       chunks: "Chunks",
       promptEval: "Prompt eval",
       promptSpeed: "Prompt speed",

@@ -4,7 +4,11 @@
 import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 import { authFetch } from "@/features/auth";
 // Both /download-plan routes share a response model.
-import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
+import type {
+  DiffusionDownloadPlan,
+  LoraSpecInput,
+  MediaUnloadResult,
+} from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
 import { apiUrl } from "@/lib/api-base";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -70,6 +74,10 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface VideoStatus {
   loaded: boolean;
+  /** Token of the load this status describes; name an unload with it to eject only that load. */
+  load_id?: string | null;
+  /** Token of the resident load (equal to load_id unless a replacement is in flight). */
+  resident_load_id?: string | null;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
   /** The GPU index precision_options was judged on (probe verdicts are per card); null when unknown. */
@@ -415,8 +423,19 @@ export async function cancelVideoGeneration(videoId?: string): Promise<{ cancell
   );
 }
 
-export async function unloadVideoModel(): Promise<VideoStatus> {
-  return parseJson(await authFetch("/api/inference/video/unload", { method: "POST" }));
+/** With expectedLoadId the backend unloads only that load; without it, whatever is resident. */
+export async function unloadVideoModel(
+  expectedLoadId?: string | null,
+): Promise<MediaUnloadResult<VideoStatus>> {
+  return parseJson(
+    await authFetch("/api/inference/video/unload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        expectedLoadId ? { expected_load_id: expectedLoadId } : {},
+      ),
+    }),
+  );
 }
 
 export interface VideoGalleryPage {

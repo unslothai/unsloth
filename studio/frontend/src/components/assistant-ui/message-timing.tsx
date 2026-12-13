@@ -7,7 +7,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { studioAnswerTokens } from "@/features/chat";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
+import { replyFinishedTimestamp } from "@/lib/message-timestamp";
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import type { FC } from "react";
 
@@ -60,6 +62,26 @@ export const MessageTiming: FC<{
   const timing = useMessageTiming();
   const message = useMessage();
   const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
+  // Absolute finish clock (#23269): durations alone cannot say when a
+  // background reply actually landed. Hidden while still running.
+  const finishedAt = replyFinishedTimestamp(message);
+  const finishedText =
+    finishedAt === undefined
+      ? null
+      : new Date(finishedAt).toLocaleString(
+          locale,
+          withTimeFormat(
+            {
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            },
+            locale,
+          ),
+        );
 
   if (timing?.totalStreamTime === undefined) return null;
 
@@ -228,6 +250,12 @@ export const MessageTiming: FC<{
                   {formatTimingMs(timing.totalStreamTime)}
                 </span>
               </div>
+              {finishedText !== null && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">{t("generationStats.timing.finished")}</span>
+                  <span className="tabular-nums">{finishedText}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-4">
                 <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
                 <span className="font-mono tabular-nums">
@@ -341,6 +369,12 @@ export const MessageTiming: FC<{
                   {formatTimingMs(timing.totalStreamTime)}
                 </span>
               </div>
+              {finishedText !== null && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">{t("generationStats.timing.finished")}</span>
+                  <span className="tabular-nums">{finishedText}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-4">
                 <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
                 <span className="font-mono tabular-nums">
@@ -387,6 +421,12 @@ export const MessageTiming: FC<{
                   {formatTimingMs(timing.totalStreamTime)}
                 </span>
               </div>
+              {finishedText !== null && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">{t("generationStats.timing.finished")}</span>
+                  <span className="tabular-nums">{finishedText}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-4">
                 <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
                 <span className="font-mono tabular-nums">

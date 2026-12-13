@@ -39,6 +39,10 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 export interface DiffusionStatus {
   chat_swap_available?: boolean;
   loaded: boolean;
+  /** Token of the load this status describes; name an unload with it to eject only that load. */
+  load_id?: string | null;
+  /** Token of the resident load (equal to load_id unless a replacement is in flight). */
+  resident_load_id?: string | null;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
   /** The GPU index precision_options was judged on (probe verdicts are per card); null when unknown. */
@@ -726,8 +730,28 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+export type MediaUnloadResult<T> = T & {
+  unloaded?: boolean;
+  outcome?: "superseded" | "cancelled" | "unloaded";
+};
+
+/**
+ * With expectedLoadId the backend unloads only that load (answering
+ * {unloaded:false, outcome} and touching nothing when it was replaced);
+ * without it, whatever is resident is unloaded.
+ */
+export async function unloadDiffusionModel(
+  expectedLoadId?: string | null,
+): Promise<MediaUnloadResult<DiffusionStatus>> {
+  return parseJson(
+    await authFetch("/api/inference/images/unload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        expectedLoadId ? { expected_load_id: expectedLoadId } : {},
+      ),
+    }),
+  );
 }
 
 /** List diffusion LoRA adapters, optionally filtered to a model family. */

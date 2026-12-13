@@ -273,8 +273,8 @@ function clearChatSelectionFor(aliases: string[]): void {
 }
 
 /**
- * `replaced`: the runtime holds another model, so nothing was unloaded (these endpoints
- * carry no model id). `alreadyFree`: it held nothing.
+ * `replaced`: the runtime holds another model, so nothing was unloaded.
+ * `alreadyFree`: it held nothing.
  */
 export type EjectOutcome =
   | { status: "ejected" }
@@ -287,7 +287,7 @@ export type EjectOutcome =
 
 const UNVERIFIED = Symbol("unverified");
 
-/** Narrows the stale-row window to the round trip; only a model-id unload could close it. */
+/** Narrows the stale-row window to the round trip; the guarded unload below closes it. */
 async function ejectRuntimeRow(
   entry: LoadedModelEntry,
   resident: string | null,
@@ -312,27 +312,49 @@ export async function ejectLoadedModel(
       return ejectChatRow(entry);
     case "image": {
       const before = await bounded(getDiffusionStatus);
-      return ejectRuntimeRow(
-        entry,
-        before.loaded ? before.repo_id : null,
-        async () => {
-          const after = await unloadDiffusionModel();
-          notifyModelEjected("image");
-          return after.loaded ? (after.repo_id ?? entry.name) : null;
-        },
+      if (!before.loaded) return { status: "alreadyFree" };
+      const verdict = verifyResident(entry.name, before.repo_id, modelIdsMatch);
+      if (verdict !== "match") {
+        return { status: "replaced", resident: before.repo_id ?? entry.name };
+      }
+      // Name the exact load the status showed: if another client loads B in the
+      // round trip, the backend answers superseded and B keeps generating (#23301).
+      const after = await unloadDiffusionModel(
+        before.resident_load_id ?? before.load_id,
       );
+      if (after.outcome && after.outcome !== "unloaded") {
+        const now = await bounded(getDiffusionStatus).catch(() => before);
+        return {
+          status: "replaced",
+          resident: now.loaded ? (now.repo_id ?? entry.name) : entry.name,
+        };
+      }
+      notifyModelEjected("image");
+      return after.loaded
+        ? { status: "stillResident", model: after.repo_id ?? entry.name }
+        : { status: "ejected" };
     }
     case "video": {
       const before = await bounded(getVideoStatus);
-      return ejectRuntimeRow(
-        entry,
-        before.loaded ? before.repo_id : null,
-        async () => {
-          const after = await unloadVideoModel();
-          notifyModelEjected("video");
-          return after.loaded ? (after.repo_id ?? entry.name) : null;
-        },
+      if (!before.loaded) return { status: "alreadyFree" };
+      const verdict = verifyResident(entry.name, before.repo_id, modelIdsMatch);
+      if (verdict !== "match") {
+        return { status: "replaced", resident: before.repo_id ?? entry.name };
+      }
+      const after = await unloadVideoModel(
+        before.resident_load_id ?? before.load_id,
       );
+      if (after.outcome && after.outcome !== "unloaded") {
+        const now = await bounded(getVideoStatus).catch(() => before);
+        return {
+          status: "replaced",
+          resident: now.loaded ? (now.repo_id ?? entry.name) : entry.name,
+        };
+      }
+      notifyModelEjected("video");
+      return after.loaded
+        ? { status: "stillResident", model: after.repo_id ?? entry.name }
+        : { status: "ejected" };
     }
     case "embedding": {
       const before = await bounded(readEmbeddingStatus);
