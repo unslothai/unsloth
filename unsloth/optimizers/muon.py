@@ -3296,7 +3296,8 @@ def _compiling():
 
 
 def _vetoing_hooks(hooks):
-    """Any step hook not marked as an observer; observers must not touch weights, grads or optimizer state."""
+    """Any step hook not marked as an observer (it must not touch weights, grads or optimizer state on any rank).
+    Unsloth's cache epoch counters are marked, so importing Unsloth no longer turns distributed_ns off."""
     return any(
         getattr(h, "_unsloth_step_observer", False) is not True for h in (hooks or {}).values()
     )
@@ -3347,7 +3348,8 @@ def _ddp_group_of(params):
 
 
 def _ddp_synced_param_ids(ddp):
-    """Params whose grads DDP averages; ignored weights can diverge across ranks, except Unsloth's tower weights."""
+    """Parameters whose gradients are averaged across the replicas. DDP-ignored weights keep rank-local gradients
+    (their contents can diverge after the first replication check passed), except the towers Unsloth averages itself."""
     ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
     module = ddp.module
     synced = {id(p) for name, p in module.named_parameters() if name not in ignored}
