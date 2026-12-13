@@ -1952,7 +1952,8 @@ def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, 
 
     monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: None)
     devices = [{"vendor": "amd", "gfx": "gfx1034"}, {"vendor": "amd", "gfx": "gfx1100"}]
-    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices})
+    monkeypatch.setattr(
+        hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices}
+    )
     # The inventory's order says nothing about which GPU a pick is.
     assert engine_install.support_reason("strata", 0) is None
-
