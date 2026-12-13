@@ -207,6 +207,7 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("translate", False),
     ("characters", False),
     ("monitor", False),
+    ("benchmarks", False),
 ]
 
 
@@ -249,6 +250,7 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("translate", False),
         ("characters", False),
         ("monitor", False),
+        ("benchmarks", False),
     ]
 
 
@@ -546,6 +548,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "translate", "pinned": False},
                     {"id": "characters", "pinned": False},
                     {"id": "monitor", "pinned": False},
+                    {"id": "benchmarks", "pinned": False},
                 ],
                 "sidebarNavAuto": [],
             },

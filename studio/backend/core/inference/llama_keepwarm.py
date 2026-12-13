@@ -44,6 +44,11 @@ _last_attended = float("-inf")
 _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "keepwarm_unattended", default = False
 )
+# Set by middleware that must see a request's detached work end (the benchmark load fence):
+# work that outlives its response calls it and runs the returned release when done.
+detached_work_hold: contextvars.ContextVar = contextvars.ContextVar(
+    "detached_work_hold", default = None
+)
 # Idle-unloaded (id, quant): alias requests reload it, not 503; quant restores that variant.
 _last_unloaded_model = None
 _last_unloaded_mlx = False
