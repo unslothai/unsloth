@@ -292,10 +292,6 @@ def test_a_model_without_the_marker_keeps_the_old_behaviour():
 
 
 def test_float32_load_of_bf16_checkpoint_on_cpu_stays_float32():
-    """CPU without native bf16: a dtype = float32 load of a bf16 checkpoint keeps config.dtype = bfloat16 (frozen
-    projections stay bf16, upcast per call) with float32 embeddings. CPU tensor parallel loads the generated RL
-    trainers, which took that config for a bf16 model and turned on float16 autocast: every projection ran as an
-    emulated float16 GEMM (Qwen2.5-0.5B DPO, 2 gloo ranks: 130 s per step against 4 s single process)."""
     args, env = _run(
         torch.bfloat16,
         bf16_supported = False,
@@ -308,7 +304,6 @@ def test_float32_load_of_bf16_checkpoint_on_cpu_stays_float32():
 
 
 def test_bf16_checkpoint_without_float32_request_unchanged():
-    """No explicit float32 request, or bf16 embeddings: the config dtype still decides."""
     args, _ = _run(torch.bfloat16, bf16_supported = True, user_float32 = "0", embed_dtype = torch.float32)
     assert (args.fp16, args.bf16) == (False, True)
     args, _ = _run(
