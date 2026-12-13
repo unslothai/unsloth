@@ -8970,9 +8970,8 @@ def _load_optimizer_local_state(optimizer, saved):
         from .portable_resume import _BNB_WRAPPED, _TORCH_ADAM_KEYS, _normalize_entry
 
         if to_torch_adam and "m_codes" in entry and "v_codes" in entry:
-            # Unsloth's AdamW4bit exports DTensor params as dense moments but keeps a plain param's (a trainable
-            # embedding / lm_head) packed 4-bit codes: decode them on this rank, with the eps they were saved with
-            # (the 4-bit first moment depends on it).
+            # AdamW4bit keeps a plain param's packed 4-bit codes (DTensor params export dense moments): decode
+            # with the saved eps, which the 4-bit first moment depends on.
             from ..optimizers.cpu_offload_step import float_moments
 
             local = p._local_tensor if _is_dtensor(p) else p
