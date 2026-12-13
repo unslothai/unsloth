@@ -491,6 +491,20 @@ test("a character's model named by a local path finds its speaker by the loaded 
   assert.equal(posted[0].voice, "ryan");
 });
 
+test("a character's speaker fallback sends nothing when it cannot tell which loaded model is its own", async () => {
+  const OTHER = "org/orpheus-other-GGUF";
+  const speaking = (id: string) => ({ id, loaded: true, task: "text-to-speech", audio_workflows: ["speak"] });
+  const voices = { [modelCatalog.speechModelKey(QWEN)]: "ryan" };
+  const two = load("", undefined, { data: [speaking(QWEN), speaking(OTHER)] }, { voices, loadedAs: "/cache/snapshots/b" });
+  await two.adapter.generateStudioTtsAudio("hello", undefined, undefined, { path: "/cache/snapshots/b", automatic: false });
+  assert.equal("voice" in two.posted[0], false);
+
+  const named = load("", undefined, { data: [speaking(QWEN), speaking(OTHER)] }, { voices, loadedAs: OTHER });
+  await named.adapter.generateStudioTtsAudio("hello", undefined, undefined, { path: OTHER, automatic: false });
+  assert.equal("voice" in named.posted[0], false);
+  assert.deepEqual(named.listed, []);
+});
+
 function pickStore() {
   const calls: unknown[][] = [];
   return {

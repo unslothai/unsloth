@@ -287,6 +287,24 @@ async function resolveReadAloudModel(
   }
 }
 
+function isLocalModelPath(path: string): boolean {
+  return /^(?:[/~]|[A-Za-z]:[\\/]|\\\\)/.test(path);
+}
+
+async function soleLoadedSpeechModelId(signal?: AbortSignal): Promise<string | null> {
+  try {
+    const res = await authFetch("/api/inference/loaded-models", { signal });
+    if (!res.ok) return null;
+    const speakers = audioModelsFromCatalog(await res.json()).filter(
+      (m) => m.loaded && m.task === "text-to-speech" && m.workflows?.includes("speak"),
+    );
+    return speakers.length === 1 ? speakers[0].id : null;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
 const NO_SPEECH_MODEL =
   /speech model (is loaded|for read aloud is no longer loaded)/i;
 
@@ -349,9 +367,15 @@ export async function generateStudioTtsAudio(
       voices,
       speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
     );
-    // A character may name its model by a local load path; speakers are keyed by the public id.
-    if (!builtinVoice && speechModel && Object.keys(voices).length > 0) {
-      builtinVoice = builtinVoiceFor(voices, await resolveReadAloudModel(false, signal));
+    // A character may name its model by a local load path; speakers are keyed by the public id,
+    // which is only known for sure when one speech model is loaded.
+    if (
+      !builtinVoice &&
+      speechModel &&
+      isLocalModelPath(speechModel.path) &&
+      Object.keys(voices).length > 0
+    ) {
+      builtinVoice = builtinVoiceFor(voices, await soleLoadedSpeechModelId(signal));
     }
   }
   const response = await authFetch("/api/inference/audio/generate", {
