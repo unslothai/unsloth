@@ -142,7 +142,101 @@ def test_compile_failure_falls_back_to_eager(fresh):
     packed = _blocks("Q6_K", 4, 256)
     out = ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16, fast_cpu = True)
     assert torch.equal(out, ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16))
-    assert ref._CPU_DECODERS[t][1] is False
+    assert ref._CPU_DECODERS[t][1] == {"_bfloat16": False}
+
+
+def test_compile_construction_failure_falls_back_to_eager_once(fresh):
+    calls = []
+
+    def refuse(fn, **kwargs):
+        calls.append(fn.__code__.co_name)
+        raise RuntimeError("invalid backend")
+
+    fresh.setattr(ref.torch, "compile", refuse)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    eager = ref.dequantize_gguf(packed, t, (8, 256), torch.float32)
+    for _ in range(3):
+        out = ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+        assert torch.equal(out, eager)
+    assert calls == [f"write_gguf_{t}_float32"]
+    assert ref._CPU_DECODERS[t][1] == {"_float32": False}
+
+
+def test_failing_key_keeps_healthy_compiled_keys(fresh):
+    built = {}
+
+    def fake_compile(fn, **kwargs):
+        name = fn.__code__.co_name
+        if name.endswith("_float32_inference"):
+
+            def broken(*args):
+                raise RuntimeError("backend failed on first call")
+
+            built[name] = broken
+        else:
+
+            def run(*args):
+                run.calls += 1
+                return fn(*args)
+
+            run.calls = 0
+            built[name] = run
+        return built[name]
+
+    fresh.setattr(ref.torch, "compile", fake_compile)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    bf16 = ref.dequantize_gguf(packed, t, (8, 256), torch.bfloat16, fast_cpu = True)
+    healthy = ref._CPU_DECODERS[t][1]["_bfloat16"]
+    with torch.inference_mode():
+        fp32 = ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+    assert torch.equal(fp32, ref.dequantize_gguf(packed, t, (8, 256), torch.float32))
+    calls = healthy.calls
+    again = ref.dequantize_gguf(packed, t, (8, 256), torch.bfloat16, fast_cpu = True)
+    assert torch.equal(again, bf16)
+    decoders = ref._CPU_DECODERS[t][1]
+    assert decoders["_bfloat16"] is healthy and healthy.calls > calls
+    assert decoders["_float32_inference"] is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError(),
+        RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 1 bytes."),
+    ],
+)
+def test_out_of_memory_stays_retryable(fresh, error):
+    state = {"fail": True}
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            if state["fail"]:
+                state["fail"] = False
+                raise error
+            run.calls += 1
+            return fn(*args)
+
+        run.calls = 0
+        return run
+
+    fresh.setattr(ref.torch, "compile", fake_compile)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    eager = ref.dequantize_gguf(packed, t, (8, 256), torch.float32)
+    assert torch.equal(
+        ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True), eager
+    )
+    compiled = ref._CPU_DECODERS[t][1]["_float32"]
+    assert callable(compiled)
+    assert torch.equal(
+        ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True), eager
+    )
+    assert compiled.calls > 0
 
 
 def test_default_reference_dequantize_never_compiles(fresh):

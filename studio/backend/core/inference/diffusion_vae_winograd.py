@@ -1152,8 +1152,8 @@ def _wait_idle(job: _IdleJob) -> bool:
 def _empty_cache_outside_capture() -> None:
     """``empty_cache`` is process-wide: skipped while a CUDA graph records anywhere (the next spell frees it)."""
     try:
-        from .diffusion_cuda_graph import run_if_capture_idle
-        run_if_capture_idle(_torch().cuda.empty_cache)
+        from .diffusion_cuda_graph import empty_cache_synced, run_if_capture_idle
+        run_if_capture_idle(empty_cache_synced)
     except Exception:  # noqa: BLE001 - memory hand-back is best effort
         pass
 
@@ -1221,6 +1221,10 @@ def run_idle_job(job: _IdleJob) -> None:
                         raise RaceAborted
                     with torch.no_grad(), _device_scope(job.device):
                         rec = race_one(conv, norm, shape, job.device, job.dtype, abort)
+                        if "winograd" in rec and not job.cancelled:
+                            # publishing reads the norms' device tensors (act_bound): keep it inside the hold
+                            job.records[skey] = rec
+                            _apply(job.plan, job.records, job.device, job.dtype)
             except RaceAborted:
                 job.aborts += 1
                 continue
@@ -1237,10 +1241,8 @@ def run_idle_job(job: _IdleJob) -> None:
                 return
             if "winograd" in rec:
                 _STATS["races"] += 1
-                job.records[skey] = rec
                 if _store().put(job.card, skey, rec):
                     _STATS["stored"] += 1
-                _apply(job.plan, job.records, job.device, job.dtype)
             else:
                 _STATS["skipped"] += 1
             job.done[skey] = rec

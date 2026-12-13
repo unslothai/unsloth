@@ -220,11 +220,8 @@ class StreamEncode:
             host = x.cpu() if device.type != "cpu" else x
         chunk = _Chunk(host, done, int(x.shape[0]))
         self.chunks.append(chunk)
-        if self._thread is None:
-            self._thread = threading.Thread(
-                target = self._encode, name = "video-stream-encode", daemon = True
-            )
-            self._thread.start()
+        if not self._start_encoder():
+            return
         self._queue.put(chunk)
 
     @contextlib.contextmanager
@@ -406,6 +403,19 @@ class StreamEncode:
                 if not same:
                     return False
                 pos += part.size
+        return True
+
+    def _start_encoder(self) -> bool:
+        """Publish the thread only once started: close() must never join a thread that never ran."""
+        if self._thread is not None:
+            return True
+        thread = threading.Thread(target = self._encode, name = "video-stream-encode", daemon = True)
+        try:
+            thread.start()
+        except Exception as exc:  # noqa: BLE001
+            self.invalidate(f"encoder start failed: {type(exc).__name__}")
+            return False
+        self._thread = thread
         return True
 
     def _join(self) -> None:
@@ -646,11 +656,8 @@ class H3StreamEncode(StreamEncode):
         # a view of the final frames: never spooled, never compared
         item = _Chunk(dst, done, count, spool = False)
         self.chunks.append(item)
-        if self._thread is None:
-            self._thread = threading.Thread(
-                target = self._encode, name = "video-stream-encode", daemon = True
-            )
-            self._thread.start()
+        if not self._start_encoder():
+            return
         self._queue.put(item)
 
     def finish(self) -> None:
@@ -690,7 +697,10 @@ class H3StreamEncode(StreamEncode):
             for values in self._pixel:
                 host = torch.tensor(values, dtype = torch.float32)
                 if device.type == "cuda" and host_pinning_allowed(device):
-                    host = host.pin_memory()
+                    try:
+                        host = host.pin_memory()
+                    except Exception:  # noqa: BLE001 - pin refused: the pageable constants are the same values
+                        pass
                 pair.append(host.to(device, non_blocking = True).view(1, -1, 1, 1, 1))
             held = (device, tuple(pair))
             self._pixel_on = held

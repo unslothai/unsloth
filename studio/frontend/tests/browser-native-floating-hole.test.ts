@@ -37,7 +37,7 @@ test("a box-local or mask cut is not trimmed to the box, and its lengths stay no
 
 test("every cut is also written as lengths, which WebKit repaints, and removed when unmarked", () => {
   const place = body("placeHole");
-  assert.match(place, /cutAt\(node, "background", values\[0\], values\[1\], values\[2\], values\[3\]\);/);
+  assert.match(place, /cutAt\(node, "background", rect\[0\], rect\[1\], rect\[2\], rect\[3\]\);/);
   assert.match(place, /cutAt\(node, local\.includes\(node\) \? "background" : "mask", x, y, width, height\);/);
   const cut = body("cutAt");
   assert.match(cut, /const prefixes = kind === "background" \? \["background"\] : \["mask", "-webkit-mask"\];/);

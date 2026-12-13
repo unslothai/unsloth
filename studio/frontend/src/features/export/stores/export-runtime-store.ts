@@ -25,7 +25,7 @@ function exportDrafterFrom(
   const drafter = details?.drafter;
   if (typeof drafter !== "object" || drafter === null) return null;
   const strategy = (drafter as Record<string, unknown>).strategy;
-  return strategy === "mtp" || strategy === "eagle3"
+  return strategy === "mtp" || strategy === "eagle3" || strategy === "dspark"
     ? (drafter as ExportDrafterInfo)
     : null;
 }
