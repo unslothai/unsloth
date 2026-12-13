@@ -5893,6 +5893,7 @@ export const th = {
     },
     picker: {
       title: "แชทกับตัวละคร",
+      assistantTitle: "แชทกับผู้ช่วย",
       empty: "ยังไม่มีตัวละคร",
       import: "นำเข้าการ์ด",
       group: "เลือกหลายตัวสำหรับแชทกลุ่ม",
@@ -5909,7 +5910,6 @@ export const th = {
       stage: "มุมมองเวที",
       view: "มุมมองแชต",
       viewChat: "แชตอย่างเดียว",
-      assistantTitle: "แชทกับผู้ช่วย",
       viewStage: "เวที",
       viewNovel: "วิชวลโนเวล",
       viewStageHint: "ภาพของผู้พูดข้างแชต",
@@ -5976,6 +5976,7 @@ export const th = {
       copyFailed: "คัดลอกไปยังคลิปบอร์ดไม่ได้",
     },
     plusMenu: "แชทกับตัวละคร",
+    plusMenuAssistant: "แชทกับผู้ช่วย",
     importedWithWarnings: "นำเข้า {name} แล้ว พร้อมหมายเหตุ",
     duplicateFailed: "ทำสำเนาตัวละครไม่ได้",
     voice: {
@@ -5992,7 +5993,6 @@ export const th = {
       unload: "ยกเลิกการโหลด",
       loadNow: "โหลดตอนนี้",
       loadFailed: "โหลดโมเดลเสียงพูดไม่ได้",
-    plusMenuAssistant: "แชทกับผู้ช่วย",
       loadsOnPlay: "โมเดลจะโหลดเมื่อคุณกดเล่นที่บรรทัดใดบรรทัดหนึ่งของ {name} และจะดาวน์โหลดก่อนหากจำเป็น โหลดตอนนี้เพื่อให้พร้อมใช้",
       unloaded: "ยกเลิกการโหลด {name} แล้ว",
       unloadFailed: "ยกเลิกการโหลดโมเดลเสียงพูดไม่ได้",

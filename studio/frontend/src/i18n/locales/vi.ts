@@ -6122,6 +6122,7 @@ export const vi = {
     },
     picker: {
       title: "Trò chuyện với nhân vật",
+      assistantTitle: "Trò chuyện với trợ lý",
       empty: "Chưa có nhân vật nào.",
       import: "Nhập thẻ",
       group: "Chọn nhiều nhân vật để trò chuyện nhóm",
@@ -6138,7 +6139,6 @@ export const vi = {
       stage: "Chế độ sân khấu",
       view: "Chế độ xem trò chuyện",
       viewChat: "Chỉ trò chuyện",
-      assistantTitle: "Trò chuyện với trợ lý",
       viewStage: "Sân khấu",
       viewNovel: "Visual novel",
       viewStageHint: "Hình của người đang nói bên cạnh cuộc trò chuyện",
@@ -6205,6 +6205,7 @@ export const vi = {
       copyFailed: "Không thể sao chép vào bộ nhớ tạm",
     },
     plusMenu: "Trò chuyện với nhân vật",
+    plusMenuAssistant: "Trò chuyện với trợ lý",
     importedWithWarnings: "Đã nhập {name}, kèm ghi chú",
     duplicateFailed: "Không thể nhân bản nhân vật",
     voice: {
@@ -6221,7 +6222,6 @@ export const vi = {
       unload: "Gỡ nạp",
       loadNow: "Nạp ngay",
       loadFailed: "Không thể nạp mô hình giọng nói",
-    plusMenuAssistant: "Trò chuyện với trợ lý",
       loadsOnPlay: "Mô hình được nạp khi bạn nhấn phát trên một câu thoại của {name}, tải xuống trước nếu cần. Nạp ngay để sẵn sàng.",
       unloaded: "Đã gỡ nạp {name}",
       unloadFailed: "Không thể gỡ nạp mô hình giọng nói",
