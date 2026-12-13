@@ -821,7 +821,9 @@ def test_retired_starters_leave_only_when_never_edited_or_chatted_with(client):
     assert characters_db.get_character(untouched["id"]) is None
 
     # Once per account: a card the user makes later under the same name stays.
-    characters_db.create_character({"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"]})
+    characters_db.create_character(
+        {"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"]}
+    )
     again = {c["name"] for c in client.get("/api/characters").json()["characters"]}
     assert "Sloane Mercer" in again
 
