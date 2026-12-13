@@ -1478,6 +1478,31 @@ def test_generated_sft_config_carries_the_cp_options(tmp_path):
     assert cp.context_parallel_options(default) == (1, "auto", "allgather")
 
 
+def test_stock_sft_config_takes_the_cp_options(tmp_path):
+    # The CPU backend keeps TRL's own SFTConfig, which has no CP fields: the options still go in the config.
+    import dataclasses
+    import trl
+
+    if "context_parallel_size" in {f.name for f in dataclasses.fields(trl.SFTConfig)}:
+        pytest.skip("SFTConfig is the Unsloth-generated class in this process")
+    if not getattr(trl.SFTConfig.__init__, "__wrapped__", None):
+        pytest.skip("not the CPU backend's SFTConfig")
+    config = trl.SFTConfig(
+        output_dir = str(tmp_path),
+        context_parallel_size = 2,
+        context_parallel_backend = "ulysses",
+        context_parallel_rotate_method = "alltoall",
+        report_to = "none",
+    )
+    assert cp.context_parallel_options(config) == (2, "ulysses", "alltoall")
+    default = trl.SFTConfig(output_dir = str(tmp_path), report_to = "none")
+    assert (
+        default.context_parallel_size,
+        default.context_parallel_backend,
+        default.context_parallel_rotate_method,
+    ) == (1, "auto", "allgather")
+
+
 class _FakeCPMesh:
     def __init__(self, rank):
         self.rank = rank
