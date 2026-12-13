@@ -394,7 +394,7 @@ def validate_model(
     if engine in SERVER_ENGINES:
         options = _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
         if engine == "strata":
-            # Always sent: Strata keeps an earlier Off in its run config unless told auto.
+            # Always sent: Strata keeps an earlier Off unless told auto.
             options["mtp"] = mtp
             if parallel_requests is not None:
                 options["parallel_requests"] = parallel_requests
