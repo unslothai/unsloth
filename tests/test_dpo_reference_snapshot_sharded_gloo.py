@@ -207,6 +207,8 @@ def _run(mode, arch, tied):
     ],
 )
 def test_sharded_policy_snapshot_into_reference(mode, arch, tied):
+    if mode == "fsdp2" and not hasattr(torch.cpu.current_stream(), "record_event"):
+        pytest.skip("torch 2.6's FSDP2 all-gather needs CPU stream record_event")
     for rec in _run(mode, arch, tied):
         assert rec["trained_differs"] > 0, rec
         # main rejected DTensor shards and kept the checkpoint reference.

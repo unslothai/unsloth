@@ -1012,7 +1012,11 @@ def _unsloth_dpo_reference_loadable(
                 return False
             from torch.distributed.tensor import DTensor
 
-            if type(value) is not DTensor or type(value.to_local()) is not torch.Tensor:
+            # _local_tensor, not to_local(): its view fails on some subclasses and hides Params4bit under grad.
+            if (
+                type(value) is not DTensor
+                or type(getattr(value, "_local_tensor", None)) is not torch.Tensor
+            ):
                 return False
             if params is None:
                 from unsloth.models import fsdp2_native, tp_native
@@ -1051,7 +1055,7 @@ def _unsloth_dpo_copy_policy_into_reference(
                 layouts = _param_layouts(policy)
                 params = dict(policy.named_parameters(remove_duplicate = False))
             param = params[key]
-            local = value.to_local()
+            local = value._local_tensor
             mesh_type = value.device_mesh.device_type
             if local.device.type == "cpu" and mesh_type != "cpu":
                 # FSDP2 CPUOffloadPolicy keeps shards on the host; NCCL can only gather device tensors.
