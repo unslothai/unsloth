@@ -180,8 +180,7 @@ def _install_legacy_resume(
     optimizer._unsloth_group_roles = list(group_roles)
     original = optimizer.load_state_dict
 
-    @wraps(original)
-    def load_state_dict(state_dict):
+    def migrate(state_dict):
         saved = state_dict.get("param_groups") or []
         marker = saved[0].get(_EMBEDDING_SPLIT_MARKER) if saved else None
         previous = None
@@ -194,7 +193,7 @@ def _install_legacy_resume(
             state_dict, optimizer._unsloth_previous_group_indices = previous
             print("Unsloth: remapping checkpoint optimizer groups for embedding_learning_rate.")
             optimizer._unsloth_loaded_legacy = False
-            return original(state_dict)
+            return state_dict
         migrated = None
         if legacy_params is not None and marker is None:
             migrated = _migrate_legacy_optimizer_state(
@@ -212,6 +211,12 @@ def _install_legacy_resume(
                     f"{len(optimizer.param_groups)}."
                 )
             state_dict = migrated
-        return original(state_dict)
+        return state_dict
 
+    @wraps(original)
+    def load_state_dict(state_dict):
+        return original(migrate(state_dict))
+
+    # portable_resume converts a backend switch itself and needs the remap without the native load.
+    optimizer._unsloth_migrate_legacy_state = migrate
     optimizer.load_state_dict = load_state_dict

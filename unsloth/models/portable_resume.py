@@ -1383,7 +1383,8 @@ def _remap_embedding_bits(trainer, inner, state_dict):
 
 
 def _adam_backend_switch(inner, state_dict):
-    state = state_dict["state"]
+    # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
+    state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
     if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
         return False
     if _is_bnb(inner):
@@ -1453,6 +1454,13 @@ def install_portable_resume(trainer):
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
                 if _adam_backend_switch(inner, state_dict):
+                    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+                    if migrate is not None:
+                        state_dict = migrate(state_dict)
+                    state_dict = dict(
+                        state_dict,
+                        state = {k: v for k, v in state_dict["state"].items() if v},
+                    )
                     return _load_named(
                         trainer.model,
                         inner,
