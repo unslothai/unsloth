@@ -19,6 +19,7 @@ import {
 import { usePlatformStore } from "@/config/env";
 import { CONTEXT_LENGTHS } from "@/config/training";
 import {
+  trainingTakesContextLength,
   useDrafterCapability,
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
@@ -66,10 +67,10 @@ export function ParamsSection({
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
-      showContextLength:
-        state.modelType !== "decision" ||
-        state.decisionLayout === "clef" ||
-        state.decisionLayout === "llm",
+      showContextLength: trainingTakesContextLength(
+        state.modelType,
+        state.decisionLayout,
+      ),
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
