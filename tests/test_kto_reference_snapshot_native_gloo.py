@@ -40,12 +40,15 @@ def _torch_at_least(major, minor):
 
 
 def _trl_kto_source():
+    # TRL 0.29 - 1.9 keep the implementation in trl.experimental.kto behind a trl.trainer shim.
     spec = importlib.util.find_spec("trl")
+    source = ""
     for p in (spec.submodule_search_locations or []) if spec else []:
-        path = Path(p) / "trainer" / "kto_trainer.py"
-        if path.is_file():
-            return path.read_text(encoding = "utf-8")
-    return ""
+        for rel in ("trainer/kto_trainer.py", "experimental/kto/kto_trainer.py"):
+            path = Path(p) / rel
+            if path.is_file():
+                source += path.read_text(encoding = "utf-8")
+    return source
 
 
 _CPU_FSDP2 = pytest.mark.skipif(
