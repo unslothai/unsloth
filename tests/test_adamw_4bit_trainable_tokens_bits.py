@@ -16,12 +16,12 @@ ROWS, HIDDEN = (
 )  # 16 x 256 = 4096 elements: the 4-bit threshold, and the LoRA A / B size at r = 16
 
 
-def _model():
+def _model(rows = ROWS, hidden = HIDDEN):
     torch.manual_seed(0)
     base = LlamaForCausalLM(
         LlamaConfig(
             vocab_size = 64,
-            hidden_size = HIDDEN,
+            hidden_size = hidden,
             intermediate_size = 512,
             num_hidden_layers = 1,
             num_attention_heads = 2,
@@ -33,7 +33,7 @@ def _model():
         r = ROWS,
         lora_alpha = ROWS,
         target_modules = ["q_proj", "v_proj"],
-        trainable_token_indices = list(range(64 - ROWS, 64)),
+        trainable_token_indices = list(range(64 - rows, 64)),
         init_lora_weights = False,
     )
     return peft.get_peft_model(base, config)
@@ -100,7 +100,12 @@ def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, mo
     from unsloth.optimizers.state_size import state_bytes_fn
 
     price = state_bytes_fn("adamw_4bit_unsloth", model, args)
+    # use_cpu fixes the CPU default even where CUDA is visible.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    price_cuda_host = state_bytes_fn("adamw_4bit_unsloth", model, args)
+    monkeypatch.undo()
     for p in rows + lora:
+        assert price_cuda_host(p) == price(p)
         actual = sum(
             v.numel() * v.element_size()
             for k, v in optimizer.state[p].items()
@@ -116,3 +121,72 @@ def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, mo
         for key, value in optimizer.state[p].items():
             if torch.is_tensor(value):
                 assert torch.equal(value, again.state[p][key]), key
+
+
+def _build(model, optim_args):
+    args = UnslothTrainingArguments(
+        output_dir = "unused",
+        optim = "adamw_4bit_unsloth",
+        optim_args = optim_args,
+        report_to = "none",
+        use_cpu = True,
+    )
+    named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    rows = [p for n, p in named if "trainable_tokens_delta" in n]
+    others = [p for n, p in named if "trainable_tokens_delta" not in n]
+    cls, kwargs = Trainer.get_optimizer_cls_and_kwargs(args, model)
+    return args, rows, others, cls([{"params": others}, {"params": rows}], **kwargs)
+
+
+def _step(model, optimizer):
+    ids = torch.randint(0, 64, (2, 12))
+    ids[:, ::3] = 63
+    model(input_ids = ids, labels = ids).loss.backward()
+    optimizer.step()
+
+
+@pytest.mark.parametrize("optim_args", ["embedding_bits=8", "embedding_bits=32"])
+def test_rows_too_small_for_4bit_keep_fp32_state(optim_args, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    model = _model(rows = 1)  # 256 elements: under the 4-bit threshold, fp32 on main
+    args, rows, _, optimizer = _build(model, optim_args)
+    _step(model, optimizer)
+    assert [_state_bits(optimizer, p) for p in rows] == [32]
+    from unsloth.optimizers.state_size import state_bytes_fn
+
+    price = state_bytes_fn("adamw_4bit_unsloth", model, args)
+    assert price(rows[0]) == 8 * rows[0].numel()
+
+
+def test_rows_survive_a_positional_parameter_swap(monkeypatch):
+    # accelerate's FSDP2 prepare replaces each optimizer parameter in place after the optimizer is built.
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    model = _model()
+    _, rows, _, optimizer = _build(model, "embedding_bits=8")
+    swapped = {}
+    for group in optimizer.param_groups:
+        fresh = [torch.nn.Parameter(p.detach().clone()) for p in group["params"]]
+        swapped.update({id(p): q for p, q in zip(group["params"], fresh)})
+        group["params"] = fresh
+    del model
+    for group in optimizer.param_groups:
+        for p in group["params"]:
+            p.grad = torch.randn_like(p)
+    optimizer.step()
+    new_rows = [swapped[id(p)] for p in rows]
+    assert all(_state_bits(optimizer, p) == 8 for p in new_rows)
+    others = [p for p in optimizer.param_groups[0]["params"] if p.numel() == ROWS * HIDDEN]
+    assert others and all(_state_bits(optimizer, p) == 4 for p in others)
+
+
+def test_parallel_auto_prices_promoted_rows(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    from unsloth import parallel_auto as P
+
+    model = _model()
+    args, rows, others, _ = _build(model, "embedding_bits=32")
+    per = P._adamw_4bit_row_bytes(args, model, "adamw_4bit_unsloth")
+    assert per == {id(p): 8.0 for p in rows}
+    assert P._adamw_4bit_row_bytes(args, model, "adamw_8bit") == {}
+    args4, _, _, _ = _build(model, "embedding_bits=4")
+    assert P._adamw_4bit_row_bytes(args4, model, "adamw_4bit_unsloth") == {}

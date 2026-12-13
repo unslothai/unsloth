@@ -693,11 +693,26 @@ class AdamW4bit(torch.optim.Optimizer):
         if bits in (8, 32):
             return bits
         full = p.numel() if full_numel is None else full_numel
-        if self.__dict__.get("_token_row_ids") and id(_local(p)) in self._token_row_ids:
-            return self.embedding_bits
         if full in self.__dict__.get("_numels_8bit", ()):
             return 8
-        return 4 if full >= self.min_4bit_numel and p.numel() % BLOCK == 0 else 32
+        quantized = full >= self.min_4bit_numel and p.numel() % BLOCK == 0
+        # Only rows that would take 4-bit move: smaller ones keep their fp32 state.
+        if (
+            quantized
+            and self.__dict__.get("_token_row_slots")
+            and id(_local(p)) in self._token_row_locals()
+        ):
+            return self.embedding_bits
+        return 4 if quantized else 32
+
+    def _token_row_locals(self):
+        # By position, not id: accelerate's FSDP2 prepare swaps the parameters after construction.
+        groups = self.param_groups
+        return {
+            id(_local(groups[i]["params"][j]))
+            for i, j in self._token_row_slots
+            if i < len(groups) and j < len(groups[i]["params"])
+        }
 
     def _quantized(
         self,
@@ -1542,10 +1557,12 @@ class AdamW4bitFromTrainer(AdamW4bit):
         if bits == 8:
             self._numels_8bit = frozenset(self._embedding_numels)
         if token_row_ids and bits in (8, 32):
-            # State initialization and reload see local shards.
-            self._token_row_ids = {
-                id(_local(p)) for p, _ in self._slots() if id(p) in token_row_ids
-            }
+            self._token_row_slots = tuple(
+                (i, j)
+                for i, group in enumerate(self.param_groups)
+                for j, p in enumerate(group["params"])
+                if id(p) in token_row_ids
+            )
 
 
 def _patch_trainer_get_optimizer_cls_and_kwargs():
