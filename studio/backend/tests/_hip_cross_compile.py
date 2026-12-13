@@ -14,8 +14,12 @@ import pytest
 
 @lru_cache(maxsize = None)
 def _smoke_kernel() -> Any:
+    import importlib
+
     import triton
-    import triton.language as tl
+
+    # Older Triton resolves kernel names through __globals__ only, not closures.
+    globals()["tl"] = importlib.import_module("triton.language")
 
     @triton.jit
     def _smoke(x_ptr, n, B: tl.constexpr):
