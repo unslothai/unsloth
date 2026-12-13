@@ -5181,6 +5181,10 @@ export const tr = {
       drafterRetrainMtp: "Bu modelin MTP başlığını yeniden eğitir",
       drafterEagle3:
         "Bir EAGLE-3 taslakçısı eğitir (bu modelde MTP başlığı yok)",
+      drafterDspark: "llama.cpp için bir DSpark taslakçısı eğitir (Qwen3 modelleri)",
+      drafterStrategy: "Taslakçı türü",
+      drafterStrategyAuto: "Otomatik (MTP başlığı veya EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Eğitim verileri",
       drafterDataSourceDataset: "Veri kümesi yanıtları",
       drafterDataSourceRegenerate:

@@ -110,7 +110,7 @@ export interface TrainingStartRequest {
 
 export interface DrafterTrainingRequest {
   enabled: boolean;
-  strategy: "auto" | "mtp" | "eagle3";
+  strategy: "auto" | "mtp" | "eagle3" | "dspark";
   data_source: "dataset" | "regenerate";
   max_examples: number;
   epochs: number;
@@ -127,6 +127,9 @@ export interface DrafterCapability {
   reason: string | null;
   vllm: boolean;
   llama_cpp: boolean;
+  /** A DSpark drafter (Qwen3 targets, llama.cpp) can be asked for by name; Auto never picks it. */
+  dspark?: boolean;
+  dspark_reason?: string | null;
   /** The probe could not run (timeout, crash): retried, never a refusal. */
   inconclusive?: boolean;
 }

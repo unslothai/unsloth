@@ -1885,7 +1885,8 @@ async def get_drafter_capability(
     hf_token: Optional[str] = Depends(get_hf_token),
 ):
     """Which speculative-decoding drafter the Train tab can train for `model_name`: the native MTP head
-    when the checkpoint ships one, else an EAGLE-3 drafter where vLLM or llama.cpp can run it."""
+    when the checkpoint ships one, else an EAGLE-3 drafter where vLLM or llama.cpp can run it.
+    `dspark` says whether a DSpark drafter (Qwen3 targets, llama.cpp) can be asked for by name."""
     from core.training.drafter import drafter_capability
 
     from models.inference import resolve_inventory_handle
@@ -1911,6 +1912,7 @@ async def get_drafter_capability(
                 "reason": "This model is not available to this account.",
                 "vllm": False,
                 "llama_cpp": False,
+                "dspark": False,
             }
     # The caller's own token comes in the header; without one, ambient credentials for the owner
     # only, anonymous for API keys and managed accounts (the owner's token must not answer for them).
@@ -2354,6 +2356,34 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
         if not directory or not Path(directory).is_absolute():
             request.tensorboard_dir = str(tensorboard_root() / (directory or ""))
         validate_job_paths(request.model_dump())
+    await asyncio.to_thread(_refuse_dspark_for_other_targets, request, via_api_key)
+
+
+def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key: bool) -> None:
+    """A DSpark drafter asked for on a non-Qwen3 target fails before the fine-tune, not after it. A
+    config that cannot be read here passes: the drafter phase re-checks and warns."""
+    drafter = request.drafter
+    if drafter is None or not drafter.enabled or drafter.strategy != "dspark":
+        return
+    try:
+        from core.training.drafter import _DSPARK_TARGETS, _text_config
+        token = hf_token_arg(
+            request.hf_token,
+            allow_ambient_token = not (via_api_key is True or managed_account()),
+        )
+        config, _ = _text_config(request.model_name, token)
+    except Exception as exc:  # noqa: BLE001 -- offline, gated, GGUF-only: the phase decides
+        logger.debug("DSpark target check skipped for %s: %s", request.model_name, exc)
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type not in _DSPARK_TARGETS:
+        raise HTTPException(
+            status_code = 400,
+            detail = (
+                f"DSpark drafters train only for Qwen3 targets; this model is `{model_type}`. "
+                "Choose Auto to train an MTP head or EAGLE-3 drafter instead."
+            ),
+        )
 
 
 def _refuse_unsupported_training_env_toggles(request: TrainingStartRequest) -> None:

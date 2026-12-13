@@ -5180,6 +5180,10 @@ export const id = {
       drafterRetrainMtp: "Melatih ulang MTP head model ini",
       drafterEagle3:
         "Melatih drafter EAGLE-3 (model ini tidak memiliki MTP head)",
+      drafterDspark: "Melatih drafter DSpark untuk llama.cpp (model Qwen3)",
+      drafterStrategy: "Jenis drafter",
+      drafterStrategyAuto: "Otomatis (head MTP atau EAGLE-3)",
+      drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Data pelatihan",
       drafterDataSourceDataset: "Jawaban dataset",
       drafterDataSourceRegenerate:
