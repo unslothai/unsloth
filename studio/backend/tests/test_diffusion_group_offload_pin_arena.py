@@ -166,7 +166,7 @@ def test_every_up_front_group_offload_apply_goes_through_the_arena():
 
 @pytest.mark.parametrize(
     "cap_kib, packed",
-    [(0, ()), (900, (1, 2, 5)), (1024, (1, 2, 4, 5))],
+    [(0, ()), (512, (1, 2)), (900, (1, 2, 5)), (1024, (1, 2, 4, 5))],
 )
 def test_klein_stream_pins_prefer_both_streams_then_decode_restore(unpinned_slabs, cap_kib, packed):
     go = pytest.importorskip("diffusers.hooks.group_offloading")
