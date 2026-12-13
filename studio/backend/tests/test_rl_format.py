@@ -679,7 +679,7 @@ def test_the_warmup_status_is_the_counted_shape_the_train_page_draws_as_a_bar():
 
     ts = (
         Path(__file__).resolve().parents[2] / "frontend/src/features/studio/preparation-progress.ts"
-    ).read_text()
+    ).read_text(encoding = "utf-8")
     source = re.search(r"const COUNTED_PREPARATION_RE =\s*/(.+)/;", ts).group(1)
     counted = re.compile(source.replace("(?<", "(?P<"))
     for step, steps, pct in ((0, 100, "0"), (37, 100, "37"), (3, 30, "10"), (30, 30, "100")):
