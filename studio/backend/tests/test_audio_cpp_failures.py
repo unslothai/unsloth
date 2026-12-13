@@ -254,14 +254,11 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
 @pytest.mark.parametrize(
     "size_gib, expected",
     [
-        # 0.6B Q8_0 / BF16 (#22815): their own line, so an 8 GB card with ~0.9 GB in use fits Q8_0.
         (1.854, 6.98),
         (2.343, 7.46),
-        # 1.7B packages keep the line they had.
         (2.51, 8.2),
         (2.624, 8.38),
         (4.232, 10.79),
-        # Past the last line's measured size, the larger of it and the generic formula.
         (5.0, 14.0),
     ],
 )
@@ -274,7 +271,6 @@ def test_qwen3_tts_sizes_each_package_from_its_own_line(monkeypatch, size_gib, e
 @pytest.mark.parametrize(
     "size_gib, cuda_peak, cuda, vulkan",
     [
-        # Fish Audio S2 Pro Q8_0 / BF16 (#22815), CUDA v0.9.6; Vulkan keeps the fallback.
         (5.884, 9.4, 10.31, 15.39),
         (9.527, 11.95, 12.86, 22.12),
     ],

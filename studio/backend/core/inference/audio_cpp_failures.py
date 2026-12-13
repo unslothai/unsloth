@@ -138,9 +138,8 @@ _GENERIC_PROFILE = (2.5, 1.5)
 _VULKAN_GENERIC_PROFILE = (1.85, 4.5)
 # Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
 _UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
-# family -> (per_weight, fixed, largest package measured), or several such lines by ascending size:
-# audio.cpp v0.9.3 CUDA peak plus at least 0.9 GiB, at default options and each family's generation
-# cap; a raised token cap can exceed it.
+# family -> (per_weight, fixed, largest package GiB), or several such lines by ascending size.
+# Each covers CUDA peak (v0.9.3 unless noted) + 0.9 GiB at default options; a raised token cap can exceed it.
 _MEASURED_PROFILES = {
     "ace_step": (0.98, 6.46, 9.4),
     "breeze_tts": (0.55, 5.18, 6.9),
@@ -252,7 +251,6 @@ def _profile_lines(profile: tuple) -> tuple:
 
 
 def _profile_line(profile: tuple, weights_gb: float) -> tuple:
-    """The first line measured up to this size; past them all, the last."""
     lines = _profile_lines(profile)
     return next((line for line in lines if weights_gb <= line[2]), lines[-1])
 
