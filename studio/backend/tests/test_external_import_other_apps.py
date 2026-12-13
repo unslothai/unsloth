@@ -323,6 +323,27 @@ def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch,
     ]
 
 
+def test_pi_multiple_images_keep_source_order(monkeypatch, tmp_path):
+    # #23348: images were inserted at index 0 one by one, reversing them.
+    def image(data):
+        return {"type": "image", "mimeType": "image/png", "data": data}
+
+    path = _pi_session(monkeypatch, tmp_path)
+    content = [_txt("Which color is first?"), image("RED"), image("BLUE"), image("GREEN")]
+    _write(path, [_PI_HEAD, _pi("e1", None, "user", content)])
+    run_import(pi.SOURCE)
+    rows = _chat(pi.SOURCE, "s1")[1]
+    images = [part["image"] for part in rows[0]["content"] if part.get("type") == "image"]
+    assert images == [
+        "data:image/png;base64,RED",
+        "data:image/png;base64,BLUE",
+        "data:image/png;base64,GREEN",
+    ]
+    # Images still lead the text parts, as before.
+    assert rows[0]["content"][0]["type"] == "image"
+    assert [t for t in _texts(rows) if t] == ["Which color is first?"]
+
+
 def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     path = _pi_session(monkeypatch, tmp_path)
     entries = [
