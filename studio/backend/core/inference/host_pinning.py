@@ -119,7 +119,6 @@ _get_last_error: Any = None
 
 
 def _loaded_windows_modules(prefix: str) -> list:
-    """Paths of the DLLs mapped into this process whose file name starts with ``prefix``. Never raises."""
     try:
         import ctypes
         import ctypes.wintypes as wt
@@ -152,7 +151,7 @@ def _loaded_windows_modules(prefix: str) -> list:
             if name.startswith(prefix) and name.endswith(".dll") and buf.value not in found:
                 found.append(buf.value)
         return found
-    except Exception:  # noqa: BLE001 - no module list: torch's lib folder is still tried
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -169,8 +168,7 @@ def _resolve_get_last_error() -> Any:
         import glob
         import os
 
-        # The runtime this process already mapped comes first: ROCm SDK and split CUDA wheels keep it outside
-        # torch\lib. torch's own lib folder is the fallback; loading a mapped DLL again returns that module.
+        # The mapped runtime goes first: ROCm SDK and split CUDA wheels keep it outside torch\lib.
         prefix = "amdhip64" if hip else "cudart64_"
         pattern = "amdhip64*.dll" if hip else "cudart64_*.dll"
         paths = _loaded_windows_modules(prefix) + sorted(

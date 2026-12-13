@@ -1075,7 +1075,6 @@ def test_flux3_launch_oom_propagates_without_latching(engaged, kernel, exc):
     G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
     with pytest.raises(type(exc)):
         _run_flux3(mode, single, _flux3_inputs(torch.float32))
-    # no stock retry on the same device; the next call still tries the kernels
     assert not G._FAILED[0] and G.STATS["fallback"] == 0
 
 
@@ -1122,7 +1121,6 @@ def test_flux3_key_launch_failure_frees_the_fused_query(engaged, monkeypatch):
     G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
     _run_flux3(mode, single, inputs)
     assert seen["n"] == 2 and G._FAILED[0]
-    # the stock fallback ran without the successful fused Q still referenced
     assert live and live[0] is False
 
 

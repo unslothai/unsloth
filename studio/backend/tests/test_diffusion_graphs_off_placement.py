@@ -425,8 +425,6 @@ def test_an_unrefined_graph_free_small_host_plan_never_wins(monkeypatch):
 
 
 def test_an_unguided_graph_free_record_never_displaces_a_guided_split_peak(pipe, monkeypatch):
-    # the phase-less unguided record reads a larger denoise reserve than the guided split: it must still not win, or
-    # every guided render sizes from the flat estimate
     _prime(
         "step",
         2488,
@@ -441,8 +439,6 @@ def test_an_unguided_graph_free_record_never_displaces_a_guided_split_peak(pipe,
 
 
 def test_a_graph_free_peak_too_large_for_any_group_never_adds_residency(pipe):
-    # streamed, so graphs stay off: a graph-free peak that leaves no room for a resident group must not keep the
-    # envelope's groups, sized from the smaller graph peak (a larger learned peak never adds residency)
     _prime("step", 2488)
     _prime("off", 4100)
     below = _place(pipe)

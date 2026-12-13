@@ -64,7 +64,6 @@ def _bounded_attention(
             if mask is not None and mask.shape[-2] != 1:
                 part_mask = mask[..., start : start + rows, :]
             if causal_offset is not None:
-                # The segment can see all preceding segments, then a triangle over its own keys.
                 causal = torch.arange(key.shape[1], device = query.device)[None, :] <= (
                     causal_offset
                     + start
@@ -82,8 +81,6 @@ def _bounded_attention(
     if whole and int8_takes_whole(
         dispatch, query, key, value, attn_mask = None, dropout_p = 0.0, **kwargs
     ):
-        # the INT8 kernel builds no scores, and 512-row parts would fall below its token floor; a kernel that fails
-        # at launch runs the bounded parts, not torch's attention on the whole query
         return whole_query_int8(
             dispatch,
             query,

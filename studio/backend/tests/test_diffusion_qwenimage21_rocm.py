@@ -321,5 +321,4 @@ def test_processor_keeps_chunks_after_a_failed_int8_launch(monkeypatch):
     with torch.inference_mode():
         patched(attn, torch.randn(1, 1100, 16))
     D._DECISIONS.clear()
-    # the failed kernel's fallback is the processor's own 512-row chunks, not SDPA on the whole query
     assert native == [512, 512, 76]

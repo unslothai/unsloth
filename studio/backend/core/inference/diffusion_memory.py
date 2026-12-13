@@ -5092,12 +5092,6 @@ def refine_plan_from_loaded_weights(
                     off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
                 finally:
                     starved = pipe.__dict__.pop(_STARVED_HEADROOM_ATTR, None)
-                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
-                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
-                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
-                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
-                # small-host plan keeping its flat figure) never wins; nor does one read from an unguided-only record
-                # over a guided envelope (guided renders would size from the flat estimate).
                 if (
                     _headroom_mib(off) > 0
                     and _denoiser_partly_streamed(off)
@@ -5112,8 +5106,7 @@ def refine_plan_from_loaded_weights(
                         )
                     )
                 ) or (
-                    # the graph-free peak leaves no room for any group, yet the refined envelope keeps groups sized
-                    # from a smaller reserve: graphs stay off here, so stream as the graph-free read says
+                    # graph-free peak leaves no room for a group, yet the envelope sized groups from a smaller reserve
                     starved is not None
                     and _headroom_mib(off) == 0
                     and _denoiser_partly_streamed(off)
@@ -5141,7 +5134,6 @@ def refine_plan_from_loaded_weights(
 
 # Set on a pipe placed from the graph-free learned peak: arm_graphs_after_placement then keeps graphs off.
 PLANNED_GRAPHS_OFF_ATTR = "_unsloth_planned_graphs_off"
-# Transient, per refinement: (reserve read, unguided-only) when that reserve left no room for any resident group.
 _STARVED_HEADROOM_ATTR = "_unsloth_starved_headroom"
 # 0 = always size a graphs-on load from the envelope of both graph modes (the pre-fix behaviour).
 GRAPHS_OFF_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_GRAPHS_OFF_PLACEMENT"
@@ -6124,8 +6116,7 @@ def _refine_plan_from_loaded_weights(
             estimates["te_yields_to_edit"] = True
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
             if learned:
-                # a learned peak leaves no room for any group: refine_plan_from_loaded_weights must not read this as
-                # no reserve at all (a static seed is left out: it may also have a lower streamed figure)
+                # no room for any group at a learned peak: refine_plan_from_loaded_weights must not read as no reserve
                 try:
                     pipe.__dict__[_STARVED_HEADROOM_ATTR] = (int(headroom), bool(cfg_off_only))
                 except Exception:  # noqa: BLE001

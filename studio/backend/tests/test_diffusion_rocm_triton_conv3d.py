@@ -1272,8 +1272,6 @@ def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
 
 
 def _hip_refusal_holding(store):
-    """A Triton launch that allocated its output, then got a HIP code-2 refusal: the tensor lives in its frame."""
-
     def conv3d(x, w, b, stride, padding, dilation):
         import weakref
 
@@ -1302,9 +1300,7 @@ def test_hip_runtime_oom_fallback_frees_the_failed_launch_and_clears_the_error(
     stock = torch.nn.Conv3d._conv_forward
 
     def miopen(self, input, weight, bias):
-        alive.append(
-            store[-1]() is not None
-        )  # MIOpen allocates now: the failed output must be gone
+        alive.append(store[-1]() is not None)
         return stock(self, input, weight, bias)
 
     monkeypatch.setattr(torch.nn.Conv3d, "_conv_forward", miopen)
@@ -1342,7 +1338,6 @@ def test_hip_runtime_oom_in_conv_child_clears_the_pending_error(cold, monkeypatc
 
 
 def _half_loaded_kernel(monkeypatch, error):
-    """Installed Triton's CompiledKernel under a simulated driver whose first module load raises ``error``."""
     from unittest import mock
 
     tc = pytest.importorskip("triton.compiler.compiler")
@@ -1392,9 +1387,7 @@ def test_a_legacy_manifest_drops_hip_refusal_verdicts_once(cold):
     os.makedirs(os.path.dirname(path), exist_ok = True)
     oom = "RuntimeError: Triton Error [HIP]:  Code: 2, Messsage: out of memory"
     fault = "RuntimeError: Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access"
-    with open(
-        path, "w", encoding = "utf-8"
-    ) as f:  # written before a HIP refusal stopped leaving a verdict
+    with open(path, "w", encoding = "utf-8") as f:
         json.dump(
             {
                 "keys": ["ok"],

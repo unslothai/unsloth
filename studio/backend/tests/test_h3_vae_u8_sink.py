@@ -252,7 +252,6 @@ def test_a_refused_encoder_thread_keeps_the_sink_decode(monkeypatch):
     session = _open(pipe)
     _refuse_thread_start(monkeypatch)
     frames = _render(pipe, session, z)
-    # the stream is optional: the decode completes and the normal export encodes the clip
     assert session.sink_passes == 1 and torch.equal(frames, reference)
     assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
     assert vse.STATS["last"] == "encoder start failed: RuntimeError"
@@ -267,7 +266,6 @@ def test_a_refused_encoder_thread_keeps_the_passive_stream_closable(monkeypatch)
     _refuse_thread_start(monkeypatch)
     frames = _render(pipe, session, z)
     assert session.sink_passes == 0 and torch.equal(frames, reference)
-    # close() must not join a thread that never started
     assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
     assert vse.STATS["last"] == "encoder start failed: RuntimeError"
 

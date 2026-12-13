@@ -99,8 +99,7 @@ def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: 
 def whole_query_int8(
     dispatch: Any, query: Any, key: Any, value: Any, bounded: Any, **kwargs: Any
 ) -> Any:
-    """The INT8 route on the whole query; a kernel that fails at launch runs ``bounded`` (the caller's chunked call),
-    never torch's attention on every row."""
+    """Whole-query INT8 route; if its kernel fails at launch, ``bounded`` runs, never torch attention on every row."""
     from .diffusion_int8_attention import query_fallback
     with query_fallback(query, bounded):
         return dispatch(query, key, value, **kwargs)

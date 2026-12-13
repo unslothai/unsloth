@@ -333,7 +333,6 @@ def test_bounded_processor_stays_routable():
 
 
 def _failing_int8_kernel(monkeypatch):
-    """The real route, dispatch and INT8 call; the verified kernel fails at launch. Returns the native query lengths."""
     from core.inference import diffusion_int8_attention as I8
     from core.inference import diffusion_int8_attention_dispatch as D
 
@@ -370,5 +369,4 @@ def test_a_failed_int8_launch_keeps_the_bounded_attention(monkeypatch):
             q, k, k, D.routed_dispatch_attention_fn, backend = route, parallel_config = None
         )
     D._DECISIONS.clear()
-    # never torch's attention on all 1100 rows: the 512-row parts the processor bounds math SDPA to
     assert native == [512, 512, 76] and out.shape == q.shape

@@ -383,8 +383,7 @@ def _launch_failed(
     raise_oom: bool = False,
 ) -> None:
     if _is_oom(exc):
-        # FLUX.3: re-raised (stock ops would allocate more on the same device) so the caller's memory recovery sees
-        # it; either way no latch, the next call tries the kernel again.
+        # FLUX.3 re-raises (stock ops would allocate more on this device); no latch either way.
         if raise_oom:
             raise exc
         _log().info(
@@ -1000,7 +999,7 @@ def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
             if fused_q is not None:
                 fused_k = _fused_norm_real_rope(key, attn.norm_k, cos, sin)
         if fused_k is None:
-            fused_q = None  # a K failure after Q: free it before stock's fp32 copies
+            fused_q = None  # free fused Q before stock's fp32 copies
             STATS["fallback"] += 1
             query = attn.norm_q(query.float())
             key = attn.norm_k(key.float())

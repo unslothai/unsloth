@@ -518,7 +518,6 @@ def _consume_launch_error() -> None:
 
 
 def _reset_unloaded_kernels() -> None:
-    # an OOM in Triton's module load leaves a half-loaded cached kernel; the caller's retry must reload it
     try:
         from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
         k = _kernels()

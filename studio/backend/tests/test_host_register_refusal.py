@@ -68,8 +68,6 @@ def test_the_resolver_asks_the_runtime_torch_runs_on(monkeypatch, tmp_path, hip,
 
 @pytest.mark.parametrize("hip, dll", [("7.1", "amdhip64_7.dll"), (None, "cudart64_13.dll")])
 def test_windows_resolver_uses_the_runtime_dll_the_process_mapped(monkeypatch, tmp_path, hip, dll):
-    # ROCm SDK and split CUDA wheels load the runtime from outside torch\lib; an empty torch\lib must not leave
-    # the pending error uncleared.
     import ctypes
     import sys
 

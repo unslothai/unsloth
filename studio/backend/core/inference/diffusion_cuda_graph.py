@@ -4169,7 +4169,6 @@ def wrappers_over(model: Any) -> tuple:
 def _holds_graphs(handle: Any) -> bool:
     if getattr(handle, "cache", None):
         return True
-    # A split's segment graphs live in their own caches, beside the (possibly empty) per-block ones.
     if any(getattr(seg, "cache", None) for seg in getattr(handle, "segments", None) or ()):
         return True
     fallback = getattr(handle, "fallback_handle", None)

@@ -218,7 +218,6 @@ _LOADED: dict = {}
 # (device index, head dim) -> why the CUDA kernel cannot run there (NVRTC, compile, module load or launch error)
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
-# (query, fallback): the 16-bit call for a kernel that fails on exactly this query (``query_fallback``)
 _QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_int8_query_fallback", default = None
 )
@@ -1859,8 +1858,7 @@ def int8_attention_impl(
 
 @contextlib.contextmanager
 def query_fallback(query: Any, fallback: Callable) -> Any:
-    """For a caller that hands the kernel more rows than it would give torch's attention: an eager call on ``query``
-    that does not run the kernel runs ``fallback()`` (the caller's bounded call) instead of attention on every row."""
+    """Eager calls on ``query`` that the kernel does not run call ``fallback()``, not torch attention on every row."""
     token = _QUERY_FALLBACK.set((query, fallback))
     try:
         yield

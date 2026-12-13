@@ -67,7 +67,6 @@ def _kernel() -> Optional[Callable]:
         import triton.language as tl
     except Exception:  # noqa: BLE001
         return None
-    # an importable stub (no jit, no backend) is no Triton
     if not callable(getattr(triton, "jit", None)):
         return None
 

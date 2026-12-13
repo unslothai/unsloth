@@ -406,14 +406,13 @@ class StreamEncode:
         return True
 
     def _start_encoder(self) -> bool:
-        """The encoder thread, published only once it started: close() never joins a thread that never ran, and a
-        refused start drops the optional stream instead of failing the decode."""
+        """Publish the thread only once started: close() must never join a thread that never ran."""
         if self._thread is not None:
             return True
         thread = threading.Thread(target = self._encode, name = "video-stream-encode", daemon = True)
         try:
             thread.start()
-        except Exception as exc:  # noqa: BLE001 - no thread to spare: the normal export encodes the clip
+        except Exception as exc:  # noqa: BLE001
             self.invalidate(f"encoder start failed: {type(exc).__name__}")
             return False
         self._thread = thread

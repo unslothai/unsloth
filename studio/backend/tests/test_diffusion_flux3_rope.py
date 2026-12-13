@@ -297,7 +297,6 @@ def test_launch_oom_and_sticky_errors_propagate_and_keep_fusion(monkeypatch, exc
     freqs = _freqs(6, 8)
     with pytest.raises(type(exc)):
         fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
-    # raised, so no stock retry on the failing device; the next call still tries the fused kernel
     assert not fr._FAILED[0]
     with pytest.raises(type(exc)):
         fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)

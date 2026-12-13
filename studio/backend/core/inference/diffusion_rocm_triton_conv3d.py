@@ -266,11 +266,10 @@ def _hip_oom(exc: BaseException) -> bool:
 
 
 def reset_unloaded_kernels(objs: Any) -> int:
-    """An OOM inside Triton's module load leaves the cached ``CompiledKernel`` with its launcher set and no
-    module, so later calls skip the load and launch ``function=None``: clear those so the next call reloads."""
+    """Clear cached Triton kernels that an OOM in module load left with a launcher but no module, so they reload."""
     n = 0
     for obj in objs:
-        for _ in range(4):  # an autotuner / heuristics wrapper holds the JITFunction as ``fn``
+        for _ in range(4):
             if obj is None or hasattr(obj, "device_caches"):
                 break
             obj = getattr(obj, "fn", None)
@@ -302,14 +301,13 @@ def _vendored_jit_objects() -> list:
 
 
 def _consume_hip_error() -> None:
-    """Triton's HIP launcher raises without clearing the runtime error: left pending, the next launch raises it.
-    A refusal during the module load also leaves a half-loaded cached kernel, reset here so the retry reloads."""
+    """Triton's HIP launcher leaves its runtime error pending: clear it, or the next launch raises it."""
     from .host_pinning import consume_cuda_error
 
     consume_cuda_error()
     try:
         reset_unloaded_kernels(_vendored_jit_objects())
-    except Exception:  # noqa: BLE001 - an unexpected Triton layout: nothing to reset
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -416,7 +414,6 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
                 raise
             checked = None
         if checked is None:
-            # MIOpen runs after the handler: the traceback no longer holds the failed check's tensors
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
@@ -483,7 +480,6 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
                         repr(exc)[:300],
                     )
         if y is None:
-            # MIOpen runs after the handler: the traceback no longer holds the failed launch's output / packed input
             return original(input, weight, bias)
         COUNTS["routed"] += 1
         return y
@@ -556,8 +552,7 @@ def _gated() -> bool:
     return prebuild_enabled() and _manifest_path() is not None
 
 
-# 2: a HIP allocation refusal leaves no verdict. Older manifests recorded one as a failed self-check or a
-# refused variant, so their negative entries are dropped once and rechecked; passes and real faults stay.
+# 2: a HIP refusal leaves no verdict; older negative entries are dropped once and rechecked.
 MANIFEST_VERSION = 2
 
 
