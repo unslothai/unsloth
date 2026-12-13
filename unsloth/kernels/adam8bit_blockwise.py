@@ -557,7 +557,8 @@ def _adam8bit_multi_kernel(
     one = tl.full((ROWS, 1), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
     if CLIP:
-        g = _clip(g, CLIP_SCALE, DTYPE, EXACT)
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
@@ -653,7 +654,8 @@ def _adam32bit_multi_kernel(
     one = tl.full((1,), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
     if CLIP:
-        g = _clip(g, CLIP_SCALE, DTYPE, EXACT)
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
