@@ -500,7 +500,6 @@ def test_fused_lora_epilogue_matches_fp64(monkeypatch, dtype, r, alpha):
     assert fused.dtype == split.dtype == dtype and fused.shape == split.shape == (M, N)
     err_fused = (fused.double() - ref).abs()
     err_split = (split.double() - ref).abs()
-    # Only the final 16-bit rounding is left: within half an ulp of the output.
     ulp = torch.finfo(dtype).eps * ref.abs().clamp_min(torch.finfo(dtype).tiny)
     assert bool((err_fused <= ulp * 0.5 + 1e-6).all()), (err_fused / ulp).max()
     assert err_fused.mean() <= err_split.mean() * 1.001

@@ -567,7 +567,7 @@ if triton is not None:
         stride_lbr,
         stride_lbn,
         ALPHA: tl.constexpr,
-        BLOCK_R: tl.constexpr,  # >= 16 (smallest tl.dot)
+        BLOCK_R: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
