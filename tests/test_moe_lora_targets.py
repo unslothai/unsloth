@@ -862,3 +862,26 @@ def test_mlp_experts_regex_still_discovers_sibling_experts():
     assert get_moe_target_parameters(
         _SiblingExpertMoeModel(), r".*mlp\.experts\.(gate_up_proj|down_proj)"
     ) == ["experts.gate_up_proj", "experts.down_proj"]
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"thinker\.model\.layers\.\d+\.mlp\.(gate_proj|up_proj|down_proj)",
+        r"^thinker\..*\.(q_proj|gate_proj|up_proj|down_proj)$",
+    ],
+)
+def test_text_core_probe_keeps_the_wrapper_prefix(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    core = _FakeMoeModel()
+    core.model = torch.nn.Module()
+    core.model.layers = torch.nn.ModuleList([torch.nn.Module() for _ in range(2)])
+    for layer in core.model.layers:
+        layer.mlp = _Mlp()
+    del core.mlp
+    assert get_moe_target_parameters(core, target_modules) is None
+    assert get_moe_target_parameters(core, target_modules, path_prefix = "thinker.") == [
+        "mlp.experts.gate_up_proj",
+        "mlp.experts.down_proj",
+    ]
