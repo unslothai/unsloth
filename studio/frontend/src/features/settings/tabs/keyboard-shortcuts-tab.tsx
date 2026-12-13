@@ -108,7 +108,6 @@ function IconButton({
   );
 }
 
-/** The ⇧⌘O key cap. */
 function Chord({ label, note }: { label: string; note?: string }) {
   const cap = (
     <span className="inline-flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center rounded-full bg-muted px-[calc(11px*var(--ui-space-scale,1))] text-ui-13 font-medium tabular-nums text-muted-foreground">
@@ -295,7 +294,7 @@ export function KeyboardShortcutsTab() {
     setRecording({ id: def.id, slot });
   };
 
-  // Clears both chords rather than switching the action off, so the row shows only "+" afterwards.
+  // Clears both chords rather than switching the action off.
   const removeShortcut = (id: ShortcutId) => {
     if (recording?.id === id) stopRecording();
     setJustRecorded(null);
@@ -360,11 +359,9 @@ export function KeyboardShortcutsTab() {
     </div>
   );
 
-  // Send message is a behaviour choice, not a chord: only its dropdown, flush right, nothing to remove.
   const renderSendRow = (def: ShortcutDef) => {
     const label = t(def.labelKey);
-    // No "+" here, but a chord saved before the row went dropdown-only still fires, so it stays
-    // visible with edit and remove until it is gone.
+    // Dropdown-only, but a chord saved before that still fires, so it stays editable and removable.
     const legacySlots = SHORTCUT_SLOTS.filter(
       (slot) =>
         (recording?.id === def.id && recording.slot === slot) ||
@@ -476,7 +473,6 @@ export function KeyboardShortcutsTab() {
       !isBrowserUnreachableBinding(recordedValue, mac);
 
     const recordingSlot = isRecording ? recording.slot : null;
-    // A removed row (no chord in force) lists nothing but "+".
     const shownSlots = SHORTCUT_SLOTS.filter(
       (slot) =>
         slot === recordingSlot || resolveBinding(overrides, def.id, slot),
@@ -538,7 +534,6 @@ export function KeyboardShortcutsTab() {
           icon={PlusSignIcon}
           label={`${t("settings.keyboardShortcuts.addShortcut")}: ${label}`}
           onClick={() => addShortcut(def, freeSlot)}
-          // Hover-only beside a chord, as the pencil's companion; always shown on an empty row.
           className={
             lines.length > 0
               ? "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
@@ -546,7 +541,6 @@ export function KeyboardShortcutsTab() {
           }
         />
       );
-      // "+" trails the last line; with none it takes its own.
       const last = lines.length - 1;
       if (last >= 0) {
         lines[last] = (

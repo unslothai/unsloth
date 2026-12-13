@@ -595,7 +595,6 @@ def run_shortcut_recorder(page) -> None:
     reset_all = page.get_by_role("button", name = "Reset all to defaults")
     click_forced(reset_all, timeout = 15000)
     until(page, f"() => ({stored_js})() === null")
-    # Hidden again once nothing differs from the defaults.
     reset_all.wait_for(state = "detached", timeout = 5000)
     state["reset"] = {"stored": page.evaluate(stored_js), "pencils": pencil.count()}
     report["shortcut_recorder"] = state
