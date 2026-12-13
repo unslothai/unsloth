@@ -8612,9 +8612,14 @@ def _tp_train_sampler(trainer, dp_size, dp_rank):
     if getattr(total, "__module__", None) == "transformers.trainer":
 
         @functools.wraps(total)
-        def total_batch_size(*args, **kwargs):
+        def total_batch_size(
+            args = None,
+            *_,
+            **__,
+        ):
+            args = trainer.args if args is None else args
             replicas = 1 if trainer.accelerator.split_batches else dp_size
-            return trainer._train_batch_size * trainer.args.gradient_accumulation_steps * replicas
+            return trainer._train_batch_size * args.gradient_accumulation_steps * replicas
 
         trainer.__dict__["get_total_train_batch_size"] = total_batch_size
     get_sampler = getattr(trainer, "_get_train_sampler", None)
