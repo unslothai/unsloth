@@ -32,9 +32,6 @@ def _fake_rocm(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
 def test_consumer_rdna_runs_the_gfx1201_head_dim_128_config(monkeypatch, arch):
-    """Qwen-Image-2.1 1024^2 joint length (4096 queries, 4160 keys, 32 heads), 49-config sweeps: RX 9060 XT ran the
-    R9700 config fastest (5.19-5.85 ms per call vs 16.5 ms AOTriton flash); RX 7900 XTX ran it at 3.88 ms (best 3.77)
-    vs 11.38 ms. Rel L2 vs SDPA 0.0112 on both."""
     _fake_rocm(monkeypatch, arch)
     assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1201"][128]
     assert I.device_config(0, 64) is None
@@ -44,7 +41,6 @@ def test_consumer_rdna_runs_the_gfx1201_head_dim_128_config(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
 def test_consumer_rdna_linux_auto_races_qwen_image_21_only(arch):
-    # FLUX.3 / Krea-2 / Z-Image / Wan were not measured there: they keep the incumbent
     assert D.ROCM_AUTO_DITS[(arch, "linux")] == frozenset({Q21})
     assert (arch, "win32") not in D.ROCM_AUTO_DITS
 
