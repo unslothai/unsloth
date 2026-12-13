@@ -7,6 +7,7 @@ Unsloth's configs turn it into -1 (no limit). CPU only: the trainer runs in a su
 """
 
 import ast
+import importlib.util
 import json
 import os
 import subprocess
@@ -115,15 +116,16 @@ print("RESULT " + json.dumps(result))
 """
 
 
+_HAS_MLX = sys.platform == "darwin" and importlib.util.find_spec("mlx") is not None
+_NOT_CPU_ENV = ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_GPU_PATH")
+
+
+@pytest.mark.skipif(_HAS_MLX, reason = "MLX is selected ahead of the CPU backend")
 def test_cpu_backend_trainer_accepts_max_steps_none(tmp_path):
     from tests._tiny_fixture_revisions import REVISIONS
 
     repo = "hf-internal-testing/tiny-random-LlamaForCausalLM"
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_GPU_PATH")
-    }
+    env = {k: v for k, v in os.environ.items() if k not in _NOT_CPU_ENV}
     env.update(
         CUDA_VISIBLE_DEVICES = "",
         UNSLOTH_FORCE_CPU = "1",
@@ -154,6 +156,7 @@ _MLX_SCRIPT = r"""
 import json, sys
 import unsloth
 assert unsloth.__file__.startswith(sys.argv[1]), unsloth.__file__
+assert unsloth.DEVICE_TYPE == "mlx", unsloth.DEVICE_TYPE
 import trl
 from unsloth import UnslothTrainingArguments
 
@@ -174,12 +177,10 @@ print("RESULT " + json.dumps(result))
 """
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin" or not __import__("importlib").util.find_spec("mlx"),
-    reason = "MLX backend: Apple Silicon only",
-)
+@pytest.mark.skipif(not _HAS_MLX, reason = "MLX backend: Apple Silicon only")
 def test_mlx_configs_accept_max_steps_none(tmp_path):
-    env = dict(os.environ, PYTHONPATH = str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    env = {k: v for k, v in os.environ.items() if k not in _NOT_CPU_ENV + ("UNSLOTH_FORCE_CPU",)}
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")
     process = subprocess.run(
         [sys.executable, "-c", _MLX_SCRIPT, str(ROOT), str(tmp_path)],
         capture_output = True,
