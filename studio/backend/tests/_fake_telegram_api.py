@@ -137,6 +137,7 @@ class FakeTelegram:
         path: str,
         caption: str = "",
         from_id: int = OWNER_ID,
+        media_group: Optional[str] = None,
     ) -> dict:
         fid, size = self._register_file(path)
         photo = [
@@ -145,6 +146,8 @@ class FakeTelegram:
         fields: dict[str, Any] = {"photo": photo}
         if caption:
             fields["caption"] = caption
+        if media_group:
+            fields["media_group_id"] = media_group
         return self._push({"message": self._message(from_id, None, **fields)})
 
     def sent_after(self, seq: int) -> list[dict]:

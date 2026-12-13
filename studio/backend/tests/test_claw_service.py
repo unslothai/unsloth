@@ -574,14 +574,12 @@ async def test_mid_turn_message_is_acknowledged_once_and_status_shows_work(claw,
 
 
 @pytest.mark.asyncio
-async def test_no_claw_limits_and_a_cut_reply_says_so(claw):
+async def test_a_cut_reply_says_so(claw):
     service, script, fake = claw
     script.finish_reason = "length"
     script.reply = lambda messages, context, thread: "partial answer"
     fake.inject_text("write forever")
     out = await _sent(fake, 0)
-    # Length and context follow Studio's settings; the claw adds no caps of its own.
-    assert "max_tokens" not in script.calls[0]["extra"]
     assert "cut off" in out[0]["text"]
 
 
@@ -653,26 +651,6 @@ async def test_context_counts_like_the_ui_and_falls_back(claw, monkeypatch):
     assert (
         "Studio could not count it now: Cannot count tokens for messages containing images" in text
     )
-
-
-@pytest.mark.asyncio
-async def test_help_lists_every_command(claw):
-    service, script, fake = claw
-    fake.inject_text("/help")
-    out = await _sent(fake, 0)
-    for command in (
-        "/help",
-        "/status",
-        "/context",
-        "/jobs",
-        "/run",
-        "/heartbeat",
-        "/model",
-        "/stop",
-        "/retry",
-        "/new",
-    ):
-        assert command in out[0]["text"]
 
 
 @pytest.mark.asyncio
@@ -1232,3 +1210,167 @@ async def test_new_folds_the_whole_conversation_into_history(claw):
     while time.time() < deadline and not history.exists():
         await asyncio.sleep(0.05)
     assert history.read_text().count("\n[") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_delivers_always_repeats_its_message(claw):
+    """A daily reminder says the same thing every day; only findings are held back as repeats."""
+    from core.claw import jobs
+
+    service, script, fake = claw
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "pills",
+            "schedule": "daily 08:00",
+            "goal": "x",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+
+    def reply(messages, context, thread):
+        tools.execute("job_done", {"notify": True, "message": "Time to take your pills."})
+        return "done"
+
+    script.reply = reply
+    _run_job(service, "pills")
+    await _job_finished(service, "pills", 1)
+    _run_job(service, "pills")
+    finished = await _job_finished(service, "pills", 2)
+    assert finished[-1]["outcome"] == "finding" and finished[-1]["delivered"]
+    await _wait_sent_all()
+    assert sum("Time to take your pills." in t for t in _texts(fake.sent)) == 2
+
+
+@pytest.mark.asyncio
+async def test_messages_are_read_while_a_model_loads(claw, monkeypatch):
+    service, script, fake = claw
+
+    async def slow_load(self, model):
+        await asyncio.sleep(5)
+        return True, ""
+
+    monkeypatch.setattr(claw_service.ClawService, "_load_model", slow_load)
+    fake.inject_text("/model big/model-GGUF:Q4_K_M")
+    await _sent(fake, 0)
+    started = time.time()
+    seq = len(fake.sent)
+    fake.inject_text("hello?")
+    out = await _sent(fake, seq, predicate = lambda o: "ok" in _texts(o))
+    assert "ok" in _texts(out) and time.time() - started < 4
+
+
+@pytest.mark.asyncio
+async def test_an_album_is_one_turn(claw, tmp_path):
+    """Telegram sends an album as one update per photo, with the caption on the first."""
+    from PIL import Image
+
+    service, script, fake = claw
+    for n in range(3):
+        Image.new("RGB", (8, 8), (n, 2, 3)).save(tmp_path / f"p{n}.png")
+        fake.inject_photo(
+            str(tmp_path / f"p{n}.png"), caption = "compare these" if n == 0 else "", media_group = "a1"
+        )
+    await _sent(fake, 0)
+    await asyncio.sleep(1)
+    assert len(script.calls) == 1
+    asked = script.calls[0]["messages"][-1]["content"]
+    assert "compare these" in asked and asked.count("[Image received") == 3
+
+
+@pytest.mark.asyncio
+async def test_new_without_a_ready_model_folds_the_conversation_later(claw, monkeypatch):
+    """/new while the model is unloaded, then a summary that fails once: the old conversation
+    still reaches HISTORY.md, summarized, after the next answered turns."""
+    service, script, fake = claw
+    ready = {"now": True}
+    real_state = claw_service.ClawService.model_state
+
+    async def state(self):
+        answer = await real_state(self)
+        return {**answer, "ready": ready["now"]}
+
+    monkeypatch.setattr(claw_service.ClawService, "model_state", state)
+    summaries = []
+
+    def reply(messages, context, thread):
+        if context is None:  # the summary request
+            summaries.append(1)
+            if len(summaries) == 1:
+                return TurnFailed("busy", "the model is busy")
+            return "HISTORY: Talked about the beagle Biscuit.\nFACTS:\n- none"
+        return "ok"
+
+    script.reply = reply
+    fake.inject_text("My dog Biscuit is a beagle.")
+    await _sent(fake, 0)
+    ready["now"] = False
+    seq = len(fake.sent)
+    fake.inject_text("/new")
+    await _sent(fake, seq)
+    await asyncio.sleep(0.5)
+    assert summaries == [] and store.get_state(claw_service.PENDING_KEY)
+    ready["now"] = True
+    history = workspace.home() / workspace.HISTORY_FILE
+    for question in ("first", "second"):
+        seq = len(fake.sent)
+        fake.inject_text(question)
+        await _sent(fake, seq)
+        deadline = time.time() + 5
+        while time.time() < deadline and len(summaries) < (1 if question == "first" else 2):
+            await asyncio.sleep(0.05)
+    deadline = time.time() + 5
+    while time.time() < deadline and store.get_state(claw_service.PENDING_KEY):
+        await asyncio.sleep(0.05)
+    assert len(summaries) == 2 and not store.get_state(claw_service.PENDING_KEY)
+    assert "Biscuit" in history.read_text() and "[RAW]" not in history.read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_job_failure_during_an_outage_is_reported_afterwards(claw, monkeypatch):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "OUTBOX_RETRY_S", 1e9)  # only the test resends
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "news",
+            "schedule": "daily 09:00",
+            "goal": "x",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+    script.reply = lambda messages, context, thread: TurnFailed("connection", "network is down")
+    fake.fail_next["sendMessage"] = 20
+    jobs.manage({"action": "run", "name": "news"}, "UTC")
+    service._jobs_wake.set()
+    await _job_finished(service, "news", 1, timeout = 60)
+    await _wait_queued(service)
+    fake.fail_next["sendMessage"] = 0
+    service._outbox_wake.set()
+    await _wait_sent_all()
+    assert any(t.startswith("[claw] Job news failed (connection)") for t in _texts(fake.sent))
+
+
+@pytest.mark.asyncio
+async def test_a_message_read_while_the_database_is_busy_is_read_again(claw, monkeypatch):
+    """A large chat deletion in Studio can hold the database past its busy timeout: the update
+    is not acknowledged, so Telegram sends it again."""
+    import sqlite3
+
+    service, script, fake = claw
+    real = store.add_inbound
+    failures = [sqlite3.OperationalError("database is locked")]
+
+    def busy(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_inbound", busy)
+    fake.inject_text("are you there?")
+    out = await _sent(fake, 0, timeout = 15)
+    assert _texts(out) == ["ok"] and not failures

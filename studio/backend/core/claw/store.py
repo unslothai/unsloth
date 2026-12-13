@@ -256,6 +256,11 @@ def _insert_outbox(conn: sqlite3.Connection, entry: dict) -> None:
     )
 
 
+def queue_outbox(entry: dict) -> None:
+    with connect() as conn:
+        _insert_outbox(conn, entry)
+
+
 def pending_outbox() -> list[dict]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM claw_outbox ORDER BY created_at, rowid").fetchall()

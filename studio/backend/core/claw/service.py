@@ -33,6 +33,8 @@ OFFSET_STATE_KEY = "telegram_offset"
 BOUNDARY_PREFIX = "boundary:"
 USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
+# Conversations left with /new and not folded into memory yet: {thread id: failed tries}.
+PENDING_KEY = "consolidate_pending"
 
 OUTBOX_RETRY_S = 20.0
 WATCHDOG_S = 120.0
@@ -43,6 +45,10 @@ TEXT_INLINE_BYTES = 12 * 1024
 IMAGE_INLINE_BYTES = 8 * 1024 * 1024
 JOB_POLL_S = 15.0
 ACK_AFTER_S = 20.0
+# Telegram sends an album as one update per photo, the caption with the first.
+ALBUM_WAIT_S = 2.0
+# Transcript budget for a summary when the model's window is unknown (a connection model).
+SUMMARY_TOKENS = 32768
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
 JOB_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image"]
@@ -106,6 +112,7 @@ class ClawService:
         self._model_notice_sent = False
         self._model_loading_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+        self._memory_lock = asyncio.Lock()
 
     # --- events ----------------------------------------------------------------------------
 
@@ -387,8 +394,19 @@ class ClawService:
     def timezone(self) -> str:
         return str(self.config.get("timezone") or "UTC")
 
-    async def notify(self, text: str) -> None:
-        """A system notice to the owner, never presented as the assistant's reply."""
+    async def notify(
+        self,
+        text: str,
+        durable: bool = False,
+    ) -> None:
+        """A system notice to the owner, never presented as the assistant's reply. A durable one
+        (a failure the owner must hear about) goes through the outbox, so the outage that caused
+        the failure cannot also lose the notice."""
+        if durable:
+            entry = {"bot_id": self.bot_id, "chat_id": self.owner_chat, "source": "notice"}
+            await asyncio.to_thread(store.queue_outbox, {**entry, "steps": [{"plain": text}]})
+            self._outbox_wake.set()
+            return
         if self.client is None:
             return
         try:
@@ -449,6 +467,8 @@ class ClawService:
             try:
                 if "file" in step:
                     await self.client.upload_file(row["chatId"], step["file"], step["caption"])
+                elif "plain" in step:
+                    await self.client.send_plain(row["chatId"], step["plain"])
                 else:
                     await self.client.send_html_chunk(row["chatId"], step["html"])
             except Exception as exc:
@@ -567,7 +587,11 @@ class ClawService:
                 f"[claw] Got it. I'm still on your previous request ({minutes} min so far) and will "
                 "read this right after. /stop cancels the current one."
             )
-        self._lane_wake.set()
+        if message.get("media_group_id"):
+            # The rest of the album lands first, so one turn sees every photo and the caption.
+            asyncio.get_running_loop().call_later(ALBUM_WAIT_S, self._lane_wake.set)
+        else:
+            self._lane_wake.set()
 
     async def _download(self, message: dict) -> list[dict]:
         targets = []
@@ -992,7 +1016,8 @@ class ClawService:
             else:
                 await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await self.notify(
-                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. Send /retry to try again."
+                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. Send /retry to try again.",
+                    durable = True,
                 )
                 self.emit("error", f"Turn failed: {failure.code}: {failure.message}")
         except asyncio.CancelledError:
@@ -1001,11 +1026,15 @@ class ClawService:
                 raise
             logger.exception("claw: chat turn was cancelled from below")
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
-            await self.notify("[claw] The reply was interrupted. Send /retry to try again.")
+            await self.notify(
+                "[claw] The reply was interrupted. Send /retry to try again.", durable = True
+            )
         except Exception as exc:
             logger.exception("claw: chat turn crashed")
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
-            await self.notify(f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.")
+            await self.notify(
+                f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.", durable = True
+            )
             self.emit("error", f"Turn crashed: {exc}")
         finally:
             typing.cancel()
@@ -1125,19 +1154,58 @@ class ClawService:
         )
 
     async def _maybe_consolidate(self, thread_id: str, result, state: dict) -> None:
+        # In the background: folding old turns into memory must not hold up the next message.
+        if await asyncio.to_thread(store.get_state, PENDING_KEY):
+            self._spawn(self._fold_pending(), "claw-consolidate")
         context = state.get("context")
         used = (result.usage or {}).get("prompt_tokens") or 0
         share = float((self.config.get("memory") or {}).get("consolidate_at") or 0.6)
         if not context or not used or used < share * context:
             return
-        # In the background: folding old turns into memory must not hold up the next message.
         self._spawn(self.consolidate(thread_id, int(context)), "claw-consolidate")
+
+    async def _fold_pending(self) -> None:
+        """Fold the conversations left with /new into memory. One that cannot be summarized now
+        (no model ready, a failed request) waits for the next answered turn; after three failed
+        tries a stub entry records it."""
+        state = await self.model_state()
+        if not state["ready"]:
+            return
+        for thread_id in list(await asyncio.to_thread(store.get_state, PENDING_KEY, {})):
+            failures = (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).get(thread_id)
+            if failures is None:
+                continue  # folded meanwhile by another pass
+            done = await self.consolidate(
+                thread_id,
+                int(state.get("context") or SUMMARY_TOKENS),
+                keep_tail = 0,
+                give_up = failures >= 2,
+            )
+            await asyncio.to_thread(self._set_pending, thread_id, None if done else failures + 1)
+
+    def _set_pending(self, thread_id: str, failures: Optional[int]) -> None:
+        pending = store.get_state(PENDING_KEY, {})
+        if failures is None:
+            pending.pop(thread_id, None)
+        else:
+            pending[thread_id] = failures
+        store.set_state(PENDING_KEY, pending)
 
     async def consolidate(
         self,
         thread_id: str,
         context_tokens: int,
         keep_tail: int = memory.KEEP_TAIL_MESSAGES,
+        give_up: bool = False,
+    ) -> bool:
+        """Fold the thread's older messages into HISTORY.md and MEMORY.md and move its boundary
+        past them. False when the summary failed: nothing moves, and it is tried again later,
+        unless `give_up`, which records a stub entry instead."""
+        async with self._memory_lock:  # two passes must not fold the same messages twice
+            return await self._consolidate(thread_id, context_tokens, keep_tail, give_up)
+
+    async def _consolidate(
+        self, thread_id: str, context_tokens: int, keep_tail: int, give_up: bool
     ) -> bool:
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
@@ -1148,7 +1216,7 @@ class ClawService:
         )
         fold, new_boundary = memory.split_for_consolidation(branch, boundary, keep_tail)
         if not fold or new_boundary is None:
-            return False
+            return True
         messages = memory.build_request(fold, self.timezone, max_chars = int(context_tokens * 2))
         self.emit("status", f"Consolidating {len(fold)} older messages into memory.")
         try:
@@ -1168,6 +1236,11 @@ class ClawService:
             )
             history, facts = memory.parse_output(result.content)
         except TurnFailed as failure:
+            if not give_up:
+                self.emit(
+                    "notice", f"Memory update failed ({failure.code}); it will be tried again."
+                )
+                return False
             history = f"[RAW] {len(fold)} messages could not be summarized ({failure.code})."
             facts = []
         added, full = await asyncio.to_thread(
@@ -1445,12 +1518,14 @@ class ClawService:
             await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = failures)
             if failures == 1 and job["deliver"] != "never":
                 await self.notify(
-                    f"[claw] Job {job['slug']} failed ({error_code}): {(error or '')[:300]}"
+                    f"[claw] Job {job['slug']} failed ({error_code}): {(error or '')[:300]}",
+                    durable = True,
                 )
             if failures == 5:
                 await asyncio.to_thread(store.update_job, job["id"], enabled = False)
                 await self.notify(
-                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. /resume {job['slug']} to try again."
+                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. /resume {job['slug']} to try again.",
+                    durable = True,
                 )
         else:
             if int(fresh.get("consecutiveFailures") or 0) > 0:
@@ -1461,10 +1536,14 @@ class ClawService:
                 job["deliver"] == "on_finding" and outcome == "finding"
             )
             if wants and (message.strip() or files):
-                threshold = 0.85 if job["kind"] == "heartbeat" else 0.97
-                last = await asyncio.to_thread(store.last_delivered_message, job["id"])
-                repeat = await asyncio.to_thread(jobs.is_repeat, message, last, threshold)
-                if repeat and not files:
+                # A finding is news once: one that repeats the last one sent is held back. A job
+                # that delivers always (a reminder, a daily summary) sends every run.
+                repeat = False
+                if job["deliver"] == "on_finding" and not files:
+                    threshold = 0.85 if job["kind"] == "heartbeat" else 0.97
+                    last = await asyncio.to_thread(store.last_delivered_message, job["id"])
+                    repeat = await asyncio.to_thread(jobs.is_repeat, message, last, threshold)
+                if repeat:
                     outcome = f"{outcome}-repeat"
                 else:
                     entry = self._outbox_entry(
@@ -1570,12 +1649,9 @@ class ClawService:
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
             await self.notify("Started a fresh conversation. The old one stays in Studio.")
-            state = await self.model_state()
-            if state.get("ready") and state.get("context"):
-                # All of it: the new conversation shows none of the old one.
-                self._spawn(
-                    self.consolidate(old, int(state["context"]), keep_tail = 0), "claw-consolidate"
-                )
+            # All of it goes into memory: the new conversation shows none of the old one.
+            await asyncio.to_thread(self._set_pending, old, 0)
+            self._spawn(self._fold_pending(), "claw-consolidate")
         elif command == "/heartbeat":
             settings = self.config.setdefault("heartbeat", {})
             if arg.lower() in ("on", "off"):
@@ -1590,7 +1666,8 @@ class ClawService:
                 f"Heartbeat is {state}, every {settings.get('every_minutes', 30)} min.\n{listing}"
             )
         elif command == "/model":
-            await self._model_command(arg)
+            # A load takes minutes: polling (new messages, /stop) must not wait for it.
+            self._spawn(self._model_command(arg), "claw-model")
         elif command == "/pair":
             await self.notify("Already paired.")
         else:
@@ -1882,7 +1959,7 @@ def _with_images(text: str, images: list[dict], workspace_root: Optional[str]) -
     parts: list[dict] = [{"type": "text", "text": text}]
     if not workspace_root:
         return parts
-    for image in images[:4]:
+    for image in images:
         try:
             raw = workspace.read_file(image["path"], IMAGE_INLINE_BYTES)
         except OSError:
