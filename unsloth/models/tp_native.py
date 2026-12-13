@@ -8322,6 +8322,7 @@ _SCALE_DIVISOR = "_unsloth_scaler_dp"
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 _DP_SYNC = "_unsloth_tp_dp_sync"
 _TP_GATHER = "_unsloth_tp_gather_mesh"
+_TP_ROLLOUT_COPIES = "_unsloth_tp_rollout_copies"
 _UNSUPPORTED_OPTIMIZERS = (
     "8bit",
     "bnb",
@@ -8566,6 +8567,18 @@ def _tp_forward_set_epoch(data_loader):
     shard.set_epoch = set_epoch
 
 
+def _tp_rollout_copies(data_size, data_rank):
+    import torch.distributed as dist
+
+    if not dist.is_initialized():
+        return 1
+    world = dist.get_world_size()
+    ranks = [None] * world
+    dist.all_gather_object(ranks, data_rank)
+    copies = world // data_size if data_size and world % data_size == 0 else 1
+    return copies if ranks == [r // copies for r in range(world)] else 1
+
+
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args
@@ -8729,6 +8742,8 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
+    if not pipeline and cp_data is None:
+        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = _tp_rollout_copies(data_size, data_rank)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
     _tp_train_sampler(trainer, data_size, data_rank)
