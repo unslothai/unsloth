@@ -6581,9 +6581,8 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
         why = "the default request is guided or unknown"
     elif not request.tokens or not request.text_tokens:
         why = "the default request's token count is unknown"
-        # Studio's FLUX.3 wrapper leaves vae_scale_factor on the inner modular pipeline.
-        # After placement, use the canvas already priced by _build_replica if the VAE
-        # and 2x2 packing give that same grid. An edit cannot build a missing replica.
+        # Klein's wrapper builds its modular pipeline (and vae_scale_factor) lazily, and an edit never
+        # builds a missing replica: price _build_replica's canvas when the VAE grid matches it.
         if (
             request.tokens is None
             and request.text_tokens is None
