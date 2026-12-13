@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO batch statistics under tensor parallel count each shared rollout once (gloo CPU ranks, dp 1 and 2)."""
-
 import json
 import statistics
 import os
@@ -29,10 +27,8 @@ def _advantages(
 ):
     groups = [scores[i : i + generations] for i in range(0, len(scores), generations)]
     if algo == "grpo":
-        # scale_rewards = "batch": group mean, std over the whole (deduplicated) batch.
         std = statistics.stdev(scores)
         return [(x - sum(g) / generations) / (std + 1e-4) for g in groups for x in g]
-    # RLOO leave-one-out baseline, then normalize_advantages over the whole (deduplicated) batch.
     adv = [x - (sum(g) - x) / (generations - 1) for g in groups for x in g]
     mean, std = sum(adv) / len(adv), statistics.stdev(adv)
     return [(a - mean) / (std + 1e-4) for a in adv]

@@ -5,8 +5,6 @@ import json
 import os
 import sys
 
-# Records what TRL normalizes: each rank's reward draws, its advantages and the token counter per step.
-
 out = sys.argv[1]
 os.environ["UNSLOTH_TP_SIZE"] = "2"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""

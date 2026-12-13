@@ -8519,9 +8519,6 @@ def _tp_forward_set_epoch(data_loader):
 
 
 def _tp_rollout_copies(data_size, data_rank):
-    """How many times a world gather repeats each data replica's rows: its tp peers read the same batch and
-    generate the same completions, so GRPO / RLOO batch statistics must count one copy. 1 unless every replica's
-    ranks are contiguous in process order (the (dp, tp) mesh), which is what the generated trainers slice by."""
     import torch.distributed as dist
 
     if not dist.is_initialized():

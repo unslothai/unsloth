@@ -4215,9 +4215,7 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 
 
 def _unsloth_rollout_copy(self, rows):
-    """One copy of world-gathered rollout rows. Tensor parallel peers of a data replica generate the same
-    completions, so the gather repeats them once per peer and a batch std over every row shrinks by
-    sqrt((n - 1) / (n - 1 / copies)). vLLM and custom rollouts keep their rows."""
+    """One copy of world-gathered rows: tensor parallel peers gather duplicates, which shrink batch std."""
     copies = getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
     world = self.accelerator.num_processes
     if (
@@ -4249,8 +4247,7 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     )
     if function_name != "_generate_and_score_completions":
         return function
-    # Batch-level std (scale_rewards = "batch", RLOO normalize_advantages, logged stds) over one copy of each
-    # rollout. Group stats and the per-process slice keep every gathered row.
+    # Batch-level stds use one copy of each rollout; group stats and the per-process slice keep every row.
     for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
         one = f"_unsloth_rollout_copy(self, {rows})"
         function = function.replace(f"nanstd({rows})", f"nanstd({one})")
