@@ -642,7 +642,9 @@ def unsloth_fused_orpo_concatenated_forward(
 
     if need_nll:
         chosen_nll = nll_mask[:len_chosen]
-        nll_loss = -(per_token_logps[:len_chosen] * chosen_nll).sum() / chosen_nll.sum().clamp(min = 1)
+        nll_loss = -(per_token_logps[:len_chosen] * chosen_nll).sum() / chosen_nll.sum().clamp(
+            min = 1
+        )
     else:
         nll_loss = torch.tensor(0.0).to(trainer.accelerator.device)
 
