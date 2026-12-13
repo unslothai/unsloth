@@ -3115,7 +3115,14 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # the chunks read the child conv's weights directly: a hooked child (offload, LoRA, output transforms)
+        # keeps the stock call, which runs its hooks
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None

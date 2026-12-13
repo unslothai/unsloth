@@ -817,6 +817,47 @@ def _cpu_ulysses_collate(collator, examples):
     return batch
 
 
+def _install_cpu_parallel_resume_guard():
+    # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
+    # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
+    # this method per instance, so only a plain resume reaches the check.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = getattr(Trainer, "_load_optimizer_and_scheduler", None)
+    if original is None or getattr(original, "_unsloth_cpu_resume_guard", False):
+        return
+
+    @functools.wraps(original)
+    def _load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not getattr(self, "is_deepspeed_enabled", False)
+            and not getattr(self, "is_fsdp_enabled", False)
+            and not os.path.isfile(os.path.join(checkpoint, "optimizer.pt"))
+            and any(
+                os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
+            )
+        ):
+            raise RuntimeError(
+                f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
+                "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "
+                "Resume with the same UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_EP_SIZE and process "
+                "count, or save there with UNSLOTH_PORTABLE_RESUME=1. To start a new run from these "
+                "weights, load the checkpoint with from_pretrained and train without resume_from_checkpoint."
+            )
+        return original(self, checkpoint, *args, **kwargs)
+
+    _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
+    Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
+
+
+_install_cpu_parallel_resume_guard()
+del _install_cpu_parallel_resume_guard
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.

@@ -8690,9 +8690,71 @@ def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any)
     return False
 
 
+def _install_qwen3vl_text_prefetch(module: Any) -> None:
+    """Text calls skip the vision merger, so RoPE (buffers only) needs its prefetch routed explicitly."""
+    model = getattr(module, "model", module)
+    if (
+        type(model).__name__ != "Qwen3VLModel"
+        or getattr(model, "_unsloth_text_prefetch", False)
+        or _env_off("UNSLOTH_QWEN3VL_TEXT_PREFETCH")
+    ):
+        return
+
+    def hook(sub):
+        get_hook = getattr(getattr(sub, "_diffusers_hook", None), "get_hook", None)
+        return get_hook("group_offloading") if callable(get_hook) else None
+
+    def vision_group(current):
+        patch = getattr(getattr(current, "visual", None), "patch_embed", None)
+        return getattr(hook(getattr(patch, "proj", None)), "group", None)
+
+    if getattr(vision_group(model), "stream", None) is None:
+        return
+
+    changed = None
+
+    def route(current, args, kwargs):
+        nonlocal changed
+        if len(args) > 1 or any(
+            kwargs.get(k) is not None
+            for k in ("pixel_values", "pixel_values_videos", "inputs_embeds")
+        ):
+            return
+        vision = vision_group(current)
+        language = current.language_model
+        # H3 removes the embedding hook when it gathers rows on the host. The root prefetches instead.
+        embed = hook(language.embed_tokens)
+        previous = embed or hook(current)
+        if vision is None or getattr(previous, "next_group", None) is not vision:
+            return
+        rotary = getattr(hook(language.rotary_emb), "group", None)
+        if (
+            getattr(rotary, "onload_self", True)
+            or getattr(rotary, "stream", None) is None
+            or rotary.stream is not getattr(vision, "stream", None)
+            or (embed is not None and rotary.stream is not getattr(embed.group, "stream", None))
+        ):
+            return
+        changed = previous, vision, rotary
+        previous.next_group = rotary
+
+    def restore(_module, _args, _output):
+        nonlocal changed
+        if changed is not None:
+            previous, vision, rotary = changed
+            changed = None
+            if previous.next_group is rotary:
+                previous.next_group = vision
+
+    model.register_forward_hook(restore, always_call = True)
+    model.register_forward_pre_hook(route, with_kwargs = True)
+    model._unsloth_text_prefetch = True
+
+
 def _pin_vision_embedding_device(module: Any) -> int:
-    """Keeps Qwen3-VL's vision pos_embed on the compute device; group offload leaves it on CPU."""
     import types
+
+    _install_qwen3vl_text_prefetch(module)
 
     walk = getattr(module, "modules", None)
     if not callable(walk):

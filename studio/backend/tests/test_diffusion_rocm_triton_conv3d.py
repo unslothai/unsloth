@@ -492,6 +492,14 @@ _INTERP = r"""
 import contextlib, os, sys
 os.environ["TRITON_INTERPRET"] = "1"
 import torch, torch.nn.functional as F
+import importlib.util
+# The interpreter splats a scalar comparison (`n < N`) with its integer operand's dtype; Triton 3.9 then rejects it as
+# a load mask (3.8 tolerated it). Compiled kernels are unaffected. The shared probe-gated fix splats it as bool.
+_spec = importlib.util.spec_from_file_location("_triton_interpret_splat", sys.argv[2])
+_splat = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_splat)
+_splat.fix_scalar_splat_dtype()
+assert _splat.splat_keeps_the_result_dtype()
 sys.path.insert(0, sys.argv[1])
 assert "aiter" not in sys.modules
 from core.inference.rocm_triton_conv3d import _config, conv3d as C
@@ -529,11 +537,14 @@ print("INTERP_OK")
 """
 
 
+_SPLAT_FIX = BACKEND.parent.parent / "tests" / "_shared" / "triton_interpret_splat.py"
+
+
 def test_vendored_kernels_match_conv3d_under_triton_interpreter():
     pytest.importorskip("triton")
     env = {k: v for k, v in os.environ.items() if "TOKEN" not in k}
     r = subprocess.run(
-        [sys.executable, "-c", _INTERP, str(BACKEND)],
+        [sys.executable, "-c", _INTERP, str(BACKEND), str(_SPLAT_FIX)],
         capture_output = True,
         text = True,
         timeout = 900,
@@ -668,7 +679,11 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
 
 def _triton_int_class(v: int):
     jit = pytest.importorskip("triton.runtime.jit")
+    if not hasattr(jit, "native_specialize_impl"):
+        # Triton < 3.6; the conv3d kernels themselves require >= 3.6 too
+        pytest.skip("triton.runtime.jit.native_specialize_impl needs Triton >= 3.6")
     from triton.backends.compiler import BaseBackend
+
     return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
 
 
