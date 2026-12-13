@@ -22,7 +22,7 @@ from test_fsdp2_native_dcp_resume_gloo import _free_port, _init, _model, _step  
 _MOMENTS = {"exp_avg": True, "exp_avg_sq": False}
 
 
-def _case(native, dist, rank, tmp, width):
+def _case(native, dist, rank, tmp, width, sharded):
     from torch.distributed.tensor import DTensor, distribute_tensor
     import torchao.optim
 
@@ -35,6 +35,9 @@ def _case(native, dist, rank, tmp, width):
     for step in (1, 2):
         _step(src, src_opt, step, rank)
     native.native_save_optimizer(src, src_opt, path)
+    if sharded:
+        # The directory format: dcp.load put torch's float lr into torchao's group.
+        native.native_save_optimizer_sharded(src, src_opt, os.path.join(tmp, "optimizer_dcp"))
     dist.barrier()
     full = torch.load(path, map_location = "cpu", weights_only = True)
 
@@ -42,7 +45,9 @@ def _case(native, dist, rank, tmp, width):
     opt = cls(model.parameters(), lr = 3e-3, weight_decay = 0.01)
     res = {"packed": 0, "dense": 0, "mismatch": []}
     try:
-        native.native_load_optimizer(model, opt, path)
+        native.native_load_optimizer(
+            model, opt, os.path.join(tmp, "optimizer_dcp") if sharded else path
+        )
     except Exception as exc:
         res["load_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         return res
@@ -77,10 +82,10 @@ def _case(native, dist, rank, tmp, width):
     return res
 
 
-def _worker(rank, world, port, out, tmp, width):
+def _worker(rank, world, port, out, tmp, width, sharded):
     dist = _init(rank, world, port, timeout = 120)
     try:
-        out.put((rank, _case(_load_native(), dist, rank, tmp, width)))
+        out.put((rank, _case(_load_native(), dist, rank, tmp, width, sharded)))
     except BaseException as exc:
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
@@ -94,6 +99,7 @@ def _worker(rank, world, port, out, tmp, width):
 def _run(
     tmp,
     width,
+    sharded,
     world = 2,
     timeout = 600,
 ):
@@ -105,7 +111,8 @@ def _run(
     out = ctx.Queue()
     port = _free_port()
     procs = [
-        ctx.Process(target = _worker, args = (r, world, port, out, tmp, width)) for r in range(world)
+        ctx.Process(target = _worker, args = (r, world, port, out, tmp, width, sharded))
+        for r in range(world)
     ]
     for p in procs:
         p.start()
@@ -123,17 +130,18 @@ def _run(
                 p.kill()
     assert sorted(results) == list(range(world)), f"ranks did not report: {results}"
     for rank, r in results.items():
-        print("TORCH_TO_TORCHAO", width, rank, r)
+        print("TORCH_TO_TORCHAO", width, sharded, rank, r)
         assert "crash" not in r, r["crash"]
     return results
 
 
+@pytest.mark.parametrize("sharded", [False, True], ids = ["optimizer_pt", "dcp_dir"])
 @pytest.mark.parametrize("width", [4, 8])
-def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatch, width):
+def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatch, width, sharded):
     pytest.importorskip("transformers")
     pytest.importorskip("torchao.optim")
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
-    for rank, r in _run(str(tmp_path), width).items():
+    for rank, r in _run(str(tmp_path), width, sharded).items():
         assert "load_error" not in r, (rank, r)
         assert r["packed"] and r["dense"] and r["mismatch"] == [], (rank, r)
         assert r["steps"] == [2], (rank, r)

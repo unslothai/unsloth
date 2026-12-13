@@ -5290,6 +5290,15 @@ def _agree_on_optimizer_format(model, path, sharded):
         )
 
 
+def _torchao_saved_lr(optimizer, state):
+    """The saved lr / initial_lr in the live group's type: torchao refuses a step once its tensor lr is a float."""
+    from .portable_resume import _saved_hyper
+    for saved, live in zip(state.get("param_groups") or [], optimizer.param_groups):
+        for key in ("lr", "initial_lr"):
+            if isinstance(saved, dict) and key in saved and key in live:
+                saved[key] = _saved_hyper(live[key], saved[key])
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5325,16 +5334,13 @@ def native_load_optimizer(model, optimizer, path_or_state):
     packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
-    from .portable_resume import _TORCHAO_MOMENTS, _saved_hyper, _torchao_low_bit
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
         # DCP matches flattened group keys before sharding; torch's scalar lr breaks torchao's first step.
         from .fsdp2_bnb_optim import _align_param_group_keys
         _align_param_group_keys(inner, state)
-        for saved, live in zip(state.get("param_groups", []), inner.param_groups):
-            for key in ("lr", "initial_lr"):
-                if key in saved and key in live:
-                    saved[key] = _saved_hyper(live[key], saved[key])
+        _torchao_saved_lr(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
     # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
     full = _has_shardable_optimizer_state(state)
@@ -5982,6 +5988,11 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         )
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    from .portable_resume import _torchao_low_bit
+
+    if _torchao_low_bit(optimizer):
+        # dcp.load replaces the tensor lr with torch AdamW's saved float.
+        _torchao_saved_lr(optimizer, state)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
