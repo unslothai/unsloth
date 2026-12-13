@@ -4889,7 +4889,7 @@ export const en = {
       drafterEagle3: "Trains an EAGLE-3 drafter (this model has no MTP head)",
       drafterDspark: "Trains a DSpark drafter for llama.cpp (Qwen3 models)",
       drafterStrategy: "Drafter type",
-      drafterStrategyAuto: "Auto (MTP head or EAGLE-3)",
+      drafterStrategyAuto: "Auto (MTP or EAGLE-3)",
       drafterStrategyDspark: "DSpark (Qwen3, llama.cpp)",
       drafterDataSource: "Training data",
       drafterDataSourceDataset: "Dataset answers",
