@@ -83,7 +83,10 @@ def _empty_cache(device: Any) -> None:
         elif kind == "mps":
             # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
             from .diffusion_device import mps_synchronize
-            mps_synchronize()
+            try:
+                mps_synchronize()
+            except Exception:  # noqa: BLE001 - the drain allocates and can OOM itself: still flush the cache
+                pass
             torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
