@@ -374,6 +374,16 @@ class _Stripper(HTMLParser):
     def handle_starttag(self, tag, attrs):
         alternate = False
         if self._semantics_started:
+            from ..inference._html_to_md import _FOREIGN_HTML_BREAKOUT_START_TAGS
+
+            # an HTML tag here closes the open MathML elements, as _html_to_md's foreign-content recovery does
+            if (
+                tag in _FOREIGN_HTML_BREAKOUT_START_TAGS
+                or (tag == "font" and any(n in ("color", "face", "size") for n, _ in attrs))
+            ) and self._in_mathml():
+                math = self._tag_positions["math"][-1]
+                for index in [i for i in self._semantics_started if i > math]:
+                    del self._semantics_started[index]
             parent = len(self._open_tags) - 1
             if parent in self._semantics_started:
                 alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]

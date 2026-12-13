@@ -1508,6 +1508,22 @@ def test_html_skips_content_a_browser_never_displays(tmp_path, body, expected):
             "<div><span><semantics><b>A</b><annotation>B</annotation></semantics></span></div>",
             "x\nAB",
         ),
+        # an HTML tag in MathML closes the formula, so the annotation is plain HTML again
+        (
+            "<p><math><semantics><b>A</b><annotation>B</annotation></semantics></math></p>",
+            "AB",
+        ),
+        (
+            '<p><math><semantics><mi>x</mi><font color="red">A</font><annotation>B</annotation>'
+            "</semantics></math></p>",
+            "xAB",
+        ),
+        # inside <mtext> the HTML tag stays in the inner formula's integration point
+        (
+            "<p><math><semantics><mi>x</mi><mtext><b>A</b></mtext><annotation>B</annotation>"
+            "</semantics></math></p>",
+            "xA",
+        ),
         # <mtext> holds HTML, so its <semantics> is an unknown HTML element
         (
             "<p><math><mtext><semantics><b>Read</b> <annotation>this</annotation></semantics>"
