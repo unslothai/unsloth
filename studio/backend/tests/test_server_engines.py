@@ -1854,3 +1854,19 @@ def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monke
     assert "found gfx1034" in engine_install.support_reason("strata", 0)
     torch.cuda.device_count = lambda: 1
     assert "found gfx1034" in engine_install.support_reason("strata")
+
+
+def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, monkeypatch):
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    # tester's RX 5700 XT: the registry has no AdapterFamily, so the booted backend saw no gfx.
+    devices = [
+        {"vendor": "amd", "name": "AMD Radeon RX 5700 XT"},
+        {"vendor": "amd", "name": "AMD Radeon RX6500 XT", "gfx": "gfx1034"},
+    ]
+    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices})
+    assert "found gfx1010, gfx1034" in engine_install.support_reason("strata")
+    devices[0]["name"] = "AMD Radeon RX 6800"
+    assert engine_install.support_reason("strata") is None
+

@@ -919,6 +919,13 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
     )
 
 
+def _gfx_from_gpu_name(name: str) -> str | None:
+    """The DirectX registry leaves AdapterFamily blank for some cards; the marketing name still names the arch."""
+    from utils.hardware.hardware import _GPU_NAME_GFX_TABLE
+
+    return next((arch for pattern, arch in _GPU_NAME_GFX_TABLE if re.search(pattern, name, re.I)), None)
+
+
 def _torch_gpu_count() -> int:
     try:
         return sys.modules["torch"].cuda.device_count()
@@ -957,7 +964,13 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             # No KFD (Windows): the OS inventory, which cannot name a selected GPU's target.
             from utils.hardware.hardware import get_physical_gpu_inventory
             devices = get_physical_gpu_inventory(block = wait).get("devices") or []
-            arches = dict(enumerate(d.get("gfx") for d in devices if d.get("vendor") == "amd"))
+            arches = dict(
+                enumerate(
+                    d.get("gfx") or _gfx_from_gpu_name(d.get("name") or "")
+                    for d in devices
+                    if d.get("vendor") == "amd"
+                )
+            )
     if gpu_id is not None:
         selected = [arches[gpu_id]] if arches.get(gpu_id) else []
     elif not all(arches.values()):
