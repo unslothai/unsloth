@@ -8962,13 +8962,23 @@ def _load_optimizer_local_state(optimizer, saved):
     # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
     # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
         p = param_of[index]
         origin = {}
         from .portable_resume import _BNB_WRAPPED, _TORCH_ADAM_KEYS, _normalize_entry
 
-        if to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
+        if to_torch_adam and "m_codes" in entry and "v_codes" in entry:
+            # Unsloth's AdamW4bit exports DTensor params as dense moments but keeps a plain param's (a trainable
+            # embedding / lm_head) packed 4-bit codes: decode them on this rank, with the eps they were saved with
+            # (the 4-bit first moment depends on it).
+            from ..optimizers.cpu_offload_step import float_moments
+
+            local = p._local_tensor if _is_dtensor(p) else p
+            origin = {"exp_avg": "m_codes", "exp_avg_sq": "v_codes"}
+            entry = float_moments(entry, local.shape, saved_eps[index])
+        elif to_torch_adam and ("state1" in entry or _BNB_WRAPPED in entry):
             converted = _normalize_entry(entry)
             if converted is None:
                 raise RuntimeError(
