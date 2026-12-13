@@ -7480,6 +7480,9 @@ class AudioGenerateRequest(ChatCompletionRequest):
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
     )
+    voice: Optional[str] = Field(
+        None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
+    )
 
 
 class AudioRunInputs(BaseModel):
