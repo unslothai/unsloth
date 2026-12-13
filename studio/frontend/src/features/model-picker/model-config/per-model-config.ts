@@ -1910,6 +1910,18 @@ export function adoptCachedRepoConfig(
   return repoId;
 }
 
+/** Seeds a failed load's Run settings as the loader seeds it; a bare snapshot is already keyed by repo, and resolving it would migrate records. */
+export function failedLoadInitialConfig(
+  id: string,
+  ggufVariant?: string | null,
+): PerModelConfig | null {
+  if (cachedRepoConfigId(id, ggufVariant)) {
+    return null;
+  }
+  const resolved = resolveResidentInitialConfig(id, ggufVariant ?? null);
+  return resolved.remembered ? resolved.config : null;
+}
+
 /** An API auto-switch loads by snapshot path while settings key on repo id; only a namespaced
   collapse is adopted, per residentModelIdMatches. */
 export function resolveResidentInitialConfig(
