@@ -134,6 +134,6 @@ for algo in ("grpo", "rloo"):
     trainer.train()
     result[algo] = dict(draws = draws, steps = steps)
     dist.barrier()
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 dist.destroy_process_group()
