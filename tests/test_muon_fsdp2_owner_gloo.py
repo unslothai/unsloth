@@ -266,6 +266,21 @@ def _launch(world, case):
         return [torch.load(os.path.join(tmp, f"r{r}.pt")) for r in range(world)]
 
 
+def _assert_like_one_process(results):
+    whole_params = results[0]["whole"]
+    for r in results:
+        for i, (whole, sharded) in enumerate(zip(whole_params, r["sharded"])):
+            if whole.ndim < 2:
+                # torch AdamW on a shard: bitwise vs torch AdamW on the same shard, close to the whole tensor step.
+                assert torch.equal(r["local"][i], r["own"][i]), tuple(whole.shape)
+                assert (whole - sharded).norm() <= 1e-6 * whole.norm(), tuple(whole.shape)
+            elif all(q["chunk_exact"][i] for q in results):
+                assert torch.equal(whole, sharded), tuple(whole.shape)
+            else:
+                # Only torch's own momentum lerp rounds the shard differently: one ulp, carried through 3 steps.
+                assert (whole - sharded).norm() <= 1e-5 * whole.norm(), tuple(whole.shape)
+
+
 CASES = {
     "fsdp2_w2": (2, dict(nesterov = True)),
     "fsdp2_w2_plain_momentum": (2, dict(nesterov = False)),
@@ -286,17 +301,7 @@ def test_row_shards_step_like_one_process(name):
     results = _launch(world, case)
     oracle = _oracle(case["nesterov"])
     first = results[0]
-    for r in results:
-        for i, (whole, sharded) in enumerate(zip(first["whole"], r["sharded"])):
-            if whole.ndim < 2:
-                # torch AdamW on a shard: bitwise vs torch AdamW on the same shard, close to the whole tensor step.
-                assert torch.equal(r["local"][i], r["own"][i]), SHAPES[i]
-                assert (whole - sharded).norm() <= 1e-6 * whole.norm(), SHAPES[i]
-            elif all(q["chunk_exact"][i] for q in results):
-                assert torch.equal(whole, sharded), SHAPES[i]
-            else:
-                # Only torch's own momentum lerp rounds the shard differently: one ulp, carried through 3 steps.
-                assert (whole - sharded).norm() <= 1e-5 * whole.norm(), SHAPES[i]
+    _assert_like_one_process(results)
     # A strided and a contiguous CPU add can round differently (Windows CPU builds), so layouts must match.
     for r in results:
         layouts = r["layouts"]
@@ -359,8 +364,7 @@ def test_reply_overlap_only_when_the_local_step_fits(free_mb, deferred):
     results = _launch(2, dict(nesterov = True, free_mb = free_mb))
     for r in results:
         assert r["calls"]["deferred_replies"] == (STEPS if deferred else 0), r["calls"]
-        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
 
 
 def test_reply_tail_guard_and_planner_price(monkeypatch):
@@ -400,16 +404,15 @@ def test_replicated_dtensor_keeps_the_serial_reply_order():
     results = _launch(2, case)
     for r in results:
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
-        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
 
 
 def test_unbatched_keeps_the_serial_reply_order():
     # Unbatched steps stack whole expert outputs (no chunk cap): never deferred, and the planner prices no tail.
-    for r in _launch(2, dict(nesterov = True, batched = False, free_mb = 1e6)):
+    results = _launch(2, dict(nesterov = True, batched = False, free_mb = 1e6))
+    for r in results:
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
-        for whole, sharded in zip(r["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
     M = _load()
     shapes = [s for s in SHAPES if len(s) == 2]
     assert M.owner_gather_peak_bytes(shapes, 2, "cpu", batched = False, reply_tail = True) == 0
