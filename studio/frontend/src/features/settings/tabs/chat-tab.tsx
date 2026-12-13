@@ -69,6 +69,7 @@ import {
 import { ChatMenuOrderList } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import {
   ComposerFormatRows,
@@ -1016,6 +1017,14 @@ export function ChatTab() {
         ref={chatMenuRef}
         title={t("settings.chat.groups.menu.title")}
         description={t("settings.chat.menu.description")}
+        action={
+          <SettingsResetButton
+            size="sm"
+            pristine={plusMenuPristine}
+            label={t("settings.chat.menu.reset")}
+            onReset={resetPlusMenu}
+          />
+        }
       >
         <div className="pt-3">
           <ChatMenuOrderList
@@ -1028,19 +1037,6 @@ export function ChatTab() {
           />
         </div>
       </SettingsSection>
-
-      {/* Same footer as Appearance: a rule, then the reset on the right. */}
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={plusMenuPristine}
-          onClick={resetPlusMenu}
-        >
-          {t("settings.chat.menu.reset")}
-        </Button>
-      </div>
     </div>
   );
 }

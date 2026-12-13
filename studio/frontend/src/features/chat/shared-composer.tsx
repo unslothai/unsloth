@@ -48,6 +48,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -72,6 +73,7 @@ import {
   COMPOSER_INPUT_SELECTOR,
   isSurfaceInForeground,
   useShortcut,
+  useShortcutLabel,
   useSettingsDialogStore,
   isMacPlatform,
 } from "@/features/settings";
@@ -2501,6 +2503,7 @@ export function SharedComposer({
   };
   useShortcut("queueMessage", sendFollowUp, followUpOptions);
   useShortcut("steerMessage", sendFollowUp, followUpOptions);
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -2922,6 +2925,7 @@ export function SharedComposer({
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                   <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
                   Add photos &amp; files
+                  {attachShortcut ? <DropdownMenuShortcut>{attachShortcut}</DropdownMenuShortcut> : null}
                 </DropdownMenuItem>
                 {activeModel?.hasAudioInput && (
                   <DropdownMenuItem

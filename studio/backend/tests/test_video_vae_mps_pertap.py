@@ -158,6 +158,23 @@ def test_fp16_tap_overflow_matches_stock(on_cpu, frames, taps):
     assert torch.equal(got, stock), (got, stock)
 
 
+@pytest.mark.parametrize("bias", [None, 0.0, 3.0])
+def test_fp16_finite_taps_whose_rounded_sum_overflows_match_stock(bias):
+    """Each fp16 tap is finite and so is their fp32 sum, but the separately rounded taps (32752 + 32768) narrow to inf
+    while the exact sum 65505 (+ bias) rounds to 65504: the chunk must be redone in fp32 like a non-finite one."""
+    x = torch.tensor([32736, 32736, 9, 24], dtype = torch.float16).view(1, 2, 2, 1, 1)
+    w = torch.ones(1, 2, 2, 1, 1, dtype = torch.float16)
+    b = None if bias is None else torch.tensor([bias], dtype = torch.float16)
+    args = ((1, 1, 1), (0, 0, 0), (1, 1, 1))
+    stock = F.conv3d(x, w, b, *args)
+    oracle = F.conv3d(x.double(), w.double(), None if b is None else b.double(), *args).to(
+        torch.float16
+    )
+    got = P.pertap_conv3d(x, w, b, *args)
+    assert torch.isfinite(oracle).all() and torch.equal(stock, oracle)
+    assert torch.equal(got, oracle), (got, oracle)
+
+
 def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
     geom = (16, 24, (3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1), 1, 7, 10, 12)
     x, w, b = _inputs(geom, torch.float16, batch = 1)

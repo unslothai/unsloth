@@ -5992,12 +5992,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         # A Stop during the drafter phase drops only the drafter; the fine-tune is already saved.
         stopped_in_training = trainer.should_stop
         if config.get("drafter") and not progress.error and not trainer.should_stop:
-            from core.training.drafter import run_drafter_phase
+            from core.training.drafter import drafter_saved_note, run_drafter_phase
 
             manifest = run_drafter_phase(trainer, config, output_dir, event_queue, _send_status)
             if manifest is not None:
-                label = "MTP head" if manifest["strategy"] == "mtp" else "EAGLE-3 drafter"
-                drafter_note = f"\nTrained {label} saved with the model."
+                drafter_note = drafter_saved_note(manifest["strategy"])
             progress = trainer.get_training_progress()
         elif output_dir:
             from core.training.drafter import discard_drafter_artifacts

@@ -2004,6 +2004,8 @@ export function useChatModelRuntime() {
           engineKvCacheDtype: "auto",
           engineSeed: null,
           engineGpuMemoryUtilization: null,
+          engineMtp: "auto",
+          engineParallelRequests: null,
           loadIn4bit: true,
         });
       }

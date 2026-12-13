@@ -410,3 +410,77 @@ def test_single_miss_does_not_evict_later_batch_hits(rig, indices):
     warm.append(rig(with_prompt_cache = False).encode(PROMPTS[2]))
     for k in (0, 1):
         assert torch.equal(got[k], torch.cat([warm[i][k] for i in indices]))
+
+
+@pytest.mark.parametrize("size", [1, 4])
+def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
+    from multiprocessing.reduction import ForkingPickler
+
+    if worker.sys.platform != "linux":
+        pytest.skip(
+            "the /dev/shm guard only runs on Linux, where torch shares CPU tensors via shm_open"
+        )
+    r = rig(with_prompt_cache = False)
+    prompts = PROMPTS[:size]
+
+    def render():
+        return r.batched(prompts) if size > 1 else r.encode(prompts[0])
+
+    fs = SimpleNamespace(f_frsize = 4096, f_bavail = 4 if size > 1 else 1)
+    monkeypatch.setattr(
+        worker,
+        "os",
+        SimpleNamespace(environ = worker.os.environ, statvfs = lambda path: fs),
+    )
+    messages = []
+    put = r.client._resp.put
+
+    def send(msg):
+        messages.append(msg["type"])
+        if msg["type"] == "conditioning_bytes" or "inline_rows" in msg:
+            msg = ForkingPickler.loads(ForkingPickler.dumps(msg))
+        put(msg)
+
+    monkeypatch.setattr(r.client._resp, "put", send)
+    monkeypatch.setenv("UNSLOTH_LTX25_SHM_GUARD", "0")
+    expected = render()
+    assert messages == ["embeds"]
+    messages.clear()
+    r.client._cache.clear()
+    monkeypatch.delenv("UNSLOTH_LTX25_SHM_GUARD")
+    got = render()
+    assert messages == ["conditioning_bytes"] * (2 * size) + ["embeds"]
+    for left, right in zip(expected, got):
+        assert (left is right is None) or torch.equal(left, right)
+    fs.f_bavail = 1024
+    messages.clear()
+    r.client._cache.clear()
+    render()
+    assert messages == ["embeds"]
+
+
+def test_conditioning_chunks_skip_abandoned_reply_and_check_completeness():
+    q = queue.Queue()
+    client = SimpleNamespace(_resp = q)
+    x = torch.arange(257 * 8192, dtype = torch.int32).to(torch.bfloat16).reshape(257, 8192)
+    mask = torch.ones(1, 257, dtype = torch.long)
+
+    def send(seq):
+        worker._send_inline(q, {"id": seq, "type": "embeds"}, [(x, mask)])
+
+    send(1)
+    q.get()
+    send(2)
+    read = v25.Ltx25TextEncoderClient._get
+    msg = read(client, None, "test", request_id = 2)
+    assert msg["id"] == 2 and torch.equal(msg["embeds"], x) and torch.equal(msg["mask"], mask)
+    send(3)
+    q.get()
+    with pytest.raises(v25.TextEncoderWorkerError, match = "Out-of-order"):
+        read(client, None, "test", request_id = 3)
+    send(4)
+    q.put({"id": 5, "type": "embeds", "inline_rows": 0})
+    with pytest.raises(v25.TextEncoderWorkerError, match = "Incomplete"):
+        read(client, None, "test", request_id = 5)
+    worker._send_inline(q, {"id": 6, "type": "embeds"}, [(x[:0], mask)])
+    assert torch.equal(read(client, None, "test", request_id = 6)["embeds"], x[:0])

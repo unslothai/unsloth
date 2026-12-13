@@ -137,6 +137,30 @@ def _worker(rank, world, port, out, case):
             kwargs["batched"] = case["batched"]
         if case.get("distributed_ns"):
             kwargs["distributed_ns"] = True
+        # Per weight: whether its Muon update is applied column-major (local rows > 1, so the layout is visible).
+        layouts = {"whole": {}, "sharded": {}}
+        ptrs = {p.data_ptr(): ("whole", i) for i, p in enumerate(whole) if p.ndim >= 2}
+        ptrs.update(
+            {M._local_of(p).data_ptr(): ("sharded", i) for i, p in enumerate(shards) if p.ndim >= 2}
+        )
+        foreach_add, add = torch._foreach_add_, torch.Tensor.add_
+
+        def record(t, o):
+            if torch.is_tensor(o) and t.data_ptr() in ptrs and o.ndim == 2 and o.size(0) > 1:
+                side, i = ptrs[t.data_ptr()]
+                layouts[side].setdefault(i, set()).add(o.stride(-1) != 1)
+
+        def recorded_foreach(targets, other, *args, **kwargs):
+            if isinstance(other, (list, tuple)):
+                for t, o in zip(targets, other):
+                    record(t, o)
+            return foreach_add(targets, other, *args, **kwargs)
+
+        def recorded(self, other, *args, **kwargs):
+            record(self, other)
+            return add(self, other, *args, **kwargs)
+
+        torch._foreach_add_, torch.Tensor.add_ = recorded_foreach, recorded
         reference = M.UnslothMuon(_groups(whole), **kwargs)
         sharded = M.UnslothMuon(_groups(shards), **kwargs)
         comms, bumped = [], []
@@ -161,6 +185,7 @@ def _worker(rank, world, port, out, case):
                 "bumped": bumped,
                 "calls": dict(M._SHARDED_CALLS),
                 "keep": keep,
+                "layouts": layouts,
             },
             os.path.join(out, f"r{rank}.pt"),
         )
@@ -212,6 +237,13 @@ def test_row_shards_step_like_one_process(name):
     for r in results:
         for whole, sharded in zip(first["whole"], r["sharded"]):
             assert torch.equal(whole, sharded)
+    # A strided and a contiguous CPU add can round differently (Windows CPU builds), so layouts must match.
+    for r in results:
+        layouts = r["layouts"]
+        assert layouts["sharded"] and all(
+            layouts["sharded"][i] == layouts["whole"][i] for i in layouts["sharded"]
+        ), layouts
+    assert any(True in v for v in first["layouts"]["whole"].values()), first["layouts"]
     start = _params()
     for i, (whole, ref) in enumerate(zip(first["whole"], oracle)):
         if whole.ndim < 2:
