@@ -71,6 +71,7 @@ INT8_LORA_STATS = {
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
     "fwd_fused_lora": 0,
+    "dgrad_fused_lora": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
     "nf4_tile_decode": 0,
@@ -625,12 +626,22 @@ if triton is not None:
         as_ptr,
         h_ptr,
         d_ptr,
+        la_ptr,
+        lb_ptr,
         c_ptr,
         M,
         N,
         K,
         stride_d,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbk,
+        alpha,  # runtime fp32 LoRA scale: one binary for every scale
+        inv_alpha,
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
+        HAS_L: tl.constexpr,
+        BLOCK_LR: tl.constexpr,
         INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
         G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
         BLOCK_M: tl.constexpr,  # rows of c per program
@@ -675,6 +686,22 @@ if triton is not None:
             z += tl.load(
                 d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
             ).to(tl.float32)
+        if HAS_L:
+            # Base term pre-scaled by 1/alpha, so the alpha multiply below scales only la @ lb.
+            z = z * inv_alpha
+            offs_lr = tl.arange(0, BLOCK_LR)
+            for l0 in range(0, R, BLOCK_LR):
+                rr = l0 + offs_lr
+                la = tl.load(
+                    la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+                )
+                lb = tl.load(
+                    lb_ptr + rr[:, None] * stride_lbr + offs_k[None, :] * stride_lbk,
+                    mask = rr[:, None] < R,
+                    other = 0.0,
+                )
+                z = tl.dot(la, lb, z, out_dtype = tl.float32)
+            z = z * alpha
         tl.store(
             c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
         )
@@ -1076,6 +1103,26 @@ def _fused_lora_ok(xq, XA, Bt) -> bool:
     )
 
 
+# Max total LoRA rank for the fused dgrad epilogue (q+k+v share one dY @ B); 0 disables it.
+_FUSED_DGRAD_LORA_MAX_RANK = int(os.environ.get("UNSLOTH_INT8_LORA_FUSED_DGRAD_MAX_RANK", "512"))
+
+
+def _fused_dgrad_lora_ok(dY, L, Rm, alpha) -> bool:
+    return (
+        _FUSED_DGRAD_LORA_MAX_RANK > 0
+        and type(alpha) in (int, float)
+        and _fused_lora_alpha_ok(alpha)
+        and not _arch(dY.device).cublas
+        and dY.dim() == L.dim() == Rm.dim() == 2
+        and 0 < L.shape[1] == Rm.shape[0] <= _FUSED_DGRAD_LORA_MAX_RANK
+        and L.shape[0] == dY.shape[0]
+        and L.dtype == Rm.dtype == dY.dtype
+        and dY.dtype in (torch.bfloat16, torch.float16)
+        and L.stride(1) == 1
+        and L.device == Rm.device == dY.device
+    )
+
+
 def _fused_lora_alpha_ok(alpha) -> bool:
     # The epilogue divides by alpha: 0 or non-finite alpha must keep the separate term. No math.isfinite: it breaks
     # fullgraph tracing of a runtime scale, and the range already rejects NaN and inf.
@@ -1133,7 +1180,14 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     return out
 
 
-def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
+def _dgrad_mm(
+    dyq,
+    dys,
+    wqt,
+    delta,
+    out_dtype,
+    lora = None,
+):
     M, N = dyq.shape
     K = wqt.shape[0]
     out = torch.empty((M, K), device = dyq.device, dtype = out_dtype)
@@ -1142,16 +1196,45 @@ def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
     d = delta if delta is not None else out
+    la, lb, alpha = lora if lora is not None else (out, out, 1.0)
+    R = la.shape[1] if lora is not None else 0
+    if lora is not None:
+        # Kernel reads raw storage: resolve negative-bit views first.
+        la, lb = la.resolve_neg(), lb.resolve_neg()
+        if la.stride(1) != 1:
+            la = la.contiguous()
+    alpha = float(alpha)
     h = _hadamard_pm1(dyq.device, torch.bfloat16)
     off = arch.prefetch_off
     with _device_ctx(dyq), _no_prefetch(off):
         _launch(
             _int8_dgrad_kernel,
             (((M + bm - 1) // bm) * (K // GROUP),),
-            (dyq, wqt, dys, h, d, out, M, N, K, d.stride(0)),
-            6,
+            (
+                dyq,
+                wqt,
+                dys,
+                h,
+                d,
+                la,
+                lb,
+                out,
+                M,
+                N,
+                K,
+                d.stride(0),
+                R,
+                la.stride(0),
+                lb.stride(0),
+                lb.stride(1),
+                alpha,
+                1.0 / alpha,
+            ),
+            8,
             {
                 "HAS_D": delta is not None,
+                "HAS_L": lora is not None,
+                "BLOCK_LR": 16 if R <= 16 else 32,
                 "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
                 "G": GROUP,
                 "BLOCK_M": bm,
@@ -1266,6 +1349,28 @@ def int8_lora_mm_lora(
     _count("fwd")
     _count("fwd_fused_lora")
     return _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype_of.dtype)
+
+
+def _dgrad_lora_fake(dy, wq, ws, wqt, L, Rm, alpha):
+    return dy.new_empty((dy.shape[0], wq.shape[1]))
+
+
+@_opaque_under_compile("int8_lora_dgrad_lora", _dgrad_lora_fake)
+def int8_lora_dgrad_lora(
+    dy: torch.Tensor,
+    wq: torch.Tensor,
+    ws: torch.Tensor,
+    wqt: Optional[torch.Tensor],
+    L: torch.Tensor,
+    Rm: torch.Tensor,
+    alpha: float,
+) -> torch.Tensor:
+    _count("dgrad")
+    _count("dgrad_fused_lora")
+    if wqt is None:
+        wqt = _fp8.fp8_transpose(wq)
+    dyq, dys = quantize_rows_scaled(dy, ws)
+    return _dgrad_mm(dyq, dys, wqt, None, dy.dtype, lora = (L, Rm, alpha))
 
 
 def int8_lora_fwd(
@@ -1500,6 +1605,10 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             xq, xs = quantize_x(X)
             result = int8_lora_mm_lora(xq, xs, self.wq, self.ws, XA, Bt, float(alpha), X)
             return result if out is None else out.copy_(result)
+        if transposed:
+            result = self.dgrad_lora(X, W, XA, Bt, alpha)
+            if result is not None:
+                return result if out is None else out.copy_(result)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
         if not self._use_fp8(X) or (transposed and not self._int8_dgrad(X, W)):
@@ -1510,6 +1619,16 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         else:
             result = int8_lora_fwd(X, self.wq, self.ws, delta)
         return result if out is None else out.copy_(result)
+
+    def dgrad_lora(self, dY, W, L, Rm, alpha):
+        if not (
+            self._int8_dgrad(dY, W)
+            and _fused_dgrad_lora_ok(dY, L, Rm, alpha)
+            and Rm.shape[-1] == self.wq.shape[1]
+            and dY.shape[-1] == self.wq.shape[0]
+        ):
+            return None
+        return int8_lora_dgrad_lora(dY, self.wq, self.ws, self.wqt, L, Rm, float(alpha))
 
     def dgrad_accum(self, dY, W, delta):
         if not self._int8_dgrad(dY, W):
