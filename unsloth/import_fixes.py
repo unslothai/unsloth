@@ -10474,12 +10474,24 @@ def patch_datasets_audio_decoding_without_torchcodec():
 
 
 def _torchaudio_build_matches_torch():
-    """Equal version strings, local tag included (+cu126), mean torchaudio's CUDA check cannot fail."""
+    """Same CUDA tag (+cu126) and a torchaudio that loads against this torch: its CUDA check cannot fail."""
     try:
         torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
             "torch"
         )
-        return str(torch_version) == importlib_version("torchaudio")
+        torch_version = str(torch_version)
+        audio_version = importlib_version("torchaudio")
+        if torch_version == audio_version:
+            return True
+        torch_v, audio_v = TrueVersion(torch_version), TrueVersion(audio_version)
+        # torchaudio stopped at 2.11 and from there builds on torch's stable ABI (torch>=2.11).
+        return (
+            torch_v.local is not None
+            and torch_v.local == audio_v.local
+            and audio_v.release[:2] >= (2, 11)
+            and torch_v.release >= audio_v.release
+            and not torch_v.is_prerelease
+        )
     except Exception:
         return False
 
