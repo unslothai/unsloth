@@ -18,8 +18,6 @@ import torch.distributed as dist  # noqa: E402
 from datasets import Dataset  # noqa: E402
 from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM  # noqa: E402
-import trl  # noqa: E402
-from packaging.version import Version  # noqa: E402
 from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer  # noqa: E402
 
 assert os.path.realpath(unsloth.__file__).startswith(
@@ -73,10 +71,8 @@ model = FastLanguageModel.get_peft_model(
 data = Dataset.from_list(
     [{"prompt": f"w{100 + k} w{200 + k} w{300 + k}", "pid": k} for k in range(4)]
 )
-# RLOO under tp fails its first backward on TRL <= 0.26 with or without evaluation, so it is checked from 0.27.
-algos = ("grpo", "rloo") if Version(trl.__version__) >= Version("0.27.0") else ("grpo",)
 result = {}
-for algo in algos:
+for algo in ("grpo", "rloo"):
     for eval_bs in (8, 1):
         name = f"{algo}_{eval_bs}"
         draws = []
@@ -95,6 +91,8 @@ for algo in algos:
             fp16 = False,
             bf16 = False,
             use_vllm = False,
+            # RLOOConfig turned trainer gradient checkpointing on by default before TRL 0.27.
+            gradient_checkpointing = False,
             beta = 0.0,
             num_generations = 2,
             max_completion_length = 4,

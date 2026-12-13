@@ -65,10 +65,7 @@ def test_grpo_rloo_tensor_parallel_eval_keeps_whole_groups(tmp_path):
     results = [json.loads((tmp_path / f"result_{rank}.json").read_text()) for rank in range(2)]
     assert results[0] == results[1], "tp ranks disagree"
     res = results[0]
-    assert "grpo_8" in res, res
     for algo in ("grpo", "rloo"):
-        if f"{algo}_8" not in res:
-            continue
         ok = res[f"{algo}_8"]
         assert ok["error"] is None, ok["error"]
         assert ok["eval_bs"] == 2, ok
@@ -96,6 +93,8 @@ def _eval_case(
     split = False,
     strategy = "steps",
     eval_dataset = True,
+    per_gpu = None,
+    generations = 2,
 ):
     from unsloth.models import tp_native
 
@@ -105,9 +104,10 @@ def _eval_case(
     repeat = type("RepeatSampler", (), {"__module__": trl_utils.__name__})
     trainer = type("UnslothGRPOTrainer", (), {})()
     trainer.args = types.SimpleNamespace(
-        num_generations = 2,
+        num_generations = generations,
         num_generations_eval = None,
         per_device_eval_batch_size = eval_bs,
+        per_gpu_eval_batch_size = per_gpu,
         eval_strategy = strategy,
     )
     trainer.accelerator = types.SimpleNamespace(split_batches = split)
@@ -129,6 +129,11 @@ def test_eval_batch_restores_shrunk_request_and_refuses_partial_groups():
         _eval_case(1)
     with pytest.raises(ValueError, match = "multiple of 2"):
         _eval_case(3, requested = 2)
+    # The deprecated per_gpu_eval_batch_size wins on transformers 4.x, so it is the size checked.
+    with pytest.raises(ValueError, match = r"per_gpu_eval_batch_size \(1\) must be a multiple of 2"):
+        _eval_case(2, per_gpu = 1)
+    with pytest.raises(ValueError, match = r"\(1, shrunk from the requested 8\)"):
+        _eval_case(1, requested = 8, dp = 2, split = True, generations = 8)
     trainer = _eval_case(1, strategy = "no", eval_dataset = False)
     with pytest.raises(ValueError, match = "multiple of 2"):
         trainer._get_eval_sampler()

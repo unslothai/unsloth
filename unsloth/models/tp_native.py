@@ -8577,35 +8577,50 @@ def _tp_grpo_eval_batch(trainer, dp_size):
     # split_batches deals each eval batch over the dp replicas.
     split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
     group = generations * dp_size if split else generations
-    if args.per_device_eval_batch_size % group == 0:
+    # transformers 4.x loads the deprecated per_gpu_eval_batch_size over per_device_eval_batch_size.
+    field = (
+        "per_gpu_eval_batch_size"
+        if getattr(args, "per_gpu_eval_batch_size", None)
+        else "per_device_eval_batch_size"
+    )
+    if getattr(args, field) % group == 0:
         return
     # Trainer shrank a requested eval batch to the train batch; round up to whole groups if within the request.
-    requested = trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
-    whole = -(-args.per_device_eval_batch_size // group) * group
-    if requested and whole <= requested:
-        args.per_device_eval_batch_size = whole
-        return
-    message = (
-        f"Unsloth: tensor parallel ranks share their completions, so per_device_eval_batch_size "
-        f"({args.per_device_eval_batch_size}) must be a multiple of {group} (num_generations_eval or "
-        f"num_generations{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
+    requested = (
+        trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
+        if field == "per_device_eval_batch_size"
+        else None
     )
+    whole = -(-getattr(args, field) // group) * group
+    if requested and whole <= requested:
+        setattr(args, field, whole)
+        return
+
+    def message():
+        size = getattr(args, field)
+        shrunk = f", shrunk from the requested {requested}" if requested else ""
+        return (
+            f"Unsloth: tensor parallel ranks share their completions, so {field} ({size}{shrunk}) "
+            f"must be a multiple of {group} (num_generations_eval or num_generations"
+            f"{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
+        )
+
     strategy = getattr(args, "eval_strategy", "no")
     if (
         getattr(trainer, "eval_dataset", None) is not None
         and getattr(strategy, "value", strategy) != "no"
     ):
-        raise ValueError(message)
+        raise ValueError(message())
     get_sampler = trainer._get_eval_sampler
 
     @functools.wraps(get_sampler)
     def _get_eval_sampler(*args_, **kwargs):
         sampler = get_sampler(*args_, **kwargs)
-        if args.per_device_eval_batch_size % group and any(
+        if getattr(args, field) % group and any(
             c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
             for c in type(sampler).__mro__
         ):
-            raise ValueError(message)
+            raise ValueError(message())
         return sampler
 
     trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
