@@ -6581,8 +6581,7 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
         why = "the default request is guided or unknown"
     elif not request.tokens or not request.text_tokens:
         why = "the default request's token count is unknown"
-        # Klein's wrapper builds its modular pipeline (and vae_scale_factor) lazily, and an edit never
-        # builds a missing replica: price _build_replica's canvas when the VAE grid matches it.
+        # Klein's vae_scale_factor is lazy and an edit never builds a missing replica: price _build_replica's canvas.
         if (
             request.tokens is None
             and request.text_tokens is None
