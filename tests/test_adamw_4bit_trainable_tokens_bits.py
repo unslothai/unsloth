@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth" with PEFT trainable_token_indices: the replacement rows
-(trainable_tokens_delta) take the requested embedding state precision (embedding_bits = 8 / 32), not 4-bit.
-LoRA tensors with the same element count keep 4-bit state and the Trainer's param groups keep their layout."""
+"""LoRA tensors with the same numel as the trainable-token rows must stay 4-bit."""
 
 import pytest
 import torch
@@ -91,7 +89,7 @@ def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, mo
     sizes = [len(g["params"]) for g in groups]
     optimizer = cls(groups, **kwargs)
     ids = torch.randint(0, 64, (2, 12))
-    ids[:, ::3] = 64 - ROWS + 3  # the batch reaches a trainable row
+    ids[:, ::3] = 64 - ROWS + 3
     model(input_ids = ids, labels = ids).loss.backward()
     optimizer.step()
 
@@ -101,7 +99,6 @@ def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, mo
     ]
     assert all(_state_bits(optimizer, p) == 4 for p in lora)
 
-    # The state size planner prices the rows at the precision they actually got.
     from unsloth.optimizers.state_size import state_bytes_fn
 
     price = state_bytes_fn("adamw_4bit_unsloth", model, args)
@@ -113,7 +110,6 @@ def test_trainable_token_rows_take_the_embedding_state_bits(optim_args, bits, mo
         )
         assert price(p) == actual, (price(p), actual, _state_bits(optimizer, p))
 
-    # Reload keeps the layout: a fresh optimizer reads the state back bitwise.
     state = optimizer.state_dict()
     again = cls([{**g, "params": list(g["params"])} for g in groups], **kwargs)
     again.load_state_dict(state)

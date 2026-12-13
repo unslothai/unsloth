@@ -86,8 +86,7 @@ def embedding_numels(model):
 
 
 def _token_row_ids(model):
-    # PEFT trains the replacement rows, not the full weight returned by the embedding getters.
-    # Row count often equals LoRA rank, so matching their numel would also promote unrelated adapters.
+    # Match by name, not numel: row count often equals LoRA rank, so numel would also promote LoRA adapters.
     if not isinstance(model, torch.nn.Module):
         return frozenset()
     return frozenset(
