@@ -227,6 +227,22 @@ def test_compile_failure_falls_back(fused, monkeypatch):
     torch.testing.assert_close(y, _reference(model[1], _reference(model[0], x)), atol = 0, rtol = 0)
 
 
+@pytest.mark.parametrize("name", ["_StopRecomputationError", "CheckpointError"])
+def test_checkpoint_errors_are_not_kernel_failures(fused, name):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3)
+    fused.patch_model_rms_norms(model)
+    error = getattr(torch.utils.checkpoint, name)
+
+    def stop(*args, **kwargs):
+        raise error()
+
+    fused.STATE[1] = (stop, stop)
+    with pytest.raises(error):
+        model(torch.randn(2, 64, 128).to(torch.bfloat16).requires_grad_())
+    assert fused.STATE[1] == (stop, stop)
+
+
 def test_cpu_loader_patches_after_load():
     source = (ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8")
     assert "_patch_cpu_rms_norms(model)" in source
@@ -359,9 +375,20 @@ def test_torch_before_2_13_skips_the_compile(fused, monkeypatch):
     assert fused._compiled() is False and calls == []
 
 
-def test_no_plan_next_to_the_layer_compile(monkeypatch):
+@pytest.mark.parametrize("gate_step", [None, 2, 3])
+def test_no_plan_next_to_the_layer_compile(monkeypatch, gate_step):
     monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    # The layer gate's decide step comes from unsloth_zoo.cpu.trainer when it is imported (another test in this
+    # worker may have), else 2. Pin it, so the plan step does not depend on test order.
+    if gate_step is None:
+        monkeypatch.delitem(sys.modules, "unsloth_zoo.cpu.trainer", raising = False)
+    else:
+        gate = type(sys)("unsloth_zoo.cpu.trainer")
+        gate._COMPILE_DECIDE_STEP = gate_step
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.cpu.trainer", gate)
+    decide = 2 if gate_step is None else gate_step
     m = _load()
+    assert m._layer_decide_step() == decide
     model = torch.nn.Module()
     model.base_model = torch.nn.Module()
 
@@ -377,7 +404,7 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
         return None
 
     assert run(5, _unsloth_cpu_compiled = True, _unsloth_cpu_compile_pending = False) is None
-    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == 3
+    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == decide + 1
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = False) == 2
     m.PLAN["start"] = 500
     try:
@@ -393,6 +420,47 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
             if m.PLAN["compile"]:
                 planned = step
                 break
-        assert planned == 503
+        assert planned == 500 + decide + 1
     finally:
         m.PLAN["start"] = 0
+
+
+@pytest.mark.parametrize("trainable", [False, True])
+def test_non_reentrant_checkpoint_ending_in_a_norm(fused, trainable):
+    # Glm4 / Exaone4 decoder layers end in a post-MLP RMSNorm: under non-reentrant checkpointing (the CPU
+    # loader's default) the recompute stops inside that norm, and the stop signal must reach torch.
+    from torch.utils.checkpoint import checkpoint
+
+    llama, _ = _norm_classes()
+    _require_kernels(fused)
+
+    def build():
+        torch.manual_seed(0)
+        proj = torch.nn.Linear(128, 128, bias = False).to(torch.bfloat16)
+        norm = llama(128, eps = 1e-6)
+        norm.weight.data = (1 + 0.1 * torch.randn(128)).to(torch.bfloat16)
+        norm.weight.requires_grad_(trainable)
+        return proj, norm
+
+    def layer(proj, norm, x):
+        return x + norm(proj(x))
+
+    torch.manual_seed(1)
+    x = torch.randn(2, 96, 128).to(torch.bfloat16)
+    g = torch.randn(2, 96, 128).to(torch.bfloat16)
+    grads = []
+    for patch in (False, True):
+        proj, norm = build()
+        if patch:
+            assert fused.patch_model_rms_norms(torch.nn.Sequential(norm)) == ["LlamaRMSNorm"]
+        before = fused.ENGAGED[0]
+        xi = x.clone().requires_grad_()
+        y = checkpoint(layer, proj, norm, xi, use_reentrant = False)
+        y.backward(g)
+        if patch:
+            # The forward took the fused path (the recompute stops inside it), and the kernels stay enabled.
+            assert fused.ENGAGED[0] == before + 1 and fused.STATE[1] is not False
+        params = [xi, proj.weight] + ([norm.weight] if trainable else [])
+        grads.append([p.grad.float() for p in params])
+    for a, b in zip(*grads):
+        torch.testing.assert_close(a, b, atol = 0.5, rtol = 2e-2)

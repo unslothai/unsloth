@@ -77,6 +77,33 @@ def test_split_tiles_match_the_stock_tiled_decode_bitwise(patch_size):
     assert torch.equal(out, ref) and torch.equal(built, ref)
 
 
+@pytest.mark.parametrize("patch_size", [None, 2])
+@torch.no_grad()
+def test_split_canvas_avoids_output_joins(monkeypatch, patch_size):
+    import sys
+
+    vae = _vae(patch_size)
+    z = _latents(vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    joins = []
+    cat = torch.cat
+
+    def spy(tensors, *args, **kwargs):
+        if sys._getframe(1).f_code is vm.split_tiled_decode.__code__:
+            joins.append(kwargs.get("dim"))
+        return cat(tensors, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", spy)
+    monkeypatch.delenv("UNSLOTH_WAN_SPLIT_CANVAS", raising = False)
+    for _ in range(2):
+        got = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae))
+        assert torch.equal(got, ref) and got.stride() == ref.stride()
+    assert not joins
+    monkeypatch.setenv("UNSLOTH_WAN_SPLIT_CANVAS", "0")
+    assert torch.equal(vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae)), ref)
+    assert joins
+
+
 def _copy(vae):
     import copy
     return copy.deepcopy(vae)

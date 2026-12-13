@@ -147,6 +147,30 @@ export function pastedTextOf(file: File | undefined): string | undefined {
   return file === undefined ? undefined : pastedTextByFile.get(file);
 }
 
+export type ComposerPaste = { id: string; file: File; text: string };
+
+export function composerPastes(
+  attachments: readonly { readonly id: string }[],
+): ComposerPaste[] {
+  return attachments.flatMap((attachment) => {
+    const file = (attachment as { file?: File }).file;
+    const text = pastedTextOf(file);
+    return file === undefined || text === undefined
+      ? []
+      : [{ id: attachment.id, file, text }];
+  });
+}
+
+export function draftWithPastes(
+  text: string,
+  pastes: readonly ComposerPaste[],
+): string {
+  if (pastes.length === 0) return text;
+  return [text, ...pastes.map((paste) => paste.text)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+}
+
 /** The tag and size are the only paste markers that survive a reload. */
 export function attachmentContentText(
   name: string,

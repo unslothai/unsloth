@@ -10,7 +10,17 @@ card / toolchain / source; a stored winner is re-checked once per process. Never
 
 Candidates: fastest bit-identical tiles of a 110-tile gfx1151 sweep (7-20% faster on large-N GEMMs); 256-row tiles
 were 7-40% slower under Triton. Linux only by default: on Windows a prototype gave 2 of 9 non-identical renders.
-``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` disables; ``=1`` also races on Windows and other RDNA cards."""
+``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` disables; ``=1`` also races on Windows and other RDNA cards.
+
+On an image render or load (``diffusion_int8_cutlass_defer.allow``) nothing races on the request path: a key with no
+in-process pick serves today's tile and queues one unit (its shape, today's tile, never its operands) on the deferred
+CUTLASS race thread, which runs it once a render has ended and Studio has been idle (a client busy past
+``_DEFER_TRICKLE_AFTER`` renders: one unit per render end). A unit races the tiles on seeded synthetic operands of the
+key's shape (exact int32 accumulation and the same fp32 epilogue, so the verdict does not depend on the values), stores
+the verdict as an inline race would, and publishes the winner before the next render is let in; that render re-records
+its CUDA graphs. A stored winner is re-checked the same way in a unit, on today's tile until it passes. A render that
+arrives stops an idle-spell unit at its next timing round; nothing of it is stored and it runs again later. Not armed
+(video) or ``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_DEFER=0``: the race runs inline as before."""
 
 from __future__ import annotations
 
@@ -21,6 +31,12 @@ import threading
 from typing import Any, Optional
 
 TILE_RACE_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE"
+DEFER_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE_DEFER"
+# back-to-back renders before a never-idle client's queued keys race one per render end (the sm75 native defer's)
+_DEFER_TRICKLE_AFTER = 3
+_UNIT_SEED = 1234
+# free memory a unit leaves on the card beyond its operands and outputs
+_UNIT_HEADROOM = 512 << 20
 _RACE_ARCHS = ("gfx1151",)
 _RACE_PLATFORMS = ("linux",)
 _RACE_MIN_M = 1024
@@ -64,8 +80,16 @@ _STATE: dict = {
     "races": 0,
     "stored": 0,
     "rejected": 0,
+    "deferred": 0,
+    "published": 0,
 }
 _STORE: list = [None]
+# key -> the deferred race job holding its unit (None until scheduled)
+_DEFERRED: dict = {}
+
+
+class _Preempted(Exception):
+    """A render arrived while an idle-spell unit was timing: its partial race is dropped."""
 
 
 def race_mode() -> str:
@@ -75,6 +99,22 @@ def race_mode() -> str:
     if raw in ("1", "true", "yes", "on", "force"):
         return "force"
     return "auto"
+
+
+def defer_enabled() -> bool:
+    raw = (os.environ.get(DEFER_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _defer_armed() -> bool:
+    """An image render / load armed the deferred race (video and unarmed callers race inline)."""
+    if not defer_enabled():
+        return False
+    try:
+        from . import diffusion_int8_cutlass_defer as defer
+        return bool(defer.allowed())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def row_bucket(m: int) -> int:
@@ -117,13 +157,21 @@ def _preraced_today(index: int, skey: str) -> bool:
     """Whether this card's arch ships a pre-raced "today's tile" verdict for ``skey`` (auto mode only)."""
     if race_mode() != "auto":
         return False
+    # redirected lanes only make today's tile faster: a race it won without them it wins with them
+    skey = skey[: -len(_ZERO_TAIL_SUFFIX)] if skey.endswith(_ZERO_TAIL_SUFFIX) else skey
     return skey in PRERACED_TODAY.get(str(_card_arch(index) or ""), frozenset())
+
+
+_ZERO_TAIL_SUFFIX = "|zero_tail"
 
 
 def _skey(key: tuple, today_cfg: tuple) -> str:
     """Store key; today's tile is part of it (``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it)."""
+    from .diffusion_native_w8a8_rdna import zero_tail
+
     _, n, k, bucket, dtype, bias = key
-    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}"
+    suffix = _ZERO_TAIL_SUFFIX if zero_tail(today_cfg) else ""
+    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}{suffix}"
 
 
 def _valid_tile(t: Any) -> Optional[tuple]:
@@ -136,8 +184,13 @@ def _valid_tile(t: Any) -> Optional[tuple]:
     return t if t in RACE_TILES else None
 
 
-def _time_ms(torch, fns: dict) -> dict:
-    """Median ms per arm. Syncs only the current stream: a device-wide sync can break a sibling capture."""
+def _time_ms(
+    torch,
+    fns: dict,
+    stop = None,
+) -> dict:
+    """Median ms per arm. Syncs only the current stream: a device-wide sync can break a sibling capture. ``stop()``
+    true between rounds (a render arrived at an idle-spell unit) raises ``_Preempted``."""
     stream = torch.cuda.current_stream()
     for f in fns.values():
         f()
@@ -145,6 +198,8 @@ def _time_ms(torch, fns: dict) -> dict:
     names = list(fns)
     got: dict = {nm: [] for nm in names}
     for r in range(_ROUNDS):
+        if stop is not None and stop():
+            raise _Preempted()
         for nm in names if r % 2 == 0 else names[::-1]:
             e0 = torch.cuda.Event(enable_timing = True)
             e1 = torch.cuda.Event(enable_timing = True)
@@ -186,7 +241,21 @@ def _capturing(torch) -> bool:
         return True
 
 
-def _race(torch, launch, today_cfg, xq, xs, wq, ws, bias, out, m, n, k) -> tuple:
+def _race(
+    torch,
+    launch,
+    today_cfg,
+    xq,
+    xs,
+    wq,
+    ws,
+    bias,
+    out,
+    m,
+    n,
+    k,
+    stop = None,
+) -> tuple:
     """(winning tile or None, record). ``record["errors"]`` counts candidates that raised (such a race is not stored)."""
     rec: dict = {"m": int(m), "today": list(today_cfg), "equal": {}, "ms": {}, "errors": 0}
     ref = torch.empty_like(out)
@@ -197,6 +266,8 @@ def _race(torch, launch, today_cfg, xq, xs, wq, ws, bias, out, m, n, k) -> tuple
         if tile == tuple(today_cfg):
             continue
         name = "x".join(map(str, tile))
+        if stop is not None and stop():
+            raise _Preempted()
         try:
             ok = _validate(torch, launch, tile, ref, scratch, xq, xs, wq, ws, bias, m, n, k)
         except Exception as exc:  # noqa: BLE001 - a tile that does not build here is out of the race
@@ -212,7 +283,7 @@ def _race(torch, launch, today_cfg, xq, xs, wq, ws, bias, out, m, n, k) -> tuple
     if len(fns) == 1:
         rec["pick"] = None
         return None, rec
-    ms = _time_ms(torch, fns)
+    ms = _time_ms(torch, fns) if stop is None else _time_ms(torch, fns, stop)
     rec["ms"] = {
         ("today" if nm == "today" else "x".join(map(str, nm))): round(v, 4) for nm, v in ms.items()
     }
@@ -245,6 +316,9 @@ def pick(
         return None
     key = _key(index, out, m, n, k, bias)
     got = _STATE["picks"].get(key, _MISSING)
+    if got is not _MISSING and not (got is None and key in _DEFERRED and _dropped(key)):
+        return got
+    got = _STATE["picks"].get(key, _MISSING)
     if got is not _MISSING:
         return got
     if not _arch_ok(index):
@@ -258,6 +332,8 @@ def pick(
                 "source": "preraced",
             }
         return None
+    if _defer_armed():
+        return _defer(index, launch, today_cfg, key, out, bias, m, n, k)
     import torch
 
     # the operand's card, not the caller's current one: its capture state, its stream, its timing events
@@ -307,6 +383,233 @@ def _decide(torch, launch, today_cfg, key, xq, xs, wq, ws, bias, out, m, n, k) -
         if _is_oom(torch, exc):
             return None, {"error": "out of memory during the race (not stored; today's tile)"}
         return None, {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+
+def _defer(
+    index: int, launch, today_cfg: tuple, key: tuple, out, bias, m: int, n: int, k: int
+) -> None:
+    """Request path, armed: serve today's tile (None) and queue the key's unit; a stored loss serves at once."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    card, skey = f"cuda:{key[0]}", _skey(key, today_cfg)
+    ikey = f"{card}|{skey}"
+    with _LOCK:
+        got = _STATE["picks"].get(key, _MISSING)
+        if got is not _MISSING:
+            return got  # another thread queued or decided it meanwhile
+        _STATE["picks"][key] = None
+    kind, tile, stored = "race", None, None
+    try:
+        stored = _store().get(card, skey)
+    except Exception:  # noqa: BLE001 - an unreadable store races again in the unit
+        stored = None
+    if isinstance(stored, dict) and "pick" in stored:
+        if stored.get("pick") is None:
+            with _LOCK:
+                _STATE["info"][ikey] = dict(stored, source = "stored")
+            return None
+        tile = _valid_tile(stored.get("pick"))
+        if tile is not None:
+            kind = "recheck"
+    spec = {
+        "kind": kind,
+        "tile": tile,
+        "stored": dict(stored) if kind == "recheck" else None,
+        "today": tuple(today_cfg),
+        "m": int(m),
+        "n": int(n),
+        "k": int(k),
+        "dtype": out.dtype,
+        "bias": None if bias is None else bias.dtype,
+    }
+    owner = defer.current_owner() or 0
+    with _LOCK:
+        _DEFERRED[key] = None
+        _STATE["deferred"] += 1
+        _STATE["info"][ikey] = {"pick": None, "source": "deferred", "kind": kind}
+    try:
+        defer.schedule(
+            int(index),
+            [partial(_defer_unit, key, spec, launch)],
+            _logger(),
+            before = _defer_before,
+            after = _defer_after,
+            owner = owner,
+            # idle spells first: only a client busy past this many renders waits for one key per render
+            drain = False,
+            promote_after = _DEFER_TRICKLE_AFTER,
+        )
+        with defer._COND:
+            job = defer._JOBS.get((int(index), owner, "idle"))
+        with _LOCK:
+            if key in _DEFERRED:
+                _DEFERRED[key] = job
+    except Exception:  # noqa: BLE001 - never queued: the next call tries again, on today's tile meanwhile
+        with _LOCK:
+            _DEFERRED.pop(key, None)
+            _STATE["info"].pop(ikey, None)
+            if _STATE["picks"].get(key, _MISSING) is None:
+                _STATE["picks"].pop(key, None)
+    return None
+
+
+def _defer_before() -> bool:
+    return True
+
+
+def _defer_after() -> int:
+    return 0
+
+
+def _unit_device(torch, card: int):
+    return torch.device("cuda", int(card))
+
+
+def _free_bytes(torch, card: int) -> Optional[int]:
+    try:
+        return int(torch.cuda.mem_get_info(int(card))[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _unit_operands(torch, spec: dict, card: int) -> tuple:
+    """Seeded synthetic operands of the key's shape on its card: int8 codes, positive fp32 row scales, a bias."""
+    dev = _unit_device(torch, card)
+    m, n, k = spec["m"], spec["n"], spec["k"]
+    gen = torch.Generator(device = dev)
+    gen.manual_seed(_UNIT_SEED)
+    xq = torch.randint(-127, 128, (m, k), generator = gen, dtype = torch.int8, device = dev)
+    wq = torch.randint(-127, 128, (n, k), generator = gen, dtype = torch.int8, device = dev)
+    xs = torch.rand((m, 1), generator = gen, dtype = torch.float32, device = dev) * 0.05 + 1e-3
+    ws = torch.rand((n,), generator = gen, dtype = torch.float32, device = dev) * 1e-2 + 1e-4
+    bias = None
+    if spec["bias"] is not None:
+        bias = torch.randn((n,), generator = gen, dtype = torch.float32, device = dev).to(spec["bias"])
+    out = torch.empty((m, n), dtype = spec["dtype"], device = dev)
+    return xq, xs, wq, ws, bias, out
+
+
+def _unit_bytes(torch, spec: dict) -> int:
+    m, n, k = spec["m"], spec["n"], spec["k"]
+    out = torch.empty((), dtype = spec["dtype"]).element_size()
+    # operands, scales, the output and the race's two (today's reference, scratch)
+    return m * k + n * k + 4 * (m + 2 * n) + 3 * m * n * out
+
+
+def _run_unit(torch, launch, spec: dict, key: tuple, stop) -> tuple:
+    """(winning tile or None, record) of one queued key on synthetic operands; raises ``_Preempted``."""
+    card, skey = f"cuda:{key[0]}", _skey(key, spec["today"])
+    m, n, k, today = spec["m"], spec["n"], spec["k"], spec["today"]
+    free = _free_bytes(torch, key[0])
+    need = _unit_bytes(torch, spec) + _UNIT_HEADROOM
+    if free is not None and free < need:
+        return None, {
+            "pick": None,
+            "error": f"skipped: {free >> 20} MiB free, {need >> 20} MiB needed",
+        }
+    xq, xs, wq, ws, bias, out = _unit_operands(torch, spec, key[0])
+    if spec["kind"] == "recheck":
+        tile = spec["tile"]
+        ref = torch.empty_like(out)
+        launch(today, xq, xs, wq, ws, bias, ref, m, n, k)
+        same = _validate(
+            torch, launch, tile, ref, torch.empty_like(out), xq, xs, wq, ws, bias, m, n, k
+        )
+        del ref
+        if same:
+            return tile, dict(spec["stored"] or {}, source = "stored", recheck_equal = True)
+        # a stored winner that no longer reproduces today's output is never served: race the key again
+    win, rec = _race(torch, launch, today, xq, xs, wq, ws, bias, out, m, n, k, stop = stop)
+    with _LOCK:
+        _STATE["races"] += 1
+    if not rec["errors"] and _store().put(
+        card, skey, {k_: rec[k_] for k_ in ("m", "today", "ms", "pick")}
+    ):
+        with _LOCK:
+            _STATE["stored"] += 1
+    _log(skey, rec, win)
+    return win, rec
+
+
+def _defer_unit(key: tuple, spec: dict, launch) -> Any:
+    """One queued key on the deferred race thread, between renders. False = held off or a render arrived (runs again
+    later, nothing stored); 1 = a winner was published (the next render re-records its CUDA graphs); 0 = today's."""
+    with _LOCK:
+        if key not in _DEFERRED:
+            return 0  # cancelled meanwhile
+    ikey = f"cuda:{key[0]}|{_skey(key, spec['today'])}"
+    if race_mode() == "off":
+        with _LOCK:
+            _DEFERRED.pop(key, None)
+        return 0
+    import threading as _threading
+
+    import torch
+
+    from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    card = int(key[0])
+    # idle-only (``defer.race_idle``): a render arriving stops the unit at its next timing round
+    stop = defer.unit_stop()
+    win, rec = None, None
+    with hold_device_off_capture(card) as safe:
+        if not safe:
+            return False
+        try:
+            with torch.cuda.device(card):
+                win, rec = _run_unit(torch, launch, spec, key, stop)
+        except _Preempted:
+            return False
+        except Exception as exc:  # noqa: BLE001 - a failed unit keeps today's tile for this key, nothing stored
+            win = None
+            rec = {
+                "pick": None,
+                "error": "out of memory during the race (not stored; today's tile)"
+                if _is_oom(torch, exc)
+                else f"{type(exc).__name__}: {str(exc)[:200]}",
+            }
+    rec = dict(rec, deferred = True, thread = _threading.current_thread().name)
+    with _LOCK:
+        if _DEFERRED.pop(key, _MISSING) is _MISSING or race_mode() == "off":
+            return 0  # cancelled (an unload) while it ran: nothing of it serves
+        # published between renders: a render arriving now waits for this unit in ``render_begin``
+        _STATE["picks"][key] = win
+        _STATE["info"][ikey] = rec
+        if win is not None:
+            _STATE["published"] += 1
+    return 1 if win is not None else 0
+
+
+def _dropped(key: tuple) -> bool:
+    """A queued key whose unit the deferred race no longer holds (an unload or a failed load cancelled it): the next
+    call queues it again."""
+    job = _DEFERRED.get(key)
+    try:
+        from . import diffusion_int8_cutlass_defer as defer
+
+        # its own job, not any job on the card: requeuing one cancelled key must not hide the others
+        if (not job.cancelled) if job is not None else defer.pending(key[0]):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    with _LOCK:
+        if _DEFERRED.pop(key, _MISSING) is _MISSING:
+            return False
+        if _STATE["picks"].get(key, _MISSING) is None:
+            _STATE["picks"].pop(key, None)
+        return True
+
+
+def _logger() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001
+        import logging
+        return logging.getLogger(__name__)
 
 
 def reject(index: Optional[int], tile: tuple, out, m: int, n: int, k: int, bias) -> None:
@@ -365,6 +668,10 @@ def report() -> dict:
         "races": int(_STATE["races"]),
         "stored": int(_STATE["stored"]),
         "rejected": int(_STATE["rejected"]),
+        "deferred": int(_STATE["deferred"]),
+        "published": int(_STATE["published"]),
+        "pending": len(_DEFERRED),
+        "defer": defer_enabled(),
         "mode": race_mode(),
     }
 
@@ -374,6 +681,15 @@ def reset() -> None:
     with _LOCK:
         _STATE["picks"].clear()
         _STATE["info"].clear()
-        for c in ("tile_calls", "today_calls", "races", "stored", "rejected"):
+        for c in (
+            "tile_calls",
+            "today_calls",
+            "races",
+            "stored",
+            "rejected",
+            "deferred",
+            "published",
+        ):
             _STATE[c] = 0
+        _DEFERRED.clear()
         _STORE[0] = None

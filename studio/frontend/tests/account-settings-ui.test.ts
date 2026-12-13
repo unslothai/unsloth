@@ -387,6 +387,47 @@ test("activation controls follow state and delete requires a named retirement co
   assert.ok(ui.calls.includes("delete:alice-id"));
 });
 
+test("accounts that have not finished setup say so and point at a new setup code", async () => {
+  const row = (username: string, setup_status: string | null, is_active = true) => ({
+    account_id: `${username}-id`,
+    username,
+    role: username === "unsloth" ? "owner" : "user",
+    is_active,
+    created_at: "2026-09-01T12:00:00Z",
+    setup_status,
+  });
+  const ui = tab(true, null, {
+    accounts: [
+      row("unsloth", null),
+      row("waiting", "pending"),
+      row("expired", "expired"),
+      row("spent", "password_not_set"),
+      row("done", null),
+      row("off", "expired", false),
+    ],
+  });
+  const tree = await ui.initialize();
+  const text = (username: string) =>
+    content(nodes(tree).find((node) => node.props["data-testid"] === `account-${username}`));
+  const status = en.settings.accounts;
+  assert.ok(text("waiting").includes(status.setupPending));
+  assert.ok(text("waiting").includes(status.setupWaiting));
+  assert.ok(text("expired").includes(status.setupPending));
+  assert.ok(text("expired").includes(status.setupExpired));
+  assert.ok(text("spent").includes(status.setupPending));
+  assert.ok(text("spent").includes(status.setupPasswordNotSet));
+  for (const username of ["waiting", "expired", "spent"]) {
+    assert.ok(!text(username).includes(status.active));
+  }
+  for (const username of ["unsloth", "done"]) {
+    assert.ok(text(username).includes(status.active));
+    assert.ok(!text(username).includes(status.setupPending));
+  }
+  assert.ok(text("off").includes(status.inactive));
+  assert.ok(!text("off").includes(status.setupPending));
+  assert.ok(!text("off").includes(status.setupExpired));
+});
+
 test("desktop password control reaches managed accounts and the owner copy names the mode", () => {
   const general = readFileSync(
     new URL("../src/features/settings/tabs/general-tab.tsx", import.meta.url),

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -165,7 +166,8 @@ test("Run reports a rejected budget flush instead of voiding it", () => {
     flush.indexOf(".catch(") < flush.indexOf(".finally("),
     "the rejection must be handled before finally starts the load",
   );
-  assert.match(flush, /Failed to save VRAM budget/);
+  assert.match(flush, /t\("modelConfigPage\.vramBudget\.saveFailed"\)/);
+  assert.equal(enText("modelConfigPage.vramBudget.saveFailed"), "Failed to save VRAM budget");
 });
 
 test("budget writes are serialised and only the newest publishes", () => {
@@ -401,10 +403,17 @@ test("a superseded read is refused, not handed back to the caller", () => {
 test("budget advice is a short muted line, the full reason in its tooltip", () => {
   const row = vramBudgetRowSource();
   assert.doesNotMatch(row, /text-amber-500/);
-  assert.match(row, /"Above default: may run out of memory\."/);
-  assert.match(row, /"Below default: may run slower\."/);
+  assert.equal(enText("modelConfigPage.vramBudget.above"), "Above default: may run out of memory.");
+  assert.equal(enText("modelConfigPage.vramBudget.below"), "Below default: may run slower.");
+  assert.match(row, /t\("modelConfigPage\.vramBudget\.above"\)/);
+  assert.match(row, /t\("modelConfigPage\.vramBudget\.below"\)/);
   assert.match(
     row,
-    /<InfoHint>[\s\S]*may cause an out-of-memory error\.[\s\S]*offload more of the model to CPU and slow generation\.[\s\S]*<\/InfoHint>/,
+    /<InfoHint>[\s\S]*t\("modelConfigPage\.vramBudget\.aboveDetail"\)[\s\S]*t\("modelConfigPage\.vramBudget\.belowDetail"\)[\s\S]*<\/InfoHint>/,
+  );
+  assert.match(enText("modelConfigPage.vramBudget.aboveDetail"), /may cause an out-of-memory error\.$/);
+  assert.match(
+    enText("modelConfigPage.vramBudget.belowDetail"),
+    /offload more of the model to CPU and slow generation\.$/,
   );
 });

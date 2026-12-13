@@ -412,6 +412,7 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
             diffusion_cuda_graph.set_bypass(handles, True)
         compiled = any(_compiled(module) for module in _denoisers(pipe))
         stance = contextlib.nullcontext()
+        restore_gate = None
         # set_stance is process wide: never under a background compile (image or video), as diffusion's
         # _batched_dynamo_off; one shared owner (process_stance) so out-of-order exits cannot leave it set.
         if compiled:
@@ -421,10 +422,16 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
                 stance = diffusion_batch_race.process_stance(
                     READY_STANCE if compiled_ready else "force_eager"
                 )
+            else:
+                # The batch shape would compile here: run eager on this thread only (the compile guards' signal).
+                stance = diffusion_bg_compile.force_eager()
+                restore_gate = diffusion_bg_compile.gate_compiled_eager(_compiled_modules(pipe))
         try:
             with stance:
                 yield
         finally:
+            if restore_gate is not None:
+                restore_gate()
             for handle, was in zip(handles, before):
                 try:
                     handle.set_bypass(was)
@@ -432,6 +439,18 @@ def eager_render(pipe: Any, compiled_ready: bool = False):
                     pass
 
     return _ctx()
+
+
+def _compiled_modules(pipe: Any) -> list:
+    """Every denoiser (sub)module serving calls from a ``Module.compile`` slot."""
+    found = []
+    for module in _denoisers(pipe):
+        try:
+            subs = [sub for _name, sub in module.named_modules()]
+        except Exception:  # noqa: BLE001
+            subs = [module]
+        found.extend(sub for sub in subs if getattr(sub, "_compiled_call_impl", None) is not None)
+    return found
 
 
 def _compiled(module: Any) -> bool:

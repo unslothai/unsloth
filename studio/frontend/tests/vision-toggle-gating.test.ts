@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { getImageInputUnavailableReason } from "../src/features/chat/utils/image-input-support.ts";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const APPLIER = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
@@ -75,7 +76,8 @@ test("one Vision switch serves both halves of Advanced Settings, each with its o
   assert.ok(bodyOf("VisionRow").includes(wiring));
   assert.ok(gguf.includes("<VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />"));
   assert.ok(mlx.includes("<VisionRow config={config} update={update} hint={MLX_VISION_HINT} />"));
-  assert.ok(bodyOf("VisionRow").includes(">Vision</span>"));
+  assert.ok(bodyOf("VisionRow").includes('>{t("modelConfigPage.vision.label")}</span>'));
+  assert.equal(enText("modelConfigPage.vision.label"), "Vision");
 
   const gateAbove = (index: number): string => {
     for (let i = index; i >= 0; i--) {

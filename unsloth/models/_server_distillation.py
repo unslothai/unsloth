@@ -104,6 +104,7 @@ class _GatheredLogits(torch.autograd.Function):
             e = min(s + step, N)
             rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
             out[s:e] = torch.bmm(rows, hidden[s:e].to(dtype).unsqueeze(-1)).squeeze(-1)
+            del rows
         if bias is not None:
             out = out + bias.to(dtype)[ids]
         ctx.save_for_backward(hidden, weight, ids)
@@ -125,12 +126,14 @@ class _GatheredLogits(torch.autograd.Function):
                 e = min(s + step, N)
                 rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
                 grad_h[s:e] = torch.bmm(grad[s:e].unsqueeze(1), rows).squeeze(1).to(hidden.dtype)
+                del rows
         if ctx.needs_input_grad[1]:
             acc = torch.zeros(weight.shape, device = weight.device, dtype = dtype)
             for s in range(0, N, step):
                 e = min(s + step, N)
                 source = grad[s:e].unsqueeze(-1) * hidden[s:e].to(dtype).unsqueeze(1)
                 acc.index_add_(0, ids[s:e].reshape(-1), source.reshape(-1, H))
+                del source
             grad_w = acc.to(weight.dtype)
         if ctx.bias_dtype is not None and ctx.needs_input_grad[2]:
             acc = torch.zeros(weight.shape[0], device = weight.device, dtype = dtype)
@@ -191,8 +194,7 @@ def _support_shift(trainer, route, hidden, ids):
     H = hidden.shape[-1]
     device = head.weight.device
     rows = hidden.reshape(B * T, H).to(device)
-    if rows.dtype in (torch.float16, torch.bfloat16):
-        rows = rows.float()
+    # _GatheredLogits promotes each slice for bmm. Save the native rows for backward.
     flat = ids.reshape(B * T, K).to(device)
     valid = (flat >= 0) & (flat < head.weight.shape[0])
     safe = torch.where(valid, flat, torch.zeros_like(flat))

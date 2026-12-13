@@ -72,6 +72,11 @@ def _tile_overrides(raw: Optional[str]) -> dict:
 
 _ROTQ_DEFAULT = _CFG["rotq"]
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
+# Discarded M / N lanes read index 0 (a select) instead of a remainder; stores keep the original offsets and mask.
+# Only on the tile where it measured faster on gfx1151 (64x64 and long-K 128x128 were slower).
+ZERO_TAIL_ENV = "UNSLOTH_NATIVE_INT8_RDNA_ZERO_TAIL"
+_ZERO_TAIL_TILES = frozenset({(64, 128, 128, 8, 4, 2)})
+_ZERO_TAIL = os.environ.get(ZERO_TAIL_ENV, "").strip() != "0"
 _CFG.update(_OVERRIDES)
 _ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
 # rotq warps (8-warp / 4-warp time, gfx1151): Triton 3.8 0.66-0.87x, 3.6 0.98-1.15x, 3.9 1.09-1.17x; else the tile's 4.
@@ -255,6 +260,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         K,
         HAS_BIAS: tl.constexpr,
         EVEN_K: tl.constexpr,
+        ZERO_TAIL: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
@@ -271,8 +277,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         pid_n = (pid % num_pid_in_group) // group_size_m
         offs_m = pid_m.to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = pid_n.to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
-        rm = tl.max_contiguous(tl.multiple_of(offs_m % M, BLOCK_M), BLOCK_M)
-        rn = tl.max_contiguous(tl.multiple_of(offs_n % N, BLOCK_N), BLOCK_N)
+        if ZERO_TAIL:
+            rm = tl.where(offs_m < M, offs_m, 0)
+            rn = tl.where(offs_n < N, offs_n, 0)
+        else:
+            rm = tl.max_contiguous(tl.multiple_of(offs_m % M, BLOCK_M), BLOCK_M)
+            rn = tl.max_contiguous(tl.multiple_of(offs_n % N, BLOCK_N), BLOCK_N)
         offs_k = tl.arange(0, BLOCK_K)
         a_ptrs = a_ptr + rm[:, None] * K + offs_k[None, :]
         w_ptrs = w_ptr + rn[None, :] * K + offs_k[:, None]
@@ -627,6 +637,11 @@ def race_report() -> dict:
     return race.report()
 
 
+def zero_tail(cfg: tuple) -> bool:
+    """True when ``cfg`` launches with discarded lanes redirected to index 0 (see ``_ZERO_TAIL_TILES``)."""
+    return _ZERO_TAIL and tuple(cfg) in _ZERO_TAIL_TILES
+
+
 def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
     import torch
 
@@ -646,6 +661,7 @@ def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
             k,
             HAS_BIAS = bias is not None,
             EVEN_K = k % bk == 0,
+            ZERO_TAIL = zero_tail(cfg),
             BLOCK_M = bm,
             BLOCK_N = bn,
             BLOCK_K = bk,
@@ -928,6 +944,11 @@ def prepare(device: Any = None) -> bool:
             slot = f"parity:{arch}" + (
                 ":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else ""
             )
+            if any(
+                zero_tail(_mm_cfg(m, k, arch))
+                for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
+            ):
+                slot += ":zero_tail"
             stored = _stored_parity(key, slot)
             if stored is not None:
                 why = stored[0]

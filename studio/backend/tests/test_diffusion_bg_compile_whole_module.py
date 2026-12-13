@@ -171,3 +171,47 @@ def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
     _wait_for(lambda: job.state == "done")
     assert time.perf_counter() - t_release >= 0.25
     assert job.error is None
+
+
+def test_a_compile_kicked_under_another_renders_stance_still_compiles():
+    """A render's process-wide stance (another backend's eager batch) held when the compile starts would run every
+    recorded call eager: the job must not report done with nothing compiled."""
+    if not callable(getattr(torch.compiler, "set_stance", None)):
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Img(torch.nn.Module):
+        def forward(self, x):
+            return x * 4
+
+    torch._dynamo.reset()
+    img = _Img()
+    img.compile(backend = counting)
+    job = bg.BackgroundCompile(img)
+    held: list = []
+    x = torch.ones(2)
+    job.samples.append((bg._flatten_sample(((x,), {}), held), held, True, False, None))
+    stance = diffusion_batch_race.process_stance("force_eager")
+    stance.__enter__()
+    released = False
+    try:
+        assert job.kick()
+        time.sleep(0.3)
+        assert job.state == "compiling"
+        stance.__exit__(None, None, None)
+        released = True
+        job.wait()
+    finally:
+        if not released:
+            stance.__exit__(None, None, None)
+    assert job.state == "done", job.error
+    assert len(graphs) == 1
+    with torch.inference_mode():
+        img(x)
+    assert len(graphs) == 1

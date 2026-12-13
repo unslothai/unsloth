@@ -592,9 +592,9 @@ function openHole(tabId: string, bounds: Bounds): void {
   if (!markHole() && moved) placeHole();
 }
 
-// Set per holed node, not the root, since the vars do not inherit; under the app's interface zoom
-// WebKit scales fixed-background lengths by that zoom again, so it is undone here or a zoomed-out
-// app covers the right and bottom of the page.
+// Set per holed node, not the root, since the vars do not inherit. Under the app's interface zoom WebKit
+// scales registered <length> vars by that zoom twice, so the vars are divided by it; the plain lengths
+// cutAt writes (which win) are scaled once, so dividing them too cut a zoomed-out page's left and top.
 function placeHole(): void {
   if (!holeBounds) return;
   const zoom = getAppliedInterfaceZoom() || 1;
@@ -605,7 +605,7 @@ function placeHole(): void {
   for (const node of holed) {
     if (local.includes(node)) continue;
     HOLE_VARS.forEach((name, index) => node.style.setProperty(name, `${values[index]}px`));
-    cutAt(node, "background", values[0], values[1], values[2], values[3]);
+    cutAt(node, "background", rect[0], rect[1], rect[2], rect[3]);
   }
   // No zoom correction: neither a mask nor a box-local cut is a fixed background.
   for (const node of [...local, ...masked]) {

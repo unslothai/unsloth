@@ -210,6 +210,31 @@ def _generator(device, seed):
 _FALLBACK_BLOCKS = 4096
 
 
+_PACK_BLOCKS = 16384
+
+
+def q8_pack_momentum_(codes, absmax, values):
+    """q8_quantize_ (round to nearest) of a dense momentum buffer into its 8-bit state, bitwise equal, in tiles of
+    whole blocks: float32 work stays at one tile instead of several full-size copies."""
+    if (
+        absmax.numel() <= _PACK_BLOCKS
+        or codes.numel() != absmax.numel() * BLOCK
+        or not all(t.is_contiguous() for t in (codes, absmax, values))
+    ):
+        q8_quantize_(codes, absmax, values.to(codes.device))
+        return
+    # Rows are whole blocks here, so the flat run of blocks is the same blocks q8_quantize_ sees.
+    dst, scales, src = codes.view(-1, BLOCK), absmax.view(-1), values.view(-1, BLOCK)
+    for b0 in range(0, dst.shape[0], _PACK_BLOCKS):
+        b1 = min(dst.shape[0], b0 + _PACK_BLOCKS)
+        blocks = src[b0:b1].to(device = codes.device, dtype = torch.float32)
+        amax = torch.linalg.vector_norm(blocks, float("inf"), dim = -1)
+        scale = torch.where(amax > 0, _LEVELS / amax, torch.zeros_like(amax))
+        x = blocks * scale.unsqueeze(-1)
+        dst[b0:b1].copy_(x.add_(0.5).floor_().clamp_(-_LEVELS, _LEVELS))
+        scales[b0:b1].copy_(amax)
+
+
 def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
     if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
         # Rows of whole blocks (q8_state): one pass over all rows, the same chunks and draws as one absmax row.

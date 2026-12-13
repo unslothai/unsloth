@@ -12,6 +12,7 @@ import sys
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 generation_utils = pytest.importorskip("transformers.generation.utils")
 if not hasattr(generation_utils, "DeferredStopCheck"):
@@ -122,7 +123,7 @@ def test_install_idempotent(dg):
     assert generation_utils.DeferredStopCheck.is_supported is first
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_cuda_generate_same_tokens(dg):
     from transformers import AutoModelForCausalLM, Qwen3Config
 
