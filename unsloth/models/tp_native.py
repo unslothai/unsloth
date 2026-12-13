@@ -9158,8 +9158,11 @@ def _optimizer_local_state(optimizer, state_dict = None):
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
+    from .portable_resume import _adapt_torchao_adam
+
     DTensor = _dtensor_api()[0]
     inner = _inner_optimizer(optimizer)
+    saved = _adapt_torchao_adam(inner, saved)
     params = [p for group in inner.param_groups for p in group["params"]]
     saved_ids = [i for group in saved["param_groups"] for i in group["params"]]
     if len(params) != len(saved_ids):

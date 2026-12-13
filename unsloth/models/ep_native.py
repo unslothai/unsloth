@@ -2177,7 +2177,9 @@ def _load_rank_optimizer(
                 param_groups = [dict(g) for g in saved["param_groups"]],
             )
             _align_param_group_keys(inner, saved)
-        optimizer.load_state_dict(saved)
+        from .portable_resume import _adapt_torchao_adam
+
+        optimizer.load_state_dict(_adapt_torchao_adam(inner, saved))
 
 
 def _refuse(what):

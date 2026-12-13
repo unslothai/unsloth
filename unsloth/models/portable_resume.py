@@ -392,13 +392,17 @@ def _torchao_low_bit(optimizer):
 def _requantize(inner, key, value, local):
     """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
     signed = _TORCHAO_MOMENTS.get(key)
-    if signed is None or type(value) is not torch.Tensor:
+    if signed is None or not torch.is_tensor(value):
         return value
     like = torch.empty(value.shape, dtype = local.dtype, device = value.device)
     buffer = inner._new_buffer(like, signed)
+    if type(buffer) is type(value) and getattr(buffer, "block_size", None) == getattr(
+        value, "block_size", None
+    ):
+        return value  # preserve matching packed codes and scales exactly
     if type(buffer) is torch.Tensor:
-        return value
-    buffer.copy_(value)
+        return _dense(value)
+    buffer.copy_(_dense(value).contiguous())
     return buffer
 
 
@@ -1098,6 +1102,47 @@ def _saved_hyper(live, saved):
     return saved
 
 
+def _adapt_torchao_adam(inner, saved):
+    """Match positional Adam state to its receiver, before TP wraps the local moments in DTensors."""
+    quantized = _torchao_low_bit(inner)
+    state = saved.get("state", {})
+    if not quantized and not (
+        isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+        and any(
+            isinstance(entry, dict)
+            and type(entry.get("exp_avg")).__module__.startswith("torchao.optim.")
+            for entry in state.values()
+        )
+    ):
+        return saved
+    groups = saved.get("param_groups", [])
+    if len(groups) != len(inner.param_groups):
+        return saved  # let the optimizer report the mismatch
+    state = dict(state)
+    groups = [dict(group) for group in groups]
+    from .fsdp2_bnb_optim import _align_param_group_keys
+
+    _align_param_group_keys(inner, {"param_groups": groups})
+    for live, group in zip(inner.param_groups, groups):
+        for key in ("lr", "initial_lr"):
+            if key in live and key in group:
+                group[key] = _saved_hyper(live[key], group[key])
+        for p, index in zip(live["params"], group["params"]):
+            entry = state.get(index)
+            if not entry or "exp_avg" not in entry:
+                continue
+            entry = state[index] = dict(entry)
+            for key in _TORCHAO_MOMENTS:
+                if key not in entry:
+                    continue
+                value = entry[key]
+                if quantized:
+                    entry[key] = _requantize(inner, key, value, _local(p))
+                else:
+                    entry[key] = _dense(value)
+    return dict(saved, state = state, param_groups = groups)
+
+
 def _check_merged_groups(group_names, group_of, first):
     if first is None:
         return
@@ -1429,6 +1474,7 @@ def install_portable_resume(trainer):
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
                 from ..optimizers.cpu_offload_step import float_moments_of
+
                 state = float_moments_of(
                     inner,
                     state_dict,
@@ -1436,6 +1482,7 @@ def install_portable_resume(trainer):
                     dense_8bit = not isinstance(inner, AdamW4bit) and not _is_bnb(inner),
                 )
                 state_dict = dict(state_dict, state = state)
+                state_dict = _adapt_torchao_adam(inner, state_dict)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 
         scheduler = getattr(trainer, "lr_scheduler", None)
