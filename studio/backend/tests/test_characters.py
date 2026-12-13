@@ -1010,7 +1010,7 @@ def test_malformed_assistant_extension_reads_as_clean_settings(client):
                     "emoji": 5,
                     "starters": "a,b",
                     "temperature": "hot",
-                    "topP": 7,
+                    "topP": 10**400,
                     "webSearch": "yes",
                     "contextMessages": 0,
                     "replyLanguage": "  ",
@@ -1022,6 +1022,16 @@ def test_malformed_assistant_extension_reads_as_clean_settings(client):
     assert imported["assistant"] == {"emoji": "", "starters": []}
     plain = _import(client, json.dumps(V2).encode(), "plain.json").json()["character"]
     assert plain["assistant"] is None
+
+
+def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
+    from core.characters import cards
+
+    added = client.post("/api/characters/assistant-templates/budget-coach").json()
+    client.patch(f"/api/characters/{added['id']}", json = {"clear": ["assistant"]})
+    stored = db.get_character(added["id"])
+    for build in (cards.build_card_v2, cards.build_card_v3):
+        assert "unsloth_assistant" not in build(stored)["data"]["extensions"]
 
 
 def test_assistant_template_cards_are_clean(client):

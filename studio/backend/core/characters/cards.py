@@ -375,8 +375,9 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         if (
             isinstance(number, (int, float))
             and not isinstance(number, bool)
-            and math.isfinite(number)
+            # Bounds first: math.isfinite overflows on a huge JSON integer.
             and low <= number <= high
+            and math.isfinite(number)
         ):
             out[key] = float(number)
     count = value.get("contextMessages")
@@ -695,6 +696,8 @@ def _overlay(character: dict, data: dict) -> dict:
     extensions = dict(data["extensions"]) if isinstance(data.get("extensions"), dict) else {}
     extensions.update(character.get("extensions") or {})
     extensions.pop(VOICE_EXTENSION, None)
+    if ASSISTANT_EXTENSION not in (character.get("extensions") or {}):
+        extensions.pop(ASSISTANT_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
     extensions["fav"] = bool(character.get("favorite"))
     if character.get("depthPrompt"):
