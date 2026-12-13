@@ -1226,7 +1226,6 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
 def test_a_reused_summary_still_recalls_for_the_newest_turn(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    # Without search_conversation available, a replayed summary must still recall inline.
     _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
@@ -1252,8 +1251,6 @@ def test_a_reused_summary_still_recalls_for_the_newest_turn(
 def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offered(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    # Regression for #22817: once search_conversation is offered on a replayed summary, skip
-    # inline recall so <recalled_conversation> does not move across user turns and bust KV cache.
     _client_stays(monkeypatch)
     thread = "thread-summary-recall-prefix-cache"
     chat = _recall_chat(thread)

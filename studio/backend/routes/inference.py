@@ -32906,8 +32906,7 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # As the evicting fit: a replay recalls inline only without search_conversation, or the
-        # block moves to each new question and breaks the prompt prefix cache (#22817).
+        # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
