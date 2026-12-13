@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel peers read the same rows: Trainer's input token counter and total batch size count each
-data-parallel batch once (gloo CPU ranks, tp2 and dp2 x tp2)."""
+"""TP peers read the same rows, so input-token count and total batch size count each data-parallel batch once."""
 
 import json
 import os
@@ -71,7 +70,6 @@ def test_tp_input_tokens_seen_counts_each_batch_once(tmp_path, nproc):
         for mode, per_row in (("all", 8), ("non_padding", 6)):
             r = result[mode]
             per_step = 2 * 2 * dp * per_row
-            # batch 2 x accumulation 2 rows per dp replica per optimizer step
             want = dict(r, total_batch = 2 * 2 * dp)
             if r["tracker"]:  # transformers 4.x counts inline in the training loop
                 want["seen"] = [per_step, 2 * per_step]

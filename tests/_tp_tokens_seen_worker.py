@@ -76,7 +76,6 @@ model = FastLanguageModel.get_peft_model(
     use_gradient_checkpointing = False,
     random_state = 0,
 )
-# The last two positions of every row are padding: "non_padding" counts six per row, "all" eight.
 rows = [
     {
         "input_ids": [10 + k + i for i in range(L - 2)] + [0, 0],
