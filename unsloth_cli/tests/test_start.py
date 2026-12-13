@@ -9095,7 +9095,11 @@ def test_write_pi_user_resources_hardlinks_mcp_when_symlink_fails(tmp_path, monk
     (user_agent_dir / "AGENTS.md").write_text("rules\n")
     agent_dir = tmp_path / "session" / ".pi" / "agent"
 
-    def no_symlink(self, target, target_is_directory = False):
+    def no_symlink(
+        self,
+        target,
+        target_is_directory = False,
+    ):
         raise OSError("symlink privilege not held")
 
     monkeypatch.setattr(Path, "symlink_to", no_symlink)
