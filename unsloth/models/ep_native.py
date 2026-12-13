@@ -2130,26 +2130,38 @@ def _load_rank_weights(
     if payload is None:
         payload = _read_rank_state(model, directory)
         _check_rank_weights(model, directory, payload)
-    _float32_lora_for(model, payload["weights"])
+    _float32_lora_for(model, weights = payload["weights"])
     params = dict(model.named_parameters())
     with torch.no_grad():
         for name, value in payload["weights"].items():
             params[name].copy_(value.to(params[name].device))
 
 
-def _float32_lora_for(model, weights):
+def _float32_lora_for(
+    model,
+    weights = None,
+    checkpoint = None,
+):
     """CPU lora_dtype = bfloat16 runs train (and save) float32 adapters when the optimizer cannot round to bf16;
     loading those into the freshly built bf16 adapters would round the updates away. As the CPU Trainer resume
-    does for a 1-GPU checkpoint (_cpu_init), upcast the adapters first (in place, same Parameter objects)."""
+    does for a 1-GPU checkpoint (_cpu_init), upcast the adapters first (in place, same Parameter objects).
+    `weights`: this rank's saved tensors; `checkpoint`: a directory whose 1-GPU adapter is resharded."""
     marked = any(
         vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
         for c in (model, getattr(model, "base_model", None))
         if c is not None and hasattr(c, "__dict__")
     )
-    if not marked or not any(
-        ".lora_" in name and torch.is_tensor(value) and value.dtype == torch.float32
-        for name, value in weights.items()
-    ):
+    if not marked:
+        return
+    if weights is not None:
+        saved_float32 = any(
+            ".lora_" in name and torch.is_tensor(value) and value.dtype == torch.float32
+            for name, value in weights.items()
+        )
+    else:
+        from .._cpu_init import _checkpoint_lora_is_float32
+        saved_float32 = _checkpoint_lora_is_float32(checkpoint)
+    if not saved_float32:
         return
     from unsloth_zoo.cpu.loader import _cast_lora_adapters
 
@@ -2403,6 +2415,7 @@ def ep_trainer_setup(trainer):
 
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         if mode_of(resume_from_checkpoint) == "portable":
+            _float32_lora_for(model, checkpoint = resume_from_checkpoint)
             portable_resume.portable_load_weights(model, resume_from_checkpoint)
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)

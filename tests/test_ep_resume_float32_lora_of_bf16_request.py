@@ -69,3 +69,51 @@ def test_bf16_checkpoint_and_unmarked_model_keep_the_plain_copy():
     model.layer = _Adapter()
     epn._load_rank_weights(model, "unused", {"weights": _saved(model)})
     assert all(p.dtype == torch.bfloat16 for p in model.parameters())
+
+
+def _real_checkpoint_probe():
+    # The real _cpu_init._checkpoint_lora_is_float32, without running the CPU backend's import-time patches.
+    import ast
+    import types
+
+    path = os.path.join(os.path.dirname(os.path.dirname(epn.__file__)), "_cpu_init.py")
+    tree = ast.parse(open(path).read())
+    fn = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_checkpoint_lora_is_float32"
+    )
+    namespace = {"os": os}
+    exec(compile(ast.Module([fn], []), path, "exec"), namespace)
+    return types.SimpleNamespace(_checkpoint_lora_is_float32 = namespace[fn.name])
+
+
+def test_resharded_float32_checkpoint_upcasts_before_the_copy(tmp_path, monkeypatch):
+    # Another layout: the rank loader is bypassed and the 1-GPU adapter is resharded into the bf16 adapters.
+    from safetensors.torch import save_file
+
+    monkeypatch.setitem(sys.modules, "unsloth._cpu_init", _real_checkpoint_probe())
+    for dtype, expect in ((torch.float32, torch.float32), (torch.bfloat16, torch.bfloat16)):
+        model = torch.nn.Module()
+        model.layer = _Adapter()
+        model._unsloth_cpu_lora_dtype = torch.bfloat16
+        ckpt = tmp_path / str(dtype)
+        ckpt.mkdir()
+        save_file(
+            {
+                f"base_model.model.{n.replace('.default', '')}": v.to(dtype)
+                for n, v in _saved(model).items()
+            },
+            str(ckpt / "adapter_model.safetensors"),
+        )
+        before = dict(model.named_parameters())
+        epn._float32_lora_for(model, checkpoint = str(ckpt))
+        after = dict(model.named_parameters())
+        assert all(after[n] is before[n] for n in before)
+        assert after["layer.lora_A.default"].dtype == expect
+        assert after["layer.experts.lora_B.default"].dtype == expect
+        assert after["layer.base"].dtype == torch.bfloat16
+    model = torch.nn.Module()
+    model.layer = _Adapter()  # unmarked: no probe, plain copy
+    epn._float32_lora_for(model, checkpoint = str(tmp_path / str(torch.float32)))
+    assert all(p.dtype == torch.bfloat16 for p in model.parameters())
