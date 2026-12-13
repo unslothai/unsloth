@@ -85,6 +85,7 @@ export function CharacterEditorPage({
     note: has((c) => c.depthPrompt?.prompt.trim()),
     examples: has((c) => c.mesExample.trim()),
     lorebook: has((c) => c.characterBook?.entries.length),
+    personality: has((c) => c.personality.trim() || c.scenario.trim()),
     greeting: !assistant || Boolean(original?.firstMes.trim() || original?.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
@@ -251,13 +252,13 @@ export function CharacterEditorPage({
             />
           </EditorSection>
 
-          {promptKept || kept.examples || kept.lorebook ? (
+          {promptKept || kept.examples || kept.lorebook || kept.personality ? (
             <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
               {t("characters.editor.advanced")}
             </h2>
           ) : null}
 
-          {assistant ? null : (
+          {kept.personality ? (
           <EditorSection icon={MaskTheater01Icon} title={t("characters.editor.personalitySection")} memory={{ scope: sectionScope, id: "personality" }} defaultOpen={Boolean(draft.personality || draft.scenario)}>
             <EditorField label={t("characters.editor.personality")} htmlFor="character-personality" hint={t("characters.editor.personalityHint")}>
               <Textarea id="character-personality" value={draft.personality} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("personality", event.target.value)} />
@@ -266,7 +267,7 @@ export function CharacterEditorPage({
               <Textarea id="character-scenario" value={draft.scenario} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("scenario", event.target.value)} />
             </EditorField>
           </EditorSection>
-          )}
+          ) : null}
 
           {kept.examples ? (
           <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} memory={{ scope: sectionScope, id: "examples" }} defaultOpen={Boolean(draft.mesExample.trim())}>

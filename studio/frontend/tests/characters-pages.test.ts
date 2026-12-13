@@ -209,7 +209,13 @@ test("an assistant's opening message stays editable while it is being cleared", 
 test("an imported assistant's roleplay fields stay mounted while they are cleared", () => {
   const editor = read("features/characters/pages/character-editor-page.tsx");
   assert.match(editor, /!assistant \|\| Boolean\(\(original && pick\(original\)\) \|\| pick\(draft\)\)/);
-  for (const field of ["systemPrompt", "postHistory", "note", "examples", "lorebook"]) {
+  for (const field of ["systemPrompt", "postHistory", "note", "examples", "lorebook", "personality"]) {
     assert.match(editor, new RegExp(`${field}: has\\(`));
   }
+});
+
+test("an assistant's filled personality and scenario stay visible, since they still reach its prompt", () => {
+  const editor = read("features/characters/pages/character-editor-page.tsx");
+  assert.match(editor, /personality: has\(\(c\) => c\.personality\.trim\(\) \|\| c\.scenario\.trim\(\)\)/);
+  assert.match(editor, /\{kept\.personality \? \(\s*<EditorSection icon=\{MaskTheater01Icon\}/);
 });
