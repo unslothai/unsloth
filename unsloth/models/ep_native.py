@@ -2141,6 +2141,7 @@ def _load_rank_optimizer(
     optimizer,
     directory,
     payload = None,
+    trainer = None,
 ):
     if payload is None:
         payload = _read_rank_state(model, directory)
@@ -2149,6 +2150,13 @@ def _load_rank_optimizer(
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
             inner = inner.optimizer
+        # AdamW4bit puts 32-bit embeddings in separate groups. Match this rank's
+        # saved slots to the current Trainer groups before converting the moments.
+        if trainer is not None and getattr(inner, "_embedding_numels", ()):
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            from .portable_resume import _remap_embedding_bits
+            if isinstance(inner, AdamW4bitFromTrainer):
+                saved = _remap_embedding_bits(trainer, inner, saved)
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
         # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
@@ -2398,7 +2406,11 @@ def ep_trainer_setup(trainer):
             _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
             _load_rank_optimizer(
-                model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)
+                model,
+                trainer.optimizer,
+                checkpoint,
+                rank_payload(checkpoint, weights = False),
+                trainer = trainer,
             )
         from transformers.trainer import SCHEDULER_NAME
 
