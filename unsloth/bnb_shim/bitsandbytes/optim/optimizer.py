@@ -308,10 +308,11 @@ def _scale_grads(grads, scale):
 
 
 class _PendingClip:
-    __slots__ = ("scale", "records")
+    __slots__ = ("scale", "records", "applied")
 
     def __init__(self, scale, records):
         self.scale = scale
+        self.applied = False  # the multiply ran on the gradients (their versions moved)
         # [(param, weakref(grad), grad._version)] at clip time: a step GradScaler skipped must not keep the old
         # gradients alive through the next backward
         self.records = [(p, weakref.ref(g), v) for p, g, v in records]
@@ -339,6 +340,7 @@ class _PendingClip:
         grads = [g() for _, g, _ in records]
         if grads and all(g is not None for g in grads):
             _scale_grads(grads, self.scale)
+            self.applied = True
 
 
 def _unwrapped(fn):
@@ -508,6 +510,10 @@ def _defer_target(trainer, params, total_norm):
                 torch.float16,
                 torch.bfloat16,
             )
+            # what the multi-tensor launch takes; anything else would be deferred only to be multiplied later
+            or g.dtype != p.dtype
+            or g.layout != torch.strided
+            or not g.is_contiguous()
         ):
             return None
         # a 0-dim gradient times a 0-dim coefficient of another dtype multiplies in the promoted dtype, not the
@@ -537,7 +543,8 @@ def _deferring_clip(original):
         total_norm,
         foreach = None,
     ):
-        if torch.compiler.is_compiling() or not _defer_clip_wanted():
+        # foreach=False: torch's per-gradient multiply, as asked
+        if foreach is False or torch.compiler.is_compiling() or not _defer_clip_wanted():
             return original(parameters, max_norm, total_norm, foreach)
         parameters = [parameters] if isinstance(parameters, torch.Tensor) else list(parameters)
         trainer = _trainer_in_stack(sys._getframe(1))
@@ -625,10 +632,12 @@ def flush_pending_clip(optimizer):
     """Scale the gradients now by a clip_grad_norm_ scale deferred to `optimizer`'s step (a step route that does not
     fold it in calls this first)."""
     pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
-    if pending is not None and pending.take(optimizer) is not None:
+    if pending is None:
+        return False
+    if pending.take(optimizer) is not None:
         pending.apply()
-        return True
-    return False
+    # take() applies it itself when the set of gradients changed: True whenever the gradients were multiplied
+    return pending.applied
 
 
 def _multi_tensor_launch(

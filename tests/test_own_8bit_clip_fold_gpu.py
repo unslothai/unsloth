@@ -157,7 +157,8 @@ def test_replaced_or_changed_grads_fall_back():
     opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
         scale, [(p, p.grad, p.grad._version) for p in params[1:]]
     )
-    S.flush_pending_clip(opt)
+    # multiplied now (versions moved): reported, so a clip recorded before it is not deferred
+    assert S.flush_pending_clip(opt) is True
     assert _counts()[1] == folded
     assert torch.equal(params[0].grad, before[0])
     for p, b in zip(params[1:], before[1:]):
@@ -168,7 +169,7 @@ def test_replaced_or_changed_grads_fall_back():
         scale, [(p, p.grad, p.grad._version) for p in params]
     )
     params[0].grad.add_(0)
-    S.flush_pending_clip(opt)
+    assert S.flush_pending_clip(opt) is False
     for p, b in zip(params, before):
         assert torch.equal(p.grad, b)
     # replaced (zero_grad after a skipped step): dropped
