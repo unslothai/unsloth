@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image-Turbo on a 16 GB discrete RDNA card with a 15 GiB host (RX 9060 XT, gfx1200), with the planner inputs its
-load logged: the bf16 DiT streams from the cast cache, AUTO keeps the int8 DiT resident instead."""
-
 from __future__ import annotations
 
 import types
@@ -23,7 +20,7 @@ from core.inference.diffusion_memory import (
     plan_keeps_transformer_resident,
 )
 
-# estimates={...} of the logged load (diffusion.loaded on the 9060 XT pod)
+# Estimates from the logged 9060 XT load (diffusion.loaded)
 COMPANIONS = 7_820
 TEXT_ENCODER = 7_629
 BF16_MODEL = 19_571
@@ -94,7 +91,6 @@ def test_the_logged_load_streams_the_bf16_dit_with_or_without_the_measured_table
     assert plan.estimates["safe_device_budget_mib"] == 14_188
     assert plan.offload_policy == OFFLOAD_GROUP and plan.stream_text_encoders
     assert not plan_keeps_transformer_resident(plan)
-    # 11.7 GB of bf16 weights + the 2 GiB reserve leave no room for a 1024^2 render, even with the encoder streamed
     assert not plan_keeps_transformer_resident(_plan(BF16_MODEL, _act()))
 
 
@@ -172,7 +168,7 @@ def test_auto_takes_int8_on_the_logged_9060xt_load(rocm, monkeypatch):
 
 @pytest.mark.parametrize(
     "free,total",
-    [(24_400, 24_560), (32_000, 32_624)],  # 7900 XTX, R9700 / W6800
+    [(24_400, 24_560), (32_000, 32_624)],
 )
 def test_roomy_rocm_cards_keep_bf16(rocm, monkeypatch, free, total):
     backend, seen = _backend(monkeypatch)
@@ -207,9 +203,7 @@ def test_a_12gb_card_keeps_bf16_when_even_int8_streams(rocm, monkeypatch):
     assert _ask(backend, _plan(BF16_MODEL, memory = small)) is None
 
 
-# The second process's learned placement lent 4446 MiB of encoder groups to the decode (learned decode peak 6054 MiB).
-# Its decode check read 3858 MiB free + 1097 MiB cached, streamed the 2264 MiB shortfall, and the decode still ran out
-# (with main's usable-cache sizing it streamed 2549 MiB and still ran out, then moved the int8 DiT to the host).
+# Captured ROCm decode that ran out: 4446 MiB encoder lend (6054 MiB learned peak), 3858 MiB free + 1097 MiB cached.
 _LEND = (4_446, 6_054, 1024 * 1024, False)
 _MIB = 1 << 20
 
@@ -271,7 +265,6 @@ def test_nvidia_and_the_kill_switch_stream_only_the_shortfall(monkeypatch):
 
 
 def test_a_rocm_transformer_lend_streams_only_the_shortfall(monkeypatch):
-    # no resident encoder: the lend is the resident DiT, which must not move whole every decode
     _restore, asked = _decode_release(monkeypatch, rocm_torch = True, encoder_mib = 0)
     assert asked == [2_264]
     _restore, asked = _decode_release(monkeypatch, rocm_torch = True, encoder_mib = 3_000)

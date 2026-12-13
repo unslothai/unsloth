@@ -7278,9 +7278,7 @@ ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
 
 
 def _rocm_decode_lend_floor(pipe: Any, lend: Any, torch: Any, device: Any) -> int:
-    """MiB a short ROCm decode streams at least: the lent encoder residency on ``device``. The free reading overstates
-    what the decode can allocate there (RX 9060 XT, Z-Image-Turbo 1024^2 OOMed with 7.2 GiB free + cached against a
-    6.0 GiB peak). Encoders only: a transformer lend is the whole resident DiT, which must not move every decode."""
+    """Encoder MiB a short ROCm decode streams: free VRAM overstates its room. Encoders only: a DiT lend would move every decode."""
     try:
         if _env_off(ROCM_DECODE_FULL_LEND_ENV) or not is_rocm_torch(torch):
             return 0
