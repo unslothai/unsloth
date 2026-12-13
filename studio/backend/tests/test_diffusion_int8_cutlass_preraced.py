@@ -9,6 +9,7 @@ cache; a mismatch, a local verdict, a stored veto and the kill switch keep today
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import pathlib
@@ -613,7 +614,7 @@ def test_each_shipped_table_seeds_the_card_it_was_raced_on(monkeypatch, card, na
 
 
 class _ShippedW:
-    """An int8 weight of a shipped shape key: zero-stride operands, so a 27648 x 3072 shape costs no memory."""
+    """Zero-stride int8 weight of a shipped shape: a 27648 x 3072 shape costs no memory."""
 
     def __init__(self, n, k, ws_dtype):
         self.qdata = torch.zeros((), dtype = torch.int8).expand(n, k)
@@ -622,9 +623,8 @@ class _ShippedW:
 
 @pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
 def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, card, name):
-    """A fresh card with an exactly matching table plans every shipped weight shape from it: no load-time race, no
-    deferred race, and every recorded row bucket of a shape is served from the table: the two most recent buckets read
-    their own shipped verdict, an older one the nearby point that decides it (``cut.decided_point``)."""
+    """A matching fresh card plans every shipped shape with no load-time or deferred race; each recorded bucket reads
+    its own verdict, or (older than the two raced ones) the point deciding it."""
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     c = doc["card"]
     f = doc["key"].split("|")
@@ -633,7 +633,6 @@ def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, c
     monkeypatch.setattr(pre, "_mem_gib", lambda index: c["mem_gib"])
     pre.tables.cache_clear()
     table: dict = {}
-    # the card's probe accepts every tile the table names
     tiles = tuple(
         sorted(
             {v for hit in doc["race"].values() for v in hit.values() if type(v) is int} | {1, 2, 8}
@@ -644,7 +643,7 @@ def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, c
     monkeypatch.setattr(cut, "probed_tiles", lambda index: tiles)
     recs, keys = [], {}
     for skey in doc["race"]:
-        n, k, xs_name, ws_name, bias = eval(skey, {"__builtins__": {}})  # noqa: S307 - the shipped key format
+        n, k, xs_name, ws_name, bias = ast.literal_eval(skey)
         assert not bias and xs_name == "torch.float32"
         ws_dtype = getattr(torch, ws_name.split(".")[1])
         recs.append(
@@ -665,6 +664,25 @@ def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, c
             if b in large:
                 assert entry[b] == hit[str(b)], (name, skey, b)
             else:
-                # an older bucket past the two raced ones: served by a nearby point, never a new race
                 assert cut.decided_point(b, entry) is not None, (name, skey, b)
         assert entry[min(cut._RACE_M)] == hit[str(min(cut._RACE_M))]
+
+
+_FLUX2_KLEIN_4B = ((27648, 3072), (3072, 12288), (3072, 7680))
+_SHARED = ((18432, 3072), (3072, 3072), (3072, 9216))
+
+
+@pytest.mark.parametrize(
+    "name", ["geforce_rtx_3090_24g_20ea20f3c8.json", "geforce_rtx_4090_24g_212a6a8a8c.json"]
+)
+def test_rtx_3090_4090_tables_cover_flux2_klein_4b_and_batch_4(name):
+    """FLUX.2-klein-4B shapes and the batch-4 2048 / 16384-row points of the shared shapes no longer race there."""
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    race = {
+        ast.literal_eval(s)[:2]: {int(m): v for m, v in hit.items()}
+        for s, hit in doc["race"].items()
+    }
+    for nk in _FLUX2_KLEIN_4B + _SHARED:
+        assert pre._MARKERS[1] not in race[nk].values(), (name, nk)
+    for nk in _SHARED:
+        assert cut.decided_point(2048, race[nk]) == 2048, (name, nk)
