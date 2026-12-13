@@ -840,3 +840,29 @@ def test_shared_expert_regex_does_not_discover_sibling_experts():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r".*mlp\.experts\.\d+\.(gate_proj|up_proj|down_proj)",
+        r".*experts\.\d+\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_transformers_4_per_expert_regex_still_discovers_fused_experts(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_FakeMoeModel(), target_modules) == [
+        "mlp.experts.gate_up_proj",
+        "mlp.experts.down_proj",
+    ]
+    assert get_moe_target_parameters(_SiblingExpertMoeModel(), target_modules) == [
+        "experts.gate_up_proj",
+        "experts.down_proj",
+    ]
+
+
+def test_mlp_experts_regex_still_discovers_sibling_experts():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(
+        _SiblingExpertMoeModel(), r".*mlp\.experts\.(gate_up_proj|down_proj)"
+    ) == ["experts.gate_up_proj", "experts.down_proj"]

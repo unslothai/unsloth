@@ -16471,24 +16471,21 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
 
 @functools.lru_cache(maxsize = 64)
 def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
-    """Leaves the regex fullmatches on ANY routed expert path, either as the expert leaf itself
-    (``layers.<i>.mlp.experts.gate_proj``) or as the MLP leaf it stands for: ``layers.<i>.mlp.gate_proj`` when
-    the experts sit under the MLP, and also ``layers.<i>.mlp.gate_proj`` when they are its sibling
-    (Gemma4: ``layers.<i>.experts``). None when the regex does not compile (callers keep their previous answer)."""
+    """Leaves the regex fullmatches on ANY expert path, as the expert leaf (fused or transformers 4.x
+    ``experts.<i>.``) or the MLP leaf it stands for; Gemma4 experts are a sibling of ``mlp``. None if it does not compile."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
         return None
     reachable = set()
-    for leaf in _MOE_BROAD_MLP_TARGETS:
-        for path in expert_paths:
-            bare = path[: -len("experts.")] if path.endswith("experts.") else path
-            probes = [path + leaf, bare + leaf]
-            if not bare.endswith("mlp."):
-                probes.append(bare + "mlp." + leaf)
-            if any(pattern.fullmatch(probe) for probe in probes):
+    for path in expert_paths:
+        bare = path[: -len("experts.")]
+        blocks = [path, path + "0.", bare]
+        if not bare.endswith("mlp."):
+            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+        for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
+            if any(pattern.fullmatch(block + leaf) for block in blocks):
                 reachable.add(leaf)
-                break
     return frozenset(reachable)
 
 
@@ -16515,8 +16512,7 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
-        # A leaf named under a sibling module of the experts (".*mlp\\.shared_expert\\.(gate_proj|up_proj)") is not
-        # expert intent: keep a named leaf only when the regex reaches it on an expert path or on the bare MLP path.
+        # A leaf named only under a sibling such as shared_expert is not expert intent.
         reachable = _moe_regex_reachable_mlp_leaves(target_modules, _moe_expert_paths(model))
         return named & reachable if reachable is not None else named
     # A generic projection under an mlp path (".*mlp.*proj"): any proj occurrence that is not an attention leaf name.
