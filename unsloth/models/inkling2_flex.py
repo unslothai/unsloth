@@ -681,9 +681,8 @@ def _wrap_text_forward(original):
     return forward
 
 
-def _wrap_relative_distance(original):
-    # transformers 5.27.1 passes the text model's **kwargs through (and the hub-kernel wrapper below takes them).
-    @functools.wraps(original)
+def _skip_relative_distance(original):
+    # transformers 5.27.1 passes the text model's **kwargs through.
     def get_relative_distance(inputs_embeds, cache, is_sliding, **kwargs):
         if torch.compiler.is_compiling():
             return original(inputs_embeds, cache, is_sliding, **kwargs)
@@ -695,6 +694,20 @@ def _wrap_relative_distance(original):
             return torch.empty((0, 0), dtype = torch.long, device = inputs_embeds.device)
         return original(inputs_embeds, cache, is_sliding, **kwargs)
 
+    return get_relative_distance
+
+
+def _wrap_relative_distance(original):
+    if isinstance(original, torch.nn.Module):
+        # Hub-kernel Func (transformers >= 5.27.1 with kernels): keep the global and its type, since kernels unpickles
+        # each model's private wrapper as type(global)(); override only this instance's forward. The class forward
+        # still dispatches a hub kernel selected for the model.
+        original.__dict__["forward"] = _skip_relative_distance(
+            types.MethodType(type(original).forward, original)
+        )
+        original.__dict__["_unsloth_inkling2_flex_original"] = original
+        return original
+    get_relative_distance = functools.wraps(original)(_skip_relative_distance(original))
     get_relative_distance._unsloth_inkling2_flex_original = original
     return get_relative_distance
 
