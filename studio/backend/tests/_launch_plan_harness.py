@@ -67,6 +67,9 @@ PROFILES = {
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
+    # An 8 GB card behind a PCIe 4 x8 link on a 16-thread desktop (the RTX 3070 Vast box).
+    "x8": {"width": 8},
+    "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
     "txt32_pair_off": {
         "cpus": 32,
@@ -143,6 +146,9 @@ def cells(full = None):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
+        add("cuda-linux", model, 8, 4, 64, "x8")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
