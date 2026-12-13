@@ -23,10 +23,13 @@ import torch
 import triton
 import triton.language as tl
 
+from ..rocm_build import is_rocm_torch as _is_rocm_torch
+
 __all__ = [
     "Int4QuantState",
     "int4_dequantize",
     "int4_dequantize_weight",
+    "int4_fast_self_check",
     "int4_matmul",
     "int4_matmul_t",
     "int4_repack_",
@@ -93,13 +96,18 @@ def _unpack_tile3(
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
     HAS_G: tl.constexpr,  # act-order g_idx present
+    IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     # fp32 decode of W[rn, words rkp] as [BLOCK_N, BLOCK_KP, PF] (column = word * PF + j).
     MASK: tl.constexpr = (1 << BITS) - 1
     n_ok = rn < N
     kp_ok = rkp < KP
+    if IDX64:
+        rn64 = rn.to(tl.int64)
+    else:
+        rn64 = rn
     words = tl.load(
-        P + rn[:, None] * stride_pn + rkp[None, :],
+        P + rn64[:, None] * stride_pn + rkp[None, :],
         mask = n_ok[:, None] & kp_ok[None, :],
         other = 0,
     )
@@ -111,10 +119,10 @@ def _unpack_tile3(
         k3_ok = k3 < K
         g3 = tl.load(G + k3, mask = k3_ok, other = 0)
         m3 = n_ok[:, None, None] & k3_ok[None, :, :]
-        s = tl.load(S + rn[:, None, None] * stride_sn + g3[None, :, :], mask = m3, other = 0.0)
+        s = tl.load(S + rn64[:, None, None] * stride_sn + g3[None, :, :], mask = m3, other = 0.0)
         if HAS_Z:
             zw = tl.load(
-                Z + (rn // PF)[:, None, None] * stride_zn + g3[None, :, :], mask = m3, other = 0
+                Z + (rn64 // PF)[:, None, None] * stride_zn + g3[None, :, :], mask = m3, other = 0
             )
             z = (zw >> ((rn % PF) * BITS)[:, None, None]) & MASK
         else:
@@ -124,9 +132,9 @@ def _unpack_tile3(
         # GROUP % PF == 0 (checked on the host): one group per packed word.
         g = (rkp * PF) // GROUP
         m2 = n_ok[:, None] & kp_ok[None, :]
-        s = tl.load(S + rn[:, None] * stride_sn + g[None, :], mask = m2, other = 0.0)
+        s = tl.load(S + rn64[:, None] * stride_sn + g[None, :], mask = m2, other = 0.0)
         if HAS_Z:
-            zw = tl.load(Z + (rn // PF)[:, None] * stride_zn + g[None, :], mask = m2, other = 0)
+            zw = tl.load(Z + (rn64 // PF)[:, None] * stride_zn + g[None, :], mask = m2, other = 0)
             z = (zw >> ((rn % PF) * BITS)[:, None]) & MASK
             zf = _as_float(z)
             w = (_as_float(q) - zf[:, :, None]) * s.to(tl.float32)[:, :, None]
@@ -157,10 +165,11 @@ def _unpack_tile(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
+    IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     w = _unpack_tile3(
         P, S, Z, G, rn, rkp, N, K, KP, stride_pn, stride_sn, stride_zn,
-        BITS, PF, GROUP, HAS_Z, HAS_G,
+        BITS, PF, GROUP, HAS_Z, HAS_G, IDX64,
     )  # fmt: skip
     return tl.reshape(w, (BLOCK_N, BLOCK_KP * PF))
 
@@ -186,6 +195,7 @@ def _dequant_kernel(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
+    IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -194,8 +204,10 @@ def _dequant_kernel(
     rk = pid_k * (BLOCK_KP * PF) + tl.arange(0, BLOCK_KP * PF)
     w = _unpack_tile(
         P, S, Z, G, rn, rkp, rk, N, K, KP, stride_pn, stride_sn, stride_zn,
-        BITS, PF, GROUP, HAS_Z, HAS_G, BLOCK_N, BLOCK_KP,
+        BITS, PF, GROUP, HAS_Z, HAS_G, BLOCK_N, BLOCK_KP, IDX64,
     )  # fmt: skip
+    if IDX64:
+        rn = rn.to(tl.int64)
     # compressed-tensors multiplies in the scale dtype, then casts: round the same way twice.
     tl.store(
         Out + rn[:, None] * stride_on + rk[None, :],
@@ -229,6 +241,7 @@ def _gemv_kernel(
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
     SPLIT_K: tl.constexpr,  # split-K factor
+    IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     # Decode: one activation row per program axis 2 (M tiny), CUDA-core reduction.
     pid_n = tl.program_id(0)
@@ -244,7 +257,7 @@ def _gemv_kernel(
         x = tl.load(X + m * stride_xm + k2, mask = k2 < K, other = 0.0).to(tl.float32)
         w = _unpack_tile3(
             P, S, Z, G, rn, rkp, N, K, KP, stride_pn, stride_sn, stride_zn,
-            BITS, PF, GROUP, HAS_Z, HAS_G,
+            BITS, PF, GROUP, HAS_Z, HAS_G, IDX64,
         )  # fmt: skip
         acc += tl.sum(tl.sum(w * x[None, :, :], axis = 2), axis = 1)
     ptrs = Y + m * stride_ym + rn
@@ -252,6 +265,10 @@ def _gemv_kernel(
         tl.store(ptrs, acc.to(Y.dtype.element_ty), mask = rn < N)
     else:
         tl.atomic_add(ptrs, acc, mask = rn < N, sem = "relaxed")
+
+
+def _needs_i64(*tensors):
+    return any(sum(n * abs(s) for n, s in zip(t.shape, t.stride())) >= 2**31 for t in tensors)
 
 
 def _launch_args(packed, qs):
@@ -283,7 +300,14 @@ def _make_launch_args(packed, qs, store):
         (packed, scale, Z, G),
         (N, K, packed.shape[1]),
         (packed.stride(0), scale.stride(0), Z.stride(0) if zp is not None else 0),
-        dict(BITS = bits, PF = pf, GROUP = group, HAS_Z = zp is not None, HAS_G = g_idx is not None),
+        dict(
+            BITS = bits,
+            PF = pf,
+            GROUP = group,
+            HAS_Z = zp is not None,
+            HAS_G = g_idx is not None,
+            IDX64 = _needs_i64(packed, scale, Z),
+        ),
     )
     return args
 
@@ -347,6 +371,11 @@ def int4_dequantize(
     )
     if out is None:
         out = torch.empty((N, K), dtype = dtype, device = packed.device)
+        big = N * K >= 2**31
+    else:
+        big = _needs_i64(out)
+    if big and not meta["IDX64"]:
+        meta = {**meta, "IDX64": True}
     BLOCK_N, BLOCK_KP = 16, max(1, 512 // meta["PF"])
     grid = (triton.cdiv(N, BLOCK_N), triton.cdiv(KP, BLOCK_KP), 1)
     args = (P, S, Z, G, out, N, K, KP, sp, ss, sz, out.stride(0))
@@ -355,7 +384,14 @@ def int4_dequantize(
             *args, BLOCK_N = BLOCK_N, BLOCK_KP = BLOCK_KP, num_warps = 4, **meta, enable_fp_fusion = True
         )
         return out
-    key = (packed.device.index, "dq", out.dtype, out.data_ptr() % 16 == 0, out.stride(0) % 16 == 0)
+    key = (
+        packed.device.index,
+        "dq",
+        out.dtype,
+        out.data_ptr() % 16 == 0,
+        out.stride(0) % 16 == 0,
+        meta["IDX64"],
+    )
     launchers = qs._launchers
     if launchers is None:
         launchers = qs._launchers = {}
@@ -421,7 +457,7 @@ def _marlin_api():
     global _MARLIN_API
     if _MARLIN_API is None:
         _MARLIN_API = False
-        if os.environ.get("UNSLOTH_INT4_MARLIN", "1") != "0" and torch.version.hip is None:
+        if os.environ.get("UNSLOTH_INT4_MARLIN", "1") != "0" and not _is_rocm_torch(torch):
             try:
                 from vllm import _custom_ops as ops
                 from vllm.scalar_type import scalar_types
@@ -453,9 +489,9 @@ def _repack_words(layout, packed, N, K):
         else:
             words = ops.gptq_marlin_repack(gptq, K, N, 4)
     else:
-        # Nibble i of word w is column 8w + i; tinygemm wants bytes (q[2j] << 4) | q[2j + 1].
-        b = packed.unsqueeze(-1) >> torch.arange(0, 32, 8, device = packed.device, dtype = torch.int32)
-        pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
+        # tinygemm wants bytes (q[2j] << 4) | q[2j + 1]; little-endian byte j of a word holds q[2j] low, q[2j + 1] high.
+        b = packed.contiguous().view(torch.uint8).reshape(N, K // 2)
+        pairs = (b << 4).bitwise_or_(b >> 4)
         words = torch._convert_weight_to_int4pack(pairs, 8)
     return words.reshape(N, K // 8)
 
@@ -498,7 +534,7 @@ def _pick_layout(packed, qs):
     if (
         os.environ.get("UNSLOTH_INT4_REPACK", "1") == "0"
         or not packed.is_cuda
-        or torch.version.hip is not None
+        or _is_rocm_torch(torch)
         or qs.bits != 4
         or qs.g_idx is not None
         or packed.dtype != torch.int32
@@ -542,16 +578,50 @@ def int4_repack_(packed, qs):
     N, K = qs.shape
     with torch.no_grad(), _on_device(packed.device):
         words = _repack_words(layout, packed, N, K)
-        before = int4_dequantize(packed, qs, qs.dtype)
-        qs.layout = layout
-        same = torch.equal(_dequant_repacked(words, qs, qs.dtype), before)
-        del before
-        if not same:
-            qs.layout = None
+        if not _repack_matches(packed, words, qs, layout):
             return None
         packed.copy_(words)
+    qs.layout = layout
     qs._launch = qs._launchers = qs._fast = None
     return layout
+
+
+# Dense bytes per side of a check chunk: whole-weight decodes would add two dense copies to the load peak.
+_REPACK_CHECK_BYTES = 16 << 20
+
+
+def _repack_matches(packed, words, qs, layout):
+    N, K = qs.shape
+    TN, TK, nfast, _ = _LAYOUTS[layout]
+    item = torch.empty((), dtype = qs.dtype).element_size()
+    # Multiple of 8, so packed zero-point words stay whole.
+    rows = max(1, _REPACK_CHECK_BYTES // (item * K * TN)) * TN
+    zp = qs.zero_point
+    for start in range(0, N, rows):
+        end = min(start + rows, N)
+        part = Int4QuantState(
+            qs.scale[start:end],
+            None if zp is None else zp[start // 8 : end // 8],
+            None,
+            (end - start, K),
+            qs.bits,
+            qs.group_size,
+            qs.dtype,
+        )
+        if nfast:
+            chunk = words.view(K // TK, N // TN, 128)[:, start // TN : end // TN].contiguous()
+        else:
+            chunk = words[start:end]
+        before = int4_dequantize(packed[start:end], part, qs.dtype)
+        part.layout = layout
+        if not torch.equal(_dequant_repacked(chunk, part, qs.dtype), before):
+            return False
+    return True
+
+
+@triton.jit
+def _or(a, b):
+    return a | b
 
 
 @triton.jit
@@ -571,7 +641,8 @@ def _dequant_repacked_kernel(
     R: tl.constexpr,  # tiles along K per program
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
-    RAW: tl.constexpr,  # store raw int codes
+    WORDS: tl.constexpr,  # emit packed int32 checkpoint words instead of dequantized weights
+    IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     # One program: tile row tn, R tiles along K, written as [TN, R * TK] contiguous rows.
     pid = tl.program_id(0)
@@ -582,6 +653,8 @@ def _dequant_repacked_kernel(
         tile = (tk0 + r) * NT_N + tn
     else:
         tile = tn * NT_K + tk0 + r
+    if IDX64:
+        tile = tile.to(tl.int64)
     words = tl.load(P + tile[:, None] * 128 + tl.arange(0, 128)[None, :])
     q = (words[:, :, None] >> (tl.arange(0, 8) * 4)[None, None, :]) & 15
     # The tile's nibble-index bits, grouped by where they land (_LAYOUTS), permuted into row-major [TN, R * TK].
@@ -591,15 +664,21 @@ def _dequant_repacked_kernel(
         q = tl.permute(tl.reshape(q, (R, 8, 4, 4, 2, 4)), (1, 0, 3, 5, 2, 4))
     q = tl.reshape(q, (TN, R * TK))
     n = tn * TN + tl.arange(0, TN)
-    offs = n[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
-    if RAW:
-        tl.store(Out + offs, q.to(tl.int8))
+    if IDX64:
+        n64 = n.to(tl.int64)
     else:
+        n64 = n
+    if WORDS:
+        codes = tl.reshape(q, (TN, R * TK // 8, 8)) << (tl.arange(0, 8) * 4)[None, None, :]
+        cols = tk0 * (TK // 8) + tl.arange(0, R * TK // 8)
+        tl.store(Out + n64[:, None] * stride_on + cols[None, :], tl.reduce(codes, 2, _or))
+    else:
+        offs = n64[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
         NG: tl.constexpr = (R * TK) // GROUP
         g = (tk0 * TK) // GROUP + tl.arange(0, NG)
-        s = tl.load(S + n[:, None] * stride_sn + g[None, :]).to(tl.float32)
+        s = tl.load(S + n64[:, None] * stride_sn + g[None, :]).to(tl.float32)
         if HAS_Z:
-            zw = tl.load(Z + (n // 8)[:, None] * stride_zn + g[None, :])
+            zw = tl.load(Z + (n64 // 8)[:, None] * stride_zn + g[None, :])
             z = _as_float((zw >> ((n % 8) * 4)[:, None]) & 15)
         else:
             z = tl.full((TN, NG), 8.0, tl.float32)
@@ -615,7 +694,7 @@ def _dequant_repacked(
     qs,
     dtype,
     out = None,
-    raw = False,
+    words_out = False,
 ):
     N, K = qs.shape
     TN, TK, _, _ = _LAYOUTS[qs.layout]
@@ -625,14 +704,16 @@ def _dequant_repacked(
     while NT_K % R:
         R //= 2
     if out is None:
-        out = torch.empty((N, K), dtype = torch.int8 if raw else dtype, device = words.device)
+        shape = (N, K // 8) if words_out else (N, K)
+        out = torch.empty(shape, dtype = torch.int32 if words_out else dtype, device = words.device)
     zp = qs.zero_point
+    Z = qs.scale if zp is None else zp
     with _on_device(words.device):
         _dequant_repacked_kernel[(NT_N * (NT_K // R),)](
-            words, qs.scale, qs.scale if zp is None else zp, out, NT_N, NT_K, qs.scale.stride(0),
+            words, qs.scale, Z, out, NT_N, NT_K, qs.scale.stride(0),
             0 if zp is None else zp.stride(0), out.stride(0), MARLIN = qs.layout == "marlin", TN = TN, TK = TK,
-            R = R, GROUP = group, HAS_Z = zp is not None, RAW = raw, num_warps = 4,
-            enable_fp_fusion = True,
+            R = R, GROUP = group, HAS_Z = zp is not None, WORDS = words_out,
+            IDX64 = _needs_i64(words, qs.scale, Z, out), num_warps = 4, enable_fp_fusion = True,
         )  # fmt: skip
     return out
 
@@ -641,12 +722,7 @@ def int4_unpack(packed, qs):
     """The checkpoint-layout ``[N, K / 8]`` words of a repacked weight (what gets saved)."""
     if qs.layout is None:
         return packed
-    N, K = qs.shape
-    q = _dequant_repacked(packed, qs, None, raw = True).to(torch.int32).view(N, K // 8, 8)
-    out = torch.zeros((N, K // 8), dtype = torch.int32, device = packed.device)
-    for i in range(8):
-        out |= q[:, :, i] << (4 * i)
-    return out
+    return _dequant_repacked(packed, qs, None, words_out = True)
 
 
 def _fast_args(packed, qs):
@@ -729,6 +805,10 @@ def _fast_args(packed, qs):
             )
     key = (qs.layout, packed.device, zp is not None, qs.dtype)
     if call is not None and key not in _FAST_CHECKED:
+        if _self_check_unsafe(packed.device):
+            # The check syncs (.item()) and draws from a Generator: never inside a trace or a graph capture.
+            # int4_fast_self_check runs it eagerly at load; until then take the exact path, uncached.
+            return None
         g = torch.Generator(device = packed.device).manual_seed(0)
         probe = torch.randn(4, K, device = packed.device, dtype = qs.dtype, generator = g)
         ref = probe.float() @ int4_dequantize(packed, qs, qs.dtype).float().t()
@@ -737,12 +817,33 @@ def _fast_args(packed, qs):
             _FAST_CHECKED[key] = bool(
                 ((got - ref).abs().max() <= 1e-2 * ref.abs().max() + 1e-3).item()
             )
+        except torch.cuda.OutOfMemoryError:
+            # Transient: caching it would keep the slow path for the whole process.
+            raise
         except RuntimeError:
             # An op signature this code does not know: keep the exact dequantize + matmul path.
             _FAST_CHECKED[key] = False
     call = call if call is not None and _FAST_CHECKED[key] else None
     qs._fast = (packed.data_ptr(), call)
     return call
+
+
+def _self_check_unsafe(device):
+    if torch.compiler.is_compiling():
+        return True
+    return device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+
+
+def int4_fast_self_check(packed, qs):
+    """Run the fused path's one-time self-check now (eagerly, at load), so the first decode call under
+    torch.compile or CUDA graph capture finds it done. Returns whether the fused path is used."""
+    if qs.layout is None or qs.dtype != qs.scale.dtype:
+        return False
+    key = (qs.layout, packed.device, qs.zero_point is not None, qs.dtype)
+    if key in _FAST_CHECKED:
+        return _FAST_CHECKED[key]
+    with torch.no_grad(), _on_device(packed.device):
+        return _fast_args(packed, qs) is not None
 
 
 def _marlin_gemm_args(op, **values):

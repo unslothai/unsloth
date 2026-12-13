@@ -7,7 +7,10 @@ import { readSrc } from "./helpers/kit.ts";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "../src/features/chat/lib/engine-launch-fields.ts";
+
+import { engineForModel } from "../src/lib/managed-engine.ts";
 
 const composer = readSrc("features/chat/shared-composer.tsx");
 const start = composer.indexOf("const paneEngine = ");
@@ -18,6 +21,8 @@ const paneFieldsBody = new Function(
   "ownConfig",
   "reconcilePersistedGpuIds",
   "engineLaunchFieldsFromParams",
+  "nonStackEngineFields",
+  "engineForModel",
   `${composer.slice(start, end)} return paneEngineFields;`,
 );
 const paneFields = (
@@ -30,6 +35,8 @@ const paneFields = (
     ownConfig,
     reconcile,
     engineLaunchFieldsFromParams,
+    nonStackEngineFields,
+    engineForModel,
   );
 const reconcile = (ids: number[] | null) => ids;
 

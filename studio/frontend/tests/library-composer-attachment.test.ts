@@ -6,6 +6,7 @@ import test from "node:test";
 import { createLibraryComposerAttachment } from "../src/features/library/composer-attachment.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import * as fileNames from "../src/features/library/file-name.ts";
+import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const item: LibraryItem = {
@@ -60,6 +61,7 @@ test("a saved file keeps its bytes and attaches to the ongoing conversation", as
       "@/i18n": {},
       "@/lib/api-base": {},
       "@/lib/format-fastapi-error": {},
+      "@/lib/read-limited-blob": { readLimitedBlob },
       "./file-name": fileNames,
       "./note-text": {},
     },
@@ -82,6 +84,7 @@ test("the existing Library read limit refuses a grown file before it reaches the
       "@/i18n": { translate: (key: string) => key },
       "@/lib/api-base": {},
       "@/lib/format-fastapi-error": {},
+      "@/lib/read-limited-blob": { readLimitedBlob },
       "./file-name": fileNames,
       "./note-text": {},
     },

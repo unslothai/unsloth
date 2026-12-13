@@ -104,6 +104,7 @@ REFUSED = [
     ],
     ("get_job", {"kind": "recipe", "id": "job-1", "rows": 0}, None),
     ("get_job", {"kind": "recipe", "id": "job-1", "rows": 501}, None),
+    *[("run_recipe", {"recipe": {}, "mode": "full", "rows": rows}, None) for rows in (0, 200_001)],
     ("datasets", {"action": "check_format"}, "check_format needs name"),
     ("datasets", {"action": "download"}, None),
     ("datasets", {"action": "status"}, None),
@@ -170,7 +171,7 @@ ROUTE_ERRORS = [
     (
         "chat",
         {"prompt": "hi"},
-        {CHAT: _no_model("No model loaded. Call POST /inference/load first.", 400, "llm")},
+        {CHAT: _no_model("No model loaded. Call POST /models/load first.", 400, "llm")},
         ("starts", "[not_loaded kind=llm] No model loaded. (HTTP 400) "),
         ("ends", "Load a chat model with load_model first; list_models shows the downloaded ones."),
     ),

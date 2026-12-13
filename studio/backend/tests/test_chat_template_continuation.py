@@ -568,6 +568,145 @@ def test_native_fallback_keeps_participant_names():
     assert seen["messages"] == conversation
 
 
+def _templateless_backend():
+    InferenceBackend = _inference_backend()
+
+    class _Tokenizer:
+        chat_template = None
+
+        def apply_chat_template(self, *_args, **_kwargs):
+            raise ValueError("tokenizer.chat_template is not set")
+
+    backend = InferenceBackend.__new__(InferenceBackend)
+    backend.active_model_name = "m"
+    backend.models = {"m": {"tokenizer": _Tokenizer(), "chat_template_info": {}}}
+    return backend
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Why does std::vector<int> fail?", "Is a < b when b > c?", "Fix <div>hi</div>"],
+)
+def test_fallback_keeps_angle_bracket_text_in_user_turns(text):
+    prompt = _templateless_backend().format_chat_prompt([{"role": "user", "content": text}])
+    assert prompt == f"User: {text}\nAssistant: "
+
+
+def test_fallback_keeps_a_markup_only_final_user_turn():
+    conversation = [
+        {"role": "user", "content": "What is 2+2?"},
+        {"role": "assistant", "content": "4"},
+        {"role": "user", "content": "<div><span>"},
+    ]
+    prompt = _templateless_backend().format_chat_prompt(conversation)
+    assert prompt.endswith("Assistant: 4\nUser: <div><span>\nAssistant: ")
+
+
+def _strict_backend(rendered = None):
+    """A template that rejects adjacent user turns and renders its own BOS, as Gemma 3's does."""
+    InferenceBackend = _inference_backend()
+
+    class _Tokenizer:
+        chat_template = "strict"
+        bos_token_id = 2
+
+        def apply_chat_template(self, messages, **_kwargs):
+            roles = [m["role"] for m in messages if m["role"] != "system"]
+            if any(a == b for a, b in zip(roles, roles[1:])):
+                raise ValueError("Conversation roles must alternate")
+            if rendered is not None:
+                rendered.append(messages)
+            return "<bos>" + "".join(f"[{m['role']}]{m['content']}" for m in messages)
+
+        def __call__(
+            self,
+            text,
+            add_special_tokens = True,
+            **_kwargs,
+        ):
+            return {"input_ids": [2] * (add_special_tokens + text.startswith("<bos>")) + [7]}
+
+    backend = InferenceBackend.__new__(InferenceBackend)
+    backend.active_model_name = "m"
+    backend.models = {"m": {"tokenizer": _Tokenizer(), "chat_template_info": {}}}
+    return backend
+
+
+_CALL_ONLY_TURNS = [
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+    {"role": "tool", "content": "result", "tool_call_id": "c1"},
+]
+
+
+@pytest.mark.parametrize("between", [[], _CALL_ONLY_TURNS], ids = ["adjacent", "call_only_turns"])
+@pytest.mark.parametrize(
+    "make_backend, expected",
+    [
+        (_strict_backend, "<bos>[system]Be brief.[user]Answer RED.\n\nCorrection: BLUE."),
+        (
+            _templateless_backend,
+            "System: Be brief.\nUser: Answer RED.\n\nCorrection: BLUE.\nAssistant: ",
+        ),
+    ],
+    ids = ["strict_template", "no_template"],
+)
+def test_fallback_keeps_every_consecutive_user_turn(make_backend, expected, between):
+    conversation = [
+        {"role": "user", "content": "Answer RED."},
+        *between,
+        {"role": "user", "content": "Correction: BLUE."},
+    ]
+    sent = [dict(message) for message in conversation]
+    assert make_backend().format_chat_prompt(conversation, "Be brief.") == expected
+    assert conversation == sent
+
+
+@pytest.mark.parametrize(
+    "first, second, merged",
+    [("al", "al", "al"), ("al", "bo", None), ("al", None, None), (None, "bo", None)],
+)
+def test_fallback_merge_keeps_only_a_shared_name(first, second, merged):
+    rendered = []
+    _strict_backend(rendered).format_chat_prompt(
+        [
+            {"role": "user", "content": "one", **({"name": first} if first else {})},
+            {"role": "user", "content": "two", **({"name": second} if second else {})},
+        ]
+    )
+    assert [m["content"] for m in rendered[-1]] == ["one\n\ntwo"]
+    assert rendered[-1][0].get("name") == merged
+
+
+def test_fallback_keeps_user_turns_around_an_assistant_turn_apart():
+    prompt = _strict_backend().format_chat_prompt(
+        [
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "reply"},
+            {"role": "user", "content": "two"},
+        ]
+    )
+    assert prompt == "<bos>[user]one[assistant]reply[user]two"
+
+
+@pytest.mark.parametrize(
+    "make_backend, adds_bos", [(_strict_backend, False), (_templateless_backend, True)]
+)
+def test_fallback_prompt_gets_a_single_bos(make_backend, adds_bos):
+    captured = {}
+    backend = make_backend()
+
+    def generate_stream(prompt, *_args, **kwargs):
+        captured.update(kwargs, prompt = prompt)
+        return iter(())
+
+    backend.generate_stream = generate_stream
+    conversation = [{"role": "user", "content": "one"}, {"role": "user", "content": "two"}]
+    list(backend._generate_chat_response_inner(conversation))
+    assert "one\n\ntwo" in captured["prompt"]
+    assert captured["add_special_tokens"] is adds_bos
+    assert (captured["_bos_probe"] is None) is adds_bos
+
+
 def test_a_text_part_partial_merges_rather_than_doubling_the_turn():
     """Text partials merge into one assistant turn; strict templates reject a doubled turn."""
     conversation = [
@@ -979,6 +1118,37 @@ def test_mlx_refuses_a_thought_its_decoder_would_never_close():
     assert _think_prefix(prompt, closer, _CUT_THOUGHT, False) == ""
 
 
+class _ThinkCloseTokenizer:
+    def __init__(self, stripped):
+        self.stripped = stripped
+
+    def encode(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
+        return [7]
+
+    def decode(
+        self,
+        ids,
+        skip_special_tokens = True,
+    ):
+        return "" if self.stripped else "</think>"
+
+
+def test_mlx_keeps_a_special_think_close_on_a_plain_reply(monkeypatch):
+    from core.inference import mlx_inference
+
+    monkeypatch.setattr(mlx_inference, "decoder_preserves_token", lambda *args, **kwargs: True)
+    keeps = mlx_inference._keeps_prefilled_think_close
+    opened = "<|im_start|>assistant\n<think>"
+    assert keeps(_ThinkCloseTokenizer(True), opened, None)
+    assert not keeps(_ThinkCloseTokenizer(False), opened, None)
+    assert not keeps(_ThinkCloseTokenizer(True), "<|im_start|>assistant\n", None)
+    assert not keeps(_ThinkCloseTokenizer(True), [1, 2, 3], None)
+
+
 def test_the_tool_loop_replays_a_resumed_thought_whole():
     from core.inference.safetensors_agentic import _append_raw_turn
 
@@ -1002,6 +1172,22 @@ def test_the_tool_loop_replays_a_resumed_thought_whole():
         continue_final_message = True,
     )
     assert conversation[1:] == [{"role": "assistant", "content": "I will search."}]
+    conversation = copy.deepcopy(_CUT_THOUGHT)
+    msg = {"role": "assistant", "content": "ok", "reasoning_content": "forecast."}
+    _append_raw_turn(conversation, msg, continue_final_message = True)
+    assert conversation[1] == {**msg, "reasoning_content": "\nThe user wants the forecast."}
+    # Resumed text with a saved thought: a new thought joins it instead of replacing it.
+    conversation = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "Paris is", "reasoning_content": "User wants Paris."},
+    ]
+    msg = {"role": "assistant", "content": " sunny.", "reasoning_content": "Need data."}
+    _append_raw_turn(conversation, msg, continue_final_message = True)
+    assert conversation[1] == {
+        "role": "assistant",
+        "content": "Paris is sunny.",
+        "reasoning_content": "User wants Paris.\nNeed data.",
+    }
 
 
 @pytest.mark.parametrize("gguf", [False, True], ids = ["safetensors", "gguf"])

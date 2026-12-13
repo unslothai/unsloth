@@ -27,6 +27,7 @@ import {
   useT,
 } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
@@ -66,23 +67,20 @@ export function LanguageSelect() {
     }
   };
   // Not cmdk's filter: its sort throws on rows inside the scroll div.
-  const needle = query.trim().toLowerCase();
-  const matches = (...names: string[]) =>
-    !needle || names.some((name) => name.toLowerCase().includes(needle));
+  const needle = searchTerms(query);
+  const matches = (...names: string[]) => matchesSearch(needle, ...names);
   const showAuto = matches(AUTO_LOCALE, autoLabel);
   const shownLocales = SORTED_LOCALES.filter(([value, metadata]) =>
     matches(value, metadata.nativeLabel, metadata.label),
   );
   const search = (next: string) => {
     setQuery(next);
-    const term = next.trim().toLowerCase();
+    const terms = searchTerms(next);
     const first = SORTED_LOCALES.find(([value, metadata]) =>
-      [value, metadata.nativeLabel, metadata.label].some((name) =>
-        name.toLowerCase().includes(term),
-      ),
+      matchesSearch(terms, value, metadata.nativeLabel, metadata.label),
     );
     setHighlighted(
-      term && !autoLabel.toLowerCase().includes(term)
+      terms.length > 0 && !matchesSearch(terms, autoLabel)
         ? (first?.[0] ?? "")
         : AUTO_LOCALE,
     );

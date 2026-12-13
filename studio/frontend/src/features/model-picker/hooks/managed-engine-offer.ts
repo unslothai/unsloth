@@ -2,13 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import { type ManagedEngineId, isManagedEngineId } from "../../../lib/managed-engine.ts";
 
-export type ManagedEngine = "vllm" | "sglang";
+export type ManagedEngine = ManagedEngineId;
 
 /** /validate's managed_engine_offer: the Default engine cannot run this quantization (#11728). */
 export interface ManagedEngineOffer {
   quantization: string;
   engines: ManagedEngine[];
+  names?: Record<string, string>;
 }
 
 type Resolver = (engine: ManagedEngine | null) => void;
@@ -65,14 +67,10 @@ export const useManagedEngineOfferStore = create<ManagedEngineOfferStore>()(
   }),
 );
 
-/** The engines of an offer this build can load with, in the backend's order. */
 export function offeredEngines(
   offer: ManagedEngineOffer | null | undefined,
 ): ManagedEngine[] {
-  return (offer?.engines ?? []).filter(
-    (engine): engine is ManagedEngine =>
-      engine === "vllm" || engine === "sglang",
-  );
+  return (offer?.engines ?? []).filter(isManagedEngineId);
 }
 
 /** Pause a Default-engine load on the offer dialog; resolves the engine to load with, or null. */

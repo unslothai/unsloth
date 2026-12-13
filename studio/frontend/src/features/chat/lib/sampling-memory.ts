@@ -19,6 +19,7 @@ export type SavedSampling = Partial<Record<SamplingField, number>>;
 type SamplingParams = Pick<InferenceParams, SamplingField | "minPMode">;
 
 const FIELDS = Object.keys(API_FIELDS) as SamplingField[];
+export const SAVED_SAMPLING_KEYS = [...FIELDS, "minPMode"] as const;
 
 /** Min P on the server's choice stays unsaved. */
 export function samplingPayload(params: SamplingParams): SavedSampling {

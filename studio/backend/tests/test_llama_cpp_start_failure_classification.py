@@ -164,6 +164,92 @@ class TestUnsupportedNonDiffusionArchitecture:
         assert "Images page" not in msg
 
 
+class TestATokenizerTheBuildPredates:
+    """#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer and the user was told to check the file and memory."""
+
+    _GGUF = (
+        "/workspace/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/85a5/"
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    )
+    _QWEN4_OUT = (
+        "print_info: file size   = 33.74 GiB (5.14 BPW)\n"
+        "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) "
+        "(0000:01:00.0) - 23858 MiB free\n"
+        "llama_model_load: error loading model: error loading model vocabulary: "
+        "unknown pre-tokenizer type: 'qwen4'\n"
+        "llama_model_load_from_file_impl: failed to load model\n"
+        f"common_init_: failed to load model '{_GGUF}'\n"
+        f"srv    load_model: failed to load model, '{_GGUF}'\n"
+        "srv    operator(): operator(): cleaning up before exit...\n"
+        "srv  server_run_i: exiting due to model loading error\n"
+    )
+
+    def test_an_unknown_pre_tokenizer_asks_for_a_newer_llama_cpp(self):
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1)
+        assert "pre-tokenizer ('qwen4')" in msg
+        assert "newer than this llama.cpp build" in msg
+        assert "Settings > About > Engines" in msg
+        assert "unsloth studio update" in msg
+        assert "required runtime" in msg
+        assert "enough memory" not in msg.lower()
+        assert "GGUF file is valid" not in msg
+
+    def test_it_names_the_installed_prebuilt(self, tmp_path):
+        import json
+
+        root = tmp_path / "llama.cpp"
+        binary = root / "build" / "bin" / "llama-server"
+        binary.parent.mkdir(parents = True)
+        binary.write_text("")
+        (root / "UNSLOTH_PREBUILT_INFO.json").write_text(
+            json.dumps({"tag": "b12858", "release_tag": "b12858-mix-86f7dbf"})
+        )
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary))
+        assert msg.startswith("The installed llama.cpp (b12858-mix-86f7dbf) does not recognise")
+
+    def test_a_build_without_a_marker_is_not_named(self, tmp_path):
+        binary = tmp_path / "custom" / "llama-server"
+        binary.parent.mkdir(parents = True)
+        binary.write_text("")
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary))
+        assert msg.startswith("The installed llama.cpp does not recognise")
+
+    def test_a_custom_runtime_is_not_sent_to_the_updater(self, monkeypatch):
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_unsloth_managed_binary", staticmethod(lambda _binary: False)
+        )
+        msg = _classify(
+            self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, "/opt/llama-server"
+        )
+        assert "pre-tokenizer ('qwen4')" in msg
+        assert "custom llama.cpp" in msg
+        assert "Settings > About > Engines" not in msg
+        assert "unsloth studio update" not in msg
+
+    def test_an_unknown_tokenizer_model_is_named_too(self):
+        out = (
+            "llama_model_load: error loading model: error loading model vocabulary: "
+            "unknown tokenizer: 'mmbert'\n"
+            "llama_model_load_from_file_impl: failed to load model\n"
+        )
+        msg = _classify(out, "/models/m.gguf", "local/m", 1)
+        assert "tokenizer ('mmbert')" in msg
+        assert "pre-tokenizer" not in msg
+        assert "unsloth studio update" in msg
+
+    def test_an_ollama_blob_keeps_the_ollama_guidance(self):
+        sep = os.sep
+        gguf = f"/home/u/.ollama{sep}ollama_links{sep}m.gguf"
+        msg = _classify(self._QWEN4_OUT, gguf, "ollama/qwen4")
+        assert "Ollama" in msg
+        assert "newer than this llama.cpp build" not in msg
+
+    def test_a_tokenizer_named_in_a_quoted_path_alone_is_not_a_refusal(self):
+        out = "llama_model_load_from_file_impl: failed to load model '/models/unknown tokenizer.gguf'\n"
+        msg = _classify(out, "/models/unknown tokenizer.gguf", "local/m", 1)
+        assert "newer than this llama.cpp build" not in msg
+
+
 class TestOllamaAndFallback:
     _OLLAMA_GGUF = f"/home/u/.ollama{__import__('os').sep}ollama_links{__import__('os').sep}m.gguf"
 
@@ -290,14 +376,30 @@ class TestOsKillReturncode:
     """SIGKILL with no output names OOM; SIGTERM stays neutral; -11 keeps the generic fallback."""
 
     def test_sigkill_with_no_output_names_oom(self, monkeypatch):
+        import core.inference.llama_cpp as llama_cpp
+
         # Pin the platform: macOS SIGKILL wording differs (see TestMacOSLoaderFailures).
         monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
         assert "signal 9" in msg
         assert "out of memory" in msg.lower()
         assert ".wslconfig" in msg
         assert "code signature" not in msg.lower()
         assert "GGUF file is valid" not in msg
+
+    def test_sigkill_on_native_linux_has_no_wsl_hint(self, monkeypatch):
+        # #21554: a native Linux OOM kill was told to edit .wslconfig.
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+        msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
+        assert "signal 9" in msg
+        assert "out of memory" in msg.lower()
+        assert "lower the context length" in msg
+        assert ".wslconfig" not in msg
+        assert "WSL" not in msg
 
     def test_sigterm_is_neutral_not_oom(self):
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -15)
@@ -1870,3 +1972,229 @@ class TestActionableStartupFailures:
         assert msg.count("llama-server output:") == 1
         assert msg.count("Full log: /tmp/llama.log") == 1
         assert len(msg) < 4000
+
+
+# llama-server b12246: an embedded template with an escape its lexer does not know.
+_TEMPLATE_PARSE_AT_INIT = (
+    "0.00.095.348 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 2048, "
+    "kv_unified = 'true'\n"
+    "0.00.095.945 E common_chat_templates_init: error: lexer: unknown escape character \\q\n"
+    '...{{ "a\\qb" }}{% for m in messages %}{{ m.content...\n'
+    "          ^\n"
+    "0.00.095.946 E common_chat_templates_init: failed to initialize chat template\n"
+    "0.00.095.946 E common_chat_templates_init: please consider disabling jinja via "
+    "--no-jinja, or using another chat template\n"
+    "0.00.095.995 E srv          init: init: chat template parsing error: std::exception\n"
+    "0.00.095.996 E srv          init: init: please consider disabling jinja via --no-jinja, "
+    "or use a custom chat template via --chat-template\n"
+    "0.00.106.114 E srv  server_run_i: exiting due to model loading error\n"
+)
+# Template that raises once the BOS token exists; embedded and custom templates print this.
+_TEMPLATE_RENDER_AT_INIT = (
+    "0.00.168.520 E srv          init: init: chat template parsing error: Unable to generate "
+    "parser for this template. Automatic parser generation failed: \n"
+    "------------\n"
+    "While executing CallExpression at line 1, column 37 in source:\n"
+    '...{% if bos_token %}{{ raise_exception("bos is set") }}{% endif %}{% for m in ...\n'
+    "                                       ^\n"
+    "Error: Jinja Exception: bos is set\n"
+    "0.00.168.524 E srv          init: init: for example: --no-jinja --chat-template chatml\n"
+    "0.00.169.763 E srv  server_run_i: exiting due to model loading error\n"
+)
+_FILLER = [f"{{# filler line {i} #}}" for i in range(100)]
+# A custom template rejected while parsing arguments: llama-server echoes all of it first.
+_LONG_SYNTAX_ERROR_LINES = [
+    "error: the supplied chat template is not supported: " + _FILLER[0],
+    *_FILLER[1:],
+    '{{ "a\\qb" }}{% for m in messages %}{{ m.content }}{% endfor %}',
+    "0.00.072.313 E common_chat_templates_init: error: lexer: unknown escape character \\q",
+    '... line 98 #}{# filler line 99 #}{{ "a\\qb" }}{% for m in messages %}{{ m.content...',
+    "                                           ^",
+    "0.00.072.315 E common_chat_templates_init: failed to initialize chat template",
+    "0.00.072.326 E common_chat_verify_template: failed to apply template: std::exception",
+]
+_LONG_RAISING_LINES = [
+    "error: the supplied chat template is not supported: " + _FILLER[0],
+    *_FILLER[1:],
+    '{{ raise_exception("this template refuses") }}',
+    "0.00.077.700 E common_chat_verify_template: failed to apply template: Unable to generate "
+    "parser for this template. Automatic parser generation failed: ",
+    "------------",
+    "While executing CallExpression at line 101, column 19 in source:",
+    '...{# filler line 99 #}{{ raise_exception("this template refuses") }}...',
+    "                                           ^",
+    "Error: Jinja Exception: this template refuses",
+]
+
+
+def _backend_with_output(lines):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._stdout_lines = list(lines)
+    return backend
+
+
+class TestRejectedChatTemplate:
+    """A chat template the Jinja engine rejects is neither a damaged file nor a memory shortfall."""
+
+    def test_names_the_template_and_the_parser_error(self):
+        msg = _classify(
+            _TEMPLATE_PARSE_AT_INIT, "/models/m.gguf", "local/m", 1, log_path = "/tmp/llama.log"
+        )
+        summary = msg.split("\n\n")[0]
+        assert summary.startswith("llama-server rejected this model's chat template ")
+        assert "(lexer: unknown escape character \\q)" in summary
+        assert "Fix it under Chat Template in the model's settings" in summary
+        assert "update llama.cpp" in summary
+        assert "GGUF file is valid" not in msg
+        assert "enough memory" not in msg
+        assert "\n" not in summary
+        assert len(summary) < 200
+        assert "chat template parsing error" in msg
+        assert "Full log: /tmp/llama.log" in msg
+
+    def test_reporters_hex_escape_output_is_classified(self):
+        # What a Flint GGUF printed before llama.cpp's lexer learned hexadecimal escapes.
+        out = (
+            "common_chat_templates_init: error: lexer: unknown escape character \\x\n"
+            "common_chat_templates_init: failed to initialize chat template\n"
+            "srv          init: chat template parsing error: std::exception\n"
+        )
+        summary = _classify(out, "/models/flint.gguf", "unsloth/flint-GGUF", 1).split("\n\n")[0]
+        assert "rejected this model's chat template" in summary
+        assert "(lexer: unknown escape character \\x)" in summary
+        assert "GGUF file is valid" not in summary
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            _TEMPLATE_PARSE_AT_INIT,
+            _TEMPLATE_RENDER_AT_INIT,
+            "\n".join(_LONG_SYNTAX_ERROR_LINES),
+            "\n".join(_LONG_RAISING_LINES),
+        ],
+        ids = ["parse-at-init", "render-at-init", "argument-syntax", "argument-render"],
+    )
+    def test_the_output_never_decides_whose_template_it_was(self, output):
+        # Init output is the same for embedded and custom templates; remedy must fit both.
+        summary = _classify(output, "/models/m.gguf", "local/m", 1).split("\n\n")[0]
+        assert "rejected this model's chat template" in summary
+        assert "Fix it under Chat Template in the model's settings" in summary
+        assert "update llama.cpp if the template is the GGUF's own" in summary
+        assert "embedded in this GGUF" not in summary
+        assert "it was started with" not in summary
+        assert "std::exception" not in summary
+        assert "GGUF file is valid" not in summary
+
+    def test_an_ignored_tool_use_template_keeps_the_generic_message(self):
+        # llama-server only warns about this one and keeps starting, so it is not the cause.
+        out = (
+            "common_chat_templates_init: failed to parse tool use chat template (ignoring it): "
+            "lexer: unknown escape character \\q\n"
+            "GGML_ASSERT(ctx->device != nil) failed"
+        )
+        msg = _classify(out, "/models/m.gguf", "local/m", 1)
+        assert "GGUF file is valid" in msg
+        assert "chat template" not in msg.split("\n\n")[0]
+
+    def test_gpu_allocation_failure_is_not_reclassified(self):
+        msg = _classify(_OOM_OUT, "/models/big.gguf", "local/big", 1)
+        assert msg.startswith("Couldn't allocate memory.")
+
+    def test_the_quoted_parser_error_is_bounded_and_redacted(self):
+        secret = "hf_" + "a" * 34
+        out = (
+            f"common_chat_templates_init: error: lexer: {secret} " + "x" * 5000 + "\n"
+            "common_chat_templates_init: failed to initialize chat template\n"
+        )
+        msg = _classify(out, "/models/m.gguf", "local/m", 1, secrets = (secret,))
+        summary = msg.split("\n\n")[0]
+        assert secret not in msg
+        assert "***" in summary
+        assert len(summary) < 400
+        assert msg.count("llama-server output:") == 1
+
+
+class TestARejectedTemplateEchoedPastTheTail:
+    """llama-server echoes a rejected --chat-template in full, which can fill the 50-line tail."""
+
+    def test_the_rejection_survives_a_template_longer_than_the_tail(self):
+        # Only the first echoed line names the rejection, 107 lines from the end.
+        backend = _backend_with_output(_LONG_RAISING_LINES)
+        assert not LlamaCppBackend._is_chat_template_rejection("\n".join(_LONG_RAISING_LINES[-50:]))
+        output = backend._start_failure_output()
+        assert output == "\n".join(_LONG_RAISING_LINES)
+        summary = _classify(output, "/models/m.gguf", "local/m", 1).split("\n\n")[0]
+        assert "rejected this model's chat template" in summary
+        assert "GGUF file is valid" not in summary
+
+    def test_a_rejection_inside_the_tail_keeps_the_tail(self):
+        backend = _backend_with_output(_LONG_SYNTAX_ERROR_LINES)
+        output = backend._start_failure_output()
+        assert output == "\n".join(_LONG_SYNTAX_ERROR_LINES[-50:])
+        summary = _classify(output, "/models/m.gguf", "local/m", 1).split("\n\n")[0]
+        assert "(lexer: unknown escape character \\q)" in summary
+
+    @pytest.mark.parametrize("count", [0, 3, 50, 51, 400])
+    def test_other_failures_are_still_classified_from_the_last_50_lines(self, count):
+        # An early line must not start steering the classifier for unrelated failures.
+        lines = [_OOM_OUT] + [
+            f"load_tensors: layer {i} assigned to device CPU" for i in range(count)
+        ]
+        backend = _backend_with_output(lines)
+        assert backend._start_failure_output() == "\n".join(lines[-50:])
+
+    def test_the_whole_attempt_stays_bounded_in_the_message(self):
+        output = _backend_with_output(_LONG_RAISING_LINES)._start_failure_output()
+        msg = _classify(output, "/models/m.gguf", "local/m", 1, log_path = "/tmp/llama.log")
+        assert msg.count("llama-server output:") == 1
+        assert "Jinja Exception: this template refuses" in msg
+        assert len(msg) < 4000
+
+
+class TestALoadReportsTheRejectedTemplate:
+    """The load path itself, with llama-server faked: what the caller hands the classifier."""
+
+    @pytest.fixture(autouse = True)
+    def _studio_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+
+    @staticmethod
+    def _load_error(tmp_path, lines):
+        from . import _sidecar_fit_helpers as h
+
+        backend, gguf = h.cuda_backend(tmp_path)
+        raised = []
+        real_load = backend.load_model
+
+        def recording_load(*args, **kwargs):
+            try:
+                return real_load(*args, **kwargs)
+            except Exception as exc:
+                raised.append(str(exc))
+                raise
+
+        backend.load_model = recording_load
+        spawned = h.spawns(
+            backend,
+            gguf,
+            healthy = lambda i, cmd: False,
+            crash = lambda i, cmd: 1,
+            stdout = lambda i, cmd: lines,
+        )
+        assert spawned and raised
+        return raised[-1].split("\n\n")[0]
+
+    def test_a_long_raising_template_is_not_reported_as_a_file_or_memory_problem(self, tmp_path):
+        summary = self._load_error(tmp_path, _LONG_RAISING_LINES)
+        assert "rejected this model's chat template" in summary
+        assert "GGUF file is valid" not in summary
+
+    def test_a_long_syntax_error_names_the_parser_error(self, tmp_path):
+        summary = self._load_error(tmp_path, _LONG_SYNTAX_ERROR_LINES)
+        assert "rejected this model's chat template" in summary
+        assert "(lexer: unknown escape character \\q)" in summary
+
+    def test_an_unrelated_long_failure_keeps_the_generic_message(self, tmp_path):
+        lines = [f"load_tensors: layer {i} assigned to device CPU" for i in range(120)]
+        summary = self._load_error(tmp_path, lines + ["GGML_ASSERT(ctx->device != nil) failed"])
+        assert "GGUF file is valid" in summary

@@ -60,9 +60,11 @@ test("every Thinking control resolves reasoning for the id the adapter sends, no
     return calls.map((match) => match[1].trim().replace("?.", "."));
   };
   assert.deepEqual(modelArguments("features/chat/api/chat-adapter.ts"), ["externalSelection.modelId"]);
-  for (const file of ["features/chat/shared-composer.tsx", "components/assistant-ui/thread.tsx"]) {
-    assert.deepEqual(modelArguments(file), ["externalSelection.modelId"], file);
-  }
+  assert.deepEqual(
+    modelArguments("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts"),
+    ["externalSelection.modelId"],
+  );
+  assert.doesNotMatch(readSrc("features/chat/shared-composer.tsx"), /getExternalReasoningCapabilities\(/);
   assert.equal(getExternalReasoningCapabilities("openrouter", "openrouter/free").reasoningStyle, "enable_thinking");
 });
 
@@ -96,4 +98,29 @@ test("an external effort of none reads as thinking off", () => {
   assert.ok(gpt.reasoningEffortLevels.includes("none"));
   assert.equal(requestParsesThinkTags(externalReasoningFields(gpt, true, "none") as object), false);
   assert.equal(requestParsesThinkTags(externalReasoningFields(gpt, true, "high") as object), true);
+});
+
+test("a Remote Unsloth model gets the same thinking controls as on llama.cpp", () => {
+  for (const model of ["unsloth/Qwen3.5-9B-GGUF", "unsloth/gpt-oss-20b-GGUF"]) {
+    const remote = getExternalReasoningCapabilities("unsloth_studio", model);
+    assert.equal(remote.supportsReasoning, true, model);
+    assert.deepEqual(remote, getExternalReasoningCapabilities("llama_cpp", model));
+  }
+});
+
+test("a Remote Unsloth connection offers Preserve thinking like llama.cpp", async () => {
+  const { providerSupportsPreserveThinking } = await import(
+    "../src/features/chat/provider-capabilities.ts"
+  );
+  assert.equal(providerSupportsPreserveThinking("unsloth_studio"), true);
+  assert.equal(providerSupportsPreserveThinking("custom"), false);
+});
+
+test("a Remote Unsloth turn carries the id Stop posts, so the relay can be cancelled by it", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const body = adapter.slice(adapter.indexOf("model: externalSelection.modelId,"));
+  const stream = body.indexOf("stream: true,");
+  const remote = body.indexOf("REMOTE_UNSLOTH_PROVIDER_TYPE");
+  assert.ok(remote > 0 && remote < stream, "the external request body no longer checks the provider");
+  assert.match(body.slice(remote, stream), /\{ cancel_id: cancelId \}/);
 });

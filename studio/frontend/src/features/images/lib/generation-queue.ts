@@ -18,8 +18,12 @@ export function queueBusy(jobs: readonly ImageQueueJob[]): boolean {
   return jobs.some((job) => job.status === "queued" || job.status === "running");
 }
 
-/** Jobs that finished between two polls, including one queued and finished in between. `prev` null is the first
- *  poll (a reload): what already finished then is not news. */
+/** A pick made during a run releases the stage only once the page knows nothing runs or waits. */
+export function pickReleased(run: { statusKnown: boolean; generating: boolean; queueBusy: boolean }): boolean {
+  return run.statusKnown && !run.generating && !run.queueBusy;
+}
+
+/** Jobs finished since the last poll, even if queued in between; null prev (reload) gives none. */
 export function newlyFinished(
   prev: readonly ImageQueueJob[] | null,
   next: readonly ImageQueueJob[],

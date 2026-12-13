@@ -132,8 +132,8 @@ function DialogContent({
           )}
           onInteractOutside={(event) => {
             onInteractOutside?.(event);
-            // toasts render outside every dialog, so using one must not dismiss the dialog under it.
-            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster]")) {
+            // Toasts, corner cards and floating monitors render outside every dialog; using one must not dismiss it.
+            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
               event.preventDefault();
             }
           }}

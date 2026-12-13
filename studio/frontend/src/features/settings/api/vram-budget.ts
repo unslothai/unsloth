@@ -47,6 +47,10 @@ export function stageVramBudgetSave(fraction: number | null) {
   stagedVramBudgetSequence += 1;
 }
 
+export function hasStagedVramBudgetSave() {
+  return stagedVramBudgetFraction !== null;
+}
+
 /** Drop a re-staged retry before a load, or teardown would flush it and race the load. */
 export function dropVramBudgetRetry() {
   if (stagedVramBudgetSequence === retryVramBudgetSequence) {
@@ -223,7 +227,6 @@ export function updateVramBudgetSettings(
         ? publishVramBudget(settings)
         : settings,
     (error: unknown) => {
-      // Re-stage a failed edit only while it is still the newest intent.
       if (
         generation === vramBudgetWriteGeneration &&
         stagedVramBudgetFraction === null

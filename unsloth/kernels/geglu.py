@@ -31,8 +31,8 @@ def _exact_forward_kernel(
     g,
     h,
     n_elements,
-    BLOCK_SIZE: tl.constexpr,
-    LONG_INDEXING: tl.constexpr,  # BLOCK_SIZE elements per program, LONG_INDEXING int64 offsets past 2**31
+    BLOCK_SIZE: tl.constexpr,  # elements per program
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
     block_idx = tl.program_id(0)
     if LONG_INDEXING:
@@ -54,10 +54,9 @@ def _exact_forward_kernel(
 
 
 def geglu_exact_forward_kernel(gate, up):
-    batch, seq_len, hd = gate.shape
     n_elements = gate.numel()
     device = gate.device
-    out = torch.empty((batch, seq_len, hd), dtype = gate.dtype, device = device)
+    out = torch.empty(gate.shape, dtype = gate.dtype, device = device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(device):
         _exact_forward_kernel[grid](
@@ -78,8 +77,8 @@ def _exact_backward_kernel(
     e,
     g,
     n_elements,
-    BLOCK_SIZE: tl.constexpr,
-    LONG_INDEXING: tl.constexpr,  # BLOCK_SIZE elements per program, LONG_INDEXING int64 offsets past 2**31
+    BLOCK_SIZE: tl.constexpr,  # elements per program
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
     """
     f = 1/2 * e * (1 + erf(1/sqrt(2) * e))
@@ -113,7 +112,11 @@ def _exact_backward_kernel(
     # df = DW * f
     df_row = DW_row * f_row
     # dg = DW * g
-    dg_row = DW_row * g_row
+    if DW.dtype.element_ty == tl.float16:
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
+        dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
+    else:
+        dg_row = DW_row * g_row
 
     # df/de = 1/2 * (1 + erf(1/sqrt(2) * e)) + 1/sqrt(2*pi) * e * exp(-1/2 * e^2).
     t = 0.3989422804014327
@@ -150,8 +153,8 @@ def _approx_forward_kernel(
     g,
     h,
     n_elements,
-    BLOCK_SIZE: tl.constexpr,
-    LONG_INDEXING: tl.constexpr,  # BLOCK_SIZE elements per program, LONG_INDEXING int64 offsets past 2**31
+    BLOCK_SIZE: tl.constexpr,  # elements per program
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
     block_idx = tl.program_id(0)
     if LONG_INDEXING:
@@ -175,10 +178,9 @@ def _approx_forward_kernel(
 
 
 def geglu_approx_forward_kernel(gate, up):
-    batch, seq_len, hd = gate.shape
     n_elements = gate.numel()
     device = gate.device
-    out = torch.empty((batch, seq_len, hd), dtype = gate.dtype, device = device)
+    out = torch.empty(gate.shape, dtype = gate.dtype, device = device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(device):
         _approx_forward_kernel[grid](
@@ -199,8 +201,8 @@ def _approx_backward_kernel(
     e,
     g,
     n_elements,
-    BLOCK_SIZE: tl.constexpr,
-    LONG_INDEXING: tl.constexpr,  # BLOCK_SIZE elements per program, LONG_INDEXING int64 offsets past 2**31
+    BLOCK_SIZE: tl.constexpr,  # elements per program
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
     """
     f = 1/2 * e * (1 + tanh( sqrt(2/pi) * x * (1 + 0.044715 * x^2 ) ))
@@ -246,7 +248,11 @@ def _approx_backward_kernel(
     # df = DW * f
     df_row = DW_row * f_row
     # dg = DW * g
-    dg_row = DW_row * g_row
+    if DW.dtype.element_ty == tl.float16:
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
+        dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
+    else:
+        dg_row = DW_row * g_row
 
     de_row = dg_row.to(tl.float32) * df_de
     de_row = de_row.to(DW_row.dtype)

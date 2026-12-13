@@ -1,0 +1,1084 @@
+{
+ "exported_classes": [
+  "permissive"
+ ],
+ "note": "written by vendor.py snapshot; do not edit by hand",
+ "repos": {
+  "Alpha-VLLM/Lumina-Image-2.0": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "lumina-2"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "1590e95ac1235820a3151bd6dfbed840a025ddedddcf67af5a8a304a2d2be426",
+     "size": 411
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "7a43944f0a6b2b1c2f559751f5312e2e4cc36041ab0b40298e7c986191eb3213",
+     "size": 419
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "be4fbb2d6e5f64bf520db805f83eb786573520b619f59a133a5958e3eb4d9900",
+     "size": 852
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351",
+     "size": 636
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "3f289bc05132635a8bc7aca7aa21255efd5e18f3710f43e3cdb96bcd41be4922",
+     "size": 17525357
+    },
+    "tokenizer/tokenizer.model": {
+     "blob": true,
+     "sha256": "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2",
+     "size": 4241003
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "bb8245b8d39a065fdf869ee4fce48db9cc491473eb7ff1b41d321fb4caf540d1",
+     "size": 46379
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "c576ba12bbc25c17df59936bc6412dddf1fcf7cf06e586a06521e8d00843aed6",
+     "size": 513
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "80c5ed836c7171f6817a8addb910cdd32d30ca65549ba13b75e097c0c30fb326",
+     "size": 825
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "53504abd8178b30685b6c4c7a4cd181ff78b73e9"
+  },
+  "HiDream-ai/HiDream-I1-Full": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "hidream-i1"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "17cc70f9342a20adb25c4a48db64ec0cd5991ca4c92ba71200a294b39ae04748",
+     "size": 838
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "8508d023ce65787971c928e400b37ed70144aaf88fe07cb2771e7cce49bdaa9c",
+     "size": 750
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "65295d66c6ec90847bfb701c99bcb5c888d709ef3a400c49633e691690c93904",
+     "size": 580
+    },
+    "text_encoder_2/config.json": {
+     "blob": false,
+     "sha256": "c0efd277569d6f63b752b632b208ed5eddb00cb3ec69a615dcd76e967f5078ea",
+     "size": 576
+    },
+    "text_encoder_3/config.json": {
+     "blob": false,
+     "sha256": "eb1bbf7f5b360baf88505d979fc02b47f7e82603639eb1835cdd2447b784cfb3",
+     "size": 741
+    },
+    "tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+     "size": 524619
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac",
+     "size": 472
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "19d7b034cb0cc3ce9766c2231373ab8aa8991fc72e2c8f76558bfaae3de0d563",
+     "size": 737
+    },
+    "tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
+     "size": 1059962
+    },
+    "tokenizer_2/merges.txt": {
+     "blob": true,
+     "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+     "size": 524619
+    },
+    "tokenizer_2/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "f118ab3a983206e4f32583448de6bd6aae4ee21869135cef1f5848a753cdaab6",
+     "size": 460
+    },
+    "tokenizer_2/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "c9d23941f76a41cbd50eda9290f57be7828f0a7a677939e9ef181f7e12bd1bdf",
+     "size": 725
+    },
+    "tokenizer_2/vocab.json": {
+     "blob": true,
+     "sha256": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
+     "size": 1059962
+    },
+    "tokenizer_3/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "7a1985a994c41886db38c719d2a3d2f40606663cc19d7c5d6a85d349320e06d2",
+     "size": 2543
+    },
+    "tokenizer_3/spiece.model": {
+     "blob": true,
+     "sha256": "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86",
+     "size": 791656
+    },
+    "tokenizer_3/tokenizer.json": {
+     "blob": true,
+     "sha256": "f5dfec163765e18e270537fe896c49f5fad74db1525641d9b255a3008b999596",
+     "size": 2424235
+    },
+    "tokenizer_3/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "1a3d2db64215ed77854dd4208aac5f8361c1b5471cabd19c0ef1472d1a895eb0",
+     "size": 20817
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "7daa489bf0eaa4b0123ded64c2068544fc622f8c67603d1511815e2c1ffc1d61",
+     "size": 876
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "ad6f0acb584ceb3d136d1e32b684dec65db24bffe9223df2bac0b45539d4e6b5",
+     "size": 820
+    }
+   },
+   "licence": "mit",
+   "revision": "8ccbbfb270ccdae26d6bb0081df67dc81e4033bf"
+  },
+  "Lightricks/LTX-2": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "ltx-2"
+   ],
+   "files": {},
+   "licence": "ltx-2-community-license-agreement (revenue-limited)",
+   "revision": "64f65d09e0b76c96202b5bc09997673184cf9b5d"
+  },
+  "Lightricks/LTX-2.5-Diffusers": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "ltx-2.5"
+   ],
+   "files": {},
+   "licence": "ltx-2.x-community-license-agreement"
+  },
+  "MiniMaxAI/MiniMax-H3": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "minimax-h3"
+   ],
+   "files": {},
+   "licence": "minimax-h3-community-license (territory-limited)",
+   "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc"
+  },
+  "MiniMaxAI/MiniMax-H3-Image": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "minimax-h3-image"
+   ],
+   "files": {},
+   "licence": "minimax-h3-image-community-license (territory-limited)",
+   "revision": "8ced60068623def5b74b4d10558117cb61d6482d"
+  },
+  "OpenMOSS-Team/MOSS-Image-SFT": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "moss-image"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "ca80b1f562a506e0eb24afb1acb464fb583163e3c240c04e4bc69fea090db173",
+     "size": 412
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "707322832cc507dfb8c51c0e0cd04d44ee2d30a9b036b6f3c47d6c17aa71adf0",
+     "size": 494
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "b31ee18a242bcfcccbe740f825f6b1d3ae231b0655eeecb5de3e98d504b7d68c",
+     "size": 2813
+    },
+    "tokenizer/chat_template.jinja": {
+     "blob": false,
+     "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+     "size": 7756
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+     "size": 19989325
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "bee8eba30f0eb4af73c0fe2cd06d0f89b657d7819941c438157ec42f7c80ea87",
+     "size": 1123
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "3291c3a1c7adc22b8182a0de25ca8ec97474d72715ce84adbab09cc0be24f666",
+     "size": 240
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "cc77f3f0ce0357039c71018dc19edaa4fcceb0c2f7488fdc2b9c0580d6baafa1",
+     "size": 838
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9"
+  },
+  "Qwen/Qwen-Image": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "qwen-image"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "9fb9557c1e5bafb3a582af8407b5a7ad8a8bcbdb20dde4d248bbb4718e1654bd",
+     "size": 443
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "069f27554bc5155c1d60672e606dc072bc8b65f9afdd17f3be3b38c38c07c25a",
+     "size": 485
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "081d41bae4c75815afde340b5cee39d9c71febe3fc3146e0366a75a45da0c04b",
+     "size": 3217
+    },
+    "text_encoder/generation_config.json": {
+     "blob": false,
+     "sha256": "45b75d70ff5862fddbedd7d32e3d0965a894eceb67a2b9fe53192555124f965e",
+     "size": 244
+    },
+    "tokenizer/added_tokens.json": {
+     "blob": false,
+     "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+     "size": 605
+    },
+    "tokenizer/chat_template.jinja": {
+     "blob": false,
+     "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+     "size": 2427
+    },
+    "tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+     "size": 613
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "0a04a9d7d4a62b28482bdfe726c122756de85714fb64166ace92ae75b8f57614",
+     "size": 4686
+    },
+    "tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "87a257b04b17642a0688c98cd1df89c398bda4fee532d6f88b38a659ecb4ac8d",
+     "size": 3383407
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "1bd1ef23f159b4eb3c894eaecc2ac2b9ab5ad31ca1bf8ecc0b0f71081f0730b5",
+     "size": 371
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "e4e61b7553f930e9eabf8935f0a77e6d004cc3ee67a601a56ef03cc41ccada68",
+     "size": 730
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "75e0b4be04f60ec59a75f475837eced720f823b6"
+  },
+  "Qwen/Qwen-Image-2.1": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "qwen-image-2.1"
+   ],
+   "files": {},
+   "licence": "qwen-research (non-commercial)",
+   "revision": "d26bb61231c349cf6b7896fa83353113880e1ba3"
+  },
+  "Qwen/Qwen-Image-Edit-2511": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "qwen-image-edit"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "5ba11ceee68457ad6a48b899b8c9493e347f4685e11e5eeca952a13f16549e35",
+     "size": 516
+    },
+    "processor/added_tokens.json": {
+     "blob": false,
+     "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+     "size": 605
+    },
+    "processor/chat_template.jinja": {
+     "blob": false,
+     "sha256": "a0bc6f6fc7a29a80017a433e8f03a1cc1236e838a944a2d034295a60c4f2fddb",
+     "size": 1017
+    },
+    "processor/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "processor/preprocessor_config.json": {
+     "blob": false,
+     "sha256": "e98b81513c5d03209ac71194b3cd5303b90956097ffdb9e2aa64d6d1a13ae74e",
+     "size": 826
+    },
+    "processor/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+     "size": 613
+    },
+    "processor/tokenizer.json": {
+     "blob": true,
+     "sha256": "9c5ae00e602b8860cbd784ba82a8aa14e8feecec692e7076590d014d7b7fdafa",
+     "size": 11421896
+    },
+    "processor/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "1b20115c83f30580a8c0fc330f47fad9222dccd4f739fe2d48e62ee93d28ac19",
+     "size": 4727
+    },
+    "processor/video_preprocessor_config.json": {
+     "blob": false,
+     "sha256": "6763a66890170c801051d721ac1679339c2f1a4f4e31076bc58661756670c32f",
+     "size": 910
+    },
+    "processor/vocab.json": {
+     "blob": true,
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "7ee767e37bae4af31d4eb935e125bb20a2237eeecafd22af6610093865c6f587",
+     "size": 485
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "4a49f14a1594fd988ab301e491ac522cd9b0e8fd1c9232b806c54568f348c1fb",
+     "size": 3146
+    },
+    "text_encoder/generation_config.json": {
+     "blob": false,
+     "sha256": "50867494bddf9ddc8e289e6214be5a2263e68f16c127a3652c6eb9f17990e5d9",
+     "size": 244
+    },
+    "tokenizer/added_tokens.json": {
+     "blob": false,
+     "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+     "size": 605
+    },
+    "tokenizer/chat_template.jinja": {
+     "blob": false,
+     "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+     "size": 2427
+    },
+    "tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+     "size": 613
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "0a04a9d7d4a62b28482bdfe726c122756de85714fb64166ace92ae75b8f57614",
+     "size": 4686
+    },
+    "tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "87a257b04b17642a0688c98cd1df89c398bda4fee532d6f88b38a659ecb4ac8d",
+     "size": 3383407
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "43c02875ed3e0d4c1b3a1007b34505d0bd2c1607fc90b2107c5e39c53d187113",
+     "size": 362
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "c448160dba5ce79c965cb075ee02e18d1c42eb6424f787e5869790d577b56a65",
+     "size": 730
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
+  },
+  "Tongyi-MAI/Z-Image-Turbo": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "z-image"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "18a90e1bc117a29a8b7961bb200c86ff0b9704609e87c7171511dc724fcdc9d3",
+     "size": 467
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "3b979ab0956e4f5e8d02ec409ac6a4ece1555191d15bd10788fdc85fea5d13fc",
+     "size": 173
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+     "size": 726
+    },
+    "text_encoder/generation_config.json": {
+     "blob": false,
+     "sha256": "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2",
+     "size": 239
+    },
+    "tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+     "size": 11422654
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+     "size": 9732
+    },
+    "tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "06d49d1ae533f825c4704cc616fc8bc7826e9d449dde292cc7a95163c69af24a",
+     "size": 473
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "e80af1e64a71883a9d10c3159d2e493e5934508da57852f6a180ae6ae63b14bd",
+     "size": 805
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6"
+  },
+  "Wan-AI/Wan2.1-T2V-1.3B-Diffusers": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "wan2.1-t2v-1.3b"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "b8b28e022329acf975e027579a1d2dc3de44dba28f4c909b98a880fbf5b0de7d",
+     "size": 400
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "3fed2abbd9bbc301a74db01947198057ec5049808910dccab320925bf27bea6e",
+     "size": 751
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "4087b6192155a4643f6d29fd326c4610103130674011ef4d0a53f8bce5de967d",
+     "size": 854
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "456b58fd240a06c743a7c2cf8008bec501240d68ebd1fc4018ea569505fea270",
+     "size": 7079
+    },
+    "tokenizer/spiece.model": {
+     "blob": true,
+     "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458",
+     "size": 4548313
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef",
+     "size": 16837459
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "1d8d2a216bf8e70ac15b7ddcea566c4dd0433c024b39a58ca5e4c66bd78defbd",
+     "size": 61758
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "0b093fa072e9ff28763febe9b964ee582f566733a6d6709deb9dfba1bde16b81",
+     "size": 465
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "f0c1cc1d7decb5badc384f54691746a27a9aeff49f7ebca974e583389342d527",
+     "size": 724
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "0fad780a534b6463e45facd96134c9f345acfa5b"
+  },
+  "Wan-AI/Wan2.2-T2V-A14B-Diffusers": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "wan2.2-t2v-a14b"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "9787428872b458feb75008857091964da11cd37a606dbd89eb0c8a4939c7c798",
+     "size": 498
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "40624e058848feddf4bc2da5e8a232668b9a6f4a4939365810bebd9ce0166578",
+     "size": 820
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "a2bcb24699f6c009a2427432bdd483ef8b2b42a712abc9503759cdc77d171f07",
+     "size": 855
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "456b58fd240a06c743a7c2cf8008bec501240d68ebd1fc4018ea569505fea270",
+     "size": 7079
+    },
+    "tokenizer/spiece.model": {
+     "blob": true,
+     "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458",
+     "size": 4548313
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef",
+     "size": 16837459
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "1d8d2a216bf8e70ac15b7ddcea566c4dd0433c024b39a58ca5e4c66bd78defbd",
+     "size": 61758
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "5a3b02fb0d9b5893a0e608b8d83d189a5794125b1ddf758d539899ffb2af34cf",
+     "size": 495
+    },
+    "transformer_2/config.json": {
+     "blob": false,
+     "sha256": "5a3b02fb0d9b5893a0e608b8d83d189a5794125b1ddf758d539899ffb2af34cf",
+     "size": 495
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "47e8bcf55e93e9c182e1962a8c7a0650faeb34ea0f66826d6f8aaa9f73e08ec9",
+     "size": 724
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "5be7df9619b54f4e2667b2755bc6a756675b5cd7"
+  },
+  "Wan-AI/Wan2.2-TI2V-5B-Diffusers": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "wan2.2-ti2v-5b"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "6a72faeb564b0e894aea8fc4ef27241106eb739e8584e869b61589a65473add7",
+     "size": 499
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "571a3eed68bcd943a61b9fea8efa9e141472216ada59f928c8b5128ce24b32e0",
+     "size": 820
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "a2bcb24699f6c009a2427432bdd483ef8b2b42a712abc9503759cdc77d171f07",
+     "size": 855
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "456b58fd240a06c743a7c2cf8008bec501240d68ebd1fc4018ea569505fea270",
+     "size": 7079
+    },
+    "tokenizer/spiece.model": {
+     "blob": true,
+     "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458",
+     "size": 4548313
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef",
+     "size": 16837459
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "1d8d2a216bf8e70ac15b7ddcea566c4dd0433c024b39a58ca5e4c66bd78defbd",
+     "size": 61758
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "dc00d9866e72cf77db6b531aaa33be4dc7148fef9338442bd0ae9181f7075e9b",
+     "size": 495
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "d996c340fe9a7df5d7371f76a7d8d6956f6c98256080074d8434fa5eeac11360",
+     "size": 1701
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "b8fff7315c768468a5333511427288870b2e9635"
+  },
+  "black-forest-labs/FLUX.1-Kontext-dev": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "flux.1-kontext"
+   ],
+   "files": {},
+   "licence": "flux-1-dev-non-commercial-license"
+  },
+  "black-forest-labs/FLUX.1-schnell": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "flux.1"
+   ],
+   "files": {},
+   "licence": "apache-2.0"
+  },
+  "black-forest-labs/FLUX.2-klein-4B": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "flux.2-klein"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "51a76cb1cf3ed37423a1128c79c22faee8e6fbe7f5aaeb737f0a258930dbaac0",
+     "size": 446
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "067afb012cef64553a763447d1efd93daeffcc0123ca7e25b09f8de20b90762e",
+     "size": 486
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "214b4c29a0d975e9fddf9994a5673f22cb2c4c5750352f9227c2c3251ebeab40",
+     "size": 1536
+    },
+    "text_encoder/generation_config.json": {
+     "blob": false,
+     "sha256": "4347b1aeed2b2b78bc059920a0b7f5fec71482e1344952b76d7665d638d71f13",
+     "size": 214
+    },
+    "tokenizer/added_tokens.json": {
+     "blob": false,
+     "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680",
+     "size": 707
+    },
+    "tokenizer/chat_template.jinja": {
+     "blob": false,
+     "sha256": "a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8",
+     "size": 4168
+    },
+    "tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+     "size": 613
+    },
+    "tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+     "size": 11422654
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0",
+     "size": 5404
+    },
+    "tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "09733c74a3da6d17dd0a0472a091a8950c7c6935889c32c16cc800ede05029de",
+     "size": 541
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "0d6dfb69ae95a5e2ac9836284bbb63d8b38ce67b25ba2dff380752b2a10ab948",
+     "size": 821
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+  },
+  "black-forest-labs/flux-3-image-klein": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "flux.3-klein"
+   ],
+   "files": {},
+   "licence": "flux-kommunity-license (non-commercial)"
+  },
+  "black-forest-labs/flux-3-image-klein-base": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "flux.3-klein-base"
+   ],
+   "files": {},
+   "licence": "flux-kommunity-license (non-commercial)"
+  },
+  "hunyuanvideo-community/HunyuanImage-2.1-Diffusers": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "hunyuanimage-2.1"
+   ],
+   "files": {},
+   "licence": "tencent-hunyuan-community (excludes EU, UK, KR)",
+   "revision": "7e7b7a177de58591aeaffca0929f4765003d7ced"
+  },
+  "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v": {
+   "class": "restricted",
+   "exported": false,
+   "families": [
+    "hunyuanvideo-1.5"
+   ],
+   "files": {},
+   "licence": "other (Tencent Hunyuan community)",
+   "revision": "286be7ce72277246578a3e3cc2487e95ddae5bcf"
+  },
+  "ideogram-ai/ideogram-4-fp8": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "ideogram-4"
+   ],
+   "files": {},
+   "licence": "ideogram-4-non-commercial"
+  },
+  "krea/Krea-2-Turbo": {
+   "class": "gated",
+   "exported": false,
+   "families": [
+    "krea-2"
+   ],
+   "files": {},
+   "licence": "krea-2-community-license"
+  },
+  "lodestones/Chroma1-HD": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "chroma"
+   ],
+   "files": {
+    "model_index.json": {
+     "blob": false,
+     "sha256": "cf83237e214327ef542d8b139cade5537fb44b8eb3aa33911ad6a5f8b4356202",
+     "size": 494
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "5420bd572b9a520774c50d79a8bb511f73bf58e691c2a38e4763435625cea197",
+     "size": 482
+    },
+    "text_encoder/config.json": {
+     "blob": false,
+     "sha256": "a5052c13f27780d720c78338cb51235395aabb2ed65813dbf6b305727727fb62",
+     "size": 741
+    },
+    "tokenizer/added_tokens.json": {
+     "blob": false,
+     "sha256": "ea5a91a3234f66ea642c8e672d67f0f493759a9bee6910ae304ea9b9492118b5",
+     "size": 2593
+    },
+    "tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "7a1985a994c41886db38c719d2a3d2f40606663cc19d7c5d6a85d349320e06d2",
+     "size": 2543
+    },
+    "tokenizer/spiece.model": {
+     "blob": true,
+     "sha256": "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86",
+     "size": 791656
+    },
+    "tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "00ded71621afa8f055c4dccf1805d6f2cab12eebe5fd61a95491a009c8c13878",
+     "size": 20847
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "ccd21d38e4f3f2e745118d1e6604c51078067e346f7eeccfc03a4e1e64f5a6d6",
+     "size": 490
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "e423b4a9e49572574de14faf263494416bc757e1bdd62645cfade7284a912565",
+     "size": 819
+    }
+   },
+   "licence": "apache-2.0",
+   "revision": "0e0c60ece1e82b17cb7f77342d765ba5024c40c0"
+  },
+  "nvidia/Cosmos3-Nano": {
+   "class": "permissive",
+   "exported": true,
+   "families": [
+    "cosmos3-nano"
+   ],
+   "files": {
+    "assets/example_action_fd_agibotworld_action_chunks.json": {
+     "blob": false,
+     "sha256": "ba8408f727f9c77d4450b239069f81e9cdd9d099bf05da7f33f5bfb4cb2d55cd",
+     "size": 48386
+    },
+    "assets/example_action_id_av_0_output.json": {
+     "blob": false,
+     "sha256": "0c6a6fe8f1bddd1e119a37e66a168b82ef62e4ee99c024370d2d25c80ee83a24",
+     "size": 15976
+    },
+    "assets/example_action_id_av_1_output.json": {
+     "blob": false,
+     "sha256": "5ee587d25fb6e5fe5f54febaa63d7890c029b141f2eed047b1b7ee93877fde3e",
+     "size": 15704
+    },
+    "assets/example_i2v_prompt.json": {
+     "blob": false,
+     "sha256": "baa77ef7ae92c889a96ff0402db283ff07d9da881d31abfa8b986f8481cb8273",
+     "size": 9176
+    },
+    "assets/example_reasoning_prompt.json": {
+     "blob": false,
+     "sha256": "fb6fbd57e5af6b09960d9960c709e1b422faf299a4b34139d212c7fccc488348",
+     "size": 151
+    },
+    "assets/example_t2v_prompt.json": {
+     "blob": false,
+     "sha256": "61c9c4b46b6787d967cc509a2bf323766e70bf5ecf40e09a739362beac135677",
+     "size": 7710
+    },
+    "assets/example_t2vs_prompt.json": {
+     "blob": false,
+     "sha256": "bb23395fe07806a1af6d1dd57299816924b79f306bc789a05f1fb1176f0ecf67",
+     "size": 8885
+    },
+    "assets/negative_prompt.json": {
+     "blob": false,
+     "sha256": "7a60bd0c1335641cddd8b3ae66de767d2282f08861324f0ebe850e613af6a3a1",
+     "size": 15379
+    },
+    "chat_template.json": {
+     "blob": false,
+     "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce",
+     "size": 5499
+    },
+    "checkpoint.json": {
+     "blob": false,
+     "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+     "size": 2
+    },
+    "config.json": {
+     "blob": false,
+     "sha256": "c32f2468a54542c21946bc8eab6172b911dcec9a7193a94c023ea2d4073bcda6",
+     "size": 8166
+    },
+    "generation_config.json": {
+     "blob": false,
+     "sha256": "8469742d1fce0de951c8909b26a2c0c0d8490837ce476efb114da9e0cefc4d44",
+     "size": 269
+    },
+    "model_index.json": {
+     "blob": false,
+     "sha256": "90088a6638deb68418d795971ad48e6d5aa3f7764d69f3c62bbca9e8f3485bcd",
+     "size": 502
+    },
+    "modular_model_index.json": {
+     "blob": false,
+     "sha256": "849634afcffb6958d8ed71e367a1d658b092c660e8ee97b65aa81458dbf54d33",
+     "size": 1667
+    },
+    "preprocessor_config.json": {
+     "blob": false,
+     "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+     "size": 390
+    },
+    "scheduler/scheduler_config.json": {
+     "blob": false,
+     "sha256": "3e25a6a5b472e77ba45cb17a4956e70ff922b996e4f9bf421f56e7b19d1359ec",
+     "size": 884
+    },
+    "sound_tokenizer/config.json": {
+     "blob": false,
+     "sha256": "a8194162a0126753981aa81054ab14382f01776fcc56e96cde4867a87bf4e8da",
+     "size": 1310
+    },
+    "text_tokenizer/added_tokens.json": {
+     "blob": false,
+     "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680",
+     "size": 707
+    },
+    "text_tokenizer/chat_template.jinja": {
+     "blob": false,
+     "sha256": "3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4",
+     "size": 5292
+    },
+    "text_tokenizer/merges.txt": {
+     "blob": true,
+     "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+     "size": 1671853
+    },
+    "text_tokenizer/special_tokens_map.json": {
+     "blob": false,
+     "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+     "size": 613
+    },
+    "text_tokenizer/tokenizer.json": {
+     "blob": true,
+     "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+     "size": 11422654
+    },
+    "text_tokenizer/tokenizer_config.json": {
+     "blob": false,
+     "sha256": "355f2b4e5bad7b01f11ef6cb68ebc176f61b95c3276092ea225b1bea0e01e95c",
+     "size": 5404
+    },
+    "text_tokenizer/vocab.json": {
+     "blob": true,
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    },
+    "tokenizer.json": {
+     "blob": true,
+     "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+     "size": 7032403
+    },
+    "tokenizer_config.json": {
+     "blob": false,
+     "sha256": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399",
+     "size": 10868
+    },
+    "transformer/config.json": {
+     "blob": false,
+     "sha256": "282862cf9c42a257dbd2f00e41b5ef65c3aacfb693ad1f8ab28b05a02e1b9ffe",
+     "size": 1383
+    },
+    "vae/config.json": {
+     "blob": false,
+     "sha256": "1d3312edfb30b8486720ea29f3532f89c5b5fc05cc571d7664c6f5162effc23e",
+     "size": 1750
+    },
+    "video_preprocessor_config.json": {
+     "blob": false,
+     "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+     "size": 385
+    },
+    "vision_encoder/config.json": {
+     "blob": false,
+     "sha256": "6b8457bba07f3ec61199a47e88f2ec3d9af57247b86e69cd7464b70307f069f4",
+     "size": 509
+    },
+    "vocab.json": {
+     "blob": true,
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    }
+   },
+   "licence": "openmdw-1.1",
+   "revision": "45666784803b3a7ad577e0def405f9afcc3bddb2"
+  },
+  "stabilityai/stable-diffusion-xl-base-1.0": {
+   "class": "notice",
+   "exported": false,
+   "families": [
+    "sdxl"
+   ],
+   "files": {},
+   "licence": "openrail++ (CreativeML Open RAIL++-M)",
+   "revision": "462165984030d82259a11f4367a4eed129e94a7b"
+  },
+  "unsloth/Meta-Llama-3.1-8B-Instruct": {
+   "class": "notice",
+   "exported": false,
+   "families": [
+    "hidream-i1"
+   ],
+   "files": {},
+   "licence": "llama3.1 community license",
+   "revision": "a2856192dd7c25b842431f39c179a6c2c2f627d1"
+  }
+ },
+ "version": 1
+}

@@ -32,6 +32,7 @@ SETTINGS = {
     "codeToolsEnabled": False,
     "deepResearchEnabled": False,
     "permissionMode": "auto",
+    "fullAccess": True,
     "ragEnabled": True,
     "ragSource": {"type": "kb", "kbId": "notes"},
     "ragMode": "dense",
@@ -39,6 +40,9 @@ SETTINGS = {
     "ragAutoInject": "on",
     "ragAutoInjectMinScore": 0.42,
     "reasoningEffort": "high",
+    "temperature": 0.7,
+    "temperatureEdited": True,
+    "topPEdited": False,
 }
 
 
@@ -70,6 +74,7 @@ def test_thread_settings_round_trip():
     "field, value",
     [
         ("permissionMode", "full"),
+        ("fullAccess", "full"),
         ("ragTopK", 51),
         ("ragAutoInjectMinScore", 1.5),
         ("ragMode", "vector"),
@@ -144,7 +149,44 @@ def test_fork_inherits_the_snapshot(tmp_path, monkeypatch):
     )
 
     assert forked is not None
-    assert studio_db.get_chat_thread("thread-2")["settings"] == SETTINGS
+    # Full access was granted to the source chat only.
+    expected = {k: v for k, v in SETTINGS.items() if k != "fullAccess"}
+    assert studio_db.get_chat_thread("thread-2")["settings"] == expected
+    assert studio_db.get_chat_thread("thread-1")["settings"] == SETTINGS
+
+
+@pytest.mark.parametrize("memory_disabled", [True, False])
+def test_fork_keeps_the_chat_memory_choice(tmp_path, monkeypatch, memory_disabled):
+    from core import chat_memory
+
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    studio_db.upsert_chat_message(
+        {
+            "id": "message-1",
+            "threadId": "thread-1",
+            "parentId": None,
+            "role": "user",
+            "content": "hello",
+            "createdAt": 1_700_000_000_001,
+        }
+    )
+    studio_db.upsert_app_settings(
+        {"learned_memory_enabled": True, "memory_disabled:thread-1": memory_disabled}
+    )
+
+    studio_db.fork_chat_thread(
+        source_thread_id = "thread-1",
+        branch_message_id = "message-1",
+        new_thread_id = "thread-2",
+        created_at = 1_700_000_000_002,
+        id_factory = lambda: "message-2",
+    )
+
+    expected = "thread_disabled" if memory_disabled else "enabled"
+    assert chat_memory.context("thread-2")["status"] == expected
+    assert chat_memory.context("thread-1")["status"] == expected
+    assert bool(chat_memory.offer("thread-2")) is not memory_disabled
 
 
 def test_settings_column_is_added_to_an_existing_database(tmp_path, monkeypatch):

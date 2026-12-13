@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ExternalProviderConfig } from "./external-providers";
 import type { ModelCatalogResponse, ProviderModelCapabilityInfo } from "./api/providers-api";
 import {
   MODEL_CATALOG_SNAPSHOT,
@@ -235,8 +236,19 @@ function fromSnapshotEntry(entry: ModelCatalogSnapshotEntry): ModelCatalogEntry 
   };
 }
 
+type CatalogConnection = Pick<ExternalProviderConfig, "id" | "baseUrl">;
+
+export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
+  const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
+  if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
+    return providerType;
+  }
+  // Two credentials on one gateway can see different models. An edited URL is a new target, too.
+  return JSON.stringify([providerType, connection.id, baseUrl]);
+}
+
 export function setProviderModelCatalog(
-  providerType: string,
+  catalogKey: string,
   models: readonly ProviderModelCapabilityInfo[],
   fetchedAt: number = Date.now(),
 ): void {
@@ -246,7 +258,7 @@ export function setProviderModelCatalog(
     const id = model.id?.trim().toLowerCase();
     if (id) entries[id] = fromLiveModel(model);
   }
-  LIVE_CATALOG.set(providerType, { fetchedAt, models: entries });
+  LIVE_CATALOG.set(catalogKey, { fetchedAt, models: entries });
   persistLiveCatalog();
   notifyCatalogChange();
 }
@@ -269,8 +281,11 @@ function lookupCandidates(providerType: string, modelId: string): string[] {
   const candidates = [normalized];
   if (providerType === "openrouter") {
     const bare = normalized.startsWith("~") ? normalized.slice(1) : normalized;
-    if (bare !== normalized) candidates.push(bare);
     const variant = bare.indexOf(":");
+    if (bare !== normalized) {
+      if (variant > 0) candidates.push(normalized.slice(0, variant + 1));
+      candidates.push(bare);
+    }
     if (variant > 0) candidates.push(bare.slice(0, variant));
   }
   if (providerType === "ollama") {
@@ -278,6 +293,28 @@ function lookupCandidates(providerType: string, modelId: string): string[] {
     if (tag > 0) candidates.push(normalized.slice(0, tag));
   }
   return candidates;
+}
+
+const OLDER_MODEL_AGE_MS = 365 * 24 * 3600 * 1000;
+
+/** Released over a year ago. Unknown dates (bundled snapshot, self-hosted servers) are never older. */
+export function isOlderModel(
+  providerType: string | null | undefined,
+  modelId: string | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!providerType || !modelId) return false;
+  const normalizedProvider = providerType.trim().toLowerCase();
+  hydrateModelsDev();
+  const served = modelsDev?.providers[catalogNamespace(normalizedProvider)];
+  if (!served) return false;
+  for (const candidate of lookupCandidates(normalizedProvider, modelId)) {
+    const released = served[candidate]?.released;
+    if (!released) continue;
+    const at = Date.parse(released);
+    return Number.isFinite(at) && now - at > OLDER_MODEL_AGE_MS;
+  }
+  return false;
 }
 
 function findByBaseName(
@@ -294,6 +331,7 @@ function findByBaseName(
 export function resolveModelCatalogEntry(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: CatalogConnection,
 ): ModelCatalogEntry | null {
   if (!providerType || !modelId) return null;
   const normalizedProvider = providerType.trim().toLowerCase();
@@ -301,16 +339,29 @@ export function resolveModelCatalogEntry(
   if (candidates.length === 0) return null;
   hydrateLiveCatalog();
   const snapshot = snapshotNamespace(normalizedProvider);
-  const live = LIVE_CATALOG.get(normalizedProvider)?.models;
+  const live = LIVE_CATALOG.get(providerLiveCatalogKey(normalizedProvider, connection))?.models;
   if (live) {
     for (const candidate of candidates) {
       const entry = live[candidate];
       if (!entry) continue;
-      if (entry.contextLength != null || !snapshot) return entry;
-      const fallback = candidates
-        .map((id) => snapshot[id]?.context)
-        .find((context) => typeof context === "number" && context > 0);
-      return fallback == null ? entry : { ...entry, contextLength: fallback };
+      if (!snapshot) return entry;
+      // Fill only missing fields, so an explicit ["text"] still wins, as in _external_takes_mcp_images.
+      const contextLength =
+        entry.contextLength ??
+        candidates
+          .map((id) => snapshot[id]?.context)
+          .find((context) => typeof context === "number" && context > 0) ??
+        null;
+      const inputModalities =
+        entry.inputModalities ??
+        candidates
+          .map((id) => snapshot[id]?.input)
+          .find((input) => Array.isArray(input) && input.length > 0) ??
+        null;
+      if (contextLength === entry.contextLength && inputModalities === entry.inputModalities) {
+        return entry;
+      }
+      return { ...entry, contextLength, inputModalities };
     }
   }
   if (!snapshot) return null;
@@ -385,11 +436,30 @@ export function resolveModelCatalogEntryByName(
   return entry ? fromSnapshotEntry(entry) : null;
 }
 
+/** llama-server names a `-hf` model after its repo (unsloth/Qwen3-8B-GGUF) and a `-m` one after its
+ * path (Windows too), maybe a shard; dated checkpoints (-1017) fall back to their family. Ollama keeps the plain lookup. */
+export function resolveLocalServerCatalogEntry(
+  modelId: string | null | undefined,
+): ModelCatalogEntry | null {
+  if (!modelId) return null;
+  const repo = modelId
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/-gguf(?=$|:)/i, "")
+    .replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, "");
+  const entry = resolveModelCatalogEntryByName(repo);
+  if (entry) return entry;
+  const bare = bareModelName(repo);
+  const undated = bare.replace(/-\d{4}$/, "");
+  return undated !== bare ? resolveModelCatalogEntryByName(undated) : null;
+}
+
 export function modelCatalogSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: CatalogConnection,
 ): boolean | null {
-  const modalities = resolveModelCatalogEntry(providerType, modelId)?.inputModalities;
+  const modalities = resolveModelCatalogEntry(providerType, modelId, connection)?.inputModalities;
   if (!modalities) return null;
   return modalities.includes("image");
 }

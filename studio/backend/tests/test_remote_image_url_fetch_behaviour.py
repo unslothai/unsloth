@@ -236,7 +236,12 @@ class TestRemoteUrlNeverReachesLlamaServer:
         r = _client(monkeypatch, backend).post("/v1/chat/completions", json = _chat_body(_webp_b64()))
 
         assert r.status_code == 200, r.text
-        assert _image_urls(backend.dispatched[-1]["messages"]) == [_webp_b64()]
+        # The payload is decoded and checked like any image (#19193), so llama-server gets a data URL of the
+        # checked bytes, not the caller's string: compare the picture, not the encoding.
+        [sent] = _image_urls(backend.dispatched[-1]["messages"])
+        assert sent.startswith("data:image/"), sent[:40]
+        with Image.open(BytesIO(base64.b64decode(sent.split(",", 1)[1]))) as img:
+            assert img.size == (2, 2)
 
     def test_a_data_url_still_goes_through_untouched_by_the_fetch(self, monkeypatch):
         def _never(*_a, **_k):
@@ -464,15 +469,24 @@ class TestSafetensorsAndMlxFetchToo:
         assert "one image per message" in r.text
         assert backend.calls == []
 
+    @pytest.mark.parametrize("is_vision", [True, False])
     @pytest.mark.parametrize("role", ["system", "developer"])
-    def test_a_system_or_developer_image_does_not_refuse_a_text_only_model(self, monkeypatch, role):
+    def test_a_system_or_developer_image_is_refused_not_dropped(self, monkeypatch, role, is_vision):
         self._forbid_fetch(monkeypatch)
         body = _chat_body(model = "sf-model")
         body["messages"][:0] = [self._turn("https://images.example/logo.webp", role)]
-        backend, r = self._post(monkeypatch, body, is_vision = False)
+        backend, r = self._post(monkeypatch, body, is_vision = is_vision)
+
+        assert r.status_code == 422, r.text
+        assert "send the image in a user message" in r.text
+        assert backend.calls == []
+
+    def test_a_bare_base64_image_reaches_a_safetensors_model(self, monkeypatch):
+        self._forbid_fetch(monkeypatch)
+        backend, r = self._post(monkeypatch, _chat_body(_webp_b64(), model = "sf-model"))
 
         assert r.status_code == 200, r.text
-        assert len(backend.calls) == 1
+        assert backend.calls[0]["image"].size == (2, 2)
 
     def test_a_text_only_model_refuses_before_any_fetch(self, monkeypatch):
         self._forbid_fetch(monkeypatch)
@@ -529,6 +543,112 @@ class TestBudget:
         assert "Too many remote image URLs" in r.text
         assert len(calls) == inference_route._REMOTE_IMAGE_MAX_COUNT, calls
         assert backend.dispatched == []
+
+    def test_a_resent_url_is_fetched_once_and_not_counted_again(self, monkeypatch):
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/webp", _webp_b64()
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        backend = _VisionGguf()
+        client = _client(monkeypatch, backend)
+        cap = inference_route._REMOTE_IMAGE_MAX_COUNT
+        earlier = [f"https://images.example/{i}.webp" for i in range(cap)]
+
+        assert client.post("/v1/chat/completions", json = _chat_body(*earlier)).status_code == 200
+        r = client.post(
+            "/v1/chat/completions",
+            json = _chat_body(*earlier, earlier[0], "https://images.example/new.webp"),
+        )
+
+        assert r.status_code == 200, r.text
+        assert calls == [*earlier, "https://images.example/new.webp"], calls
+        assert len(_image_urls(backend.dispatched[-1]["messages"])) == cap + 2
+
+    def test_a_cached_url_still_spends_the_byte_budget(self, monkeypatch):
+        b64 = _webp_b64()
+        monkeypatch.setattr(
+            inference_route, "_REMOTE_IMAGE_REQUEST_BUDGET_BYTES", 2 * ((len(b64) * 3) // 4)
+        )
+        monkeypatch.setattr(
+            external_provider,
+            "safe_fetch_remote_image_sync",
+            lambda *_a, **_k: ("image/webp", b64),
+        )
+        backend = _VisionGguf()
+        client = _client(monkeypatch, backend)
+        url = "https://images.example/0.webp"
+
+        assert client.post("/v1/chat/completions", json = _chat_body(url, url)).status_code == 200
+        r = client.post("/v1/chat/completions", json = _chat_body(url, url, url))
+
+        assert r.status_code == 400, r.text
+        assert len(backend.dispatched) == 1
+
+    def test_a_body_that_is_not_an_image_is_fetched_again(self, monkeypatch):
+        buf = BytesIO()
+        Image.frombytes("RGB", (32, 32), bytes(range(256)) * 12).save(buf, format = "PNG")
+        truncated = base64.b64encode(buf.getvalue()[: len(buf.getvalue()) // 2]).decode("ascii")
+        bodies = [base64.b64encode(b"<html>busy</html>").decode("ascii"), truncated, _webp_b64()]
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/png", bodies[len(calls) - 1]
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        client = _client(monkeypatch, _VisionGguf())
+        url = "https://images.example/0.webp"
+
+        for status in (400, 400, 200):
+            assert client.post("/v1/chat/completions", json = _chat_body(url)).status_code == status
+        assert calls == [url, url, url]
+
+    @pytest.mark.parametrize("bound", ["entries", "chars"])
+    def test_the_cache_evicts_its_least_recent_entry(self, monkeypatch, bound):
+        if bound == "entries":
+            monkeypatch.setattr(inference_route, "_REMOTE_IMAGE_CACHE_MAX_ENTRIES", 2)
+        else:
+            # Three data URLs fit, but only two once each URL key is counted too.
+            data_url = f"data:image/webp;base64,{_webp_b64()}"
+            monkeypatch.setattr(inference_route, "_REMOTE_IMAGE_CACHE_MAX_CHARS", 3 * len(data_url))
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/webp", _webp_b64()
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        client = _client(monkeypatch, _VisionGguf())
+        a, b, c = (f"https://images.example/{i}.webp" for i in range(3))
+
+        for urls in ([a], [b], [a], [c], [a, b]):
+            assert client.post("/v1/chat/completions", json = _chat_body(*urls)).status_code == 200
+        assert calls == [a, b, c, b], calls
+
+    def test_using_a_cached_url_restarts_its_ttl(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(inference_route.time, "monotonic", lambda: now[0])
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/webp", _webp_b64()
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        client = _client(monkeypatch, _VisionGguf())
+        url = "https://images.example/0.webp"
+        ttl = inference_route._REMOTE_IMAGE_CACHE_TTL_S
+
+        for _ in range(3):
+            assert client.post("/v1/chat/completions", json = _chat_body(url)).status_code == 200
+            now[0] += ttl * 0.75
+        assert calls == [url]
+        now[0] += ttl
+        assert client.post("/v1/chat/completions", json = _chat_body(url)).status_code == 200
+        assert calls == [url, url]
 
     def test_every_fetch_in_a_request_shares_one_deadline(self, monkeypatch):
         deadlines = []

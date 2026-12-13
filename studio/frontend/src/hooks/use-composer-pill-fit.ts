@@ -4,8 +4,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 
 /**
- * undefined keeps every pill label; first drops only the leading permission pill to its icon; true
- * drops every pill to its icon.
+ * undefined: all labels; first: iconify only the leading permission pill; true: iconify all pills.
  */
 export type PillCompact = undefined | "first" | "true";
 
@@ -108,6 +107,14 @@ export function useComposerPillFit(forceCompact: boolean) {
     resize.observe(row);
     if (row.parentElement) {
       resize.observe(row.parentElement);
+    }
+    // The chip after the row can widen (logo, reasoning label) without resizing either: watch it.
+    for (
+      let sibling = row.nextElementSibling;
+      sibling;
+      sibling = sibling.nextElementSibling
+    ) {
+      resize.observe(sibling);
     }
     // A capability toggle can add a pill without resizing anything observed.
     const mutations = new MutationObserver(schedule);

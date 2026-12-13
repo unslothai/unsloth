@@ -81,19 +81,40 @@ def _report(tmp_path):
     return seen, prepared, kwargs
 
 
-def _alive(pid):
+def _stat(pid):
+    """(state, start time in clock ticks) from /proc/<pid>/stat, or None once the pid is gone."""
     try:
         with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+            fields = f.read().rsplit(")", 1)[1].split()
     except OSError:
-        return False
+        return None
+    return fields[0], int(fields[19])
 
 
-def _gone(pid, budget = 5.0):
+def _alive(pid, started = None):
+    """Running and not a zombie. With `started`, a reused pid (another start time) counts as gone."""
+    stat = _stat(pid)
+    return stat is not None and stat[0] != "Z" and (started is None or stat[1] == started)
+
+
+def _gone(
+    pid,
+    budget = 5.0,
+    started = None,
+):
     end = time.monotonic() + budget
-    while time.monotonic() < end and _alive(pid):
+    while time.monotonic() < end and _alive(pid, started):
         time.sleep(0.05)
-    return not _alive(pid)
+    return not _alive(pid, started)
+
+
+def _describe(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read().replace(b"\0", b" ").decode(errors = "replace").strip()
+    except OSError:
+        cmdline = "?"
+    return f"{pid} {_stat(pid)} {cmdline!r}"
 
 
 @_needs_shims
@@ -253,10 +274,17 @@ def test_kill_tree_takes_the_whole_group(tmp_path):
     proc, _, _ = _launch(tmp_path, ["bash", "-c", "sleep 100 & sleep 100 & echo $(jobs -p); wait"])
     children = [int(pid) for pid in proc.stdout.readline().split()]
     assert children and all(os.getpgid(pid) == proc.pid for pid in children)
+    # Pin each process by its start time: once reaped, a pid can be handed to an unrelated process.
+    started = {pid: _stat(pid)[1] for pid in (proc.pid, *children)}
+    exited_first = proc.poll()  # not None: _kill_process_tree returns without signalling the group
     tools._kill_process_tree(proc)
     proc.wait()
     proc.stdout.close()
-    assert all(_gone(pid) for pid in (proc.pid, *children))
+    survivors = [pid for pid, start in started.items() if not _gone(pid, started = start)]
+    assert not survivors, (
+        f"outlived the group kill (pid, (state, start), cmdline): {[_describe(p) for p in survivors]};"
+        f" bash had exited before the kill with {exited_first}"
+    )
 
 
 def test_the_readiness_wait_outlasts_a_slow_setpriv(monkeypatch):

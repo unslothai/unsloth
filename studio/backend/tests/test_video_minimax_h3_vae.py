@@ -14,12 +14,15 @@ from torch.torch_version import TorchVersion  # noqa: E402
 
 
 from core.inference import video_minimax_h3_vae as H
+from core.inference.diffusion_vae_canvas import CANVAS_ENV
 
 # A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
 # torch.version.hip unset), so a test that fakes NVIDIA clears both.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 CUDA = torch.cuda.is_available() and not getattr(torch.version, "hip", None)
+# a ROCm GPU host: the real gate takes the Triton decoder levers there
+ROCM_GPU = torch.cuda.is_available() and H._on_rocm()
 needs_cuda = pytest.mark.skipif(
     not CUDA or H._kernels() is None or not H._triton_version_ok(),
     reason = "needs an NVIDIA GPU with a Triton the kernels are verified on",
@@ -33,6 +36,7 @@ def _clean_env(monkeypatch):
         H.H3_VAE_INT8_ENV,
         H.H3_VAE_TILE_BATCH_ENV,
         H.FP16_ACCUM_DISABLE_ENV,
+        CANVAS_ENV,
     ):
         monkeypatch.delenv(name, raising = False)
 
@@ -112,7 +116,9 @@ def test_apply_is_a_no_op_off_cuda(monkeypatch):
     assert H.apply_h3_vae_speedups(None, speed_mode = "max") == ()
 
 
-@pytest.mark.skipif(CUDA, reason = "checks the real gate on a host without an NVIDIA GPU")
+@pytest.mark.skipif(
+    CUDA or ROCM_GPU, reason = "checks the real gate on a host without an NVIDIA or ROCm GPU"
+)
 @pytest.mark.parametrize("tier", ["eager", "default", "max"])
 def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
     vae = _tiny_vae()
@@ -408,6 +414,7 @@ def test_fused_decoder_follows_the_mixed_precision_load(tmp_path, device):
 
 
 def test_tile_batching_matches_the_stock_tile_loop(monkeypatch):
+    monkeypatch.setenv(CANVAS_ENV, "0")  # the stock stitch these tests pin
     vae = _tiny_vae()
     fast = copy.deepcopy(vae)
     assert H._install_tile_batch(fast)
@@ -422,6 +429,7 @@ def test_tile_batching_matches_the_stock_tile_loop(monkeypatch):
 @pytest.mark.parametrize("batch", ["1", "2", "3"])
 @pytest.mark.parametrize("shape", [(6, 9), (4, 4), (10, 5), (3, 12)])
 def test_streamed_stitch_equals_the_stock_stitch_bit_for_bit(monkeypatch, batch, shape):
+    monkeypatch.setenv(CANVAS_ENV, "0")  # the stock stitch these tests pin
     vae = _tiny_vae()
     assert H._install_tile_batch(vae)
     monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, batch)
@@ -436,6 +444,7 @@ def test_streamed_stitch_equals_the_stock_stitch_bit_for_bit(monkeypatch, batch,
 
 
 def test_streamed_stitch_releases_each_decoder_batch(monkeypatch):
+    monkeypatch.setenv(CANVAS_ENV, "0")  # the stock stitch these tests pin
     from torch.multiprocessing.reductions import StorageWeakRef
 
     vae = _tiny_vae()
@@ -466,6 +475,7 @@ def test_streamed_stitch_releases_each_decoder_batch(monkeypatch):
 
 
 def test_streamed_stitch_keeps_stock_for_an_unknown_stitch(monkeypatch):
+    monkeypatch.setenv(CANVAS_ENV, "0")  # the stock stitch these tests pin
     vae = _tiny_vae()
     assert H._install_tile_batch(vae)
     calls = []
@@ -494,6 +504,7 @@ def test_int8_decoder_replaces_block_linears_and_stays_close():
 
 def test_apply_skips_when_already_applied(monkeypatch):
     monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: True)
+    monkeypatch.setattr(H, "_on_rocm", lambda: False)
     vae = _tiny_vae()
     engaged = H.apply_h3_vae_speedups(
         vae, speed_mode = "default", workflow = "fl2va", consumer_gpu = True
@@ -503,6 +514,7 @@ def test_apply_skips_when_already_applied(monkeypatch):
         H.LEVER_FP16_ENCODER,
         H.LEVER_FUSED_DECODER,
         H.LEVER_TILE_BATCH,
+        H.LEVER_CANVAS,
     }
     encoder_forward = vae.encoder.forward
     assert H.apply_h3_vae_speedups(vae, speed_mode = "max", workflow = "fl2va") == engaged
@@ -721,6 +733,55 @@ def test_an_oom_in_the_fused_path_is_not_masked():
     assert not getattr(holder, "_unsloth_fast_failed", False)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hipErrorOutOfMemory",
+        "HIP error: hipErrorOutOfMemory",
+        "Triton Error [HIP]:  Code: 2, Messsage: out of memory",
+    ],
+)
+def test_a_hip_allocation_refusal_in_the_fused_path_reaches_the_caller(monkeypatch, text):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    calls = []
+
+    def fast(self, x):
+        raise RuntimeError(text)
+
+    def stock(self, x):
+        calls.append("stock")
+        return x
+
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError):
+        H._guarded(fast, stock, "decoder")(holder, 1)
+    assert calls == [], "the stock decoder must not run on a card that just refused an allocation"
+    assert not getattr(
+        holder, "_unsloth_fast_failed", False
+    ), "a transient refusal must keep the fast path"
+    assert consumed == [1], "the refusal must not stay pending for the caller's single-tile retry"
+
+
+def test_a_failed_fused_launch_clears_the_pending_error_before_the_stock_path(monkeypatch):
+    from core.inference import host_pinning
+
+    order = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: order.append("consume"))
+
+    def fast(self, x):
+        raise RuntimeError("Triton Error [HIP]:  Code: 98, Messsage: invalid device function")
+
+    def stock(self, x):
+        order.append("stock")
+        return x + 1
+
+    assert H._guarded(fast, stock, "decoder")(types.SimpleNamespace(), 1) == 2
+    assert order == ["consume", "stock"]
+
+
 def test_the_fp16_encoder_falls_back_to_the_stock_encoder(monkeypatch):
     vae = _tiny_vae()
     ref_vae = copy.deepcopy(vae)
@@ -743,6 +804,7 @@ def test_the_fp16_encoder_falls_back_to_the_stock_encoder(monkeypatch):
 
 
 def test_tile_batching_retries_one_tile_at_a_time_after_an_oom(monkeypatch):
+    monkeypatch.setenv(CANVAS_ENV, "0")  # the stock stitch these tests pin
     vae = _tiny_vae()
     ref = copy.deepcopy(vae)
     assert H._install_tile_batch(vae)
@@ -1488,3 +1550,58 @@ def test_cold_tile_decode_compiles_fullgraph_in_one_graph(monkeypatch):
         ref = vae._decode_clip(z)
     assert counter.frame_count == 1
     assert torch.equal(got, ref)
+
+
+def test_the_fast_path_runs_on_rocm(monkeypatch):
+    # ROCm takes the Triton path; its rounding kernels launch without fp fusion instead of using mul_rn / add_rn
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
+    monkeypatch.setattr(H, "_kernels", lambda: object())
+    monkeypatch.setattr(H, "_triton_jit_toolchain_ok", lambda: True)
+    monkeypatch.setattr(H, "_triton_version_ok", lambda: True)
+    H._hip.cache_clear()
+    try:
+
+        class AutoencoderKLMiniMaxH3:
+            pass
+
+        assert H.cuda_fast_path_available(AutoencoderKLMiniMaxH3())
+        assert H._no_fp_fusion() == {"enable_fp_fusion": False}
+    finally:
+        H._hip.cache_clear()
+
+
+def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    err = RuntimeError("hipErrorOutOfMemory")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    monkeypatch.setattr(H, "_kernels", lambda: types.SimpleNamespace(add_rmsnorm = jit))
+
+    def fast(self, x):
+        return kernel.run(kernel.function)
+
+    forward = H._guarded(fast, lambda self, x: -1, "decoder")
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError, match = "hipErrorOutOfMemory"):
+        forward(holder, 1)
+    assert (
+        forward(holder, 1) == 2
+    ), "the single-tile retry must reload the module, not launch function=None"
+    assert loader.call_count == 2 and not getattr(holder, "_unsloth_fast_failed", False)
+    kernel.module = None

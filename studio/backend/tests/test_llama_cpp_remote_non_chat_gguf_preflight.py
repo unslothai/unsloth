@@ -20,6 +20,12 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 GGUF_MAGIC = 0x46554747
 
 
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+
+
 def _gguf_bytes(
     *,
     arch: str | None,
@@ -238,6 +244,7 @@ def _repo_load(monkeypatch, backend, order):
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_kwargs: "/bin/llama")
     monkeypatch.setattr(backend, "_is_vulkan_backend", lambda _binary = None: False)
     monkeypatch.setattr(backend, "_backend_lacks_gpu_lib", lambda _binary = None: False)
+    monkeypatch.setattr(backend, "_dspark_auto_build_allowed", lambda _binary = None: True)
     monkeypatch.setattr(backend, "_kill_process", lambda: order.append("kill"))
     monkeypatch.setattr(llama_cpp_module, "_resolve_repo_id_casing", lambda repo: repo)
     monkeypatch.setattr(

@@ -5,6 +5,7 @@ import type { PerModelConfig } from "@/features/model-picker";
 import {
   normalizeMlxKvQuant,
   normalizeMlxOffload,
+  sameEngramPrecision,
 } from "@/features/model-picker/model-config/per-model-config";
 
 import {
@@ -20,6 +21,7 @@ import {
 } from "@/lib/speculative-modes";
 
 import type { InferenceStatusResponse } from "../types/api";
+import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
@@ -38,6 +40,7 @@ type ResidentRuntime = Pick<
   | "mlx_int8_prefill_requested"
   | "mlx_ane_prefill_requested"
   | "mlx_fast_verify_requested"
+  | "mlx_preserve_dtype"
   | "mlx_offload"
   | "speculative_type"
   | "spec_draft_n_max"
@@ -55,6 +58,7 @@ type ResidentRuntime = Pick<
   | "requested_cache_ram"
   | "tensor_parallel"
   | "disable_vision"
+  | "engram_precision"
   | "chat_template_override"
   | "requested_llama_extra_args"
   | "gpu_memory_mode"
@@ -103,7 +107,7 @@ export type StandingConfigDefaults = {
     savedIndexKind: GpuIndexKind | null | undefined,
   ) => number[] | null;
   defaultEngineGpuIds?: number[];
-  /** Unset length is not 0: a GGUF re-pick resolves to the resident context. */
+  /** The length the load would send: an unset GGUF length resolves to 0 (Auto). */
   resolveContextLength: (customContextLength: number | null) => number;
   /** Server default for an unset `--parallel`; null when unreadable. */
   parallelSlots: number | null;
@@ -112,6 +116,11 @@ export type StandingConfigDefaults = {
   /** Passed in rather than imported to keep this module a React-free leaf. */
   normalizeSpeculative: (value: string | null | undefined) => string | null;
 };
+
+/** A transformers resident reads none of these load settings; GGUF and MLX do. */
+function readsNoLoadSwitches(s: ResidentRuntime): boolean {
+  return s.is_gguf === false && s.is_mlx !== true;
+}
 
 type SettingCheck = {
   placement?: true;
@@ -219,7 +228,7 @@ const cleanTemplate = (value: string | null | undefined): string | null =>
 
 const SETTING_CHECKS: SettingCheck[] = [
   {
-    // Resolved, not raw: unset is Auto, sent as 0 cross-model or resident ctx on a re-pick.
+    // Resolved, not raw: an unset length is sent as 0 for GGUF and as a default for other engines.
     pinned: () => true,
     agrees: (c, s, standing) =>
       standing.resolveContextLength(c.customContextLength ?? null) ===
@@ -252,6 +261,12 @@ const SETTING_CHECKS: SettingCheck[] = [
     pinned: () => true,
     agrees: (c, s) =>
       Boolean(c.mlxFastVerify) === (s.mlx_fast_verify_requested === true),
+  },
+  {
+    mlxComparable: true,
+    pinned: () => true,
+    agrees: (c, s) =>
+      Boolean(c.mlxPreserveDtype) === (s.mlx_preserve_dtype === true),
   },
   {
     // The request, not the applied fraction: Auto stays Auto whatever it picked.
@@ -310,13 +325,19 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
   {
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
-    agrees: (c, s) => (c.nBatch ?? null) === (s.requested_n_batch ?? null),
+    agrees: (c, s) =>
+      readsNoLoadSwitches(s) ||
+      (c.nBatch ?? null) === (s.requested_n_batch ?? null),
   },
   {
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
-    agrees: (c, s) => (c.nUbatch ?? null) === (s.requested_n_ubatch ?? null),
+    agrees: (c, s) =>
+      readsNoLoadSwitches(s) ||
+      (c.nUbatch ?? null) === (s.requested_n_ubatch ?? null),
   },
   {
     chatOnly: true,
@@ -339,25 +360,34 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
   {
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
-    agrees: (c, s) => (c.cacheRam ?? null) === (s.requested_cache_ram ?? null),
+    agrees: (c, s) =>
+      readsNoLoadSwitches(s) ||
+      // MLX has no unlimited prompt cache: it loads -1 as the default.
+      ((s.is_mlx === true && (c.cacheRam ?? 0) < 0 ? null : c.cacheRam) ?? null) ===
+        (s.requested_cache_ram ?? null),
   },
   {
     // Status echoes the effective budget, so env-shaped servers read as a reload (safe side).
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
+      readsNoLoadSwitches(s) ||
       (c.reasoningBudget ?? -1) ===
-      (s.requested_reasoning_budget ?? s.reasoning_budget ?? -1),
+        (s.requested_reasoning_budget ?? s.reasoning_budget ?? -1),
   },
   {
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
+      readsNoLoadSwitches(s) ||
       (c.reasoningBudgetMessage ?? "") ===
-      (s.requested_reasoning_budget_message ??
-        s.reasoning_budget_message ??
-        ""),
+        (s.requested_reasoning_budget_message ??
+          s.reasoning_budget_message ??
+          ""),
   },
   {
     pinned: () => true,
@@ -373,15 +403,24 @@ const SETTING_CHECKS: SettingCheck[] = [
   {
     // Backend reloads on mismatch, so adopting would keep projector VRAM spent.
     chatOnly: true,
+    mlxComparable: true,
     pinned: () => true,
-    agrees: (c, s) => c.disableVision === (s.disable_vision ?? false),
+    agrees: (c, s) =>
+      readsNoLoadSwitches(s) || c.disableVision === (s.disable_vision ?? false),
+  },
+  {
+    // The table is part of the weights, so a different one is a different load.
+    chatOnly: true,
+    pinned: () => true,
+    agrees: (c, s) => sameEngramPrecision(c.engramPrecision, s.engram_precision),
   },
   {
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
+      isManagedEngineId(s.engine) ||
       cleanTemplate(c.chatTemplateOverride) ===
-      cleanTemplate(s.chat_template_override),
+        cleanTemplate(s.chat_template_override),
   },
   {
     // undefined: never read. null: cleared, agrees only with no pass-through args.
@@ -559,15 +598,16 @@ export function residentRuntimeMatchesConfig(
     status.load_in_4bit !== (config.loadIn4bit !== false)
   )
     return false;
-  if (status.engine === "vllm" || status.engine === "sglang") {
+  if (isManagedEngineId(status.engine) && status.is_gguf !== true) {
     if (
-      (status.engine_precision ?? "auto") !== (config.enginePrecision ?? "auto") ||
+      isStackEngine(status.engine) &&
+      ((status.engine_precision ?? "auto") !== (config.enginePrecision ?? "auto") ||
       (status.engine_parallelism ?? "tensor") !== (config.engineParallelism ?? "tensor") ||
       (status.engine_kv_cache_dtype ?? "auto") !==
         (config.engineKvCacheDtype ?? "auto") ||
       (status.engine_seed ?? null) !== (config.engineSeed ?? null) ||
       (status.engine_gpu_memory_utilization ?? null) !==
-        (config.engineGpuMemoryUtilization ?? null)
+        (config.engineGpuMemoryUtilization ?? null))
     )
       return false;
     if (

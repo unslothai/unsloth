@@ -3,6 +3,7 @@
 
 """sk-unsloth callers must not write or run as the operator; None would trigger a token lookup."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,7 +21,7 @@ from routes.data_recipe import jobs as data_recipe_jobs_routes
 OFFICIAL_HF = "https://huggingface.co"
 
 
-async def _fake_ensure_export_supported():
+async def _fake_ensure_export_supported(*_args, **_kwargs):
     pass
 
 
@@ -452,6 +453,7 @@ def test_a_local_gguf_lora_conversion_carries_the_sentinel(
             token = None,
         ):
             seen["token"] = token
+            (Path(save_directory) / "adapter.gguf").write_bytes(b"")
 
     monkeypatch.setattr(export_backend_module, "_export_runtime_available", lambda: True)
     monkeypatch.setattr(export_backend_module, "_IS_MLX", False)
@@ -639,6 +641,7 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
     the server's own Hugging Face token."""
     import json
 
+    pytest.importorskip("fastmcp")
     from studio_mcp import export_jobs
 
     from .mcp_harness import bodies, fake_studio, run_export_job
