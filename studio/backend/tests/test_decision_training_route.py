@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import queue
 import sys
 import threading
 from pathlib import Path
@@ -519,6 +520,58 @@ def test_an_offline_decision_start_does_not_wait_for_a_pin_it_never_uses(tmp_pat
 
     with pytest.raises(ExactResumeResourcesUnavailable, match = "no longer available"):
         _apply_cache_pins(pinned)
+
+
+def test_hub_clef_resume_keeps_its_snapshot_through_backend_start(hub_cache, tmp_path, monkeypatch):
+    from core.training import resume, training, worker
+    from utils import transformers_version
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    repo = "example/clef"
+    cached = hub_cache / "models--example--clef"
+    for revision in ("original", "newer"):
+        snapshot = _clef_folder(cached / "snapshots" / revision)
+        (snapshot / "model.safetensors").write_bytes(b"fixture")
+    (cached / "refs").mkdir()
+    (cached / "refs" / "main").write_text("newer", encoding = "utf-8")
+    original = str((cached / "snapshots" / "original").resolve())
+    checkpoint = str(tmp_path / "checkpoint-4")
+    received = {}
+
+    class ReachedWorkerStart(BaseException):
+        pass
+
+    def capture_config(_module, _function, _env, worker_kwargs):
+        received.update(worker_kwargs["config"])
+        raise ReachedWorkerStart
+
+    backend = training.TrainingBackend()
+    monkeypatch.setattr(resume, "get_resume_checkpoint_path", lambda path: path)
+    monkeypatch.setattr(training, "prepare_gpu_selection", lambda *_a, **_kw: ([], {}))
+    monkeypatch.setattr(transformers_version, "sidecar_swap_in_progress", lambda: False)
+    monkeypatch.setattr(training._CTX, "Queue", queue.Queue)
+    monkeypatch.setattr(backend, "_open_worker_stderr_capture", lambda: None)
+    monkeypatch.setattr(backend, "_capture_exit_cause_baseline", lambda _config: None)
+    monkeypatch.setattr(training, "account_process_spec", capture_config)
+
+    with pytest.raises(ReachedWorkerStart):
+        backend.start_training(
+            "clef-resume",
+            model_name = repo,
+            actual_model_repo_id = repo,
+            model_snapshot_path = original,
+            is_decision = True,
+            decision_layout = "clef",
+            resume_from_checkpoint = checkpoint,
+            require_exact_model_resource = True,
+            load_in_4bit = False,
+        )
+
+    events = []
+    assert worker._verify_config_pins(received, SimpleNamespace(put = events.append)), events
+    assert received["actual_model_repo_id"] == repo
+    assert received["model_snapshot_path"] == original
+    assert received["model_revision"] == "original"
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason = "Apple Silicon trains with MLX")
