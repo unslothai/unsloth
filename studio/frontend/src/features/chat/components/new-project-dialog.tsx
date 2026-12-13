@@ -191,7 +191,9 @@ export function NewProjectDialog({
         appliedLease.current = null;
         setCreatedProject(project);
       }
-      if (color && normalizeProjectColor(project.color) !== color) {
+      // Compare even when the draft is null: after a partial first attempt the
+      // saved project may carry an accent the retry explicitly cleared.
+      if (normalizeProjectColor(project.color) !== color) {
         project = await updateChatProject(project.id, { color });
         setCreatedProject(project);
       }

@@ -2305,6 +2305,29 @@ def test_chat_project_color_round_trips_and_clears(tmp_path, monkeypatch):
     assert cleared["color"] is None
 
 
+def test_chat_project_color_survives_reimport_without_color_and_bumps_revision(
+    tmp_path, monkeypatch
+):
+    # #23330 review: external re-imports upsert without a color key; the stored
+    # accent must survive, and a color-only PATCH must move the history revision
+    # so other devices refresh.
+    _reset_studio_db(tmp_path, monkeypatch)
+    project = _project()
+    project["color"] = "#e5484d"
+    studio_db.upsert_chat_project(project)
+
+    reimport = _project()
+    reimport["name"] = "Renamed by import"
+    assert "color" not in reimport
+    saved = studio_db.upsert_chat_project(reimport)
+    assert saved["color"] == "#e5484d"
+
+    before = studio_db.get_chat_history_revisions([])[0]
+    studio_db.update_chat_project(project["id"], {"color": "#0090ff"})
+    after = studio_db.get_chat_history_revisions([])[0]
+    assert after > before
+
+
 def test_chat_project_color_defaults_to_none(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     saved = studio_db.upsert_chat_project(_project())

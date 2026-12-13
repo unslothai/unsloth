@@ -2988,9 +2988,14 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "sandbox_working_folder",
             "created_at",
             "updated_at",
+            "color",
         )
     )
     for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", "")):
+        # Recreate the UPDATE trigger so predicate changes (e.g. color) reach
+        # existing databases; CREATE IF NOT EXISTS alone would keep the old WHEN.
+        if event == "UPDATE":
+            conn.execute("DROP TRIGGER IF EXISTS chat_history_revision_project_update")
         conn.execute(
             f"""
             CREATE TRIGGER IF NOT EXISTS chat_history_revision_project_{event.lower()}
@@ -3860,7 +3865,11 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
-                project.get("color") or None,
+                # Omitted means "not my business" (external re-imports): keep the
+                # stored accent instead of nulling it (#23330 review).
+                (project.get("color") or None)
+                if "color" in project
+                else (existing.get("color") if existing else None),
             ),
         )
         if working_folder is not None:

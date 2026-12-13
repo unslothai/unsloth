@@ -645,6 +645,22 @@ test("a restored project cannot carry instructions into the system prompt", asyn
   );
 });
 
+test("a restored project keeps its accent colour, and invalid colours read as none", async () => {
+  // #23330 review: backup restore must carry the validated colour through.
+  const { module, projects } = harness();
+  const data = backup();
+  data.projects[0].color = "#E5484D";
+  data.projects[1].color = "not-a-colour";
+
+  const result = await module.importConversationsFromSource(
+    sourceOf("backup.json", data),
+  );
+
+  assert.deepEqual(result, { imported: 2, failed: 0 });
+  assert.equal(projects.find(({ id }) => id === "p1")?.color, "#e5484d");
+  assert.equal(projects.find(({ id }) => id === "p2")?.color, null);
+});
+
 test("a backend that is merely down keeps the settings instead of quietly dropping them", async () => {
   // Only a rejected snapshot is retried; a 500 or timeout says nothing about it.
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
