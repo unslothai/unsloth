@@ -136,6 +136,26 @@ def test_no_triton_keeps_stock(monkeypatch):
     assert not fr.install_for_pipe(_Flux3Like(), "cuda")
 
 
+def test_triton_stub_without_jit_keeps_stock(monkeypatch):
+    import sys
+    import types
+
+    from core.inference import diffusion_flux2_rope
+
+    stub = types.ModuleType("triton")
+    stub.language = types.ModuleType("triton.language")
+    monkeypatch.setitem(sys.modules, "triton", stub)
+    monkeypatch.setitem(sys.modules, "triton.language", stub.language)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    diffusion_flux2_rope._kernel.cache_clear()
+    try:
+        assert fr._kernel() is None
+        assert not fr.install_for_pipe(_Flux3Like(), "cuda")
+    finally:
+        diffusion_flux2_rope._kernel.cache_clear()
+    assert fmod.apply_rotary_emb is stock_rope
+
+
 def test_install_is_idempotent_and_uninstall_restores(fake_kernel):
     assert fr.install("cuda") and fr.install("cuda")
     fr.uninstall()
