@@ -779,7 +779,8 @@ async def _wait_queued(service, timeout: float = 30.0) -> list[dict]:
 async def _wait_status(want: list[str], timeout: float = 20.0) -> list[str]:
     def statuses():
         with store.connect() as conn:
-            return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
+            query = "SELECT status FROM claw_inbound ORDER BY created_at"
+            return [r["status"] for r in conn.execute(query)]
 
     deadline = time.time() + timeout
     while time.time() < deadline and statuses() != want:
@@ -1498,3 +1499,87 @@ async def test_restart_answers_a_message_in_the_conversation_it_belongs_to(claw)
     texts = _texts(out)
     assert texts.index("answer to A") < texts.index("answer to B")
     assert await _wait_status(["done", "done"]) == ["done", "done"]
+
+
+@pytest.mark.asyncio
+async def test_messages_of_a_conversation_deleted_in_studio_are_skipped(claw):
+    """A in progress and B queued, the claw stops, the owner deletes that conversation in
+    Studio, the claw starts again: A and B are skipped with a notice, C is answered."""
+    from storage import studio_db
+
+    service, script, fake = claw
+    script.delay = 30  # A is still running when the claw stops
+    script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
+    thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    fake.inject_text("question A")
+    deadline = time.time() + 10
+    while time.time() < deadline and not service._turn_active:
+        await asyncio.sleep(0.05)
+    fake.inject_text("question B")
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        with store.connect() as conn:
+            if conn.execute("SELECT COUNT(*) FROM claw_inbound").fetchone()[0] == 2:
+                break
+        await asyncio.sleep(0.05)
+    await service.stop()
+    studio_db.delete_chat_threads_with_active_runs([thread])
+    script.delay = 0
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    await _sent(
+        fake, 0, timeout = 20, predicate = lambda o: any("deleted in Studio" in t for t in _texts(o))
+    )
+    fake.inject_text("question C")
+    await _sent(fake, 0, timeout = 20, predicate = lambda o: "answer to C" in _texts(o))
+    assert await _wait_status(["skipped", "skipped", "done"]) == ["skipped", "skipped", "done"]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_saving_the_message_does_not_leave_it_running(claw, monkeypatch):
+    service, script, fake = claw
+
+    def broken(self, inbound, thread_id):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(claw_service.ClawService, "_save_user_message", broken)
+    fake.inject_text("question")
+    assert await _wait_status(["failed"]) == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_before_its_work_began_frees_the_lock_at_once(claw, monkeypatch):
+    service, script, fake = claw
+    await service.stop()
+    queued_work = []  # what a busy worker pool holds: the work, not yet started
+    blocked = asyncio.Event()
+    real_to_thread = asyncio.to_thread
+    prepared = []
+    real_prepare = claw_service.ClawService._prepare
+
+    def counting_prepare(self):
+        prepared.append(1)
+        real_prepare(self)
+
+    async def busy_pool(func, *args, **kwargs):
+        if getattr(func, "__name__", "") == "prepare":
+            queued_work.append(func)
+            blocked.set()
+            await asyncio.Event().wait()
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(claw_service.ClawService, "_prepare", counting_prepare)
+    monkeypatch.setattr(claw_service.asyncio, "to_thread", busy_pool)
+    starting = asyncio.create_task(
+        service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    )
+    await blocked.wait()
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    monkeypatch.setattr(claw_service.asyncio, "to_thread", real_to_thread)
+    other = claw_service.ClawService(None)
+    await other.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")  # no wait
+    assert other.running
+    await other.stop()
+    queued_work[0]()  # the pool gets to it at last: an abandoned start does no work
+    assert len(prepared) == 1  # only the second start prepared

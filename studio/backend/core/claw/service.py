@@ -275,9 +275,13 @@ class ClawService:
             # the event loop shuts down. Whichever ends last, the thread or an abandoned start,
             # releases the lock, so nobody else starts the claw while that thread can still write.
             handoff = threading.Lock()
-            state = {"done": False, "abandoned": False}
+            state = {"started": False, "done": False, "abandoned": False}
 
             def prepare() -> None:
+                with handoff:
+                    if state["abandoned"]:
+                        return  # cancelled before it began; the start released the lock
+                    state["started"] = True
                 try:
                     self._prepare()
                 finally:
@@ -293,7 +297,7 @@ class ClawService:
                 # A failed start leaves nothing held: the next start must be able to try again.
                 with handoff:
                     state["abandoned"] = True
-                    release = state["done"]
+                    release = state["done"] or not state["started"]
                 if release:
                     home_lock.release()
                 self._home_lock = None
@@ -1065,12 +1069,16 @@ class ClawService:
             batch.append(item)
         queued = batch
         ids = [item["id"] for item in queued]
+        if not await asyncio.to_thread(_thread_exists, thread_id):
+            # The owner deleted that conversation in Studio: its unanswered messages go with it.
+            await asyncio.to_thread(store.skip_inbound, ids)
+            await self.notify(
+                f"[claw] {len(ids)} message(s) belonged to a conversation deleted in Studio and "
+                "were not answered: send them again if they still need an answer."
+            )
+            return
         turn_id = str(uuid.uuid4())
         await asyncio.to_thread(store.mark_inbound, ids, "running", turn_id)
-        # Saved here, not on arrival: a message that lands mid-turn must follow that turn's reply.
-        for item in queued:
-            if not item.get("userMessageId"):
-                await asyncio.to_thread(self._save_user_message, item, thread_id)
         self._stop_requested = False
         self._turn_active = True
         self._turn_started = time.monotonic()
@@ -1079,6 +1087,11 @@ class ClawService:
         progress = asyncio.create_task(self._progress_notices(self._turn_started))
         context = self._context("chat")
         try:
+            # Saved here, not on arrival: a message that lands mid-turn follows that turn's reply.
+            # Inside the try, so a failure to save marks the messages failed instead of stuck.
+            for item in queued:
+                if not item.get("userMessageId"):
+                    await asyncio.to_thread(self._save_user_message, item, thread_id)
             attempt = 0
             with_tools = True
             while True:
@@ -1904,6 +1917,11 @@ def _detail_text(detail: Any) -> str:
     if isinstance(detail, dict):
         detail = detail.get("message") or detail.get("detail") or detail
     return str(detail)[:400]
+
+
+def _thread_exists(thread_id: str) -> bool:
+    from storage import studio_db
+    return studio_db.get_chat_thread(thread_id) is not None
 
 
 def _following_run(job: dict) -> Optional[int]:

@@ -262,6 +262,13 @@ def release_turn(ids: list[str], status: str) -> None:
         )
 
 
+def skip_inbound(ids: list[str]) -> None:
+    with connect() as conn:
+        conn.executemany(
+            "UPDATE claw_inbound SET status = 'skipped' WHERE id = ?", [(i,) for i in ids]
+        )
+
+
 def set_inbound_message(inbound_id: str, user_message_id: str) -> None:
     with connect() as conn:
         conn.execute(
