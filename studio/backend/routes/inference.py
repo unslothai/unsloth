@@ -24989,11 +24989,14 @@ async def _llama_busy_slots(llama_backend) -> Optional[int]:
     port = getattr(llama_backend, "_port", None)
     if not getattr(llama_backend, "is_loaded", False) or not port:
         return None
+    from routes.llama_compat import _upstream_client
+
     try:
-        async with httpx.AsyncClient(trust_env = False, timeout = 2.0) as client:
+        async with _upstream_client() as client:
             response = await client.get(
                 f"http://127.0.0.1:{port}/slots",
                 headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
+                timeout = 2.0,
             )
         response.raise_for_status()
         return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
