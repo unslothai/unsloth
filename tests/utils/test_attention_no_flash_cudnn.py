@@ -4,6 +4,7 @@
 import pytest
 import torch
 import torch.nn.functional as F
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
 
@@ -129,9 +130,7 @@ def test_device_set_gates(monkeypatch):
     assert ad._no_flash_cudnn_training_devices() == frozenset()
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "the probe runs a real cuDNN forward and backward"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "the probe runs a real cuDNN forward and backward")
 def test_probe_on_gpu():
     dev = str(torch.device("cuda", torch.cuda.current_device()))
     ok = ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)

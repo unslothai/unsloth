@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import math
+import sys
 import threading
 import time
 import types
@@ -2020,3 +2021,15 @@ def test_a_desktop_that_cannot_tell_when_it_was_used_is_refused_for_scheduled_ta
         "other",
         None,
     ]
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"), reason = "real macOS / Windows idle reader"
+)
+def test_the_real_desktop_reports_seconds_since_input():
+    if sys.platform == "darwin":
+        from core.inference.computer_use.backends.macos import MacBackend as Real
+    else:
+        from core.inference.computer_use.backends.windows import WindowsBackend as Real
+    idle = Real()._seconds_since_any_input()
+    assert isinstance(idle, float) and 0.0 <= idle < 10 * 365 * 86400

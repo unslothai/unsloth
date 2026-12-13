@@ -137,7 +137,6 @@ function Row({
   const line = (
     <div className={cn("flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto", description && "min-h-12 pb-0")}>
       <span className="flex items-center gap-1.5">
-        {/* No id: the control names itself, so plain text, not a label tied to nothing. */}
         {id ? (
           <label htmlFor={id} className="text-ui-15 text-foreground">
             {label}
@@ -216,7 +215,6 @@ function CountStepper({
       tabIndex={-1}
       aria-hidden={true}
       disabled={disabled || (direction === -1 ? value <= min : value >= max)}
-      // Keeps focus off a button that is out of the tab order.
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => step(direction)}
       className={STEP_BUTTON}
@@ -530,7 +528,6 @@ export function TaskDialog({
           : `${t("scheduledTasks.form.computerUseUnavailableHere")} ${computerUnavailable}`;
   const accessBeforeComputer = useRef<TaskToolForm["access"] | null>(null);
   const chosenBeforeAll = useRef<string[]>([]);
-  // The reason may be stale: Settings may have changed since the list loaded.
   const refreshTasks = useScheduledTasksStore((state) => state.refresh);
   useEffect(() => {
     void refreshTasks();
@@ -635,7 +632,6 @@ export function TaskDialog({
   const advancedLocked = !toolCallsValid || !minutesValid;
   const advancedOpen = advanced || advancedLocked;
   const [limitsLeft, setLimitsLeft] = useState(() => ({ calls: !toolCallsValid, minutes: !minutesValid }));
-  // Live-region text for what appears after focus has moved on.
   const [announcement, setAnnouncement] = useState("");
   const announce = (text: string) => {
     // Cleared first, so the same text is read again.
@@ -707,7 +703,6 @@ export function TaskDialog({
           allowModelLoad: allowLoad,
           archiveSuccessful,
           projectId,
-          // Only what differs from the server's defaults.
           ...taskToolPatch({} as ScheduledTask, tools),
           ...(mcpServerIds.length ? { mcpServerIds } : {}),
           ...(chat ? { threadId: chat.id } : {}),
@@ -1109,7 +1104,6 @@ export function TaskDialog({
             <Switch
               id={`${ids}-computer`}
               checked={tools.computer}
-              // Computer use needs Full access, so turning it on sets that too.
               onCheckedChange={(computer) => {
                 if (computer) {
                   accessBeforeComputer.current = tools.access === "full" ? null : tools.access;
@@ -1239,7 +1233,6 @@ export function TaskDialog({
                   />
                 </search>
               )}
-              {/* 7.5 rows, so the cut row shows the list scrolls; in spacing units so the cut holds at every UI scale. */}
               <div className="-mx-1 max-h-74 space-y-2 overflow-y-auto overscroll-contain px-1">
               {shownSkillOptions.map((skill) => (
                 <div key={skill.name} className="flex min-h-8 items-center">
@@ -1251,7 +1244,6 @@ export function TaskDialog({
                   />
                   <label
                     htmlFor={`${ids}-skill-${skill.name}`}
-                    // Padding, not a gap: the space beside the box toggles it too.
                     className="min-w-0 flex-1 break-words py-1 ps-3 text-ui-15 text-foreground peer-enabled:cursor-pointer"
                   >
                     {skill.label}
