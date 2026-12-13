@@ -217,7 +217,6 @@ class PromptCache:
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
     def take_host(self, key: str) -> Any:
-        """Transfer a private CPU entry to another cache without retaining a second copy."""
         with self._lock:
             entry = self._entries.pop(key, None)
             if entry is None:

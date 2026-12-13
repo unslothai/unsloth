@@ -313,11 +313,8 @@ def test_prompts_the_caches_hold_skip_the_worker(rig):
 
 
 def test_repeat_four_short_prompts_fit_as_compact_rows(rig, monkeypatch):
-    # Seed sweep: the same four short prompts again must not go back to Gemma.
     r = rig()
     store = prompt_cache.cache_for(r.pipe)
-    # A padded result costs 12 * 32 * 4 + 12 * 8 = 1632 bytes.
-    # The two oldest compact results cost 224 and 352 bytes.
     store.budget = 1024
     prompts = ["a", "bb", "ccc", "dddd"]
     first = r.batched(prompts)

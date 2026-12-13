@@ -1460,7 +1460,6 @@ class Ltx25TextEncoderClient:
         return True
 
     def _row_store(self, key: tuple) -> tuple:
-        """Older compact singleton rows may use the pipeline's existing byte-limited host cache."""
         store = getattr(self, "_prompt_cache", None)
         if store is None or not key[2] or len(key[0]) != 1:
             return None, None
@@ -1474,13 +1473,11 @@ class Ltx25TextEncoderClient:
             return None, None
 
     def _trim_rows(self) -> None:
-        # Under _lock. No re-encode, device copy or widening. Keep two guaranteed
-        # entries even if the outer store is disabled or the prompts are long.
+        # Under _lock.
         excess = len(self._cache) - self._CACHE_ENTRIES - self._hold
         if excess <= 0:
             return
-        # During a batch, exchanging one row could evict another clip's
-        # pre-probed hit. Finish all such exchanges at scope exit instead.
+        # Mid-batch swaps could evict another clip's pre-probed hit; defer them to scope exit.
         if self._batch_render is not None:
             store, _ = self._row_store(self._cache[0][0])
             if self._batch_render.get("promoted") or (store is not None and store.bytes):
