@@ -6581,6 +6581,24 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
         why = "the default request is guided or unknown"
     elif not request.tokens or not request.text_tokens:
         why = "the default request's token count is unknown"
+        # Studio's FLUX.3 wrapper leaves vae_scale_factor on the inner modular pipeline.
+        # After placement, use the canvas already priced by _build_replica if the VAE
+        # and 2x2 packing give that same grid. An edit cannot build a missing replica.
+        if (
+            request.tokens is None
+            and request.text_tokens is None
+            and type(pipe).__name__ == "Flux3KleinPipeline"
+            and type(pipe.transformer).__name__ == "Flux3Transformer2DModel"
+        ):
+            from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+            from .diffusion_sequence_parallel import _flux3_text_window
+
+            config = getattr(getattr(pipe, "vae", None), "config", None)
+            channels = getattr(config, "block_out_channels", None)
+            if channels and 2 ** len(channels) == _DIT_PIXELS_PER_TOKEN:
+                why = router.build_at_load(
+                    _replica_tokens(pipe.transformer) + _flux3_text_window(pipe)
+                )
     else:
         why = router.build_at_load(int(request.tokens) + int(request.text_tokens))
     router.stats["replica_at_load"] = why or "built"
