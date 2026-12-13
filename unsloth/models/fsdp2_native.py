@@ -8066,7 +8066,6 @@ def native_fsdp2_shard_teachers(trainer):
 
 @torch.no_grad()
 def _sync_replicated_reference(model, target_model, alpha):
-    # Gather one parameter at a time so we never materialize another whole policy.
     from .tp_native import _full, _param_layouts
 
     policy = dict(model.named_parameters())
@@ -8081,7 +8080,7 @@ def _sync_replicated_reference(model, target_model, alpha):
         value = param.detach()
         mesh = getattr(value, "device_mesh", None)
         if mesh is not None and value.device.type != mesh.device_type:
-            # CPUOffloadPolicy keeps shards on the host; an NCCL mesh has no CPU collectives.
+            # CPUOffloadPolicy keeps shards on host; NCCL meshes have no CPU collectives.
             value = value.to(mesh.device_type)
         value = _full(value, param, layouts.get(id(param)))
         target.mul_(1.0 - alpha).add_(value.to(device = target.device), alpha = alpha)

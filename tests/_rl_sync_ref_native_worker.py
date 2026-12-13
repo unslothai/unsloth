@@ -140,7 +140,7 @@ packed = sum(
 assert sharded > 0 and not any(isinstance(p, DTensor) for p in reference.values())
 assert policy.keys() == reference.keys(), (sorted(policy), sorted(reference))
 initial = all(torch.equal(logical(policy[k]), reference[k]) for k in reference)
-# Without the packed layout the plain gather is out of order for fused qkv_proj / gate_up_proj.
+# Plain gather is out of order for fused qkv_proj / gate_up_proj.
 naive = sum(
     isinstance(p, DTensor) and not torch.equal(p.detach().full_tensor(), reference[k])
     for k, p in policy.items()
@@ -150,7 +150,7 @@ checks = []
 
 
 class Watch(TrainerCallback):
-    # Added after TRL's SyncRefModelCallback, so it sees the reference right after the update.
+    # Runs after TRL's SyncRefModelCallback, so it sees the synced reference.
     def on_step_end(self, args, state, control, **kwargs):
         exact = close = changed = True
         moved = 0
