@@ -59,7 +59,7 @@ def test_probe_unavailable_or_oom(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a Turing CUDA device")
 def test_h3_fp16_turing_actq(monkeypatch):
     if torch.cuda.get_device_capability() != (7, 5):
-        pytest.skip("sm75 only")
+        pytest.skip(reason = "the Triton row kernel engages only on sm75; other cards keep torchao")
     pytest.importorskip("triton")
     pytest.importorskip("torchao.kernel.intmm")
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
