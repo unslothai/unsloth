@@ -9667,6 +9667,7 @@ def _moe_short_cpu_env(
 
 # Verify batch = 1 sampled token + drafts; keep it under CUDA's 32-row offload or experts re-upload per layer.
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
+# n_min = n_max: require a full proposal before the server trims it to the remaining request budget.
 _INKLING_CPU_NGRAM_N = 30
 
 
