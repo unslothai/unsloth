@@ -131,3 +131,4 @@ def test_kto_reference_snapshot_native_parallel(tmp_path, mode, arch, trainer):
         assert r["sharded"] > 0 and r["same_keys"] and r["sft_moved"] > 0, r
         assert r["policy_kept"] == r["params"], r
         assert r["ref_diff"] == 0, r
+        assert r["kto_moved"] > 0 and r["ref_kept"] == r["params"], json.dumps(r)

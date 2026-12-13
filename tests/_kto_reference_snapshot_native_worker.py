@@ -106,7 +106,10 @@ try:
     layouts = _param_layouts(model)
 
     def policy():
-        return {k: _full(p.detach(), p, layouts.get(id(p))) for k, p in model.named_parameters()}
+        # Cloned: _full returns replicated parameters as views of the live storage.
+        return {
+            k: _full(p.detach(), p, layouts.get(id(p))).clone() for k, p in model.named_parameters()
+        }
 
     trained = policy()
     kto = KTOTrainer(
@@ -115,6 +118,9 @@ try:
         args = KTOConfig(
             output_dir = os.path.join(out, "kto"),
             max_steps = 1,
+            # A one step decaying / warmup schedule steps at learning rate 0.
+            lr_scheduler_type = "constant",
+            warmup_steps = 0,
             precompute_ref_log_probs = False,
             **common,
         ),
@@ -131,7 +137,6 @@ try:
         .from_pretrained(fixture, dtype = torch.float32)
         .named_parameters()
     )
-    kto.train()
     result = dict(
         sharded = sum(isinstance(p, DTensor) for p in model.parameters()),
         params = len(reference),
@@ -141,6 +146,13 @@ try:
         ref_diff = sum(
             not torch.equal(reference[k], v) for k, v in current.items() if k in reference
         ),
+    )
+    ref_before = {k: v.detach().clone() for k, v in reference.items()}
+    kto.train()
+    layouts = _param_layouts(model)
+    result.update(
+        kto_moved = sum(not torch.equal(v, current[k]) for k, v in policy().items()),
+        ref_kept = sum(torch.equal(v, ref_before[k]) for k, v in reference.items()),
     )
 except Exception as e:
     import traceback
