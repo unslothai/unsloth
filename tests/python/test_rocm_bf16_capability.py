@@ -400,7 +400,9 @@ def test_fp32_attention_downcast_follows_the_tensors_card(
     monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", False)
     monkeypatch.setattr(ad, "DEVICE_TYPE", device_type)
     monkeypatch.setattr(ad, "_BF16_BY_DEVICE", by_device)
-    monkeypatch.setattr(ad, "_BF16_LACKING_DEVICES", frozenset({2}) if device_type == "hip" else frozenset())
+    monkeypatch.setattr(
+        ad, "_BF16_LACKING_DEVICES", frozenset({2}) if device_type == "hip" else frozenset()
+    )
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
     q = _FakeQKV(index, torch.float32)
     assert ad._downcast_fp32_qkv(q, q, q) == (getattr(torch, expected),) * 3
