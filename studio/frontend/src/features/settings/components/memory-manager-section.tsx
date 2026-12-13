@@ -22,21 +22,22 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { useChatRuntimeStore } from "@/features/chat";
-import { listChatProjects } from "@/features/chat/api/chat-api";
+import { listChatProjects, useChatRuntimeStore } from "@/features/chat";
 import { toast } from "@/lib/toast";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type MemoryConflict,
+  type MemoryManagerData,
+  type MemoryRecord,
+  type MemoryTarget,
   actOnMemoryRecord,
   clearMemoryScope,
   deleteMemoryRecord,
   loadMemoryManager,
-  type MemoryManagerData,
-  type MemoryRecord,
   resolveMemoryConflict,
   runMemoryMaintenance,
-  saveMemoryRecord,
   saveMemoryProfile,
+  saveMemoryRecord,
   saveMemorySettings,
   saveMemorySummary,
 } from "../api/memory-manager";
@@ -81,7 +82,9 @@ export function MemoryManagerSection() {
   const [summaryDraft, setSummaryDraft] = useState("");
   const [contextBytes, setContextBytes] = useState("4096");
   const [confirmDelete, setConfirmDelete] = useState<MemoryRecord | null>(null);
-  const [confirmClear, setConfirmClear] = useState<"scope" | "all" | null>(null);
+  const [confirmClear, setConfirmClear] = useState<"scope" | "all" | null>(
+    null,
+  );
   const [newProfileName, setNewProfileName] = useState("");
 
   const params = useMemo(() => {
@@ -93,23 +96,47 @@ export function MemoryManagerSection() {
     return next;
   }, [incognito, projectId, query, threadId]);
 
+  // Only the newest load may replace what is shown; an older response that
+  // arrives late would otherwise pair stale records with a newer target.
+  const loadSeq = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setBusy(true);
     setError("");
     try {
       const loaded = await loadMemoryManager(params);
+      if (seq !== loadSeq.current) return;
+      setConfirmClear(null);
+      setConfirmDelete(null);
+      setEditing(null);
       setData(loaded);
       setSummaryDraft(loaded.summary.text);
       setContextBytes(String(loaded.settings.context_bytes));
     } catch (cause) {
+      if (seq !== loadSeq.current) return;
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setBusy(false);
+      if (seq === loadSeq.current) setBusy(false);
     }
   }, [params]);
 
+  // Every change names the profile and binding this view displayed.
+  const target: MemoryTarget | null =
+    data?.can_write &&
+    data.project_id === (projectId || null) &&
+    data.thread_id === (params.get("thread_id") || null)
+      ? {
+          accountId: data.account_id,
+          threadId: data.thread_id ?? undefined,
+          profile: data.profile,
+          bindingVersion: data.binding_version,
+        }
+      : null;
+
   useEffect(() => {
-    void listChatProjects().then(setProjects).catch(() => {});
+    void listChatProjects()
+      .then(setProjects)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -117,10 +144,14 @@ export function MemoryManagerSection() {
     return () => window.clearTimeout(timer);
   }, [refresh]);
 
-  async function saveSettings(patch: Partial<NonNullable<MemoryManagerData>["settings"]>) {
+  async function saveSettings(
+    patch: Partial<NonNullable<MemoryManagerData>["settings"]>,
+  ) {
     try {
       const saved = await saveMemorySettings(patch);
-      setData((current) => (current ? { ...current, settings: saved } : current));
+      setData((current) =>
+        current ? { ...current, settings: saved } : current,
+      );
       toast.success("Memory settings saved.");
       void refresh();
     } catch (cause) {
@@ -129,7 +160,7 @@ export function MemoryManagerSection() {
   }
 
   async function saveRecord() {
-    if (!data || busy) return;
+    if (!data || !target || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -147,7 +178,7 @@ export function MemoryManagerSection() {
           key: (editing ? draftKey : "").trim() || null,
           category: editing?.category ?? (projectId ? "project" : "preference"),
         },
-        threadId && !incognito ? threadId : undefined,
+        target,
       );
       setEditing(null);
       setDraftFact("");
@@ -162,18 +193,23 @@ export function MemoryManagerSection() {
     }
   }
 
-  async function act(record: MemoryRecord, action: "pin" | "unpin" | "archive" | "restore") {
+  async function act(
+    record: MemoryRecord,
+    action: "pin" | "unpin" | "archive" | "restore",
+  ) {
     try {
-      await actOnMemoryRecord(record.id, action);
+      if (!target) return;
+      await actOnMemoryRecord(record, action, target);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
-  async function resolveConflict(id: number, accept: boolean) {
+  async function resolveConflict(conflict: MemoryConflict, accept: boolean) {
     try {
-      await resolveMemoryConflict(id, accept);
+      if (!target) return;
+      await resolveMemoryConflict(conflict, accept, target);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -182,7 +218,8 @@ export function MemoryManagerSection() {
 
   async function remove(record: MemoryRecord) {
     try {
-      await deleteMemoryRecord(record.id);
+      if (!target) return;
+      await deleteMemoryRecord(record, target);
       toast.success("Memory deleted.");
       await refresh();
     } catch (cause) {
@@ -194,9 +231,13 @@ export function MemoryManagerSection() {
     setBusy(true);
     setError("");
     try {
-      const result = await runMemoryMaintenance();
+      if (!target) return;
+      const result = await runMemoryMaintenance({
+        ...target,
+        projectId: projectId || null,
+      });
       toast.success(
-        `Consolidated ${String(result.threads ?? 0)} conversation(s), ${String(result.added ?? 0)} new fact(s).`,
+        `Consolidated: ${String(result.expired ?? 0)} expired, ${String(result.deduped ?? 0)} duplicate(s) merged.`,
       );
       await refresh();
     } catch (cause) {
@@ -208,9 +249,11 @@ export function MemoryManagerSection() {
 
   async function clearScope(scope: "scope" | "all") {
     try {
+      if (!target) return;
       const removed = await clearMemoryScope(
         scope === "all" ? "all" : projectId ? "project" : "personal",
         projectId || null,
+        target,
       );
       toast.success(`Deleted ${removed} memor${removed === 1 ? "y" : "ies"}.`);
       setConfirmClear(null);
@@ -243,13 +286,17 @@ export function MemoryManagerSection() {
   }
 
   async function saveSummary() {
-    if (!data) return;
+    if (!data || !target) return;
     try {
-      await saveMemorySummary({
-        text: summaryDraft,
-        scope: projectId ? "project" : "personal",
-        project_id: projectId || null,
-      });
+      await saveMemorySummary(
+        {
+          text: summaryDraft,
+          scope: projectId ? "project" : "personal",
+          project_id: projectId || null,
+          updated_at: data.summary.updated_at,
+        },
+        target,
+      );
       toast.success("Summary saved.");
       await refresh();
     } catch (cause) {
@@ -258,10 +305,7 @@ export function MemoryManagerSection() {
   }
 
   const active = data?.records ?? [];
-  const archived = useMemo(
-    () => active.filter((record) => record.status === "archived"),
-    [active],
-  );
+  const archived = active.filter((record) => record.status === "archived");
   const shown = active.filter((record) => record.status === "active");
 
   return (
@@ -288,12 +332,14 @@ export function MemoryManagerSection() {
           aria-label="Automatic capture"
           checked={data?.settings.auto_capture ?? false}
           disabled={!data || busy || !data.settings.enabled}
-          onCheckedChange={(auto_capture) => void saveSettings({ auto_capture })}
+          onCheckedChange={(autoCapture) =>
+            void saveSettings({ auto_capture: autoCapture })
+          }
         />
       </SettingsRow>
       <SettingsRow
         label="Dreaming"
-        description="Run bounded background cleanup: deduplicate, expire temporary facts and refresh the summary. No model call."
+        description="Archive expired facts and combine exact automatic duplicates. No model call."
       >
         <Switch
           aria-label="Dreaming"
@@ -338,14 +384,16 @@ export function MemoryManagerSection() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="end">
-              {(data?.profiles ?? [{ id: "default", name: "Default", shared: false }]).map(
-                (profile) => (
-                  <SelectItem key={profile.id} value={profile.id}>
-                    {profile.name}
-                    {profile.shared ? " · shared" : ""}
-                  </SelectItem>
-                ),
-              )}
+              {(
+                data?.profiles ?? [
+                  { id: "default", name: "Default", shared: false },
+                ]
+              ).map((profile) => (
+                <SelectItem key={profile.id} value={profile.id}>
+                  {profile.name}
+                  {profile.shared ? " · shared" : ""}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <div className="flex w-full max-w-xs items-center gap-2">
@@ -405,7 +453,9 @@ export function MemoryManagerSection() {
         />
         <Select
           value={projectId || "personal"}
-          onValueChange={(value) => setProjectId(value === "personal" ? "" : value)}
+          onValueChange={(value) =>
+            setProjectId(value === "personal" ? "" : value)
+          }
         >
           <SelectTrigger aria-label="Memory scope" className="h-8 w-48">
             <SelectValue />
@@ -485,10 +535,18 @@ export function MemoryManagerSection() {
               className="h-8 max-w-xs font-mono text-xs"
             />
             <div className="flex gap-2">
-              <Button size="sm" disabled={busy || !draftFact.trim()} onClick={() => void saveRecord()}>
+              <Button
+                size="sm"
+                disabled={busy || !draftFact.trim()}
+                onClick={() => void saveRecord()}
+              >
                 Save changes
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setEditing(null)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setEditing(null)}
+              >
                 Cancel
               </Button>
             </div>
@@ -501,12 +559,20 @@ export function MemoryManagerSection() {
             className="flex flex-wrap items-start gap-2 border-b border-border/50 py-3 last:border-0"
           >
             <div className="min-w-0 flex-1 basis-56">
-              <p className="whitespace-pre-wrap break-words text-sm">{record.fact}</p>
+              <p className="whitespace-pre-wrap break-words text-sm">
+                {record.fact}
+              </p>
               <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                <span>{record.scope === "project" ? "Project" : "Personal"}</span>
+                <span>
+                  {record.scope === "project" ? "Project" : "Personal"}
+                </span>
                 {record.category ? <span>· {record.category}</span> : null}
-                {record.key ? <span className="font-mono">· {record.key}</span> : null}
-                <span>· {dateLabel(record.confirmed_at ?? record.updated_at)}</span>
+                {record.key ? (
+                  <span className="font-mono">· {record.key}</span>
+                ) : null}
+                <span>
+                  · {dateLabel(record.confirmed_at ?? record.updated_at)}
+                </span>
                 {record.source_thread_id ? (
                   <a
                     className="underline underline-offset-2"
@@ -559,7 +625,8 @@ export function MemoryManagerSection() {
 
         {data && shown.length === 0 ? (
           <p className="py-3 text-xs text-muted-foreground">
-            No memories in this scope yet. Add one below, or ask the model to remember something.
+            No memories in this scope yet. Add one below, or ask the model to
+            remember something.
           </p>
         ) : null}
 
@@ -596,8 +663,14 @@ export function MemoryManagerSection() {
           <h3 className="text-sm font-medium">Archived</h3>
           {archived.map((record) => (
             <div key={record.id} className="flex items-center gap-2 py-2">
-              <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{record.fact}</p>
-              <Button variant="ghost" size="sm" onClick={() => void act(record, "restore")}>
+              <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {record.fact}
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void act(record, "restore")}
+              >
                 Restore
               </Button>
             </div>
@@ -612,19 +685,22 @@ export function MemoryManagerSection() {
             Automatic capture never overwrites a pinned or user-edited fact.
           </p>
           {data.conflicts.map((conflict) => (
-            <div key={conflict.id} className="flex flex-wrap items-center gap-2 py-2">
+            <div
+              key={conflict.id}
+              className="flex flex-wrap items-center gap-2 py-2"
+            >
               <p className="min-w-0 flex-1 text-sm">{conflict.fact}</p>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void resolveConflict(conflict.id, true)}
+                onClick={() => void resolveConflict(conflict, true)}
               >
                 Use this
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void resolveConflict(conflict.id, false)}
+                onClick={() => void resolveConflict(conflict, false)}
               >
                 Keep current
               </Button>
@@ -637,7 +713,7 @@ export function MemoryManagerSection() {
         <Button
           variant="ghost"
           size="sm"
-          disabled={!data || busy}
+          disabled={!target || busy}
           onClick={() => setConfirmClear("scope")}
         >
           Delete all in this scope
@@ -645,10 +721,10 @@ export function MemoryManagerSection() {
         <Button
           variant="destructive"
           size="sm"
-          disabled={!data || busy}
+          disabled={!target || busy}
           onClick={() => setConfirmClear("all")}
         >
-          Delete all for this profile
+          Delete all for this profile{data ? " (" + data.profile + ")" : ""}
         </Button>
         <span className="text-xs text-muted-foreground">
           {data
@@ -692,13 +768,13 @@ export function MemoryManagerSection() {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirmClear === "all"
-                ? "Delete every memory for this profile?"
+                ? "Delete every memory for profile " + data?.profile + "?"
                 : "Delete memories in this scope?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmClear === "all"
-                ? "Personal and project memories for the selected profile are removed. Other profiles, records, summaries and search entries are untouched. Chats stay. This cannot be undone from the app."
-                : "Records, summaries and search entries in this scope are removed. Chats stay. This cannot be undone from the app."}
+                ? "Personal and project memories for this profile are removed. Other profiles and manually edited summaries stay. Chats stay. This cannot be undone from the app."
+                : "Records, generated summaries and search entries in this scope are removed. Chats stay. This cannot be undone from the app."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

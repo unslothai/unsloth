@@ -36,13 +36,20 @@ export type MemoryConflict = {
   scope: "personal" | "project";
   project_id: string | null;
   created_at: number;
+  incumbent_fact?: string | null;
+  current_revision?: number | null;
 };
 
 export type MemoryManagerData = {
   records: MemoryRecord[];
   profile: string;
+  can_write?: boolean;
+  binding_version: string;
+  account_id: string;
+  thread_id: string | null;
+  project_id: string | null;
   profiles: Array<{ id: string; name: string; shared: boolean }>;
-  summary: { text: string; edited: boolean; updated_at: number };
+  summary: { text: string; edited: boolean; updated_at: string };
   conflicts: MemoryConflict[];
   status: {
     records: number;
@@ -51,6 +58,10 @@ export type MemoryManagerData = {
     superseded: number;
     suppressed: number;
     pending_conversations: number;
+    pending_messages?: number;
+    retrying?: number;
+    due_expirations?: number;
+    dirty_scopes?: number;
     last_activity: number | null;
     database_bytes: number;
     fts: boolean;
@@ -106,6 +117,31 @@ export async function loadMemoryManager(
   return body as MemoryManagerData;
 }
 
+/** What the Manager displayed: every change names it, so the server can
+ * refuse a change aimed at a profile, binding or project that moved since. */
+export type MemoryTarget = {
+  threadId?: string;
+  profile: string;
+  bindingVersion: string;
+  accountId: string;
+  projectId?: string | null;
+};
+
+export function targetQuery(
+  target: MemoryTarget,
+  extra: Record<string, string> = {},
+): string {
+  const query = new URLSearchParams(extra);
+  query.set("profile", target.profile);
+  query.set("expected_account", target.accountId);
+  if (target.threadId) query.set("thread_id", target.threadId);
+  if (target.bindingVersion !== undefined) {
+    query.set("binding_version", String(target.bindingVersion));
+  }
+  if (target.projectId) query.set("project_id", target.projectId);
+  return `?${query}`;
+}
+
 export async function saveMemoryRecord(
   payload: {
     id?: string;
@@ -119,17 +155,17 @@ export async function saveMemoryRecord(
     confidence?: number;
     revision?: number;
   },
-  threadId: string | undefined,
+  target: MemoryTarget,
   fallback = "Could not save memory.",
 ): Promise<MemoryRecord> {
-  const query = threadId
-    ? `?${new URLSearchParams({ thread_id: threadId })}`
-    : "";
-  const response = await authFetch(`/api/settings/memory/records${query}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const response = await authFetch(
+    `/api/settings/memory/records${targetQuery(target)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) throw fail(body, fallback);
   if (!isRecord(body)) throw new Error(fallback);
@@ -137,31 +173,36 @@ export async function saveMemoryRecord(
 }
 
 export async function deleteMemoryRecord(
-  id: string,
+  record: Pick<MemoryRecord, "id" | "revision" | "project_id">,
+  target: MemoryTarget,
   fallback = "Could not delete memory.",
 ): Promise<void> {
+  const query = targetQuery(
+    { ...target, projectId: record.project_id },
+    { revision: String(record.revision) },
+  );
   const response = await authFetch(
-    `/api/settings/memory/records/${encodeURIComponent(id)}`,
+    `/api/settings/memory/records/${encodeURIComponent(record.id)}${query}`,
     { method: "DELETE" },
   );
   if (!response.ok) {
-    throw new Error(
-      await readFastApiError(response, fallback),
-    );
+    throw new Error(await readFastApiError(response, fallback));
   }
 }
 
 export async function actOnMemoryRecord(
-  id: string,
+  record: Pick<MemoryRecord, "id" | "revision" | "project_id">,
   action: "pin" | "unpin" | "archive" | "restore",
+  target: MemoryTarget,
   fallback = "Could not update memory.",
 ): Promise<MemoryRecord> {
+  const query = targetQuery({ ...target, projectId: record.project_id });
   const response = await authFetch(
-    `/api/settings/memory/records/${encodeURIComponent(id)}/action`,
+    `/api/settings/memory/records/${encodeURIComponent(record.id)}/action${query}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, revision: record.revision }),
     },
   );
   const body: unknown = await response.json().catch(() => null);
@@ -172,14 +213,18 @@ export async function actOnMemoryRecord(
 
 export async function clearMemoryScope(
   scope: "personal" | "project" | "all",
-  projectId?: string | null,
+  projectId: string | null | undefined,
+  target: MemoryTarget,
   fallback = "Could not clear memories.",
 ): Promise<number> {
-  const response = await authFetch("/api/settings/memory/clear", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope, project_id: projectId ?? null }),
-  });
+  const response = await authFetch(
+    `/api/settings/memory/clear${targetQuery({ ...target, projectId: null })}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope, project_id: projectId ?? null }),
+    },
+  );
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) throw fail(body, fallback);
   const deleted =
@@ -209,14 +254,19 @@ export async function saveMemorySummary(
     text: string;
     scope: "personal" | "project";
     project_id?: string | null;
+    updated_at: string;
   },
+  target: MemoryTarget,
   fallback = "Could not save summary.",
 ): Promise<void> {
-  const response = await authFetch("/api/settings/memory/summary", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const response = await authFetch(
+    `/api/settings/memory/summary${targetQuery({ ...target, projectId: null })}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
   if (!response.ok) throw new Error(await readFastApiError(response, fallback));
 }
 
@@ -235,23 +285,34 @@ export async function saveMemorySettings(
 }
 
 export async function runMemoryMaintenance(
+  target: MemoryTarget,
   fallback = "Could not consolidate memories.",
 ): Promise<Record<string, number | boolean | string>> {
-  const response = await authFetch("/api/settings/memory/maintenance/run", {
-    method: "POST",
-  });
+  const response = await authFetch(
+    `/api/settings/memory/maintenance/run${targetQuery(target)}`,
+    { method: "POST" },
+  );
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) throw fail(body, fallback);
   return (body ?? {}) as Record<string, number | boolean | string>;
 }
 
 export async function resolveMemoryConflict(
-  id: number,
+  conflict: Pick<MemoryConflict, "id" | "project_id" | "current_revision">,
   accept: boolean,
+  target: MemoryTarget,
   fallback = "Could not resolve conflict.",
 ): Promise<void> {
+  const extra: Record<string, string> = { accept: accept ? "true" : "false" };
+  if (conflict.current_revision != null) {
+    extra.incumbent_revision = String(conflict.current_revision);
+  }
+  const query = targetQuery(
+    { ...target, projectId: conflict.project_id },
+    extra,
+  );
   const response = await authFetch(
-    `/api/settings/memory/conflicts/${id}/resolve?accept=${accept ? "true" : "false"}`,
+    `/api/settings/memory/conflicts/${conflict.id}/resolve${query}`,
     { method: "POST" },
   );
   if (!response.ok) throw new Error(await readFastApiError(response, fallback));

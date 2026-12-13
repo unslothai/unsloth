@@ -11,6 +11,9 @@ export type LearnedMemory = {
   enabled: boolean;
   thread_enabled: boolean;
   revision: number;
+  /** The profile this memory was read from; edits must name it back. */
+  profile?: string;
+  account_id?: string;
   used_bytes: number;
   max_bytes: number;
   entries: Record<string, { value: string }>;
@@ -51,6 +54,12 @@ function parseMemory(body: unknown): LearnedMemory {
     enabled: body.enabled,
     thread_enabled: body.thread_enabled,
     revision: body.revision,
+    ...("account_id" in body && typeof body.account_id === "string"
+      ? { account_id: body.account_id }
+      : {}),
+    ...("profile" in body && typeof body.profile === "string"
+      ? { profile: body.profile }
+      : {}),
     used_bytes: body.used_bytes,
     max_bytes: body.max_bytes,
     entries,
