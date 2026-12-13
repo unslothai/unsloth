@@ -3799,7 +3799,7 @@ def _h3_vae_device_gb(pipe: Any) -> Optional[float]:
 
 
 def _h3_explicit_audio_pairing(runtime: Any) -> bool:
-    """Whether the loaded sd-cli takes --ref-video-audio-index, so a silent video may precede a voiced one."""
+    """Whether explicit ref-audio indices are available, so a silent video may precede a voiced one."""
     from .sd_cpp_args import sd_cpp_supports_ref_video_audio_index
 
     if os.environ.get("UNSLOTH_H3_REF_AUDIO_INDICES", "").strip() == "0":
