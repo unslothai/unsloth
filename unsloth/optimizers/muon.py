@@ -948,6 +948,12 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
     return Y
 
 
+def _owned_view(flat, count, m, n):
+    """A shared Newton-Schulz result laid out like the local one (tall stacks come back transposed): the update
+    must step the weights through the same strides, since a strided and a contiguous add may round differently."""
+    return flat.view(count, n, m).mT if m > n else flat.view(count, m, n)
+
+
 def _orthogonalize_owned(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate):
     if holder[0].size(0) == 1:
         return _zeropower_2d(
@@ -2671,7 +2677,7 @@ class UnslothMuon(torch.optim.Optimizer):
             size = max(sizes)
             send = torch.empty(size, dtype = dtype, device = device)
             if O is not None:
-                send[: sizes[rank]].view(O.shape).copy_(O)
+                _owned_view(send[: sizes[rank]], *O.shape).copy_(O)
                 O = None
             pending = (_all_gather(send, pg, async_op = True), send, k, size, sizes)
         if pending is not None:
@@ -2683,7 +2689,7 @@ class UnslothMuon(torch.optim.Optimizer):
         for r, o in enumerate(owned):
             if k < len(o):
                 c = chunks[o[k]]
-                O = recv[r * size : r * size + sizes[r]].view(c[1], c[2], c[3])
+                O = _owned_view(recv[r * size : r * size + sizes[r]], c[1], c[2], c[3])
                 self._ns_apply(c, O, apply)
 
     def _adamw_group(self, group):
