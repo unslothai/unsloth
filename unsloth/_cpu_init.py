@@ -892,6 +892,66 @@ _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
 
 
+def _checkpoint_lora_is_float32(checkpoint):
+    path = os.path.join(checkpoint, "adapter_model.safetensors")
+    if not os.path.isfile(path):
+        return False
+    try:
+        from safetensors import safe_open
+        with safe_open(path, framework = "pt") as f:
+            for key in f.keys():
+                if ".lora_" in key:
+                    return f.get_slice(key).get_dtype() == "F32"
+    except Exception:
+        return False
+    return False
+
+
+def _install_cpu_float32_lora_resume():
+    # lora_dtype = torch.bfloat16 adapters train in float32 when the optimizer cannot round bfloat16 updates
+    # stochastically (AdamW4bit, Adafactor, SGD, ...: unsloth_zoo's _float32_lora_without_sr), so their
+    # checkpoints hold float32 LoRA weights. Trainer reloads them before it builds that optimizer: copied into
+    # the still bfloat16 adapters they round to nearest, which loses most of the saved updates at small learning
+    # rates. Upcast in place (same Parameters) first, so the saved float32 values load exactly.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    load = getattr(Trainer, "_load_from_checkpoint", None)
+    if load is None or getattr(load, "_unsloth_cpu_float32_lora", False):
+        return
+
+    @functools.wraps(load)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        target = self.model if model is None else model
+        marked = any(
+            vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+            for c in (target, getattr(target, "base_model", None))
+            if c is not None and hasattr(c, "__dict__")
+        )
+        if (
+            marked
+            and isinstance(resume_from_checkpoint, (str, os.PathLike))
+            and _checkpoint_lora_is_float32(resume_from_checkpoint)
+        ):
+            from unsloth_zoo.cpu.loader import _cast_lora_adapters
+            _cast_lora_adapters(target, torch.float32)
+        return load(self, resume_from_checkpoint, model, *args, **kwargs)
+
+    _load_from_checkpoint._unsloth_cpu_float32_lora = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+
+_install_cpu_float32_lora_resume()
+del _install_cpu_float32_lora_resume
+
+
 def _cpu_router_collate(collator, examples):
     # A real attention_mask would disable packed-document isolation.
     batch = type(collator).torch_call(collator, examples)
