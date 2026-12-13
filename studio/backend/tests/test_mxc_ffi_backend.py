@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -409,12 +410,14 @@ def local_runtime(monkeypatch, tmp_path_factory):
     """Explicit test-only trust in a caller-supplied build; production pins stay unchanged."""
     value = os.environ.get("UNSLOTH_MXC_TEST_RUNTIME_DIR")
     if sys.platform != "win32":
-        pytest.skip("native MXC FFI qualification is Windows-only")
+        pytest.skip(reason = "native MXC FFI qualification is Windows-only")
     if not value:
         pin = mxc_runtime.selected_pin()
         architecture = mxc_runtime._expected_architecture()
         if (architecture, "ffi") not in pin.artifacts:
-            pytest.skip("the selected production pin does not yet declare an approved FFI DLL")
+            pytest.skip(
+                reason = "the selected production pin does not yet declare an approved FFI DLL"
+            )
         installed = os.environ.get("UNSLOTH_MXC_NATIVE_PACKAGE")
         root = mxc_runtime.selected_runtime(
             package_root = Path(installed) if installed else None
@@ -607,3 +610,34 @@ def test_native_ffi_through_unsloth_adapter(local_runtime, monkeypatch, tmp_path
     finally:
         mxc_adapter.release_runtime(proc)
         _join_cleanup(proc)
+
+
+@pytest.mark.native_mxc
+def test_native_ffi_tool_call_is_not_slower_than_cli(local_runtime, monkeypatch):
+    import statistics
+
+    from core.inference import tools
+
+    timings = {"cli": [], "ffi": []}
+    for round_ in range(7):
+        for backend in ("cli", "ffi") if round_ % 2 else ("ffi", "cli"):
+            monkeypatch.setenv("UNSLOTH_MXC_BACKEND", backend)
+            start = time.perf_counter()
+            output = tools._python_exec(
+                "print('bench-ok')",
+                None,
+                60,
+                f"__LOCALID_ffi_bench_{backend}",
+                tool_execution_mode = "required",
+            )
+            timings[backend].append(time.perf_counter() - start)
+            assert "bench-ok" in output, output
+    # The first round warms imports and the DLL load.
+    cli, ffi_ = (statistics.median(timings[b][1:]) for b in ("cli", "ffi"))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding = "utf-8") as handle:
+            handle.write(
+                f"\nMXC tool call median: CLI {cli * 1000:.0f} ms, FFI {ffi_ * 1000:.0f} ms\n"
+            )
+    assert ffi_ <= cli * 1.25 + 0.05, timings
