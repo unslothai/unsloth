@@ -521,7 +521,7 @@ def _run_setup(
     else:
         _pair_and_save(cfg, api_base, token, bot_username, api_base_flag)
     typer.echo(f"Claw files: {cfg.claw_home()}")
-    typer.echo("Setup complete. Start the claw with: unsloth claw")
+    typer.echo("Setup complete.")
 
 
 @claw_app.command("setup")
@@ -545,6 +545,7 @@ def setup(
         owner_id = owner_id,
         interactive = _stdin_is_tty() and not token_stdin,
     )
+    typer.echo("Start the claw with: unsloth claw")
 
 
 @claw_app.command("pair")
