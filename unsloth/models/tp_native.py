@@ -1384,6 +1384,17 @@ def _delegate_target(forward, source):
         and call.args[0].id == "self"
     ):
         return None
+    # Only pure forwarding of the forward's own parameters: computation in an argument would vanish from the source.
+    a = tree.body[0].args
+    params = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+    params.update(x.arg for x in (a.vararg, a.kwarg) if x is not None)
+    values = [x.value if isinstance(x, ast.Starred) else x for x in call.args[1:]]
+    values += [k.value for k in call.keywords]
+    if not all(isinstance(v, ast.Name) and v.id in params for v in values):
+        return None
+    code = getattr(forward, "__code__", None)
+    if code is not None and call.func.id in code.co_varnames + code.co_freevars:
+        return None  # a local or closure name, not the module-level function of that name
     target = (getattr(forward, "__globals__", None) or {}).get(call.func.id)
     return target if callable(target) and not isinstance(target, type) else None
 

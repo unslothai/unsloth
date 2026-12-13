@@ -5,6 +5,7 @@
 
 import importlib.util
 import os
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -52,6 +53,26 @@ COMPILED = textwrap.dedent(
             return helper(self, hidden_states) + 1
 
 
+    class ComputedArgument(torch.nn.Module):
+        def forward(self, hidden_states):
+            return helper(self, torch.softmax(hidden_states, dim = -1))
+
+
+    class ComputedKeyword(torch.nn.Module):
+        def forward(self, hidden_states):
+            return helper(self, hidden_states = torch.softmax(hidden_states, dim = -1))
+
+
+    def _bind(helper):
+        def forward(self, hidden_states):
+            return helper(self, hidden_states)
+        return forward
+
+
+    class ClosureBound(torch.nn.Module):
+        forward = _bind(lambda self, hidden_states: hidden_states)
+
+
     def helper(self, hidden_states):
         return hidden_states
     """
@@ -81,6 +102,18 @@ def test_only_a_single_return_delegation_is_followed(compiled_module):
     assert "helper(self, hidden_states) + 1" in source
 
 
+@pytest.mark.parametrize("name", ["ComputedArgument", "ComputedKeyword"])
+def test_a_delegation_computing_an_argument_is_not_followed(compiled_module, name):
+    # Following it would hide the softmax (a feature reduction) from the MLP check.
+    source = tp_native._forward_source(getattr(compiled_module, name)())
+    assert "torch.softmax" in source
+
+
+def test_a_closure_bound_name_is_not_resolved_through_globals(compiled_module):
+    source = tp_native._forward_source(compiled_module.ClosureBound())
+    assert "return helper(self, hidden_states)" in source
+
+
 def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
     # Subprocess: the zoo compiler swaps transformers classes globally.
     script = textwrap.dedent(
@@ -99,7 +132,10 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
             num_key_value_heads = 2, intermediate_size = 96, max_position_embeddings = 128,
             pad_token_id = 0, bos_token_id = 1, eos_token_id = 2))
         attn = model.model.layers[0].self_attn
-        print("SWAPPED", mp.Phi3Attention.forward is not before)
+        if mp.Phi3Attention.forward is before:
+            print("NOT_SWAPPED")
+            raise SystemExit(0)
+        print("SWAPPED True")
         source = tp_native._forward_source(attn)
         print("HEAD_READS", bool(tp_native._GLOBAL_HEAD_READS.search(source)))
         plan = tp_native.derive_tp_plan(model, 2)
@@ -114,7 +150,7 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
         UNSLOTH_DISABLE_STATISTICS = "1",
         PYTHONPATH = os.pathsep.join(
             [
-                os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__))),
+                str(pathlib.Path(__file__).resolve().parents[1]),
                 os.environ.get("PYTHONPATH", ""),
             ]
         ),
@@ -131,10 +167,10 @@ def test_zoo_compiled_phi3_attention_passes_the_tp_plan(tmp_path):
         timeout = 900,
     )
     text = out.stdout + out.stderr
-    if "SWAPPED False" in text:
+    assert out.returncode == 0, text[-4000:]
+    if "NOT_SWAPPED" in text:
         pytest.skip(
             reason = "this unsloth_zoo leaves Phi3Attention.forward uncompiled, so there is no delegation to follow"
         )
-    assert out.returncode == 0, text[-4000:]
     tail = text[-4000:]
     assert "SWAPPED True" in text and "HEAD_READS True" in text and "REGIONS 4" in text, tail
