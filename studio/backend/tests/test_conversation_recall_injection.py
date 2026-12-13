@@ -1915,3 +1915,55 @@ def test_an_evicted_turn_sharing_only_its_first_text_part_is_not_kept():
     fitted = [llama_cpp._prefix_user_text(branch[2], block), *branch[3:]]
 
     assert llama_cpp._branch_boundary(fitted, branch) == 2
+
+
+def test_another_account_never_replays_a_kept_block(sticky, monkeypatch):
+    from utils.account_context import AccountContext, run_as
+
+    run_as(AccountContext("acct-a", "a"), sticky, _summarised(("user", "what rhymed with pelican")))
+    asked = []
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda thread_id, query, **_kwargs: (asked.append(query), (None, []))[1],
+    )
+
+    sent = run_as(
+        AccountContext("acct-b", "b"),
+        sticky,
+        _summarised(("user", "what rhymed with pelican")),
+    )["conversation"]
+
+    assert asked
+    assert "passage about" not in _text(sent[-1])
+
+
+def test_an_evicted_turn_is_archived_without_its_kept_block(sticky, monkeypatch):
+    plain = _summarised(("user", "what rhymed with pelican"))
+    first = sticky(plain)["conversation"]
+    assert first[3] != plain[3]
+    archived_turns = []
+    monkeypatch.setattr(
+        conversation_archive,
+        "archive_turns",
+        lambda thread_id, evicted, **_kwargs: archived_turns.extend(evicted) or len(evicted),
+    )
+    later = [
+        *first,
+        {"role": "assistant", "content": "belly can"},
+        {"role": "user", "content": "who"},
+    ]
+    fitted = [later[0], later[1], later[2], later[-1]]
+
+    llama_cpp._archive_and_recall(
+        fitted,
+        later,
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = True,
+        recall_budget_tokens = 100_000,
+        count_tokens = _chars,
+    )
+
+    assert plain[3] in archived_turns
+    assert all("<recalled_conversation>" not in _text(m) for m in archived_turns)

@@ -2404,7 +2404,11 @@ def _archive_and_recall(
         if not conversation_archive.enabled():
             return result
 
-        gone = evicted_messages(before, conversation)
+        # A refit can evict a turn still carrying a kept block: archive the client's wording.
+        prefixes = _stored_recall_prefixes(thread_id)
+        gone = [
+            _without_recall(message, prefixes) for message in evicted_messages(before, conversation)
+        ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -2582,8 +2586,20 @@ def _search_recall(
 
 # The block each user turn was sent with, replayed so the prompt only grows (#22817).
 _STICKY_RECALL_LOCK = threading.Lock()
-_STICKY_RECALL: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+_STICKY_RECALL: "collections.OrderedDict[tuple[str, str], dict]" = collections.OrderedDict()
 _STICKY_RECALL_THREADS = 32
+
+
+def _sticky_key(thread_id: str) -> tuple[str, str]:
+    # Thread ids are client-supplied: one account must never replay another's passages.
+    from utils.account_context import current_account_id
+    return current_account_id(), thread_id
+
+
+def _stored_recall_prefixes(thread_id: str) -> list[str]:
+    with _STICKY_RECALL_LOCK:
+        state = _STICKY_RECALL.get(_sticky_key(thread_id)) or {}
+    return [block["prefix"] for block in (state.get("blocks") or {}).values()]
 
 
 def _without_recall(message: dict, prefixes: list[str]) -> dict:
@@ -2622,7 +2638,7 @@ def _sticky_recall_state(
     thread_id: str, conversation: list[dict]
 ) -> tuple[str, dict[int, str], set[int], dict[str, dict]]:
     with _STICKY_RECALL_LOCK:
-        state = _STICKY_RECALL.get(thread_id) or {}
+        state = _STICKY_RECALL.get(_sticky_key(thread_id)) or {}
     stored = state.get("blocks") or {}
     prefixes = [block["prefix"] for block in stored.values()]
     plain = [_without_recall(message, prefixes) for message in conversation]
@@ -2650,9 +2666,10 @@ def _sticky_recall_state(
 
 
 def _remember_recall(thread_id: str, head: str, blocks: dict[str, dict]) -> None:
+    key = _sticky_key(thread_id)
     with _STICKY_RECALL_LOCK:
-        _STICKY_RECALL.pop(thread_id, None)
-        _STICKY_RECALL[thread_id] = {"head": head, "blocks": blocks}
+        _STICKY_RECALL.pop(key, None)
+        _STICKY_RECALL[key] = {"head": head, "blocks": blocks}
         while len(_STICKY_RECALL) > _STICKY_RECALL_THREADS:
             _STICKY_RECALL.popitem(last = False)
 
