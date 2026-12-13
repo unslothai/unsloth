@@ -5325,6 +5325,17 @@ def native_load_optimizer(model, optimizer, path_or_state):
     packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
+    from .portable_resume import _TORCHAO_MOMENTS, _saved_hyper, _torchao_low_bit
+
+    if _torchao_low_bit(inner):
+        # DCP matches flattened group keys before sharding. Torch AdamW saves extra
+        # keys such as maximize, and its scalar lr would break torchao's first step.
+        from .fsdp2_bnb_optim import _align_param_group_keys
+        _align_param_group_keys(inner, state)
+        for saved, live in zip(state.get("param_groups", []), inner.param_groups):
+            for key in ("lr", "initial_lr"):
+                if key in saved and key in live:
+                    saved[key] = _saved_hyper(live[key], saved[key])
     unstepped = _unstepped_optimizer_params(root, inner, state)
     # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
     full = _has_shardable_optimizer_state(state)
@@ -5375,7 +5386,6 @@ def native_load_optimizer(model, optimizer, path_or_state):
     for param in unstepped:
         inner.state.pop(param, None)
     _place_full_momentum(inner)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
         # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
