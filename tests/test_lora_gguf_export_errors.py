@@ -53,10 +53,29 @@ def _load(names):
     return nodes
 
 
+def _no_hub_push(*args, **kwargs):
+    raise AssertionError("these exports never push to the Hub")
+
+
+def _assert_save_helpers_resolve(nodes, namespace):
+    """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
+    module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
+    lifted = {n.name for n in nodes if isinstance(n, ast.FunctionDef)}
+    used = {
+        n.id
+        for node in nodes
+        for n in ast.walk(node)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    missing = sorted((used & module_functions) - lifted - set(namespace))
+    assert not missing, f"lift {missing} from save.py (add to names) or stub them in the namespace"
+
+
 def _writer(
     tmp_path,
     converter_source,
     base = "unsloth/Inkling-2-Mini",
+    per_expert = None,
 ):
     llama_dir = tmp_path / "llama.cpp"
     llama_dir.mkdir()
@@ -78,10 +97,12 @@ def _writer(
         "install_llama_cpp": lambda **kwargs: None,
         "LLAMA_CPP_DEFAULT_DIR": str(llama_dir),
         "_loaded_via_remote_code": lambda model: False,
+        "_refuse_private_push_to_public_repo": _no_hub_push,
         "_base_config_dir": lambda base, token: None,
         "_apply_token_to_child_env": lambda env, token, explicit = False: None,
         "is_inkling2_config": lambda config: False,
         "inkling2_lora_gguf_adapter": None,
+        "_lora_gguf_per_expert_adapter": per_expert or (lambda model, adapter_dir, out_dir: None),
         "_lora_gguf_converter_input": lambda model,
         tokenizer,
         lora_dir,
@@ -104,10 +125,14 @@ def _writer(
         "_converter_error_line",
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
+        "_live_base_config_dir",
         "_place_gguf_output",
         "_partial_gguf_path",
+        "_is_glm5_next_config",
     }
-    exec(compile(ast.Module(_load(names), []), str(_SAVE), "exec"), namespace)
+    nodes = _load(names)
+    _assert_save_helpers_resolve(nodes, namespace)
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
     loader = _SAVE.parent / "models" / "loader_utils.py"
     helpers = [
         n
@@ -173,6 +198,148 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
 
 
+class _GgufPeft(_Peft):
+    """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
+
+    def __init__(
+        self,
+        config,
+        architecture = "Qwen3_5ForCausalLM",
+    ):
+        super().__init__()
+        self._config = config
+        self._architecture = architecture
+
+    def get_base_model(self):
+        base = type(self._architecture, (), {})()
+        base.config = SimpleNamespace(to_dict = lambda: dict(self._config))
+        return base
+
+
+@pytest.mark.parametrize("local", (False, True))
+def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
+    # A GGUF base without config.json failed the export with "Unrecognized model" / FileNotFoundError.
+    import json
+
+    folder = tmp_path / "ggufs"
+    folder.mkdir()
+    (folder / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    base = str(folder) if local else "unsloth/Qwen3.5-4B-GGUF"
+    config = {
+        "model_type": "qwen3_5_text",
+        "hidden_size": 64,
+        "architectures": None,
+        "quantization_config": {"quant_method": "gguf"},
+    }
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, base)(
+        _GgufPeft(config), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["names"] == ["config.json"]
+    assert seen["config"]["architectures"] == ["Qwen3_5ForCausalLM"]
+    assert seen["config"]["mtp_num_hidden_layers"] == 1
+    assert "quantization_config" not in seen["config"]
+    assert not os.path.exists(seen["base"])  # the temporary config folder is removed
+
+
+@pytest.mark.parametrize(
+    "model_type, architecture",
+    (
+        ("qwen3_5_text", "Qwen3_5ForCausalLM"),
+        ("qwen3_next", "Qwen3NextForCausalLM"),
+        ("qwen4_exp_text", "Qwen4ExpForCausalLM"),
+    ),
+)
+def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
+    tmp_path, model_type, architecture
+):
+    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; a GGUF-read config has none.
+    import json
+
+    config = {"model_type": model_type, "hidden_size": 64, "architectures": None}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Qwen3.8-Flash-Next-GGUF")(
+        _GgufPeft(config, architecture), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["config"]["architectures"] == [architecture]
+    assert seen["config"]["mtp_num_hidden_layers"] == 1
+
+
+def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
+    # A GGUF config has only flat loop_* fields; the converter raised KeyError: 'loop_config'.
+    import json
+
+    config = {
+        "model_type": "inkling2_loop_text",
+        "hidden_size": 64,
+        "architectures": ["Inkling2LoopForCausalLM"],
+        "loop_layer_index_start": 6,
+        "loop_layer_index_end": 18,
+        "loop_num_passes": 3,
+        "loop_gate_rank": 64,
+    }
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Inkling-2-Mini-GGUF")(
+        _GgufPeft(config, "Inkling2LoopForCausalLM"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["config"]["loop_config"] == {
+        "core_start": 6,
+        "core_end": 18,
+        "num_passes": 3,
+        "gate_rank": 64,
+        "is_varloop": False,
+    }
+    assert seen["config"]["loop_layer_index_start"] == 6
+
+
+def test_a_composite_inkling2_loop_config_gets_loop_config_only_in_text_config(tmp_path):
+    # llama.cpp lifts text_config to the root; the composite root has no flat loop_* fields.
+    import json
+
+    text = {
+        "model_type": "inkling2_loop_text",
+        "loop_layer_index_start": 6,
+        "loop_layer_index_end": 18,
+        "loop_num_passes": 3,
+        "loop_gate_rank": 64,
+    }
+    config = {"model_type": "inkling2_loop", "text_config": text}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Inkling-2-Mini")(
+        _GgufPeft(config, "Inkling2LoopForConditionalGeneration"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert "loop_config" not in seen["config"]
+    assert seen["config"]["text_config"]["loop_config"]["core_end"] == 18
+
+
+def test_a_gguf_inkling2_base_without_loop_gets_no_loop_config(tmp_path):
+    import json
+
+    config = {"model_type": "inkling2_text", "hidden_size": 64, "architectures": None}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Inkling-2-Small-GGUF")(
+        _GgufPeft(config, "Inkling2ForCausalLM"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert "loop_config" not in seen["config"]
+
+
+def test_a_gguf_base_without_mtp_keeps_its_config(tmp_path):
+    import json
+
+    config = {"model_type": "qwen3_text", "hidden_size": 64, "architectures": None}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Qwen3-4B-GGUF")(
+        _GgufPeft(config, "Qwen3ForCausalLM"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert "mtp_num_hidden_layers" not in seen["config"]
+
+
 def test_expert_adapter_stops_with_the_converters_reason(tmp_path):
     out_dir = tmp_path / "export"
     save = _writer(tmp_path, _CONVERTER_TODAY)
@@ -194,6 +361,28 @@ def test_expert_adapter_exports_once_the_converter_can_map_it(tmp_path):
         "adapter_config.json",
         "adapter_model.safetensors",
     ]
+
+
+_CONVERTER_CHECKS_PER_EXPERT_INPUT = """
+import os, sys
+assert os.path.basename(sys.argv[1]) == "experts", sys.argv[1]
+assert open(os.path.join(sys.argv[1], "adapter_model.safetensors")).read() == "per-expert"
+out = sys.argv[sys.argv.index("--outfile") + 1]
+open(out, "wb").write(b"GGUF")
+"""
+
+
+def test_expert_adapter_reaches_the_converter_split_per_expert(tmp_path):
+    def per_expert(model, adapter_dir, out_dir):
+        os.makedirs(out_dir)
+        pathlib.Path(out_dir, "adapter_model.safetensors").write_text("per-expert")
+        return out_dir
+
+    out_dir = tmp_path / "export"
+    save = _writer(tmp_path, _CONVERTER_CHECKS_PER_EXPERT_INPUT, per_expert = per_expert)
+    gguf = save(_Peft(_EXPERTS), None, str(out_dir), outtype = "q8_0")
+    assert pathlib.Path(gguf).read_bytes() == b"GGUF"
+    assert (out_dir / "adapter_model.safetensors").read_bytes() == b"x" * 1024
 
 
 _CONVERTER_KILLED_MIDWAY = """
@@ -249,3 +438,116 @@ def test_converter_error_line_is_the_last_exception_line():
     ]
     assert line(logged) == "Model Foo is not supported"
     assert line(logged + ["Traceback (most recent call last):", _UNMAPPED]) == _UNMAPPED
+
+
+def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away(monkeypatch):
+    # A Q4_K_M export of a LoRA trained on packed Q4_K_M weights answered like the untrained model, silently.
+    tree = [
+        n
+        for n in _TREE.body
+        if getattr(n, "name", None) == "_packed_gguf_requant_note"
+        or (
+            isinstance(n, ast.Assign)
+            and any(getattr(t, "id", None) == "_COARSE_GGUF_QUANT" for t in n.targets)
+        )
+    ]
+    namespace = {"re": re}
+    exec(compile(ast.Module(tree, []), str(_SAVE), "exec"), namespace)
+    note = namespace["_packed_gguf_requant_note"]
+    import types
+
+    packed = types.ModuleType("unsloth.models.gguf_packed")
+    packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
+    model = _Peft()
+    assert note(model, ["q4_k_m"]) is None  # not a packed base
+    model.packed = True
+    for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
+        assert method in note(model, [method, "q8_0"])
+    for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
+        assert note(model, [method]) is None, method
+
+
+def test_unprocessed_experts_is_the_same_named_refusal():
+    # The Qwen MoE converters raise this instead of "Can not map tensor", listing every layer's tensors.
+    namespace = {"re": re}
+    nodes = _load({"_lora_gguf_conversion_error"})
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    names = [f"model.layers.{i}.mlp.experts.base_layer.weight" for i in range(40)]
+    error = namespace["_lora_gguf_conversion_error"](
+        1, f"ValueError: Unprocessed experts: {names}", _EXPERTS
+    )
+    assert isinstance(error, NotImplementedError)
+    assert "target_modules" in str(error) and len(str(error)) < 900
+
+
+_CONVERTER_WRITES_A_LORA_GGUF = """
+import sys
+import numpy as np
+import gguf
+out = sys.argv[sys.argv.index("--outfile") + 1]
+writer = gguf.GGUFWriter(out, arch = "qwen3")
+writer.add_type(gguf.GGUFType.ADAPTER)
+writer.add_string(gguf.Keys.Adapter.TYPE, "lora")
+writer.add_float32(gguf.Keys.Adapter.LORA_ALPHA, 16.0)
+writer.add_uint32("general.base_model.count", 1)
+writer.add_string("general.base_model.0.repo_url", "https://huggingface.co//home/someone/q3")
+writer.add_tensor("blk.0.attn_q.weight.lora_a", np.ones((4, 8), dtype = np.float16))
+writer.add_tensor("blk.0.attn_q.weight.lora_b", np.ones((8, 4), dtype = np.float16))
+writer.write_header_to_file()
+writer.write_kv_data_to_file()
+writer.write_tensors_to_file()
+writer.close()
+"""
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packed):
+    gguf = pytest.importorskip("gguf")
+
+    class _PackedPeft(_Peft):
+        def __init__(self):
+            super().__init__()
+            self._base = SimpleNamespace()
+            if packed:
+                self._base._unsloth_gguf_base = {
+                    "file": "Qwen3-0.6B-Q4_K_M.gguf",
+                    "size": 3,
+                    "sha256": "b" * 64,
+                }
+
+        def get_base_model(self):
+            return self._base
+
+    save = _writer(tmp_path, _CONVERTER_WRITES_A_LORA_GGUF, base = "unsloth/Qwen3-0.6B-GGUF")
+    save.__globals__["__package__"] = (
+        "unsloth"  # the stamp is imported from unsloth.models.gguf_packed
+    )
+    path = save(_PackedPeft(), None, str(tmp_path / "export"))
+    reader = gguf.GGUFReader(path)
+    fields = {
+        k: bytes(f.parts[f.data[0]]).decode()
+        if int(f.types[0]) == 8
+        else f.parts[f.data[0]].tolist()[0]
+        for k, f in reader.fields.items()
+        if k.startswith(("general.base_model", "adapter.unsloth"))
+    }
+    assert [t.name for t in reader.tensors] == [
+        "blk.0.attn_q.weight.lora_a",
+        "blk.0.attn_q.weight.lora_b",
+    ]
+    out = capsys.readouterr().out
+    if not packed:
+        assert "adapter.unsloth.base_gguf" not in fields
+        assert "trained on the packed weights" not in out
+        return
+    assert fields == {
+        "general.base_model.count": 1,
+        "general.base_model.0.name": "Qwen3-0.6B-Q4_K_M",
+        "general.base_model.0.repo_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
+        "adapter.unsloth.base_gguf": "Qwen3-0.6B-Q4_K_M.gguf",
+        "adapter.unsloth.base_gguf.size": 3,
+        "adapter.unsloth.base_gguf.sha256": "b" * 64,
+        "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
+    }
+    assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out

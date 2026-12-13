@@ -209,9 +209,7 @@ def test_research_presentation_is_integrated() -> None:
     assert "Boolean(getResearchRunId(metadata))" in thread
     assert "isResearchReply(message.metadata)" in owners
     assert "owners.add(parentId)" in owners
-    user_actions = thread.split("const UserActionBar: FC = () =>", 1)[1].split(
-        "const EditComposer:", 1
-    )[0]
+    user_actions = thread.split("const UserActionBar: FC", 1)[1].split("const EditComposer:", 1)[0]
     assert "!ownsResearchMessage &&" in user_actions
     assert "<ActionBarPrimitive.Edit" in user_actions
     message_error = thread.split("const MessageError: FC = () =>", 1)[1].split(
@@ -264,8 +262,10 @@ def test_research_presentation_is_integrated() -> None:
     assert "MutationObserver" in activity
     assert "[overflow-anchor:none]" in activity
     assert 'behavior: "smooth"' not in activity
-    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854).
+    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854). The editor
+    # preview is a browser tab since #22785, so the browser panel alone decides.
     assert "collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}" in page
+    assert "showEditorPreview" not in page
     assert "(!artifactLayoutActive || browserFullView) &&" in page
     assert '? "30%"' in page
     assert '? "58%"' in page

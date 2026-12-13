@@ -346,9 +346,12 @@ def test_build_generator_instantiates_every_variant_per_tile():
         n_var = len(b.variants(fam))
         native = len(fam["out"]) if fam.get("native") else 0
         assert n_var == len(fam["out"]) * len(fam["xs"]) * len(fam["ws"]) * 2 + native
+        kernel = (
+            "return &ui8s::FusedGemm<" if fam.get("kind") == "sm100" else "return &ui8::FusedGemm<"
+        )
         for i in range(len(fam["tiles"])):
             src = b.tile_tu(name, fam, i)
-            assert src.count("return &ui8::FusedGemm<") == n_var
+            assert src.count(kernel) == n_var
             assert f"ui8_{name}_t{i}(" in src
     api = b.api_tu()
     for sym in ("ui8_abi_version", "ui8_num_tiles", "ui8_tile_info", "ui8_has_kernel", "ui8_gemm"):
@@ -364,8 +367,10 @@ def test_python_kinds_match_the_library_kinds():
     assert cut._kind(torch.float32) == b.KIND["float"]
     assert cut._kind(torch.bfloat16) == b.KIND["cutlass::bfloat16_t"]
     assert cut._kind(torch.float16) == b.KIND["cutlass::half_t"]
-    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80}
+    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80, 100}
     assert cut.family((7, 5)) == b.FAMILY_ID["sm75"] and cut.family((8, 9)) == b.FAMILY_ID["sm80"]
+    # sm_100 routes live in diffusion_int8_sm100, not here.
+    assert cut.family((10, 0)) is None
 
 
 @pytest.mark.skipif(not _cpu_int_mm_ok(), reason = "torch._int_mm needs CPU support")
@@ -837,3 +842,72 @@ def test_race_cache_key_tracks_the_paired_check(monkeypatch):
     monkeypatch.setenv(cut.PAIRED_ENV, "0")
     off = g8._cut_cache_key(0)
     assert default and off and default != off and "paired=True" in default
+
+
+def _clock_card(
+    monkeypatch,
+    table,
+    key = "ck",
+):
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: key)
+    monkeypatch.setattr(g8, "_cut_cache_read", lambda: {k_: v for k_, v in table.items()})
+    monkeypatch.setattr(g8, "_cut_cache_write", lambda t: table.clear() or table.update(t))
+
+
+def _large_weight():
+    n = k = 3072
+    return torch.zeros(n, k, dtype = torch.int8), torch.ones(n, dtype = torch.bfloat16)
+
+
+def test_a_clock_stable_card_times_sustained_once(monkeypatch):
+    """r32-neon8#1."""
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 101.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    first = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert first["tile"] == 0 and first["sustained"] is False and len(sustained) == 1
+    assert table["ck|clock"] == {"stable": True, "drift": 0.01, "m": 4096, "nk": 3072 * 3072}
+    second = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 4224)
+    assert second["tile"] == 0 and second["clock"] == "stable" and len(sustained) == 1
+    huge = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, cut._RACE_M_HUGE)
+    assert huge["sustained"] is True and len(sustained) == 2
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    third = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert third["clock"] == "stable" and len(sustained) == 2
+
+
+@pytest.mark.parametrize("today_sustained", [88.0, 96.5])
+def test_a_moving_clock_keeps_sustained_timings_on_every_race(monkeypatch, today_sustained):
+    """L4 at 72 W (12% drift) and a card at 3.5% (over half of _CLOCK_DRIFT): every race still times sustained."""
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = today_sustained)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    want = None if today_sustained == 88.0 else 0
+    for m in (4096, 4224, 4096):
+        r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, m)
+        assert r["tile"] == want and "clock" not in r
+    assert len(sustained) == 3 and table["ck|clock"]["stable"] is False
+
+
+def test_a_small_weight_never_decides_the_clock(monkeypatch):
+    w, ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 100.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    for _ in range(2):
+        cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert len(sustained) == 2 and "ck|clock" not in table
+
+
+def test_the_clock_verdict_is_per_card_and_power_limit(monkeypatch):
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 88.0)
+    table = {"ck|clock": {"stable": True}}
+    _clock_card(monkeypatch, table, key = "other-card-or-power-limit")
+    w, ws = _large_weight()
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["tile"] is None and r["sustained"] is True and len(sustained) == 1
+    _clock_card(monkeypatch, table, key = "ck")
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["clock"] == "stable" and len(sustained) == 1

@@ -713,13 +713,15 @@ def test_parallel_flag_accepts_ep_over_every_rank():
 def test_ep_resume_restores_expert_optimizer_state():
     from tests._rendezvous_port import free_port
 
+    rank_inventory = ink._load("tp_native").RANK_INVENTORY
+
     env = {"UNSLOTH_PARALLEL": "ep=2", "MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(free_port())}
     results = _spawn("_case_env_trainer", env = env, resume = True)
     if results[0] is not None and "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
     assert all(r is not None and "error" not in r for r in results), results
     for rank, r in enumerate(results):
-        assert r["files"] == ["rank00000.pt", "rank00001.pt"], r["files"]
+        assert r["files"] == ["rank00000.pt", "rank00001.pt", rank_inventory], r["files"]
         assert sorted(r["b"]) == [1, 2, 3, 4], r[
             "b"
         ]  # steps 1-2 come from the checkpoint's trainer state

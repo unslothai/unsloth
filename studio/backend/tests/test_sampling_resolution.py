@@ -609,6 +609,90 @@ def test_safetensors_chat_route_recommends_the_qwen_sampling_for_the_active_thin
     assert captured["presence_penalty"] == 1.5
 
 
+_GLM_EFFORT_TEMPLATE = (
+    "{%- set e = 'high' if reasoning_effort == 'high' else 'max' -%}"
+    "{%- if enable_thinking -%}{{ e }}{%- endif -%}{{ messages[0].content }}"
+)
+
+
+@pytest.mark.parametrize(
+    "engine, template, request_kwargs, expected",
+    [
+        (None, None, {"reasoning_effort": "none"}, (False, None)),
+        (None, None, {"reasoning_effort": "medium"}, (True, "low")),
+        (None, None, {"reasoning_effort": "xhigh"}, (True, "xhigh")),
+        # A managed engine's own template owns the accepted levels, as does template text.
+        ("vllm", None, {"reasoning_effort": "medium"}, (True, "medium")),
+        (None, _GLM_EFFORT_TEMPLATE, {"reasoning_effort": "medium"}, (True, "medium")),
+    ],
+)
+def test_safetensors_chat_route_sends_only_efforts_a_python_renderer_accepts(
+    monkeypatch, engine, template, request_kwargs, expected
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from models.inference import ChatCompletionRequest
+    from routes import inference as inference_route
+    from state.tool_policy import reset_tool_policy
+
+    class _Request:
+        state = SimpleNamespace(skip_api_monitor = True)
+        url = SimpleNamespace(path = "/v1/chat/completions")
+        method = "POST"
+        scope = {}
+        headers = {}
+
+        async def is_disconnected(self):
+            return False
+
+    captured = {}
+    probed = {
+        "supports_reasoning": True,
+        "reasoning_style": "enable_thinking_effort",
+        "reasoning_effort_levels": ["low", "high", "xhigh"],
+    }
+
+    class _Backend:
+        active_model_name = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+        models = {
+            active_model_name: {
+                "chat_template_info": {"template": template, "renderer_reasoning": probed},
+                "context_length": 2048,
+                "engine": engine,
+                "reasoning_flags": probed,
+            }
+        }
+
+        def generate_chat_response(self, **kwargs):
+            captured.update(kwargs)
+            yield "done"
+
+        def reset_generation_state(self, caller_cancel_event = None):
+            pass
+
+    reset_tool_policy()
+    monkeypatch.setattr(inference_route, "_automatic_model_load_may_run", lambda: False)
+    monkeypatch.setattr(
+        inference_route,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = False, supports_tools = False, is_vision = False, context_length = None
+        ),
+    )
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: _Backend())
+
+    payload = ChatCompletionRequest(
+        model = "default",
+        messages = [{"role": "user", "content": "hi"}],
+        stream = False,
+        **request_kwargs,
+    )
+    asyncio.run(inference_route.openai_chat_completions(payload, _Request(), "test-user"))
+
+    assert (captured["enable_thinking"], captured.get("reasoning_effort")) == expected
+
+
 @pytest.mark.parametrize(
     "reasoning_style, enable_thinking, reasoning_effort, expected",
     [

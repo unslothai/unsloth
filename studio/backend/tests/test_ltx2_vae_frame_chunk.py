@@ -279,3 +279,42 @@ def test_cuda_ltx2_vae_chunked_decode_matches_one_pass(monkeypatch):
     mse = (out - one).pow(2).mean().item()
     psnr = float("inf") if mse == 0 else 10 * torch.log10(torch.tensor(4.0 / mse)).item()
     assert torch.equal(out, one) or psnr > 60, psnr
+
+
+@pytest.mark.parametrize("causal", [False, True])
+@torch.inference_mode()
+def test_up_stage_releases_previous_activation(monkeypatch, causal):
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    vae = _fused_ltx_vae()
+    decoder = vae.decoder
+    x = torch.randn(1, 8, 3, 2, 3)
+    with monkeypatch.context() as patch:
+        patch.setattr(F, "runtime_ok", lambda: True)
+        patch.setattr(
+            F, "_is_pixel_norm", lambda _norm: False
+        )  # keep the CPU output norm unwrapped
+        F.install_ltx2_vae(vae)
+    last = decoder.up_blocks[-1]
+    inputs, expired = [], []
+
+    def remember(_m, args):
+        inputs.append(StorageWeakRef(args[0].untyped_storage()))
+
+    def observe(_m, args):
+        expired.append(inputs[-1].expired())
+
+    tail, freed = [], []
+    decoder.norm_out.register_forward_pre_hook(
+        lambda _m, args: tail.append(StorageWeakRef(args[0].untyped_storage()))
+    )
+    decoder.conv_out.register_forward_pre_hook(lambda *_: freed.append(tail[-1].expired()))
+    last.upsamplers[0].register_forward_pre_hook(remember)
+    last.resnets[0].register_forward_pre_hook(observe)
+    expected = type(decoder).forward(decoder, x, causal = causal)
+    assert torch.equal(decoder(x, causal = causal), expected)
+    seen = []
+    last.register_forward_pre_hook(lambda *_: seen.append(True))
+    assert torch.equal(decoder(x, causal = causal), expected)
+    assert seen == [True] and expired == [False, True, False]
+    assert freed == [True, True, True]

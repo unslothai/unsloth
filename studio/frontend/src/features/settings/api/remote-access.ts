@@ -34,3 +34,12 @@ export const updateRemoteAccessAutoStart = (enabled: boolean) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
   });
+export const updateRemoteAccessAllow = (allow: {
+  tools?: boolean;
+  mcp?: boolean;
+}) =>
+  requestRemoteAccess("/allow", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(allow),
+  });

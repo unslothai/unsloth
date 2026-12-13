@@ -586,6 +586,60 @@ def test_merged_weight_cache_frees_with_the_model(monkeypatch):
     assert qlm.merged_weight_cache_stats()["entries"] == 0
 
 
+def test_merged_weight_cache_skips_resharded_weights(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    assert qlm.merged_weight_cache_stats()["entries"] == 2
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    qlm._on_optimizer_step(None, (), {})
+    assert qlm.merged_weight_cache_stats()["entries"] == 1
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        stats = qlm.merged_weight_cache_stats()
+        assert torch.equal(model(x), ref)
+    after = qlm.merged_weight_cache_stats()
+    assert after["entries"] == 1 and after["stores"] == stats["stores"] + 1
+    assert after["resharded"] == stats["resharded"] + 1
+    qlm._ADDRESSES[down.untyped_storage()] = down.untyped_storage().data_ptr() + 1
+    qlm._on_optimizer_step(None, (), {})
+    with torch.no_grad():
+        assert torch.equal(model(x), ref)
+    final = qlm.merged_weight_cache_stats()
+    assert final["entries"] == 0 and final["stores"] == after["stores"]
+    assert final["resharded"] == after["resharded"] + 2
+    qlm.clear_merged_weight_cache()
+
+
+def test_merged_weight_cache_marks_a_resharded_weight_whose_address_is_reused(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    up_slot, down_slot = (next(s for s in qlm._CACHE if s[2] == w.data_ptr()) for w in (up, down))
+    qlm._CACHE[down_slot] = qlm._CACHE.pop(up_slot)
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    with torch.no_grad():
+        model.base_model.model.down_proj(torch.relu(saved.new_zeros(1, saved.shape[0])))
+    assert up.untyped_storage() in qlm._RESHARDED
+    assert down.untyped_storage() not in qlm._RESHARDED
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        assert torch.equal(model(x), ref)
+    qlm.clear_merged_weight_cache()
+
+
 def _dequantize(weight):
     """A real torchao weight's dequantized values. Int4Tensor has no dequantize: unpack its stored int4 codes
     (two per int8, low nibble first) and apply its stored group scale and zero point."""
@@ -736,3 +790,64 @@ def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
     out = qlm._cached("residual", 12345, W, A, B, 1.0, compute)
     assert len(made) == 1 and isinstance(out, _NoClone)
     assert qlm._CACHE_STATE["off"] and qlm.merged_weight_cache_stats()["entries"] == 0
+
+
+def _second_adapter(model):
+    model.add_adapter(
+        "second", peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"])
+    )
+    for name, p in model.named_parameters():
+        if "lora_B.second" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_two_active_adapters_are_refused(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    _second_adapter(model)
+    model.base_model.set_adapter(["default", "second"])
+    with pytest.raises(RuntimeError, match = "2 are active"):
+        model(x)
+    model.base_model.set_adapter("second")
+    out = model(x)
+    out.square().mean().backward()
+    up = _lora_layers(model)[0]
+    assert up.lora_A["second"].weight.grad is not None
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8", "int8-int4"])
+def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    up = _lora_layers(model)[0]
+    x = _x()
+    results = []
+    for kwargs in ({}, {"adapter_names": None}):
+        for p in model.parameters():
+            p.grad = None
+        out = up(x, **kwargs)
+        out.square().mean().backward()
+        results.append((out.detach(), up.lora_A["default"].weight.grad.clone()))
+    assert torch.equal(results[0][0], results[1][0])
+    assert torch.equal(results[0][1], results[1][1])
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
+    from unsloth.models._utils import _strip_torchao_fake_quantization
+
+    model = _model(scheme, monkeypatch)
+    model._torchao_config = model.base_model.model._torchao_config
+    _second_adapter(model)
+    _strip_torchao_fake_quantization(model)
+    model.base_model.set_adapter(["default", "second"])
+    up = _lora_layers(model)[0]
+    x = _x()
+    W = up.get_base_layer().weight
+    expected = F.linear(x, W) + sum(
+        up.scaling[n] * F.linear(x, up.lora_B[n].weight @ up.lora_A[n].weight)
+        for n in ("default", "second")
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
+        model(x)

@@ -32,7 +32,7 @@ def _linear_model(dtype = torch.bfloat16, quantized = False):
 @pytest.fixture
 def env_on(monkeypatch):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
-    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current": None)
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current", device = None: None)
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: False)
     monkeypatch.setattr(P, "current_gpu_class", lambda: "sm120")
 

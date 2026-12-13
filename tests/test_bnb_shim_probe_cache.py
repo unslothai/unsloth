@@ -8,6 +8,7 @@ bitsandbytes package on sys.path, torch.cuda patched to report one GPU, the inst
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -292,7 +293,7 @@ class _Lib:
     def cuDriverGetVersion(self, out):
         out._obj.value = 13000
         return 0
-ctypes.CDLL = lambda name: _Lib()
+ctypes.CDLL = lambda name, **kwargs: _Lib()
 real_open = builtins.open
 def fake_open(path, *args, **kwargs):
     if path == "/proc/driver/nvidia/version" and os.environ.get("FAKE_BUILD"):
@@ -314,3 +315,66 @@ def test_api_version_alone_is_no_identity(tmp_path):
     build.write_text("NVRM version: 590.48.01\n")
     identity = run(tmp_path, IDENTITY, UNSLOTH_TEST_DRIVER = "real", FAKE_BUILD = str(build))
     assert identity == "api13000|NVRM version: 590.48.01"
+
+
+HIP_SOURCE = r"""
+#include <stdlib.h>
+__attribute__((constructor)) static void load(void) {
+    if (getenv("FAKE_HIP_LOADED")) abort();  /* rocprofiler's abort on a second HIP runtime */
+    setenv("FAKE_HIP_LOADED", "1", 1);
+}
+int hipDriverGetVersion(int *out) { *out = VERSION; return 0; }
+"""
+
+HIP_IDENTITY = """
+import builtins, ctypes
+ctypes.CDLL(os.environ["FAKE_WHEEL_HIP"])  # what import torch maps
+real_open = builtins.open
+def fake_open(path, *args, **kwargs):
+    if path == "/sys/module/amdgpu/version":
+        return real_open(os.environ["FAKE_BUILD"], *args, **kwargs)
+    return real_open(path, *args, **kwargs)
+builtins.open = fake_open
+identity = shim._driver_identity(True)
+with real_open("/proc/self/maps") as maps:
+    second = os.environ["FAKE_SYSTEM_HIP"] in maps.read()
+print("OUT " + json.dumps({"identity": identity, "second": second}))
+"""
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("cc") is None,
+    reason = "needs Linux and a C compiler",
+)
+def test_rocm_identity_reads_the_mapped_hip_runtime(tmp_path):
+    # torch's wheel maps its own libamdhip64.so.7; the soname libamdhip64.so resolves (ld.so.conf) to a system
+    # ROCm. Opening that second copy aborted the process (#21763).
+    libs = {}
+    for name, version, soname in (
+        ("wheel", 71826464, "libamdhip64.so.7"),
+        ("system", 70253211, "libamdhip64.so"),
+    ):
+        (tmp_path / name).mkdir()
+        source = tmp_path / f"{name}.c"
+        source.write_text(HIP_SOURCE)
+        libs[name] = tmp_path / name / soname
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", f"-DVERSION={version}", "-o", str(libs[name]), str(source)],
+            check = True,
+        )
+    build = tmp_path / "build"
+    build.write_text("6.16.13\n")
+    identity = run(
+        tmp_path,
+        HIP_IDENTITY,
+        UNSLOTH_TEST_DRIVER = "real",
+        FAKE_WHEEL_HIP = str(libs["wheel"]),
+        FAKE_SYSTEM_HIP = str(libs["system"]),
+        FAKE_BUILD = str(build),
+        LD_LIBRARY_PATH = str(tmp_path / "system"),
+    )
+    # A ROCm torch maps its own runtime too; either mapped copy is right, the search-path one never is.
+    assert identity["second"] is False
+    assert (
+        identity["identity"].endswith("|6.16.13") and identity["identity"] != "api70253211|6.16.13"
+    )

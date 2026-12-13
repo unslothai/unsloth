@@ -38,6 +38,8 @@ _ENV = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
     "UNSLOTH_CP_SIZE",
+    "UNSLOTH_EP_SIZE",
+    "UNSLOTH_PARALLEL_AUTO_EP",
     "ACCELERATE_USE_FSDP",
     "FSDP_VERSION",
     "WORLD_SIZE",
@@ -58,10 +60,10 @@ def _modules():
 
 
 def _architecture_skip_modules():
-    """vision.py's _architecture_skip_modules, taken verbatim from the source (vision.py needs the GPU package)."""
+    """_architecture_skip_modules, taken verbatim from its source file (no package import)."""
     import ast
 
-    path = os.path.join(REPO, "unsloth", "models", "vision.py")
+    path = os.path.join(REPO, "unsloth", "models", "_quantization_skip.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     fn = next(
         n
@@ -74,7 +76,7 @@ def _architecture_skip_modules():
 
 
 def _real_quant_skip_modules(model_types):
-    """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and vision.py's (from source)."""
+    """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and _quantization_skip.py's (from source)."""
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
     return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
 
@@ -118,8 +120,11 @@ def _stub_name_mapping(mapping = None, calls = None):
 
 @pytest.fixture
 def clean(monkeypatch):
+    # setenv first: delenv on an unset name records nothing, so a value auto writes during the test
+    # (os.environ["UNSLOTH_EP_SIZE"] = "2") would leak to the rest of the xdist worker.
     for key in _ENV:
-        monkeypatch.delenv(key, raising = False)
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
     env, auto = _modules()
     auto._STATE.update(choice = None, reason = None)
     monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", _stub_name_mapping())

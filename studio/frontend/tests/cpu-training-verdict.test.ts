@@ -59,7 +59,7 @@ test("every Train entry point reads isTrainUnavailable, not isChatOnly", () => {
     "components/app-sidebar.tsx",
     "app/routes/__root.tsx",
     "features/studio/studio-page.tsx",
-    "features/settings/tabs/data-tab.tsx",
+    "features/settings/tabs/import-export-tab.tsx",
   ]) {
     assert.match(readSrc(file), /isTrainUnavailable\(\)/, file);
   }

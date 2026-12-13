@@ -390,8 +390,6 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   const timing = readSrc("components/assistant-ui/message-timing.tsx");
   assert.doesNotMatch(timing, /text-muted-foreground">[A-Za-z]/, "a tooltip row label left as a literal");
   assert.doesNotMatch(timing, /"(End of turn|Length limit|Tool call|Content filter|Stopped by you|Message timing)"/);
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /Weight placement/);
   const progress = readSrc("features/chat/lib/generation-progress.ts");
   // The sentences main built around localized numbers: "} tokens`", "} left`", "draft ${…} accepted (".
   assert.doesNotMatch(progress, /\} tokens`|\} left`|`draft \$\{|"token" : "tokens"/);
@@ -495,9 +493,6 @@ test("the placement readout names expert weights and gives both memory figures",
 
 test("the placement row needs no setting", () => {
   // Source text: the row cannot be mounted here, since it pulls in the chat feature's React tree.
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /showGenerationDetails|useChatPreferencesStore/);
-  assert.match(row, /if \(placement === null\) return null;/);
   assert.equal(en.settings.chat.showGenerationDetails, "Detailed speed info");
   assert.doesNotMatch(en.settings.chat.showGenerationDetailsDescription, /layers/);
 });

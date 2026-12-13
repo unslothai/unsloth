@@ -27,7 +27,6 @@ import { useUserProfileStore } from "@/features/profile/stores/user-profile-stor
   type SttDownloadStatus,
   StudioModelDictationAdapter,
   StudioSpeechSynthesisAdapter,
-  createConfiguredUtterance,
   curateSystemVoices,
   fetchSttStatus,
   generateCustomTtsAudio,
@@ -75,6 +74,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { audioModelLabel } from "../../audio/audio-workspace-utils";
+import { canProbeLinuxVoice, linuxVoiceAvailable } from "@/features/chat/voice/linux-system-voice";
 import {
   type MultiModelMode,
   loadMultiModelMode,
@@ -748,8 +748,19 @@ export function VoiceTab() {
 
   const modelSttSupported = StudioModelDictationAdapter.isSupported();
   const ttsSupported = StudioSpeechSynthesisAdapter.isSupported();
-  const systemTtsSupported =
-    StudioSpeechSynthesisAdapter.systemVoicesSupported();
+  const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
+  const [linuxVoice, setLinuxVoice] = useState<boolean | null>(() =>
+    !browserVoice && canProbeLinuxVoice() ? null : false,
+  );
+  useEffect(() => {
+    if (browserVoice) return;
+    let active = true;
+    void linuxVoiceAvailable().then((available) => {
+      if (active) setLinuxVoice(available);
+    });
+    return () => { active = false; };
+  }, [browserVoice]);
+  const systemTtsSupported = browserVoice || linuxVoice !== false;
   const effectiveTtsEngine: TtsEngine =
     ttsEngine === "system" && !systemTtsSupported ? "studio" : ttsEngine;
 
@@ -1305,9 +1316,8 @@ export function VoiceTab() {
   // the current speechSynthesis utterance; read-aloud shares the global
   // synthesizer and must not be cancelled by merely closing settings.
   const previewingRef = useRef(false);
-  // Only a system-voice preview owns the shared speechSynthesis channel; a
-  // studio (Audio) preview must not cancel an unrelated chat read-aloud.
-  const ownsSystemPreviewRef = useRef(false);
+  // A studio preview must not cancel an unrelated chat read-aloud.
+  const systemPreviewRef = useRef<ReturnType<StudioSpeechSynthesisAdapter["speak"]> | null>(null);
   const markPreviewing = useCallback((value: boolean) => {
     previewingRef.current = value;
     setPreviewing(value);
@@ -1327,10 +1337,9 @@ export function VoiceTab() {
 
   const stopPreview = useCallback(() => {
     if (!previewingRef.current) return;
-    if (ownsSystemPreviewRef.current) {
-      window.speechSynthesis?.cancel();
-      ownsSystemPreviewRef.current = false;
-    }
+    const systemPreview = systemPreviewRef.current;
+    systemPreviewRef.current = null;
+    systemPreview?.cancel();
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     releasePreviewAudio();
@@ -1348,7 +1357,6 @@ export function VoiceTab() {
     if (effectiveTtsEngine !== "system") {
       const controller = new AbortController();
       previewAbortRef.current = controller;
-      ownsSystemPreviewRef.current = false;
       markPreviewing(true);
       setPreparingPreview(true);
       try {
@@ -1393,23 +1401,15 @@ export function VoiceTab() {
       }
       return;
     }
-    if (!StudioSpeechSynthesisAdapter.systemVoicesSupported()) {
-      toast.error(t("settings.voice.readAloud.notSupported"));
-      return;
-    }
-    const utterance = createConfiguredUtterance(TTS_PREVIEW_TEXT);
-    utterance.addEventListener("end", () => {
-      ownsSystemPreviewRef.current = false;
-      markPreviewing(false);
-    });
-    utterance.addEventListener("error", () => {
-      ownsSystemPreviewRef.current = false;
-      markPreviewing(false);
-    });
-    ownsSystemPreviewRef.current = true;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
+    const preview = new StudioSpeechSynthesisAdapter().speak(TTS_PREVIEW_TEXT);
+    systemPreviewRef.current = preview;
     markPreviewing(true);
+    preview.subscribe(() => {
+      if (preview.status.type === "ended" && systemPreviewRef.current === preview) {
+        systemPreviewRef.current = null;
+        markPreviewing(false);
+      }
+    });
   };
 
   // Stop any preview playback when the tab unmounts.
@@ -2198,7 +2198,7 @@ export function VoiceTab() {
                 label={t("settings.voice.readAloud.voiceLabel")}
                 description={t("settings.voice.readAloud.voiceDescription")}
               >
-                <Select value={ttsVoiceURI} onValueChange={setTtsVoiceURI}>
+                <Select value={browserVoice ? ttsVoiceURI : "default"} onValueChange={setTtsVoiceURI} disabled={!browserVoice}>
                   <SelectTrigger
                     aria-label={t("settings.voice.readAloud.voiceLabel")}
                     className="min-w-56 max-w-72"
@@ -2275,6 +2275,7 @@ export function VoiceTab() {
                 variant="outline"
                 size="sm"
                 onClick={() => void previewTts()}
+                disabled={effectiveTtsEngine === "system" && !browserVoice && linuxVoice === null}
               >
                 {preparingPreview ? (
                   <>

@@ -15,8 +15,8 @@ export type TransformersUpgradePhase = "consent" | "installing" | "error";
 
 export interface TransformersUpgradeCheck {
   upgrade: TransformersUpgradeInfo | null;
-  /** A declined install still has a path via the model's own code. */
   requiresTrustRemoteCode: boolean;
+  customCodeFallback?: boolean;
   latestTierActive: boolean;
   /** The latest sidecar forces 16-bit. */
   forces16Bit: boolean;

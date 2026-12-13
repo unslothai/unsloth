@@ -17,6 +17,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 H3_VAE_FAST_ENV = "UNSLOTH_H3_VAE_FAST"
 H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
@@ -787,6 +788,7 @@ def _fast_encoder_body(self: Any, hidden_states: Any) -> Any:
             else:
                 r, rb = _causal_conv(resnet.conv_shortcut, x, xb)
             h, hb = add_residual(h, hb, r, rb), None
+            del x, r
         if down_block.downsamplers is not None:
             for ds in down_block.downsamplers:
                 pad = (0, 1, 0, 1) if ds.spatial_stride == 2 else None
@@ -960,23 +962,31 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
         query = attn.to_q(normed)
         key = attn.to_k(normed)
         value = attn.to_v(normed)
+        del normed
         _qk_norm_rope_(query, cos2, sin2, attn.heads, attn.norm_q.eps)
         _qk_norm_rope_(key, cos2, sin2, attn.heads, attn.norm_k.eps)
         query, key, value = (
             t.view(batch, seq, attn.heads, -1).permute(0, 2, 1, 3) for t in (query, key, value)
         )
         out = F.scaled_dot_product_attention(query, key, value)
+        del query, key, value
         out = out.permute(0, 2, 1, 3).flatten(2, 3)
         out = attn.to_out[0](out)
         normed = _add_rmsnorm(h, out, block.scale1, block.norm2, gemm_dtype)
+        del out
         ff = block.ff.net
         proj = ff[0].proj(normed)
-        out = ff[2](_swiglu(proj))
+        del normed
+        activated = _swiglu(proj)
+        del proj
+        out = ff[2](activated)
+        del activated
         if i + 1 < len(blocks):
             normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype)
         else:
             # not addcmul: stock rounds the product separately
             h.add_(out * block.scale2)
+        del out
     return h
 
 
@@ -1162,7 +1172,6 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
 
 def _canvas_plan(vae: Any, z: Any) -> Optional[tuple]:
     """The composited-canvas layout (``diffusion_vae_canvas``) for this clip, or None to keep the stock stitch."""
-    import torch
 
     from .diffusion_vae_canvas import canvas_enabled, layout, stock_tiling
 
@@ -1171,7 +1180,7 @@ def _canvas_plan(vae: Any, z: Any) -> Optional[tuple]:
     known = _CANVAS_KNOWN.get(type(vae))
     if known is None:
         # inspect.getsource is untraceable; _install_tile_batch fills the verdict eagerly, so this is a fallback.
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return None
         known = _CANVAS_KNOWN[type(vae)] = stock_tiling(vae)
     if not known or any(
@@ -1190,10 +1199,8 @@ def _stream_stitch(vae: Any) -> bool:
     cls = type(vae)
     known = _STITCH_KNOWN.get(cls)
     if known is None:
-        import torch
-
         # inspect.getsource is untraceable; _install_tile_batch fills the verdict eagerly, so this is a fallback.
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return False
         import hashlib
         import inspect
@@ -1588,7 +1595,6 @@ def _single_frame_conv_forward(
     lever: str = LEVER_ROCM_SINGLE_FRAME_ENCODER,
 ) -> Any:
     """``conv.forward`` with T = 1 calls lowered to a Conv2d over the last temporal tap."""
-    import torch
     import torch.nn.functional as F
 
     stock = conv.forward
@@ -1620,7 +1626,7 @@ def _single_frame_conv_forward(
                 groups = conv.groups,
             )
             # eager only: a counter bump under compile would recompile every call.
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 conv._unsloth_rocm_single_frame_calls += 1
                 if calls is not None:
                     calls[lever] = calls.get(lever, 0) + 1

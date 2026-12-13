@@ -31,7 +31,7 @@ import {
 } from "../lib/provider-search";
 import { fetchWithTimeout } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
-import { parseOwnerSearchQuery } from "../lib/search-text";
+import { modelSearchText, parseOwnerSearchQuery } from "../lib/search-text";
 import {
   type UnslothSupport,
   type UnslothSupportStatus,
@@ -1042,7 +1042,7 @@ export function useHubModelSearch(
   );
 
   const { publisher, searchQuery, pinnedId, trimmed } = useMemo(() => {
-    const t = query.trim();
+    const t = modelSearchText(query);
     const parsed = parseOwnerSearchQuery(t);
     const unslothOwned = parsed?.owner.toLowerCase() === "unsloth";
     return {

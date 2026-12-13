@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
+import { toast } from "@/lib/toast";
 import { Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
@@ -126,12 +128,14 @@ function ImageOverlay({
   const download = () => {
     canvasRef.current?.toBlob((blob) => {
       if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = overlayFileName(source.file.name, setup.target);
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlobStreaming(
+        blob,
+        overlayFileName(source.file.name, setup.target),
+      ).catch((error: unknown) => {
+        if (!isDownloadCancelled(error)) {
+          toast.error(t("imageViewer.downloadFailed"));
+        }
+      });
     }, "image/png");
   };
 

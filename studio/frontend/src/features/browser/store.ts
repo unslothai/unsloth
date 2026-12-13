@@ -10,7 +10,7 @@ import type { BrowserPage } from "./api";
 import { PageCache, cacheLimits, reportedDeviceMemory } from "./page-cache";
 import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
-import { defaultZoom } from "./prefs-store";
+import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
@@ -37,13 +37,12 @@ export type BrowserEntry =
       /** the tab's openKey while this entry shows, so Back restores it. */
       openKey?: string;
       chatPage?: boolean;
+      diff?: string;
     };
 
-export type InternalPage = "history" | "downloads" | "bookmarks";
+export type InternalPage = "history" | "downloads" | "bookmarks" | "editor";
 
 export type DeviceMode = "off" | "mobile" | "tablet";
-
-export type ChatSide = "left" | "right";
 
 export type ChatDock = "minimized" | "composer" | "expanded";
 
@@ -54,7 +53,7 @@ export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[])
 
 export type AttachToChat = (file: File) => Promise<boolean>;
 
-export type FileViewMode = "preview" | "source";
+export type FileViewMode = "preview" | "source" | "changes";
 
 export type FileViewState = {
   mode: FileViewMode;
@@ -121,6 +120,7 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
+  diff?: string;
 };
 
 // Blobs live outside the store; documents can be 50 MB.
@@ -238,13 +238,14 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
 export const MAX_TAB_TITLE_CHARS = 120;
 
 // A copy of each entry, so the copy keeps its own cached pages and native view.
-function copyTab(tab: BrowserTab): BrowserTab {
+function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
   return {
     ...createTab({ kind: "newtab" }),
     history: tab.history.map((entry, index) => {
       const copy = { ...entry };
       // The original keeps its key; a copy going Back must not claim it.
       if (copy.kind === "file") delete copy.openKey;
+      if (temporary && copy.kind === "web") copy.temporary = true;
       // A form result is not sent again unasked just because the tab was copied.
       if (entry.kind === "web" && entry.method === "POST") sentPosts.add(copy);
       // Open where the tab got to: native-view clicks and router moves update only displayUrl.
@@ -346,7 +347,6 @@ type BrowserState = {
   /** Floated by a close mid-run (close-browser.ts): its own close restores the chosen layout. */
   floatedForAgent: boolean;
   chatDock: ChatDock;
-  chatSide: ChatSide;
   requestEdits: RequestEdits | null;
   sendAnnotations: SendAnnotations | null;
   attachToChat: AttachToChat | null;
@@ -360,7 +360,7 @@ type BrowserState = {
   newTab: () => void;
   newTabAfter: (tabId: string) => void;
   /** copies the tab and its history immediately after it. */
-  duplicateTab: (tabId: string) => void;
+  duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
   /** opens a pinned page in its own tab or focuses the tab already showing it. */
   openPinned: (pinnedId: string, url: string, title: string) => void;
   setTabPinned: (tabId: string, pinnedId: string | null) => void;
@@ -442,7 +442,7 @@ function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): numbe
   return tab.zoom;
 }
 
-/** The same-origin address the page's router moved to, for Reload; null if unmoved or a POST. */
+/** The same-origin address the page's router moved to, for Reload and Back; null if unmoved or a POST. */
 function routerEntry(tab: BrowserTab): BrowserEntry | null {
   const entry = currentEntry(tab);
   if (nativeWebHistory || entry.kind !== "web" || entry.method === "POST") return null;
@@ -656,7 +656,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     floating: shown?.floating ?? false,
     floatedForAgent: false,
     chatDock: "composer",
-    chatSide: "left",
     requestEdits: null,
     sendAnnotations: null,
     attachToChat: null,
@@ -693,12 +692,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab(createTab({ kind: "newtab" }), false, tabId);
       get().focusAddress();
     },
-    duplicateTab: (tabId) => {
+    duplicateTab: (tabId, chat, temporary) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       if (!tab) return;
-      const copy = copyTab(tab);
+      const copy = copyTab(tab, temporary);
       copyTabPageStorage(tab.id, copy.id);
-      openTab(copy, false, tabId, tab.chat);
+      openTab(copy, false, tabId, chat ?? tab.chat);
     },
     openPinned: (pinnedId, url, title) => {
       const shown = chatTabs(get()).find((tab) => tab.pinnedId === pinnedId);
@@ -750,7 +749,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -764,6 +763,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         plainText,
         ...(openKey ? { openKey } : {}),
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
+        ...(diff ? { diff } : {}),
       };
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
@@ -775,8 +775,22 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const next = previous.then(async () => {
           const tab = get().tabs.find((candidate) => candidate.id === existing.id);
           const shown = tab && currentEntry(tab);
-          if (!tab || shown?.kind !== "file" || (await sameBytes(files.get(shown.fileId), blob))) {
+          if (!tab || shown?.kind !== "file") {
             files.delete(fileId);
+            return;
+          }
+          if (await sameBytes(files.get(shown.fileId), blob)) {
+            files.delete(fileId);
+            // Same bytes can still bring a diff the open tab lacks.
+            if (entry.diff && shown.diff !== entry.diff) {
+              const withDiff = { ...shown, diff: entry.diff };
+              set({
+                tabs: patchTab(get().tabs, tab.id, (current) => ({
+                  ...current,
+                  history: current.history.map((item) => (item === shown ? withDiff : item)),
+                })),
+              });
+            }
             return;
           }
           const tabs = patchTab(get().tabs, tab.id, (current) => ({
@@ -823,6 +837,21 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
             const reached = webEntry(tab.displayUrl, "GET", undefined, undefined, current.temporary);
             tab = { ...tab, history: tab.history.map((item) => (item === current ? reached : item)) };
             current = reached;
+          }
+          const routed = replace ? null : routerEntry(tab);
+          const moved = routed?.kind === "web" && current.kind === "web" && withoutFragment(routed.url) !== withoutFragment(current.url)
+            ? webEntry(routed.url, "GET", undefined, current.from, current.temporary)
+            : null;
+          if (moved?.kind === "web") {
+            const scroll = scrollPositions.get(current);
+            if (scroll) scrollPositions.set(moved, scroll);
+            const source = sentFrom.get(current);
+            if (source) sentFrom.set(moved, source);
+            const page = pageCache.get(current);
+            pageCache.delete(current);
+            if (page && page.url === moved.url) pageCache.set(moved, page);
+            tab = { ...tab, history: tab.history.map((item) => (item === current ? moved : item)) };
+            current = moved;
           }
           const entry = webEntry(request.url, request.method, request.body, request.from, request.temporary);
           if (request.from && !replace) sentFrom.set(entry, current);
@@ -935,7 +964,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           : { fullView, chatDock: "composer" },
       ),
     setChatDock: (chatDock) => set({ chatDock }),
-    splitWithChatOn: (chatSide) => set({ fullView: false, floating: false, floatedForAgent: false, chatSide }),
+    splitWithChatOn: (chatSide) => {
+      useBrowserPrefsStore.getState().setChatSide(chatSide);
+      set({ fullView: false, floating: false, floatedForAgent: false });
+    },
     // Marks would land on the unscaled page.
     setFloating: (floating) =>
       set(

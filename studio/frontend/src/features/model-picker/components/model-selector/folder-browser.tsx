@@ -535,7 +535,7 @@ export function FolderBrowser({
               ref={attachList}
               onScroll={onListScroll}
               className={cn(
-                "model-list-scroll min-h-0 flex-1 overflow-y-auto px-2 py-1.5",
+                "model-list-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-1.5",
                 listFadeClass,
               )}
             >

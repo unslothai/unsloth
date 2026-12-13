@@ -36,6 +36,7 @@ def full_collections(monkeypatch):
     monkeypatch.setattr(settle, "_STATE", [False, False])
     monkeypatch.setattr(settle, "_SETTLED_GRAPHS", [None])
     monkeypatch.setattr(settle, "_BUSY", [])
+    monkeypatch.setattr(settle, "_WORK", [0, 0.0])
     monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0)
     gc.callbacks.append(cb)
     try:
@@ -235,3 +236,84 @@ def test_backend_registers_its_busy_check_and_the_app_mounts_the_middleware():
     assert "register_busy" in init
     main = (BACKEND / "main.py").read_text(encoding = "utf-8")
     assert "app.add_middleware(HeapSettleMiddleware)" in main
+
+
+def _join_settle_thread():
+    thread = next(
+        (t for t in __import__("threading").enumerate() if t.name == "unsloth-gc-settle"), None
+    )
+    if thread is not None:
+        thread.join(5)
+
+
+def test_a_poll_during_response_encoding_does_not_collect_inside_the_request(
+    full_collections, monkeypatch
+):
+    _join_settle_thread()
+    monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0.05)
+    backend = _Backend()
+    settle.register_busy(backend.check)
+    settle.arm_after_load(None)
+    sent = []
+
+    async def app(scope, receive, send):
+        if scope["method"] == "POST":
+            await asyncio.sleep(0.3)
+            sent.append(list(full_collections))
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        middleware = settle.HeapSettleMiddleware(app)
+        post = asyncio.create_task(
+            middleware(
+                {"type": "http", "method": "POST", "path": "/api/inference/images/generate"},
+                None,
+                noop,
+            )
+        )
+        await asyncio.sleep(0.02)
+        await middleware(
+            {"type": "http", "method": "GET", "path": "/api/inference/images/generate-progress"},
+            None,
+            noop,
+        )
+        await post
+
+    asyncio.run(main())
+    assert sent == [[]]
+    _join_settle_thread()
+    assert 2 in full_collections
+
+
+def test_back_to_back_requests_defer_the_collection_until_the_server_is_quiet(
+    full_collections, monkeypatch
+):
+    _join_settle_thread()
+    monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0.15)
+    settle.arm_after_load(None)
+    starts = []
+
+    async def app(scope, receive, send):
+        starts.append(list(full_collections))
+        await asyncio.sleep(0.12)
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        middleware = settle.HeapSettleMiddleware(app)
+        scope = {"type": "http", "method": "POST", "path": "/api/inference/images/generate"}
+        for _ in range(3):
+            await middleware(dict(scope), None, noop)
+            await asyncio.sleep(0.05)
+            assert 2 not in full_collections
+
+    asyncio.run(main())
+    assert starts == [[], [], []]
+    _join_settle_thread()
+    assert 2 in full_collections
+    assert not settle.armed()

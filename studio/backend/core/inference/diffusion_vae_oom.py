@@ -14,7 +14,9 @@ import weakref
 from typing import Any, Callable, Optional
 
 from . import decode_layers
+from . import diffusion_vae_rows as vae_rows
 from .diffusion_decode_segments import expandable_decode
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
@@ -75,8 +77,14 @@ def tile_attrs(vae: Any) -> dict:
 def _empty_cache(device: Any) -> None:
     try:
         import torch
-        if getattr(device, "type", None) == "cuda":
+        kind = getattr(device, "type", None)
+        if kind == "cuda":
             torch.cuda.empty_cache()
+        elif kind == "mps":
+            # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
+            from .diffusion_device import mps_synchronize
+            mps_synchronize()
+            torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 
@@ -117,8 +125,7 @@ def clear_partial_decode(vae: Any, z: Any = None) -> None:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -1101,7 +1108,13 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return False, None
 
         def decode(*args: Any, **kwargs: Any) -> Any:
-            if _compiling() or oom_retry_disabled() or _scope_session(vae) is not None:
+            if _compiling() or _scope_session(vae) is not None:
+                return inner(*args, **kwargs)
+            # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
+            chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
+            if chunk is not None:
+                return vae_rows.decode_rows(decode, vae, args, kwargs, chunk)
+            if oom_retry_disabled():
                 return inner(*args, **kwargs)
             with expandable_decode(vae, args[0] if args else kwargs.get("z")):
                 return _scoped(args, kwargs)

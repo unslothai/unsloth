@@ -14,7 +14,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import BinaryIO, Dict, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Optional, Tuple
 
 from loggers import get_logger
 
@@ -1009,7 +1009,8 @@ def _read_gguf_string(path: str, wanted_key: str) -> Optional[str]:
     return result
 
 
-_INT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
+_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 
 def _parse_gguf_split_count(path: str) -> Optional[int]:
@@ -1028,7 +1029,7 @@ def _parse_gguf_split_count(path: str) -> Optional[int]:
                 key = f.read(klen)
                 (vtype,) = struct.unpack("<I", f.read(4))
                 if key == b"split.count" and vtype in _INT_FORMATS:
-                    fmt = _INT_FORMATS[vtype]
+                    fmt = "<" + _INT_FORMATS[vtype]
                     return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
                 if not _skip_gguf_value(f, vtype):
                     return None
@@ -1191,6 +1192,43 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
     if isinstance(template, str) and template.strip():
         return template
     return None
+
+
+def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
+    """{key: int or list of ints} for the wanted integer / integer-array keys present in the header; {} if unreadable."""
+    wanted = set(wanted_keys)
+    found: Dict[str, Any] = {}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if len(head) < 24:
+                return {}
+            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
+            if magic != _GGUF_MAGIC:
+                return {}
+            for _ in range(kv_count):
+                if len(found) == len(wanted):
+                    break
+                klen = struct.unpack("<Q", f.read(8))[0]
+                if klen > 1 << 20:
+                    return {}
+                key = f.read(klen).decode("utf-8", "replace")
+                vtype = struct.unpack("<I", f.read(4))[0]
+                if key in wanted and vtype in _INT_FORMATS:
+                    fmt = "<" + _INT_FORMATS[vtype]
+                    found[key] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+                elif key in wanted and vtype == 9:
+                    atype, alen = struct.unpack("<IQ", f.read(12))
+                    if atype not in _INT_FORMATS or alen > 1 << 24:
+                        return {}
+                    fmt = f"<{alen}{_INT_FORMATS[atype]}"
+                    found[key] = list(struct.unpack(fmt, f.read(struct.calcsize(fmt))))
+                elif not _skip_gguf_value(f, vtype):
+                    return {}
+    except (OSError, struct.error, UnicodeDecodeError) as e:
+        logger.debug(f"read_gguf_ints: cannot read {path}: {e}")
+        return {}
+    return found
 
 
 def read_gguf_architecture(path: str) -> Optional[str]:

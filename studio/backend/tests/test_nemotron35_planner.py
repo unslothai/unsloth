@@ -385,6 +385,9 @@ class _Draft:
     def _compute_activation_width(self):
         return 0
 
+    def _qsa_compute_bytes_per_cell(self, ub, **kwargs):
+        return 0
+
 
 @pytest.mark.parametrize("architecture, floored", [("dflash", True), ("qwen35", False)])
 def test_dflash_draft_compute_is_floored(architecture, floored):

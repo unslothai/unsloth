@@ -118,6 +118,8 @@ def install(
         "te_quant": str(te_quant) if te_quant is not None else "none",
         "diffusers": _diffusers_version(),
     }
+    if getattr(pipe, "_unsloth_te_fp32", False):
+        load_fp["te_compute"] = "fp32"
     stats = {"hits": 0, "misses": 0}
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   compactSearchHaystack,
-  compactSearchTerms,
   createHaystackCache,
   compactHaystackHasTerms,
 } from "@/lib/search-match";
@@ -73,7 +73,12 @@ import {
   isHuggingFaceOffline,
   formatBytes,
 } from "@/features/hub";
-import { type HfModelResult, useHubModelSearch } from "@/features/hub";
+import {
+  type HfModelResult,
+  modelSearchQuery,
+  modelSearchTermsFor,
+  useHubModelSearch,
+} from "@/features/hub";
 import {
   classifyUnslothSupport,
   downloadManager,
@@ -375,7 +380,7 @@ function focusFirstChildOption(optionKey: string): boolean {
     makeModelOptionChildrenId(optionKey),
   );
   const option = childList?.querySelector<HTMLElement>(
-    "[data-model-picker-option]",
+    "[data-model-picker-option]:not(:disabled)",
   );
   if (!option) {
     return false;
@@ -499,6 +504,15 @@ function useRovingModelList({
     [getOptionDomId],
   );
 
+  const isDisabledOption = useCallback(
+    (optionKey: string) => {
+      const id = getOptionDomId(optionKey);
+      const el = id ? document.getElementById(id) : null;
+      return el instanceof HTMLButtonElement && el.disabled;
+    },
+    [getOptionDomId],
+  );
+
   const moveFocus = useCallback(
     (
       fromOptionKey: string,
@@ -528,11 +542,24 @@ function useRovingModelList({
         nextIndex = optionKeys.length - 1;
       }
 
+      const step = direction === "next" || direction === "first" ? 1 : -1;
+      while (isDisabledOption(optionKeys[nextIndex])) {
+        nextIndex += step;
+        if (nextIndex < 0) {
+          if (direction === "previous") onNavigatePastStart?.();
+          return;
+        }
+        if (nextIndex >= optionKeys.length) {
+          if (direction === "next") onNavigatePastEnd?.();
+          return;
+        }
+      }
+
       const nextOptionKey = optionKeys[nextIndex];
       setRovingOptionKey(nextOptionKey);
       focusOption(nextOptionKey);
     },
-    [focusOption, onNavigatePastEnd, onNavigatePastStart, optionIndexByKey, optionKeys],
+    [focusOption, isDisabledOption, onNavigatePastEnd, onNavigatePastStart, optionIndexByKey, optionKeys],
   );
 
   const getOptionProps = useCallback(
@@ -1054,8 +1081,12 @@ export function GgufDownloadFootprintExplanation({
 
 function QuantChip({ label }: { label: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      {label}
+    <span
+      title={label}
+      className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
+    >
+      {/* The system monospace fallback's metrics leave line-box centring ~1px high. */}
+      <span className="cap-centered min-w-0 truncate">{label}</span>
     </span>
   );
 }
@@ -1227,6 +1258,7 @@ export function ModelRow({
   selected,
   loaded = false,
   onClick,
+  companionTable = false,
   vramStatus,
   vramEst,
   vramBudget,
@@ -1254,6 +1286,7 @@ export function ModelRow({
   /** Override badge state when authoritative runtime state is available. */
   loaded?: boolean;
   onClick: () => void;
+  companionTable?: boolean;
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
@@ -1416,6 +1449,8 @@ export function ModelRow({
     <button
       type="button"
       {...optionProps}
+      disabled={companionTable}
+      title={companionTable ? STRATA_PLE_DESCRIPTION : undefined}
       onKeyDown={(event) => {
         if (event.key === "ArrowDown" && onArrowDownIntoChildren?.()) {
           event.preventDefault();
@@ -1484,8 +1519,11 @@ export function ModelRow({
             />
           )}
           {alignMeta !== "device" && quantChip ? (
-            <span className="ml-2 shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 py-px font-mono text-ui-10 text-muted-foreground dark:bg-muted">
-              {quantChip}
+            <span
+              title={quantChip}
+              className="ml-2 inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-[14ch] shrink items-center self-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-10 text-muted-foreground dark:bg-muted"
+            >
+              <span className="cap-centered min-w-0 truncate">{quantChip}</span>
             </span>
           ) : null}
           {tags && tags.length > 0 ? (
@@ -1689,6 +1727,7 @@ interface DeviceRowListProps {
 
 interface DeviceRowExpanderProps {
   diffusionLoad: boolean;
+  imageLoad: boolean;
   hostPooledMemory: boolean;
   gpuCount: number | undefined;
   gpuGb: number | undefined;
@@ -1858,7 +1897,7 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
       <span className={isPartial ? ROW_ACTIONS_PINNED_CLASS : ROW_ACTIONS_CLASS}>
         <ModelRowMenu
           ariaLabel={`More options for ${c.repo_id}`}
-          cachePath={{ repoId: c.repo_id }}
+          cachePath={{ repoId: c.repo_id, path: c.cache_path }}
           items={ejectMenuItemsFor(actions, c.repo_id, ejectable)}
           runSettings={configTarget}
           pin={{
@@ -1927,6 +1966,7 @@ function renderDeviceGgufExpander({
   return (
     <GgufVariantExpander
       diffusionLoad={expander.diffusionLoad}
+      imageLoad={expander.imageLoad}
       hostPooledMemory={expander.hostPooledMemory}
       gpuCount={expander.gpuCount}
       repoId={c.repo_id}
@@ -2016,6 +2056,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
     loadId: isDownloaded ? c.load_id : undefined,
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    ...(variant.is_strata_ple && { isStrataPle: true }),
     isDownloaded,
     expectedBytes,
     isGguf: true,
@@ -2032,6 +2073,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={onDeviceRepoLabel(c.repo_id)}
+            companionTable={variant.is_strata_ple === true}
             tooltipText={localPathTooltip(
               c.repo_id,
               c.cache_path,
@@ -2084,7 +2126,14 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`}
-            cachePath={{ repoId: c.repo_id, variant: variant.quant }}
+            cachePath={{
+              repoId: c.repo_id,
+              variant: variant.quant,
+              path:
+                variant.cache_ref ??
+                variant.cache_path ??
+                (mediaPageForTask(c.task) ? c.cache_path : null),
+            }}
             runSettings={configTarget}
             // The expander reads Hub-only state (updates, companions); a collapsed row never asks.
             items={[
@@ -2245,7 +2294,7 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
           <span className={ROW_ACTIONS_PINNED_CLASS}>
             <ModelRowMenu
               ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)}`}
-              cachePath={{ repoId: c.repo_id }}
+              cachePath={{ repoId: c.repo_id, path: c.cache_path }}
               del={{
                 title: "Delete cached model?",
                 impact: { repoId: c.repo_id },
@@ -2361,6 +2410,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
           <ModelRow
             label={name}
             meta={isGguf ? "GGUF" : "Local"}
+            companionTable={isDirectGguf && m.is_strata_ple === true}
             tooltipText={localPathTooltip(name, m.path)}
             selected={isSelected}
             loaded={loaded}
@@ -2374,7 +2424,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
             onClick={() => {
               const a = actions.get();
               if (isDirectGguf) {
-                a.select(m.id, localDirectGgufMeta(m.task));
+                a.select(m.id, localDirectGgufMeta(m.task, m.is_strata_ple));
               } else if (isGguf) {
                 a.toggleGgufExpanded(m.id);
               } else {
@@ -2421,9 +2471,9 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
             <ModelLoadSettingsAction
               ariaLabel={`Inference settings for ${name}`}
               onConfigure={() =>
-                actions.get().configure(m.id, localDirectGgufMeta(m.task))
+                actions.get().configure(m.id, localDirectGgufMeta(m.task, m.is_strata_ple))
               }
-              savedFor={modelConfigTarget(m.id, localDirectGgufMeta(m.task))}
+              savedFor={modelConfigTarget(m.id, localDirectGgufMeta(m.task, m.is_strata_ple))}
             />
           )}
           {!isGguf && canConfigure && (
@@ -2448,6 +2498,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
       {showExpander && (
         <GgufVariantExpander
           diffusionLoad={expander.diffusionLoad}
+          imageLoad={expander.imageLoad}
           hostPooledMemory={expander.hostPooledMemory}
           gpuCount={expander.gpuCount}
           repoId={m.id}
@@ -2684,6 +2735,7 @@ function GgufVariantExpander({
   allowPin = false,
   onHasVision,
   diffusionLoad = false,
+  imageLoad = false,
   hostPooledMemory = false,
   gpuCount,
   loadedQuants,
@@ -2693,6 +2745,8 @@ function GgufVariantExpander({
   pipelineTag?: string | null;
   /** Images / Video: the diffusion backend places GGUFs, so the llama.cpp budget does not apply. */
   diffusionLoad?: boolean;
+  /** Images only: CPU-only / Mac hosts get the accuracy-first quant ladder (`hostImageQuantPick`). */
+  imageLoad?: boolean;
   /** The load device's memory is a window into host RAM (Apple Silicon, ROCm APU). */
   hostPooledMemory?: boolean;
   /** How many GPUs gpuGb is the sum of, for the loader's per-card VRAM reserve. */
@@ -2862,6 +2916,7 @@ function GgufVariantExpander({
       sizeBytes?: number,
       downloadPresentation?: ModelSelectorChangeMeta["downloadPresentation"],
       contextLength: number | null = nativeContext,
+      isStrataPle = false,
     ): ModelSelectorChangeMeta => {
       const isAvailable = isLocalPath || downloaded === true;
       return {
@@ -2871,6 +2926,7 @@ function GgufVariantExpander({
         loadId: downloaded === true ? loadId : undefined,
         ggufVariant: quant,
         ggufFilename: filename,
+        ...(isStrataPle && { isStrataPle }),
         isDownloaded: isLocalPath ? true : downloaded,
         expectedBytes: sizeBytes,
         downloadPresentation,
@@ -2940,6 +2996,12 @@ function GgufVariantExpander({
     () => groupGgufVariantsForPicker(variants ?? []),
     [variants],
   );
+  // Image GGUFs on a CPU-only host or a Mac render through sd.cpp / MLX, where Q8_0 keeps accuracy for little speed:
+  // recommend the accuracy-first ladder there. A torch GPU host, and Video, keep the repo default.
+  // deviceType is the browser's guess until the server answers, so a Mac browser on a remote GPU host must wait.
+  const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  const hostQuantLadder =
+    diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {
@@ -2947,8 +3009,19 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        hostQuantLadder,
+        repoId,
       }),
-    [variantGroups, defaultVariant, anyBudgetGb, budgetKnown, getGgufFit, cardGb],
+    [
+      variantGroups,
+      defaultVariant,
+      anyBudgetGb,
+      budgetKnown,
+      getGgufFit,
+      cardGb,
+      hostQuantLadder,
+      repoId,
+    ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
   const recommendedQuantForVariant = useMemo(() => {
@@ -3189,6 +3262,7 @@ function GgufVariantExpander({
           companionBytesByKey.get(v.dependency_key ?? "") ?? null;
         // A folder has no download to resume; a quant short a shard has no files to load.
         const unusableLocal = isLocalPath && v.partial === true;
+        const pleTable = v.is_strata_ple === true;
         const keyBase = `${repoId}:${v.filename}`;
         const variantOptionKey = makeModelOptionKey("gguf-variant", keyBase);
         const selectMeta = variantSelectMeta(
@@ -3198,6 +3272,7 @@ function GgufVariantExpander({
           expectedBytes,
           pendingDrafterPresentation(v),
           variantContext,
+          pleTable,
         );
         // Settings can be saved before the download, so every quant shows its own.
         const configTarget = onConfigure
@@ -3207,7 +3282,8 @@ function GgufVariantExpander({
           <button
             type="button"
             {...variantList.getOptionProps(variantOptionKey, false)}
-            disabled={unusableLocal}
+            disabled={unusableLocal || pleTable}
+            title={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
             onClick={() => onSelect(repoId, selectMeta)}
             className={cn(
               "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-full py-1 pl-2 pr-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -3222,7 +3298,9 @@ function GgufVariantExpander({
                   hideH3PrunedBuild,
                 })}
               </span>
-              {unusableLocal ? (
+              {pleTable ? (
+                <span className="ml-1.5 font-sans text-muted-foreground">Lookup table</span>
+              ) : unusableLocal ? (
                 <span className="ml-1.5 text-ui-9 font-sans font-medium text-amber-700 dark:text-amber-300">
                   incomplete
                 </span>
@@ -3323,7 +3401,9 @@ function GgufVariantExpander({
                 iconClassName="size-3"
                 runSettings={configTarget}
                 cachePath={
-                  isLocalPath ? undefined : { repoId, variant: v.quant }
+                  isLocalPath
+                    ? undefined
+                    : { repoId, variant: v.quant, path: v.cache_ref ?? v.cache_path }
                 }
                 pin={
                   allowPin && v.downloaded
@@ -3638,13 +3718,13 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
     ),
   };
 });
-// Connected has no size, download date or load history, so it sorts by what a hosted catalogue
-// does offer: the connection, or the name.
-type ConnectedSortKey = "provider" | "name";
+// Connected has no size or download date, so it sorts by the connection, the name or last use.
+type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
   { value: "provider", label: "Connection" },
   { value: "name", label: "Name" },
+  { value: "recent", label: "Recent" },
 ];
 
 // No Audio: connected models never take audio attachments.
@@ -3745,8 +3825,9 @@ function localModelMeta(
 
 function localDirectGgufMeta(
   pipelineTag?: string | null,
+  isStrataPle?: boolean,
 ): ModelSelectorChangeMeta {
-  return localModelMeta(true, pipelineTag);
+  return { ...localModelMeta(true, pipelineTag), ...(isStrataPle && { isStrataPle }) };
 }
 
 function hubRepoUrl(id: string | null | undefined): string | undefined {
@@ -3890,6 +3971,13 @@ export function HubModelPicker({
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
   }, [task]);
+  const imageLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return (
+      tasks.length > 0 &&
+      tasks.every((entry) => (IMAGE_GEN_TASKS as readonly string[]).includes(entry))
+    );
+  }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
     if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
@@ -3926,8 +4014,10 @@ export function HubModelPicker({
     loadedGgufVariantOverride !== undefined
       ? loadedGgufVariantOverride
       : storeGgufVariant;
-  // Last-loaded timestamps power the "Recent" sort (vs "Downloaded" = file date).
-  const loadTimes = useModelLoadTimes(loadStampId(value, valueLoaded));
+  // Last-loaded timestamps power the "Recent" sort; a connection needs no local load to count as used.
+  const loadTimes = useModelLoadTimes(
+    loadStampId(value, isExternalModelId(value) || valueLoaded),
+  );
   // Fade the list's top edge once scrolled, and its bottom edge while more rows sit below the fold.
   const [listScrolled, setListScrolled] = useState(false);
   const [listMoreBelow, setListMoreBelow] = useState(false);
@@ -3954,9 +4044,11 @@ export function HubModelPicker({
   };
   const loadedRows = useMemo(() => {
     if (!isChatPicker || section !== "recommended") return [];
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (m: (typeof loadedModels)[number]) =>
+      compactSearchHaystack(m.id);
+    const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
     return loadedModels.filter((m) =>
-      compactHaystackHasTerms(compactSearchHaystack(m.id), terms),
+      compactHaystackHasTerms(haystack(m), terms),
     );
   }, [isChatPicker, section, debouncedQuery, loadedModels]);
   const loadedRowIds = useMemo(
@@ -5334,8 +5426,13 @@ export function HubModelPicker({
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
 
   const localTerms = useMemo(
-    () => compactSearchTerms(debouncedQuery),
-    [debouncedQuery],
+    () =>
+      modelSearchTermsFor(
+        debouncedQuery,
+        [...lmStudioModels, ...localDirModels, ...customFolderModels],
+        localModelHaystack,
+      ),
+    [debouncedQuery, lmStudioModels, localDirModels, customFolderModels],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
     compactHaystackHasTerms(localModelHaystack(m), localTerms);
@@ -5540,6 +5637,10 @@ export function HubModelPicker({
 
   const onSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
+      if (meta.source !== "external" && meta.isStrataPle) {
+        toast.info(STRATA_PLE_DESCRIPTION);
+        return;
+      }
       if (!task) {
         const pickedTask = taskForMediaPick(
           meta.pipelineTag,
@@ -5592,7 +5693,9 @@ export function HubModelPicker({
   );
 
   const fineTunedRows = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (m: (typeof loraModels)[number]) =>
+      compactSearchHaystack(m.name, m.baseModel, m.id);
+    const terms = modelSearchTermsFor(debouncedQuery, loraModels, haystack);
     return loraModels
       .filter(
         (m) =>
@@ -5606,9 +5709,7 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) =>
-        compactHaystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
-      )
+      .filter((m) => compactHaystackHasTerms(haystack(m), terms))
       .slice()
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
@@ -5623,7 +5724,11 @@ export function HubModelPicker({
       return sortedCachedGguf.filter((c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter),
       );
-    const terms = compactSearchTerms(debouncedQuery);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      sortedCachedGguf,
+      repoIdHaystack,
+    );
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
@@ -5639,7 +5744,11 @@ export function HubModelPicker({
         cachedRepoHasMlxTag(c),
       );
     if (!showHfSection) return sortedCachedModels.filter(matches);
-    const terms = compactSearchTerms(debouncedQuery);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      sortedCachedModels,
+      repoIdHaystack,
+    );
     return sortedCachedModels.filter(
       (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
@@ -5659,6 +5768,19 @@ export function HubModelPicker({
         model.repo_id.trim().toLowerCase(),
       ),
     );
+    const matchesQuery = (
+      model: (typeof additionalOnDeviceModels)[number],
+      query: string,
+    ) =>
+      pickerSearchMatches(
+        model.id,
+        [model.id],
+        `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
+        query,
+      );
+    const query = modelSearchQuery(debouncedQuery, (typed) =>
+      additionalOnDeviceModels.some((model) => matchesQuery(model, typed)),
+    );
     const seen = new Set<string>();
     const filtered = additionalOnDeviceModels.filter((model) => {
       const id = model.id.trim().toLowerCase();
@@ -5666,12 +5788,7 @@ export function HubModelPicker({
       seen.add(id);
       return (
         matchesFormatFilter(model.id, model.isGguf === true, formatFilter) &&
-        pickerSearchMatches(
-          model.id,
-          [model.id],
-          `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
-          debouncedQuery,
-        )
+        matchesQuery(model, query)
       );
     });
     return sortCachedRepos(
@@ -5860,13 +5977,13 @@ export function HubModelPicker({
     /** Verified downloads by pin key; the value is the copy the listing resolved them in. */
     downloaded: ReadonlyMap<string, string | null>;
     visionByRepo: ReadonlyMap<string, boolean>;
-    sizes: ReadonlyMap<string, number>;
+    variants: ReadonlyMap<string, GgufVariantDetail>;
     lookupTables: ReadonlyMap<string, number>;
   }>({
     validated: false,
     downloaded: new Map(),
     visionByRepo: new Map(),
-    sizes: new Map(),
+    variants: new Map(),
     lookupTables: new Map(),
   });
   const prunePinnedQuantValidation = useCallback(
@@ -5912,9 +6029,9 @@ export function HubModelPicker({
                 variant.cache_ref ?? variant.cache_path ?? null,
               ],
             ),
-            sizes: downloaded.map(
+            variants: downloaded.map(
               (variant) =>
-                [pinKey(repoId, variant.quant), variant.size_bytes] as const,
+                [pinKey(repoId, variant.quant), variant] as const,
             ),
             lookupTables: downloaded.map(
               (variant) =>
@@ -5930,7 +6047,7 @@ export function HubModelPicker({
             repoId,
             hasVision: undefined,
             downloaded: [],
-            sizes: [],
+            variants: [],
             lookupTables: [],
           };
         }
@@ -5947,7 +6064,7 @@ export function HubModelPicker({
                 : [[group.repoId, group.hasVision] as const],
             ),
           ),
-          sizes: new Map(groups.flatMap((group) => group.sizes)),
+          variants: new Map(groups.flatMap((group) => group.variants)),
           lookupTables: new Map(
             groups.flatMap((group) => group.lookupTables),
           ),
@@ -5968,11 +6085,17 @@ export function HubModelPicker({
   );
 
   const pinnedQuants = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (entry: (typeof pinnedQuantCandidates)[number]) =>
+      compactSearchHaystack(entry.repoId, entry.quant);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      pinnedQuantCandidates,
+      haystack,
+    );
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        compactHaystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
+        compactHaystackHasTerms(haystack(entry), terms),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6141,23 +6264,27 @@ export function HubModelPicker({
 
   const filteredRecommendedIds = useMemo(() => {
     if (!showHfSection) return [];
+    // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
+    // list still paints, so without them a curated pick vanishes from search once on disk.
+    const ids = dedupe([
+      ...searchableRecommendedIds(catalogSeedIds, recommendedIds),
+      ...moreRows.map((r) => r.id),
+    ]);
+    // What the row shows, plus the vendor id a mirror row answers to.
+    const matchesQuery = (id: string, query: string) =>
+      pickerSearchMatches(
+        id,
+        aliasesOf(id),
+        moreById.get(id.toLowerCase())?.name ??
+          (catalog ? curatedRow(id).name : null),
+        query,
+      );
+    const query = modelSearchQuery(debouncedQuery, (typed) =>
+      ids.some((id) => matchesQuery(id, typed)),
+    );
     return (
-      // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
-      // list still paints, so without them a curated pick vanishes from search once on disk.
-      dedupe([
-        ...searchableRecommendedIds(catalogSeedIds, recommendedIds),
-        ...moreRows.map((r) => r.id),
-      ])
-        // What the row shows, plus the vendor id a mirror row answers to.
-        .filter((id) =>
-          pickerSearchMatches(
-            id,
-            aliasesOf(id),
-            moreById.get(id.toLowerCase())?.name ??
-              (catalog ? curatedRow(id).name : null),
-            debouncedQuery,
-          ),
-        )
+      ids
+        .filter((id) => matchesQuery(id, query))
         .filter((id) =>
           matchesFormatFilter(
             id,
@@ -6310,14 +6437,11 @@ export function HubModelPicker({
 
   // A pin moves a row into the Pinned group rather than copying it.
   const connectedMatches = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (model: (typeof externalModels)[number]) =>
+      compactSearchHaystack(model.name, model.providerName, model.id);
+    const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
     return externalModels.filter((model) => {
-      if (
-        !compactHaystackHasTerms(
-          compactSearchHaystack(model.name, model.providerName, model.id),
-          terms,
-        )
-      ) {
+      if (!compactHaystackHasTerms(haystack(model), terms)) {
         return false;
       }
       if (connectedModality === "all") return true;
@@ -6409,8 +6533,8 @@ export function HubModelPicker({
         models: group.models.sort((a, b) => a.name.localeCompare(b.name)),
       }))
       .sort((a, b) => a.providerName.localeCompare(b.providerName));
-    if (connectedSort !== "name") return groups;
-    // Name sort across connections is one unlabelled group.
+    if (connectedSort === "provider") return groups;
+    // Name and Recent sort across connections as one unlabelled group.
     return [
       {
         providerId: "__all__",
@@ -6418,10 +6542,15 @@ export function HubModelPicker({
         providerType: "",
         models: groups
           .flatMap((group) => group.models)
-          .sort((a, b) => a.name.localeCompare(b.name)),
+          .sort(
+            (a, b) =>
+              (connectedSort === "recent"
+                ? loadedAt(loadTimes, b.id) - loadedAt(loadTimes, a.id)
+                : 0) || a.name.localeCompare(b.name),
+          ),
       },
     ];
-  }, [connectedMatches, pinnedConnectedSet, connectedSort]);
+  }, [connectedMatches, pinnedConnectedSet, connectedSort, loadTimes]);
   const hubOptionKeys = useMemo(() => {
     const keys: string[] = loadedRows.map((m) =>
       makeModelOptionKey("loaded", m.checkpoint ?? m.id),
@@ -7062,6 +7191,7 @@ export function HubModelPicker({
   const deviceExpanderProps = useMemo<DeviceRowExpanderProps>(
     () => ({
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       gpuCount: expanderGpuCount,
       gpuGb: expanderGpuGb,
@@ -7072,6 +7202,7 @@ export function HubModelPicker({
     }),
     [
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       expanderGpuCount,
       expanderGpuGb,
@@ -7219,6 +7350,7 @@ export function HubModelPicker({
         {expanded && (
           <GgufVariantExpander
             diffusionLoad={diffusionLoad}
+            imageLoad={imageLoad}
             hostPooledMemory={gpu.loadDeviceSharesHostMemory}
             gpuCount={expanderGpuCount}
             repoId={entry.id}
@@ -7393,9 +7525,10 @@ export function HubModelPicker({
       pinnedQuantValidation.visionByRepo.get(entry.repoId) === false
         ? false
         : undefined;
-    const sizeBytes = pinnedQuantValidation.sizes.get(
+    const pinnedVariant = pinnedQuantValidation.variants.get(
       pinKey(entry.repoId, entry.quant),
     );
+    const sizeBytes = pinnedVariant?.size_bytes;
     const hasVision =
       pinnedQuantValidation.visionByRepo.get(entry.repoId) ??
       sortedCachedGguf.find((c) => c.repo_id === entry.repoId)?.has_vision;
@@ -7403,6 +7536,7 @@ export function HubModelPicker({
       source: "hub",
       isLora: false,
       ggufVariant: entry.quant,
+      ...(pinnedVariant?.is_strata_ple && { isStrataPle: true, ggufFilename: pinnedVariant.filename }),
       isDownloaded: true,
       isGguf: true,
       isVision: pinnedVisionHint,
@@ -7419,6 +7553,7 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={entry.repoId}
+            companionTable={pinnedVariant?.is_strata_ple === true}
             tooltipText={`${entry.repoId} (${ggufQuantDetailLabel(
               entry.quant,
             )})`}
@@ -7447,19 +7582,7 @@ export function HubModelPicker({
             selected={isSelected}
             loaded={isLoaded}
             optionProps={hubModelList.getOptionProps(optionKey, isSelected)}
-            onClick={() =>
-              onSelect(entry.repoId, {
-                source: "hub",
-                isLora: false,
-                ggufVariant: entry.quant,
-                isDownloaded: true,
-                // A GGUF pick; without it pages request a pipeline. No filename: the pin stores a label.
-                isGguf: true,
-                isVision: pinnedVisionHint,
-                pipelineTag:
-                  diffusionTaskById.get(entry.repoId.toLowerCase()) ?? null,
-              })
-            }
+            onClick={() => onSelect(entry.repoId, configMeta)}
             vramStatus={null}
             className={downloadedRowButtonClassName}
           />
@@ -7971,7 +8094,7 @@ export function HubModelPicker({
           onScroll={(e) => updateListFades(e.currentTarget)}
           className={cn(
             // Padding keeps the focus ring off the clip edges; the right inset lives in index.css.
-            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5",
+            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
             listScrolled && "is-scrolled",
             listMoreBelow && "is-bottom-faded",
           )}
@@ -8719,6 +8842,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}
@@ -8854,6 +8978,7 @@ export function HubModelPicker({
                           {expandedGguf === id && (
                             <GgufVariantExpander
                               diffusionLoad={diffusionLoad}
+                              imageLoad={imageLoad}
                               hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                               gpuCount={expanderGpuCount}
                               repoId={id}
@@ -8996,6 +9121,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}
@@ -9172,9 +9298,10 @@ function FineTunedRows({
         const isTraining = adapter.source === "training";
         const isExported = adapter.source === "exported";
         const isMerged = adapter.exportType === "merged";
-        const isGguf = adapter.exportType === "gguf";
+        const isGgufLora = Boolean(adapter.ggufBase);
+        const isGguf = adapter.exportType === "gguf" || isGgufLora;
         const isLora = !isLocal && !isMerged && !isGguf;
-        const isExportedGguf = isExported && isGguf;
+        const isExportedGguf = isExported && isGguf && !isGgufLora;
         const canDelete = canDeleteLoraModel(adapter);
         const isTrainingFull = isTraining && isMerged;
         const localGgufKind = localGgufKindFor(
@@ -9188,7 +9315,7 @@ function FineTunedRows({
           source: isLocal ? "local" : isExported ? "exported" : "lora",
           isLora,
           isDownloaded: true,
-          isGguf: isLocalDirectGguf,
+          isGguf: isLocalDirectGguf || isGgufLora,
           pipelineTag: audioPipelineTagFor(adapter.audioType, true, isLora),
           audioType: adapter.audioType ?? null,
         };
@@ -9240,7 +9367,7 @@ function FineTunedRows({
                     loadedModelId,
                     activeGgufVariant,
                     adapter.id,
-                    isLocalDirectGguf
+                    isLocalDirectGguf || isGgufLora
                       ? "ignore"
                       : isLocalGgufDir || isExportedGguf
                         ? "required"

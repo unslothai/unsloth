@@ -154,10 +154,38 @@ def _sharded(trainer):
     return False
 
 
+def _inner_tensors(tensor):
+    """Inner tensors of a traceable subclass (torchao OptimState4bit / 8bit), else None."""
+    if type(tensor) in (torch.Tensor, torch.nn.Parameter):
+        return None
+    flatten = getattr(tensor, "__tensor_flatten__", None)
+    unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
+    if flatten is None or unflatten is None:
+        return None
+    try:
+        names, context = flatten()
+        return {name: getattr(tensor, name) for name in names}, context
+    except Exception:
+        return None
+
+
 def _host_copy(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        # A dense copy would save quantized optimizer state 3-7x larger and resume it as plain fp32.
+        inner, context = inner
+        inner = {name: _host_copy(value) for name, value in inner.items()}
+        return type(tensor).__tensor_unflatten__(inner, context, tensor.size(), tensor.stride())
     out = torch.empty(tensor.shape, dtype = tensor.dtype, device = "cpu")
     out.copy_(tensor.detach())
     return out
+
+
+def _tensor_nbytes(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        return sum(_tensor_nbytes(value) for value in inner[0].values())
+    return tensor.numel() * tensor.element_size()
 
 
 def _tensors(obj, found, seen):
@@ -178,14 +206,14 @@ def _snapshot(obj):
     found = {}
     _tensors(obj, found, set())
     memo = {key: _host_copy(tensor) for key, tensor in found.items()}
-    nbytes = sum(t.numel() * t.element_size() for t in memo.values())
+    nbytes = sum(_tensor_nbytes(t) for t in memo.values())
     return copy.deepcopy(obj, memo), nbytes
 
 
 def _nbytes(obj):
     found = {}
     _tensors(obj, found, set())
-    return sum(t.numel() * t.element_size() for t in found.values())
+    return sum(_tensor_nbytes(t) for t in found.values())
 
 
 def _inside(path, directory):
@@ -367,21 +395,44 @@ def _rotate_up_to(trainer, deferral):
             del trainer._sorted_checkpoints
 
 
+def _quarantine(output_dir):
+    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
+    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
+    directory = os.path.normpath(os.fspath(output_dir))
+    if not os.path.isdir(directory):
+        return
+    parent, name = os.path.split(directory)
+    target = os.path.join(parent, f"unsloth-incomplete-{name}")
+    suffix = 1
+    while os.path.exists(target):
+        target = os.path.join(parent, f"unsloth-incomplete-{name}-{suffix}")
+        suffix += 1
+    try:
+        os.replace(directory, target)
+    except OSError:
+        pass  # the write error is the one to report
+
+
 def _writer(trainer, deferral):
     # Keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
 
     def run():
         start = time.time()
+        complete = False
         try:
             for job in deferral.jobs:
                 job()
             if deferral.state_json is not None:
                 os.replace(*deferral.state_json)
+                complete = True
             if deferral.rotate is not None:
                 _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
+            # Only the rank that owns trainer_state.json renames; a failed rotation leaves a complete folder.
+            if deferral.state_json is not None and not complete:
+                _quarantine(deferral.output_dir)
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start

@@ -107,6 +107,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
     "./padded-response": await import(
       "../src/features/chat/api/padded-response.ts"
     ),
+    "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
     "@/lib/format-fastapi-error": await import(
       "../src/lib/format-fastapi-error.ts"
     ),
@@ -144,7 +145,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
 test("Images, Video and chat raise the refusal under its title, with the owner's settings link", () => {
   const media = [
     "if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {",
-    "{ description: text || fallback, action: modelMemorySettingsAction() }",
+    "description: text || fallback,\n      action: modelMemorySettingsAction(),",
     'reportLoadFailure(err, "Failed to start load");',
   ];
   const pins: [string, string[]][] = [

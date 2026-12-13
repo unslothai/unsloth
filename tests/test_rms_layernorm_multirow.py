@@ -104,7 +104,11 @@ def _both(monkeypatch, X, W, dY, gemma):
     # Forced past the self-check: a mismatch there would fall back and compare one row to itself.
     settings = rms_layernorm._multirow_settings(X.shape[1])
     assert settings is not None
-    return _run(X, W, dY, gemma, False), _run(X, W, dY, gemma, settings)
+    one_row = _run(X, W, dY, gemma, False)
+    many_rows = _run(X, W, dY, gemma, settings)
+    # A failed multi-row launch turns multi-row off and reruns one row per program: that compares one row to itself.
+    assert rms_layernorm._MULTIROW, "a multi-row launch failed and fell back to one row per program"
+    return one_row, many_rows
 
 
 @pytest.mark.parametrize("kind", ["normal", "wide", "offset", "zero_rows"])
@@ -121,7 +125,9 @@ def test_multirow_matches_one_row_kernel(multirow, dtype, gemma, n_cols, n_rows,
         assert torch.equal(_bits(a), _bits(b)), name
 
 
-@pytest.mark.parametrize("elements,num_warps", [(512, 1), (1024, 1), (4096, 4), (8192, 8)])
+@pytest.mark.parametrize(
+    "elements,num_warps", [(512, 1), (1024, 1), (2048, 4), (4096, 4), (8192, 8)]
+)
 def test_multirow_bits_do_not_depend_on_tile_shape(multirow, elements, num_warps):
     """The row sum spells out every add, so other tile shapes give the same bytes."""
     multirow.setattr(rms_layernorm, "_MULTIROW_ELEMENTS", elements)

@@ -191,8 +191,19 @@ def test_vocab_parallel_ce_skips_the_offloading_checkpoint(smart_gc, offload_cal
     head.__dict__["_unsloth_vocab_rows"] = (0, 32, 32)
     monkeypatch.setattr(tpn, "copy_to_tp", lambda x, group: x)
 
-    def chunk(head, xs, ls, softcap, scale, group, lo, width):
-        return torch.nn.functional.cross_entropy(head(xs), ls, ignore_index = -100, reduction = "sum")
+    monkeypatch.setattr(tpn, "reduce_from_tp", lambda x, group: x)
+
+    def chunk(head, xs, ls, softcap, scale, group, lo, width, max_cache):
+        logits = head(xs).float()
+        m = logits.amax(-1).detach()
+        valid = ls != -100
+        picked = logits.gather(-1, torch.where(valid, ls, 0).unsqueeze(-1)).squeeze(-1)
+        return (
+            m,
+            torch.exp(logits - m.unsqueeze(-1)).sum(-1),
+            torch.where(valid, picked, 0.0),
+            valid,
+        )
 
     monkeypatch.setattr(tpn, "_vocab_ce_chunk", chunk)
     hidden = torch.randn(2, 12, 8, generator = g).to(DEVICE).requires_grad_()

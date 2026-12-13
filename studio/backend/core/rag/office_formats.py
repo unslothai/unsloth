@@ -352,6 +352,12 @@ def _format_tokens(code: str) -> list[tuple[str, str]] | None:
     return tokens
 
 
+def _shift(value: float, places: int) -> float:
+    if not places:
+        return value
+    return float(decimal.Decimal(repr(value)).scaleb(places))
+
+
 def _round(value: float, places: int) -> str:
     # Excel rounds halves away from zero.
     quantum = decimal.Decimal(1).scaleb(-places)
@@ -447,17 +453,15 @@ def _apply_section(value: float, plan) -> str | None:
         exp_digits,
         inserts,
     ) = plan
-    value *= 100 ** len(percent)
-    for _ in range(thousands):
-        value = value / 1000
+    value = _shift(value, 2 * len(percent) - 3 * thousands)
     power = 0
     if sign_style:
         if value:
             power = math.floor(math.log10(value))
             power = power - power % width if hashed else power - (max(min_whole, 1) - 1)
-        if float(_round(value / 10**power, places)) >= 10 ** max(width, min_whole, 1):
+        if float(_round(_shift(value, -power), places)) >= 10 ** max(width, min_whole, 1):
             power += width if hashed else 1
-        value /= 10**power
+        value = _shift(value, -power)
     digits = _round(value, places)
     int_part, _, frac_part = digits.partition(".")
     while len(frac_part) > required and frac_part.endswith("0"):
@@ -650,7 +654,13 @@ def xlsx(path: str) -> list[Section]:
                         inline = c.find(_q("s", "is"))
                         value = _xlsx_text(inline) if inline is not None else ""
                     elif kind == "b":
-                        value = "TRUE" if raw == "1" else "FALSE"
+                        norm = raw.strip().lower()
+                        if norm in ("1", "true"):
+                            value = "TRUE"
+                        elif norm in ("0", "false"):
+                            value = "FALSE"
+                        else:
+                            value = ""
                     elif kind == "str":
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
@@ -661,14 +671,19 @@ def xlsx(path: str) -> list[Section]:
                         except ValueError:
                             value = raw
                         else:
-                            style = int(c.get("s", "0") or 0)
+                            try:
+                                style = int(c.get("s", "0") or 0)
+                            except ValueError:
+                                style = -1
                             fmt, code = (
-                                style_formats[style] if style < len(style_formats) else (0, "")
+                                style_formats[style] if 0 <= style < len(style_formats) else (0, "")
                             )
                             value = cell_number(number, fmt, code)
-                    cells.extend([""] * (col - len(cells)))
-                    if col == len(cells):
+                    if col >= len(cells):
+                        cells.extend([""] * (col - len(cells)))
                         cells.append(value)
+                    else:
+                        cells[col] = value
                 line = _row(cells)
                 if line:
                     rows.append(line)

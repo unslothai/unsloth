@@ -4,7 +4,7 @@ import torch
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
-NAMES = ("block_swap_shaped", "_block_swap_shaped_fallback")
+NAMES = ("block_swap_shaped", "_block_swap_shaped_fallback", "_block_swap_targets")
 
 
 def _load():
@@ -14,6 +14,11 @@ def _load():
     }
     assert set(nodes) == set(NAMES)
     ns = {"contextlib": contextlib}
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(
+            getattr(t, "id", None) == "RESIDUAL_INIT_LORA_WEIGHTS" for t in node.targets
+        ):
+            exec(ast.get_source_segment(src, node), ns)
     for name in NAMES:
         exec(ast.get_source_segment(src, nodes[name]), ns)
     ns["_block_swap_shaped_fallback"] = contextlib.contextmanager(ns["_block_swap_shaped_fallback"])
@@ -63,8 +68,15 @@ def test_no_swap_and_unknown_swappers_are_no_ops():
 
 
 def test_data_dependent_inits_never_see_the_placeholder():
+    import pytest
+
     ns = _load()
-    for init in ("pissa", "pissa_niter_4", "olora", "loftq", "corda", "orthogonal"):
+    for init in ("pissa", "pissa_niter_4", "olora", "loftq", "corda", "mica"):
+        swapper, w = _evicted_swapper()
+        with pytest.raises(ValueError, match = "offload_layers"):
+            ns["block_swap_shaped"](types.SimpleNamespace(_unsloth_block_swap = swapper), init)
+        assert w.numel() == 0, init
+    for init in ("orthogonal",):
         swapper, w = _evicted_swapper()
         with ns["block_swap_shaped"](types.SimpleNamespace(_unsloth_block_swap = swapper), init):
             assert w.numel() == 0, init

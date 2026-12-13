@@ -7,6 +7,7 @@ import functools
 import inspect
 import math
 import os
+import warnings
 
 import torch
 
@@ -103,6 +104,7 @@ class _GatheredLogits(torch.autograd.Function):
             e = min(s + step, N)
             rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
             out[s:e] = torch.bmm(rows, hidden[s:e].to(dtype).unsqueeze(-1)).squeeze(-1)
+            del rows
         if bias is not None:
             out = out + bias.to(dtype)[ids]
         ctx.save_for_backward(hidden, weight, ids)
@@ -124,12 +126,14 @@ class _GatheredLogits(torch.autograd.Function):
                 e = min(s + step, N)
                 rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
                 grad_h[s:e] = torch.bmm(grad[s:e].unsqueeze(1), rows).squeeze(1).to(hidden.dtype)
+                del rows
         if ctx.needs_input_grad[1]:
             acc = torch.zeros(weight.shape, device = weight.device, dtype = dtype)
             for s in range(0, N, step):
                 e = min(s + step, N)
                 source = grad[s:e].unsqueeze(-1) * hidden[s:e].to(dtype).unsqueeze(1)
                 acc.index_add_(0, ids[s:e].reshape(-1), source.reshape(-1, H))
+                del source
             grad_w = acc.to(weight.dtype)
         if ctx.bias_dtype is not None and ctx.needs_input_grad[2]:
             acc = torch.zeros(weight.shape[0], device = weight.device, dtype = dtype)
@@ -190,8 +194,7 @@ def _support_shift(trainer, route, hidden, ids):
     H = hidden.shape[-1]
     device = head.weight.device
     rows = hidden.reshape(B * T, H).to(device)
-    if rows.dtype in (torch.float16, torch.bfloat16):
-        rows = rows.float()
+    # _GatheredLogits promotes each slice for bmm. Save the native rows for backward.
     flat = ids.reshape(B * T, K).to(device)
     valid = (flat >= 0) & (flat < head.weight.shape[0])
     safe = torch.where(valid, flat, torch.zeros_like(flat))
@@ -207,6 +210,20 @@ def _support_shift(trainer, route, hidden, ids):
         )
     shift = shift.to(hidden.device).reshape(B, T, K)
     return shift.float() if shift.dtype in (torch.float16, torch.bfloat16) else shift
+
+
+@functools.lru_cache(maxsize = 4)
+def _takes_score_ids(kernel):
+    try:
+        return "score_ids" in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _kernel_takes_score_ids():
+    from ._fused_rl_logprobs import _kernel
+    kernel = _kernel()
+    return kernel is not None and _takes_score_ids(kernel)
 
 
 def _student_support_logps(trainer, route, hidden, ids):
@@ -225,7 +242,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    # A trainable 16-bit head stays per-id: its reference-row grad would cancel in 16 bits.
+    # A trainable 16-bit head skips the shift route: its reference-row grad would cancel in 16 bits.
     half_head_grad = torch.is_grad_enabled() and any(
         p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
         for p in (head.weight, head.bias)
@@ -235,8 +252,31 @@ def _student_support_logps(trainer, route, hidden, ids):
         and not half_head_grad
         and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
     )
-    if not one_pass:
+    multi = (
+        K > 1
+        and half_head_grad
+        and os.environ.get("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE", "1") != "0"
+        and _kernel_takes_score_ids()
+    )
+    if multi:
+        # Kernel writes each id's logits grad in fp32 before the head GEMM.
+        rows = hidden.reshape(B * T, H).to(device)
+        flat = ids.reshape(B * T, K).to(device)
+        _, logps = _kernel()(rows, head.weight, flat[:, 0], score_ids = flat, **kwargs)
+        if not torch.compiler.is_compiling():
+            trainer.__dict__["_unsloth_server_distillation_multi_score_calls"] = (
+                trainer.__dict__.get("_unsloth_server_distillation_multi_score_calls", 0) + 1
+            )
+    elif not one_pass:
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
+        if (
+            K == 1
+            and getattr(trainer, "beta", None) == 1
+            and not half_head_grad
+            and rows.dtype in (torch.float16, torch.bfloat16)
+        ):
+            # fp32 rows like the two-column route, else a frozen bf16 head's hidden grad rounds twice.
+            rows = rows.float()
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
         # log p_k = log p_r + z_k - z_r, r = in-support argmax so z_k - z_r <= 0.
@@ -394,7 +434,11 @@ def _fused_compute_loss(self, model, inputs, route):
     student = hidden[:, prompt_length - 1 : -1, :][:, :comp_len, :]
 
     topk_ids = teacher_result["topk_token_ids"].to(completion_tokens.device)
-    if self.beta > 0:
+    if self.beta == 1 and not dense and _trl_owns(self, *_TOP1_LOSS):
+        support = completion_tokens.unsqueeze(-1)
+        local_topk = torch.zeros_like(topk_ids[..., :1])
+        local_tokens = torch.zeros_like(completion_tokens)
+    elif self.beta > 0:
         # Sampled token is 0 where it equals top-1, else 1: TRL's column-1 != column-0 test is unchanged.
         top1 = topk_ids[..., 0]
         support = torch.stack([top1, completion_tokens], dim = -1)
@@ -438,6 +482,22 @@ def _fused_compute_loss(self, model, inputs, route):
     return loss
 
 
+def _warn_zero_reverse_kl(trainer):
+    if (
+        getattr(trainer, "beta", None) == 1
+        and getattr(trainer, "loss_add_tail", True) is False
+        and not trainer.__dict__.get("_unsloth_zero_reverse_kl_warned", False)
+        and _trl_owns(trainer, *_TOP1_LOSS)
+    ):
+        trainer.__dict__["_unsloth_zero_reverse_kl_warned"] = True
+        warnings.warn(
+            "Unsloth: ServerDistillation with beta=1 and loss_add_tail=False trains nothing: the reverse KL "
+            "support is the sampled token alone, renormalised to probability 1 for student and teacher, so the "
+            "loss and its gradients are always 0. Set loss_add_tail=True (the default) or use beta < 1.",
+            stacklevel = 3,
+        )
+
+
 def wrap_server_distillation(trainer_cls):
     original = getattr(trainer_cls, "compute_loss", None)
     if original is None or getattr(original, "_unsloth_server_distillation", False):
@@ -457,6 +517,7 @@ def wrap_server_distillation(trainer_cls):
         return_outputs = False,
         num_items_in_batch = None,
     ):
+        _warn_zero_reverse_kl(self)
         if return_outputs:
             reason = "return_outputs needs the student logits"
             route = None

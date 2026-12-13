@@ -7,7 +7,7 @@ Epilogue = ``_scale_epilogue``'s fp32 ops in the same order, each ``mul.rn.f32``
 nearest, denormals kept, never contracted to an FMA), rounded once to the output dtype. The accumulator is not cuBLAS's:
 a request kind (output dtype x fast / precise accumulate) takes the kernel only where its error vs fp64 is within
 1.05x of the tensorwise path it replaces, or under a floor far below the output rounding (``verify_accuracy``).
-sm_89 is eager only (up to 1.24x slower than the compiled fallback). ``=0`` keeps the fallback. Triton >= 3.2."""
+sm_89 is eager only (up to 1.24x slower than the compiled fallback)."""
 
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ _OFF_WORDS = ("0", "off", "false", "no", "none")
 _MAX_ELEMS = (1 << 31) - 1
 # Autotune key: rows rounded up to a power of two (capped), so a new resolution reuses a tuned config.
 _MAX_BUCKET = 8192
-# Row bucket of a traced call whose row count is symbolic: one fixed key, no per-M tuning, no guard.
-_TRACED_BUCKET = 0
 # Older Triton: Triton 3.0 compile failures can kill the process; 3.2 is the oldest the kernel was built against.
 _MIN_TRITON = (3, 2)
 # An autotune that hit an OOM retries the shape after this many seconds, doubling up to the cap.
@@ -229,7 +227,6 @@ def card_paths(cap: Any) -> tuple:
 
 
 def source_digest() -> str:
-    """Short sha256 of this file: torch's FX / AOT caches key a triton_op without its kernel source."""
     try:
         with open(__file__, "rb") as fh:
             return hashlib.sha256(fh.read()).hexdigest()[:12]
@@ -237,15 +234,11 @@ def source_digest() -> str:
         return "unknown"
 
 
-def _bucket(m: Any) -> int:
-    # A symbolic row count (dynamic-shape trace) gets one fixed key: Inductor tunes a user kernel once per compiled
-    # graph anyway, and a SymInt key would re-tune per M wherever Triton's own autotuner runs it. No guard either way.
-    if isinstance(m, int):
-        b = 1
-        while b < m and b < _MAX_BUCKET:
-            b *= 2
-        return b
-    return _TRACED_BUCKET
+def _bucket(m: int) -> int:
+    b = 1
+    while b < m and b < _MAX_BUCKET:
+        b *= 2
+    return b
 
 
 _ARCH: dict = {}
@@ -321,7 +314,6 @@ def _launch(
         raise
 
     def grid(meta: dict) -> tuple:
-        # -(-x // y): SymInt-safe ceil division
         return (-(-m // meta["BLOCK_M"]) * -(-n // meta["BLOCK_N"]),)
 
     kernel[grid](
@@ -448,33 +440,78 @@ def eager_gemm(
     return out
 
 
+_OP_NAME = "unsloth_studio::fp8_rowwise_gemm_rt"
+
+
+def _tensorwise(
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool,
+    acc_fp32: bool,
+) -> Any:
+    import torch
+    from .diffusion_fp8_unit_scale import _scale_epilogue
+
+    one = torch.ones((), device = a.device, dtype = torch.float32)
+    acc = torch._scaled_mm(
+        a,
+        b,
+        scale_a = one,
+        scale_b = one,
+        out_dtype = torch.float32 if acc_fp32 else torch.bfloat16,
+        use_fast_accum = fast_accum,
+    )
+    if isinstance(acc, tuple):  # torch < 2.5 returns (out, amax)
+        acc = acc[0]
+    return _scale_epilogue(acc, a_scale, b_scale, bias, output_dtype)
+
+
+def _run_op(
+    a: Any,
+    a_scale: Any,
+    w: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool,
+    acc_fp32: bool,
+) -> Any:
+    # w is the [N, K] weight: the op takes no strided view, so Inductor has no layout to change.
+    b = w.t()
+    out = eager_gemm(a, a_scale, b, b_scale, bias, output_dtype)
+    if out is None:
+        out = _tensorwise(a, a_scale, b, b_scale, bias, output_dtype, fast_accum, acc_fp32)
+    return out
+
+
 def _build_op() -> Any:
+    """Opaque to Inductor: a ``triton_op`` is inlined and ran at about half the eager speed on Windows sm_12x."""
     if _STATE["op"] is not None or _STATE["op_error"] is not None:
         return _STATE["op"]
     try:
         import torch
-        from torch.library import triton_op, wrap_triton
 
-        name = "unsloth_studio::fp8_rowwise_gemm"
+        custom_op = torch.library.custom_op
 
-        def fp8_rowwise_gemm(a, a_scale, b, b_scale, bias, output_dtype):
-            return _launch(
-                wrap_triton(_fp8_rowwise_gemm), a, a_scale, b, b_scale, bias, output_dtype
-            )
+        @custom_op(
+            _OP_NAME,
+            mutates_args = (),
+            schema = "(Tensor a, Tensor a_scale, Tensor w, Tensor b_scale, Tensor? bias, ScalarType output_dtype, "
+            "bool fast_accum, bool acc_fp32) -> Tensor",
+        )
+        def _fp8_rowwise_gemm_rt(a, a_scale, w, b_scale, bias, output_dtype, fast_accum, acc_fp32):
+            return _run_op(a, a_scale, w, b_scale, bias, output_dtype, fast_accum, acc_fp32)
 
-        # Real types, not this module's postponed (string) annotations: the schema is inferred from them.
-        fp8_rowwise_gemm.__annotations__ = {
-            "a": torch.Tensor,
-            "a_scale": torch.Tensor,
-            "b": torch.Tensor,
-            "b_scale": torch.Tensor,
-            "bias": Optional[torch.Tensor],
-            "output_dtype": torch.dtype,
-            "return": torch.Tensor,
-        }
-        triton_op(name, mutates_args = {})(fp8_rowwise_gemm)
-        _STATE["op"] = torch.ops.unsloth_studio.fp8_rowwise_gemm.default
-    except Exception as exc:  # noqa: BLE001 - torch < 2.6 (no triton_op) or a re-registration: compiled keeps the fallback
+        @_fp8_rowwise_gemm_rt.register_fake
+        def _(a, a_scale, w, b_scale, bias, output_dtype, fast_accum, acc_fp32):
+            return a.new_empty((a.shape[0], w.shape[0]), dtype = output_dtype)
+
+        _STATE["op"] = torch.ops.unsloth_studio.fp8_rowwise_gemm_rt.default
+    except Exception as exc:  # noqa: BLE001
         _STATE["op_error"] = f"{type(exc).__name__}: {exc}"[:2000]
     return _STATE["op"]
 
@@ -484,12 +521,18 @@ def traced_available() -> bool:
 
 
 def traced_gemm(
-    a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool = False,
+    acc_fp32: bool = True,
 ) -> Any:
-    """The fused GEMM inside a Dynamo / AOTAutograd trace: a triton_op Inductor inlines (no graph break). Inductor
-    benchmarks the configs once, at the compiled graph's first launch, and keeps that config for every row count; an
-    OOM there raises out of the compiled graph like any other OOM in it (no fallback can run inside a graph)."""
-    return _STATE["op"](a, a_scale, b, b_scale, bias, output_dtype)
+    return _STATE["op"](
+        a, a_scale, b.t(), b_scale, bias, output_dtype, bool(fast_accum), bool(acc_fp32)
+    )
 
 
 # Self-check K: 7 / 13 iterations of BLOCK_K 128 / 64, past every config's num_stages (3-4) prologue, so the

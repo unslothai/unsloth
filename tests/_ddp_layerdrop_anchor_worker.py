@@ -22,6 +22,11 @@ PLANS_NO_GA = {
     0: [[[0, 1]], [[]], [[0, 1]], [[0, 1]]],
     1: [[[0, 1]], [[0]], [[0, 1]], [[0, 1]]],
 }
+# Step 2: rank 0 anchors, rank 1 keeps only layer 1, so the anchor (layer 0) is unused on every rank.
+PLANS_ANCHOR_UNUSED = {
+    0: [[[0, 1]], [[]], [[0, 1]]],
+    1: [[[0, 1]], [[1]], [[0, 1]]],
+}
 VOCAB, HIDDEN = 16, 8
 
 

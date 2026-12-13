@@ -24,6 +24,8 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import bisect
+import math
 import json
 import logging
 import textwrap
@@ -2364,6 +2366,8 @@ def _mask_coordinates(builder):
     tensor in the `q_length` slot. Unknown signature: no coordinates, and the
     helper falls back to the tail.
     """
+    import torch
+
     try:
         names = list(inspect.signature(builder).parameters)
     except Exception:
@@ -2381,11 +2385,8 @@ def _mask_coordinates(builder):
         cache_position = arg("cache_position")
         q_offset = arg("q_offset")
         q_length = arg("q_length")
-        if (
-            cache_position is None
-            and getattr(q_length, "dim", None) is not None
-            and q_length.dim() == 1
-        ):
+        # Not getattr(q_length, "dim"): Dynamo graph-breaks on hasattr of a SymInt q_length.
+        if cache_position is None and isinstance(q_length, torch.Tensor) and q_length.dim() == 1:
             cache_position = q_length
         if cache_position is None and q_offset is None and has_q_offset:
             q_offset = 0
@@ -4467,6 +4468,20 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
     if convert is None or getattr(convert, "_unsloth_model_dtype", False):
         return
 
+    def _target_dtype(model, name, layer):
+        try:
+            return model.get_parameter(name).dtype
+        except Exception:
+            pass
+        # Fused-expert chains key output by source pattern and pass unscaled tensors through uncast.
+        if not layer:
+            return None
+        try:
+            target = model.get_parameter(layer).dtype
+        except Exception:
+            return None
+        return target if target.itemsize >= 2 else None
+
     @functools.wraps(convert)
     def cast_convert(self, input_dict, *args, **kwargs):
         import torch
@@ -4475,17 +4490,19 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
         model = kwargs.get("model")
         if model is None or not isinstance(out, dict):
             return out
+        layer = kwargs.get("full_layer_name")
         for name, value in out.items():
-            tensor = value[0] if isinstance(value, list) and value else value
-            if not isinstance(tensor, torch.Tensor) or not tensor.is_floating_point():
+            tensors = value if isinstance(value, list) else [value]
+            if not tensors or not all(
+                isinstance(t, torch.Tensor) and t.is_floating_point() for t in tensors
+            ):
                 continue
-            try:
-                target = model.get_parameter(name).dtype
-            except Exception:
+            target = _target_dtype(model, name, layer)
+            if target is None or not target.is_floating_point:
                 continue
-            if target.is_floating_point and target != tensor.dtype:
-                tensor = tensor.to(target)
-                out[name] = [tensor] if isinstance(value, list) else tensor
+            if any(t.dtype != target for t in tensors):
+                tensors = [t if t.dtype == target else t.to(target) for t in tensors]
+                out[name] = tensors if isinstance(value, list) else tensors[0]
         return out
 
     cast_convert._unsloth_model_dtype = True
@@ -6377,6 +6394,261 @@ def patch_unsafe_trainer_rng_load():
     _unsloth_safe_load_rng_state._unsloth_safe_rng_load = True
     Trainer._load_rng_state = _unsloth_safe_load_rng_state
     logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading (CVE-2026-1839).")
+
+
+def _checkpoint_tensor_index(checkpoint_dir):
+    single = os.path.join(checkpoint_dir, "model.safetensors")
+    index = os.path.join(checkpoint_dir, "model.safetensors.index.json")
+    if os.path.isfile(single):
+        from safetensors import safe_open
+        with safe_open(single, framework = "pt") as f:
+            return {k: single for k in f.keys()}
+    if os.path.isfile(index):
+        with open(index, "r", encoding = "utf-8") as f:
+            weight_map = json.load(f).get("weight_map") or {}
+        return {k: os.path.join(checkpoint_dir, v) for k, v in weight_map.items()}
+    return None
+
+
+def _group_of_state_dict_key(key):
+    # Conversions never fuse or split across numbered blocks, so each block reverts as one group.
+    parts = key.split(".")
+    for i, part in enumerate(parts):
+        if part.isdigit():
+            return ".".join(parts[: i + 1])
+    return ""
+
+
+def _revert_weight_conversion_fn():
+    try:
+        from transformers import core_model_loading, modeling_utils
+    except Exception:
+        return None
+    return getattr(modeling_utils, "revert_weight_conversion", None) or getattr(
+        core_model_loading, "revert_weight_conversion", None
+    )
+
+
+def iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    """Per numbered block, {key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by
+    reverting element ids. One block at a time, so callers can release each before the next."""
+    import torch
+
+    revert = _revert_weight_conversion_fn()
+    if revert is None or not hasattr(model, "config") or not missing or not saved_keys:
+        return
+    saved_keys = set(saved_keys)
+    groups = {}
+    for key in missing:
+        groups.setdefault(_group_of_state_dict_key(key), []).append(key)
+
+    for group_keys in groups.values():
+        sizes = [math.prod(shapes[key]) for key in group_keys]
+        id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
+        starts, ids, total = [], {}, 0
+        for key, n in zip(group_keys, sizes):
+            starts.append(total)
+            ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(tuple(shapes[key]))
+            total += n
+        try:
+            reverted = revert(model, ids)
+        except Exception as e:
+            logger.info(f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})")
+            continue
+        starts_t = torch.tensor(starts, dtype = id_dtype)
+        values, covered = {}, {}
+        for saved_key, where in reverted.items():
+            if saved_key not in saved_keys or not torch.is_tensor(where):
+                continue
+            if where.dtype != id_dtype:
+                continue
+            saved = read(saved_key)
+            if tuple(saved.shape) != tuple(where.shape):
+                continue
+            where = where.reshape(-1)
+            saved = saved.reshape(-1)
+            if not where.numel():
+                continue
+            lo, hi = (int(x) for x in torch.aminmax(where))
+            if lo < 0 or hi >= total:
+                continue
+            first = bisect.bisect_right(starts, lo) - 1
+            if first == bisect.bisect_right(starts, hi) - 1:
+                parts = [(first, slice(None))]
+            else:
+                owner = torch.searchsorted(starts_t, where, right = True) - 1
+                present = torch.bincount(owner, minlength = len(starts)).nonzero()
+                parts = [(j, owner == j) for j in present.view(-1).tolist()]
+            for j, sel in parts:
+                key = group_keys[j]
+                local = (where[sel] - starts[j]).long()
+                if key not in values:
+                    values[key] = torch.empty(sizes[j], dtype = saved.dtype)
+                    covered[key] = torch.zeros(sizes[j], dtype = torch.bool)
+                values[key][local] = saved[sel].to(values[key].dtype)
+                covered[key][local] = True
+        yield {
+            key: value.view(tuple(shapes[key]))
+            for key, value in values.items()
+            if bool(covered[key].all())
+        }
+
+
+def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    out = {}
+    for values in iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+        out.update(values)
+    return out
+
+
+def restore_converted_checkpoint_weights(model, checkpoint_dir):
+    import torch
+
+    if _revert_weight_conversion_fn() is None or not hasattr(model, "config"):
+        return []
+    files = _checkpoint_tensor_index(checkpoint_dir)
+    if not files:
+        return []
+    targets = dict(model.named_parameters(remove_duplicate = False))
+    targets.update(dict(model.named_buffers(remove_duplicate = False)))
+    state_keys = list(model.state_dict().keys())
+    unexpected = set(files) - set(state_keys)
+    missing = [k for k in state_keys if k not in files and k in targets]
+    if not unexpected or not missing:
+        return []
+
+    from safetensors import safe_open
+
+    handles = {}
+
+    def read(saved_key):
+        path = files[saved_key]
+        if path not in handles:
+            handles[path] = safe_open(path, framework = "pt")
+        return handles[path].get_tensor(saved_key)
+
+    restored = []
+    try:
+        shapes = {key: tuple(targets[key].shape) for key in missing}
+        for values in iter_converted_checkpoint_values(model, missing, unexpected, read, shapes):
+            with torch.no_grad():
+                for key, value in values.items():
+                    target = targets[key]
+                    target.copy_(value.to(device = target.device, dtype = target.dtype))
+                    restored.append(key)
+            del values
+    finally:
+        handles.clear()
+    return restored
+
+
+def patch_trainer_resume_converted_weights():
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers import core_model_loading
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    if not hasattr(core_model_loading, "revert_weight_conversion"):
+        return
+    load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
+    load_best_model = getattr(Trainer, "_load_best_model", None)
+    if load_from_checkpoint is None or getattr(
+        load_from_checkpoint, "_unsloth_converted_resume", False
+    ):
+        return
+
+    def _plain_model(trainer, model):
+        if getattr(trainer, "is_deepspeed_enabled", False) or getattr(
+            trainer, "is_fsdp_enabled", False
+        ):
+            return None
+        model = trainer.model if model is None else model
+        while hasattr(model, "module") and not hasattr(model, "config"):
+            model = model.module
+        if hasattr(model, "peft_config") or not hasattr(model, "state_dict"):
+            return None
+        return model
+
+    def _run(trainer, original, checkpoint_dir, model, call):
+        target = _plain_model(trainer, model) if checkpoint_dir else None
+        restored = []
+        if target is not None and os.path.isdir(checkpoint_dir):
+            try:
+                restored = restore_converted_checkpoint_weights(target, checkpoint_dir)
+            except Exception as e:
+                logger.warning(
+                    f"Unsloth: could not restore converted weights from {checkpoint_dir} ({e})"
+                )
+                restored = []
+        if not restored:
+            return call()
+        import types as _types
+
+        restored_set = set(restored)
+        files = _checkpoint_tensor_index(checkpoint_dir) or {}
+        keys = set(target.state_dict().keys())
+        consumed = {k for k in files if k not in keys}
+        issue = trainer._issue_warnings_after_load
+
+        def _issue_warnings_after_load(self, load_result):
+            try:
+                load_result = load_result._replace(
+                    missing_keys = [k for k in load_result.missing_keys if k not in restored_set],
+                    unexpected_keys = [k for k in load_result.unexpected_keys if k not in consumed],
+                )
+            except Exception:
+                pass
+            return issue(load_result)
+
+        trainer._issue_warnings_after_load = _types.MethodType(_issue_warnings_after_load, trainer)
+        try:
+            out = call()
+        finally:
+            trainer.__dict__.pop("_issue_warnings_after_load", None)
+        logger.info(
+            f"Unsloth: restored {len(restored)} tensors that {checkpoint_dir} stores in the original "
+            "(converted) layout, which transformers' Trainer does not load by name."
+        )
+        return out
+
+    @functools.wraps(load_from_checkpoint)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        return _run(
+            self,
+            load_from_checkpoint,
+            resume_from_checkpoint,
+            model,
+            lambda: load_from_checkpoint(self, resume_from_checkpoint, model, *args, **kwargs),
+        )
+
+    _load_from_checkpoint._unsloth_converted_resume = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+    if load_best_model is not None and not getattr(
+        load_best_model, "_unsloth_converted_resume", False
+    ):
+
+        @functools.wraps(load_best_model)
+        def _load_best_model(self, *args, **kwargs):
+            checkpoint_dir = getattr(getattr(self, "state", None), "best_model_checkpoint", None)
+            return _run(
+                self,
+                load_best_model,
+                checkpoint_dir,
+                None,
+                lambda: load_best_model(self, *args, **kwargs),
+            )
+
+        _load_best_model._unsloth_converted_resume = True
+        Trainer._load_best_model = _load_best_model
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
@@ -10988,6 +11260,8 @@ _PEFT_MOE_NAMED_NOT_FUSED = frozenset(
         "granitemoehybrid",
         "granitemoeshared",
         "qwen3_5_moe_text",
+        # transformers (main, December 2026) maps it to qwen4_exp_text, built from qwen3_5_moe_text.
+        "qwen4_moe_text",
         # Keyed by class name: Qwen3-Omni MoE thinkers alias a dense thinker that peft skips.
         "Qwen3OmniMoeThinkerForConditionalGeneration",
         "Qwen3OmniMoeThinkerModel",
@@ -13959,16 +14233,96 @@ def _is_rocm_torch(torch) -> bool:
     )
 
 
+def _int_mm_tn_parity(out_dtype, device) -> bool:
+    import torch
+
+    gen = torch.Generator().manual_seed(0)
+    cases = (
+        (37, 256, 136, False, 0),
+        (128, 512, 64, False, 0),
+        (64, 256, 72, True, 0),
+        (96, 4096, 136, False, 8),
+    )
+    for m, k, n, a_col, offset in cases:
+        a = torch.randint(-128, 128, (m, k), dtype = torch.int8, generator = gen, device = "cpu")
+        w = torch.randint(-128, 128, (n + offset, k), dtype = torch.int8, generator = gen, device = "cpu")
+        if offset:
+            a[0].fill_(127)
+            a[0, 0] = 126
+            w[offset].fill_(127)  # one odd output past 2 ** 24 (66064257): an fp32 GEMM rounds it
+        ref = a.to(torch.int64) @ w[offset:].to(torch.int64).t()
+        a_dev = a.t().contiguous().to(device).t() if a_col else a.to(device)
+        got = out_dtype(torch.ops.aten.mm.default, torch.int32, a_dev, w.to(device)[offset:].t())
+        if not torch.equal(got.cpu().to(torch.int64), ref):
+            return False
+    return True
+
+
 def _make_safe_int_mm(mod, original):
-    """A FULL copy of torchao 0.17.0's body, not a wrapper: its very first statement IS the probe."""
     import torch
 
     out_dtype = mod.out_dtype
     dynamo_is_compiling = mod.dynamo_is_compiling
-    # ROCm (hipBLASLt) keeps torchao's row-major copy; the TN layout below is only checked on cuBLASLt.
-    keep_transposed = os.environ.get(
-        _TORCHAO_INT_MM_TRANSPOSED_ENV, "1"
-    ).strip() != "0" and not _is_rocm_torch(torch)
+    keep_transposed = os.environ.get(_TORCHAO_INT_MM_TRANSPOSED_ENV, "1").strip() != "0"
+    # ROCm takes the TN layout only on RDNA3/3.5/4, where Studio's native int8 GEMMs already run TN
+    rocm = _is_rocm_torch(torch)
+    rocm_tn: dict = {}
+    rocm_tn_bad: set = set()
+    rdna_archs = (
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+    )
+    import threading
+
+    rocm_lock = threading.Lock()
+
+    def is_oom(exc) -> bool:
+        text = str(exc)
+        return (
+            isinstance(exc, torch.cuda.OutOfMemoryError)
+            or "out of memory" in text
+            or "ALLOC_FAILED" in text
+        )
+
+    def rocm_tn_ok(device) -> bool:
+        try:
+            with torch.cuda.device(device):
+                if torch.cuda.is_current_stream_capturing():
+                    return False
+        except Exception:
+            return False
+        key = (device.type, device.index)
+        ok = rocm_tn.get(key)
+        if ok is not None:
+            return ok
+        if getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)():
+            return False  # a tracing / dispatch mode would fail the check: copy now, check on an eager call
+        with rocm_lock:
+            ok = rocm_tn.get(key)
+            if ok is not None:
+                return ok
+            try:
+                props = torch.cuda.get_device_properties(device)
+                arch = ""
+                for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+                    arch = str(getattr(props, attr, "") or "").split(":")[0].strip().lower()
+                    if arch:
+                        break
+                ok = arch in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
+            except Exception as exc:
+                if is_oom(exc):
+                    return False  # OOM says nothing about the layout: check again later
+                ok = False
+            rocm_tn[key] = ok
+        return ok
 
     @functools.wraps(original)
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
@@ -13994,16 +14348,39 @@ def _make_safe_int_mm(mod, original):
                 input.device
             )
 
-        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
-        if not mat2.is_contiguous() and not (keep_transposed and mat2.t().is_contiguous()):
-            mat2 = mat2.contiguous()  # silently gives incorrect result without this
-        if (not input.is_contiguous()) and (
-            input.shape[0] % 8 != 0
-        ):  # gives cryptic error without this
+        if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
             input = input.contiguous()
+        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
+        if not mat2.is_contiguous() and not (
+            keep_transposed
+            and mat2.t().is_contiguous()
+            and (
+                not rocm
+                or (
+                    input.shape[0] > 16
+                    and (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                    not in rocm_tn_bad
+                    and rocm_tn_ok(mat2.device)
+                )
+            )
+        ):
+            mat2 = mat2.contiguous()  # silently gives incorrect result without this
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
-        except Exception:
+        except Exception as exc:
+            if rocm and is_oom(exc):
+                raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
+            if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
+                # no TN solution here: the exact row-major retry (the fp32 fallback below is not exact)
+                rocm_tn_bad.add(
+                    (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                )
+                row_major = mat2 = mat2.contiguous()
+                try:
+                    return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
+                except Exception as retry_exc:
+                    if is_oom(retry_exc):
+                        raise
             # H100 float8: "addmm_cuda" not implemented for 'Float8_e4m3fn'
             return torch.matmul(input.to(torch.float32), mat2.to(torch.float32)).to(torch.int32)
 

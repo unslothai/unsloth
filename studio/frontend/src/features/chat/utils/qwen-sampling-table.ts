@@ -40,11 +40,27 @@ function bareModelId(checkpoint: string): string {
   return checkpoint;
 }
 
+export function isPresenceBumpQwen(modelId: string): boolean {
+  return PRESENCE_BUMP_QWEN.test(bareModelId(modelId).toLowerCase());
+}
+
 export function resolveQwenThinkingParams(
   checkpoint: string,
   thinkingOn: boolean,
+  variant?: string | null,
 ): QwenThinkingParams | null {
   const normalized = bareModelId(checkpoint).toLowerCase();
+  if (/(?:^|[^a-z0-9])qwen4(?:$|[^a-z0-9])/.test(normalized)) {
+    const lowBit = /(?:^|[-_./\\:\s])(?:ud-)?(?:iq1_s|iq1_m|iq2_xxs)(?:$|[-_.\s])/i;
+    const smallQuant = lowBit.test(variant ?? "") || lowBit.test(normalized);
+    return {
+      temperature: thinkingOn ? 1 : 0.7,
+      topP: thinkingOn ? 0.95 : 0.8,
+      topK: 20,
+      minP: smallQuant ? 0.01 : 0,
+      presencePenalty: thinkingOn && !smallQuant ? 0 : 1.5,
+    };
+  }
   if (!normalized.includes("qwen3")) {
     return null;
   }

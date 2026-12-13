@@ -25,6 +25,7 @@ function render(markdown: string, baseUrl: string | null = BASE) {
         rehypePlugins: withLiteralUnknownTags(
           {},
           baseUrl ? [[rehypeReadmeUrls, { baseUrl }]] : [],
+          { dataImages: true },
         ),
       },
       markdown,
@@ -96,4 +97,27 @@ test("unsafe schemes stay blocked", () => {
   );
   assert.ok(!html.includes("javascript:"), html);
   assert.ok(!html.includes("data:text/html"), html);
+});
+
+test("inline data: image icons in a card render instead of being blocked", () => {
+  // LiquidAI/LFM3-1.7B-GGUF draws its API / Try / Docs / Blog icons this way (#21234).
+  const icon =
+    "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22%3E%3Cpath d=%22m8 6-6 6%22/%3E%3C/svg%3E";
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
+  for (const markdown of [
+    `<p align="center"><a href="https://console.liquid.ai/"><img src="${icon}" width="16" height="16" alt="" aria-hidden="true"><span>API</span></a></p>`,
+    `<img src="${png}" alt="dot">`,
+    `![dot](${png})`,
+  ]) {
+    const html = render(markdown);
+    assert.ok(!html.includes("Image blocked"), html);
+    assert.match(html, /<img[^>]* src="data:image\//, html);
+  }
+  const link = render(`[x](${png})`);
+  assert.ok(!link.includes('href="data:'), link);
+  assert.match(
+    render('<img src="data:application/octet-stream;base64,AA==" alt="bin">'),
+    /Image blocked: bin/,
+  );
 });

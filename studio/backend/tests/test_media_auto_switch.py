@@ -219,6 +219,48 @@ def test_the_index_is_keyed_by_task(catalog, tmp_path):
     assert mas.resolve_local_media_model("unsloth/Wan2.2", task = mas.IMAGE_TASK) is None
 
 
+def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
+    import core.inference.media_model_index as mmi
+
+    for name, task in (("flux", mas.IMAGE_TASK), ("wan", mas.VIDEO_TASK), ("sd", mas.IMAGE_TASK)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model_index.json").write_text("{}")
+        catalog.append(_info(f"org/{name}", tmp_path / name, task = task))
+    weights = tmp_path / "z-image-Q4_K_M.gguf"
+    weights.write_bytes(b"\0")
+    catalog.append(_info("z-image", weights, task = mas.IMAGE_TASK, model_format = "gguf"))
+    catalog.append(_info("org/llm", tmp_path, task = None))
+    scans = []
+    rows = models_route.collect_local_models
+    monkeypatch.setattr(
+        models_route,
+        "collect_local_models",
+        lambda root, **kw: (scans.append(1), rows(root, **kw))[1],
+    )
+
+    resolved = []
+    resolve = mmi._resolve_load_dir
+    monkeypatch.setattr(
+        mmi, "_resolve_load_dir", lambda path: (resolved.append(path.name), resolve(path))[1]
+    )
+
+    assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["org/flux", "org/sd", "z-image"]
+    assert sorted(resolved) == ["flux", "sd", "z-image-Q4_K_M.gguf"]
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
+    assert len(scans) == 1
+    assert resolved[3:] == ["wan"]
+    mmi.invalidate_index()
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
+    assert len(scans) == 2
+    mmi.invalidate_index()
+    scans.clear()
+    for task in (mas.IMAGE_TASK, mas.VIDEO_TASK):
+        alone = mmi._mark_ambiguous_builds(mmi._build_index(task))
+        assert mmi._cached_index(task) == alone
+    # one walk per fresh build, and one shared by both cached lookups
+    assert len(scans) == 3
+
+
 def test_what_the_index_refuses_to_advertise(catalog, tmp_path):
     half = tmp_path / "half"
     half.mkdir()

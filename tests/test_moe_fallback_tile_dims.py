@@ -51,6 +51,8 @@ def ac(monkeypatch):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
+    # Tile dims only: the ROCm fallback dW warps have their own test (test_moe_rocm_fallback_dw_warps.py).
+    monkeypatch.setattr(module, "_rocm_fallback_dw_warps", lambda configs, dtype = None: configs)
     yield module
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
@@ -143,6 +145,7 @@ def test_1408_backward_k_shrinks(ac):
 
 def test_heuristic_dw_widens_n_when_k_leaves_64(ac, monkeypatch):
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
+    monkeypatch.setattr(ac, "_device_smem_per_block", lambda *a, **k: None)
     # gpt-oss-20b: GEMM1 N = 5760, K = 2880 -> dW 64 x 128 x 64 at 3 stages; fwd / dX tiles unchanged.
     fwd, dx, dw = ac._get_heuristic_configs(n_dim = 5760, k_dim = 2880)
     assert _tiles((fwd, dx)) == ((64, 128, 64, 8, 3), (64, 64, 64, 8, 4))
@@ -261,6 +264,8 @@ def test_smem_limit_follows_the_current_device(ac, monkeypatch):
 
     limits = {0: 166912, 1: 101376}
     current = {"index": 0}
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current["index"])
     monkeypatch.setattr(
         torch.cuda,

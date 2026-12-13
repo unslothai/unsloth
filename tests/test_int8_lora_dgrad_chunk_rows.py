@@ -39,3 +39,60 @@ def test_wide_layers_keep_the_16bit_base():
     assert "int32-safe" in why(wide, 4096)
     assert "int32-safe" in why(4096, wide)
     assert "int32-safe" not in why(4096, IL._INT32_SAFE_REDUCE)
+
+
+def _fake_cuda(monkeypatch, free, total, reserved, allocated, fraction):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free, total))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: reserved)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated)
+    if fraction is None:
+        monkeypatch.delattr(torch.cuda, "get_per_process_memory_fraction", raising = False)
+    else:
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_per_process_memory_fraction",
+            lambda device = None: fraction,
+            raising = False,
+        )
+
+
+def test_free_bytes_respect_the_process_memory_fraction(monkeypatch):
+    # set_per_process_memory_fraction(0.25) on a 16 GB card with 12 GB free: this process may use 4 GB, 3.5 GB in use.
+    gb = 1 << 30
+    total, allocated = 16 * gb, 3 * gb + gb // 2
+    _fake_cuda(
+        monkeypatch,
+        free = 12 * gb,
+        total = total,
+        reserved = allocated,
+        allocated = allocated,
+        fraction = 0.25,
+    )
+    usable = int(total * 0.25) - allocated
+    assert IL._free_device_bytes(0) == usable
+    N, K = 2560, 9728
+    rows = IL._dgrad_chunk_rows(16384, N, K, IL._free_device_bytes(0))
+    assert rows * (N + 4 * K) <= usable // IL._DGRAD_FREE_SHARE
+
+
+@pytest.mark.parametrize("fraction", [None, 1.0])
+def test_free_bytes_without_a_fraction_cap(monkeypatch, fraction):
+    gb = 1 << 30
+    _fake_cuda(
+        monkeypatch, free = 12 * gb, total = 16 * gb, reserved = 2 * gb, allocated = gb, fraction = fraction
+    )
+    assert IL._free_device_bytes(0) == 13 * gb
+
+
+def test_attach_refuses_layers_wider_than_int32_safe_width(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(IL, "_INT32_SAFE_REDUCE", 2 * IL.GROUP)
+    lin = torch.nn.Linear(4 * IL.GROUP, IL.GROUP, bias = False, dtype = torch.float16).requires_grad_(
+        False
+    )
+    with pytest.raises(ValueError, match = "int32-safe"):
+        IL.attach_int8_lora_base(lin, offload = False)
+    assert "_unsloth_fp8_lora" not in lin.__dict__
