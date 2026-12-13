@@ -90,7 +90,9 @@ def _load_decoder(vae_path: str) -> Any:
     from safetensors.torch import load_file
 
     st = os.stat(vae_path)
-    key = (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns)
+    fold = _fold_enabled()
+    # The fold switch is part of the key, so a same-process toggle never reuses the other decoder.
+    key = (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns, fold)
     with _LOCK:
         vae = _CACHE.get(key)
         if vae is not None:
@@ -105,7 +107,7 @@ def _load_decoder(vae_path: str) -> Any:
         vae.encoder = None
         vae.quant_conv = None
         vae = vae.to(memory_format = torch.channels_last)
-        if _fold_enabled():
+        if fold:
             _fold_upsamplers(vae)
         _CACHE.clear()
         _CACHE[key] = vae
