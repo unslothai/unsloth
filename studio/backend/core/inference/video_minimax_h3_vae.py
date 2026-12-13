@@ -506,7 +506,15 @@ def _is_oom(exc: BaseException) -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
-    return "out of memory" in str(exc).lower()
+    from .diffusion_rocm_triton_conv3d import _hip_oom
+
+    # Triton's HIP launcher raises a plain RuntimeError, sometimes only "hipErrorOutOfMemory"
+    return _hip_oom(exc) or "out of memory" in str(exc).lower()
+
+
+def _consume_launch_error() -> None:
+    from .host_pinning import consume_cuda_error
+    consume_cuda_error()
 
 
 def _guarded(fast: Any, stock: Any, label: str) -> Any:
@@ -518,6 +526,8 @@ def _guarded(fast: Any, stock: Any, label: str) -> Any:
         try:
             return fast(self, *args, **kwargs)
         except Exception as exc:  # noqa: BLE001
+            # a failed HIP launch leaves its error pending: the caller's retry or the stock launch would raise it
+            _consume_launch_error()
             if _is_oom(exc):
                 raise
             # the stock path rejects this input too: caller's error, keep the fast path

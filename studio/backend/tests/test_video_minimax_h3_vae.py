@@ -733,6 +733,55 @@ def test_an_oom_in_the_fused_path_is_not_masked():
     assert not getattr(holder, "_unsloth_fast_failed", False)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hipErrorOutOfMemory",
+        "HIP error: hipErrorOutOfMemory",
+        "Triton Error [HIP]:  Code: 2, Messsage: out of memory",
+    ],
+)
+def test_a_hip_allocation_refusal_in_the_fused_path_reaches_the_caller(monkeypatch, text):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    calls = []
+
+    def fast(self, x):
+        raise RuntimeError(text)
+
+    def stock(self, x):
+        calls.append("stock")
+        return x
+
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError):
+        H._guarded(fast, stock, "decoder")(holder, 1)
+    assert calls == [], "the stock decoder must not run on a card that just refused an allocation"
+    assert not getattr(
+        holder, "_unsloth_fast_failed", False
+    ), "a transient refusal must keep the fast path"
+    assert consumed == [1], "the refusal must not stay pending for the caller's single-tile retry"
+
+
+def test_a_failed_fused_launch_clears_the_pending_error_before_the_stock_path(monkeypatch):
+    from core.inference import host_pinning
+
+    order = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: order.append("consume"))
+
+    def fast(self, x):
+        raise RuntimeError("Triton Error [HIP]:  Code: 98, Messsage: invalid device function")
+
+    def stock(self, x):
+        order.append("stock")
+        return x + 1
+
+    assert H._guarded(fast, stock, "decoder")(types.SimpleNamespace(), 1) == 2
+    assert order == ["consume", "stock"]
+
+
 def test_the_fp16_encoder_falls_back_to_the_stock_encoder(monkeypatch):
     vae = _tiny_vae()
     ref_vae = copy.deepcopy(vae)
