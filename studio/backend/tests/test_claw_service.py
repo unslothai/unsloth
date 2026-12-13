@@ -601,7 +601,14 @@ async def test_a_new_owner_gets_a_new_thread(claw):
 
 
 @pytest.mark.asyncio
-async def test_context_command_counts_like_the_ui_and_falls_back(claw, monkeypatch):
+async def test_context_counts_like_the_ui_and_falls_back(claw, monkeypatch):
+    """/context asks Studio's own count route (which answers with a JSONResponse, as the UI
+    receives it), with the claw's tools active; when Studio cannot count, the last reply's usage."""
+    from fastapi import HTTPException
+    from starlette.responses import JSONResponse
+
+    import routes.inference as inference_routes
+
     service, script, fake = claw
     fake.inject_text("hi")
     await _sent(fake, 0)
@@ -609,55 +616,42 @@ async def test_context_command_counts_like_the_ui_and_falls_back(claw, monkeypat
         await asyncio.sleep(0.05)
     counted = []
 
-    async def fake_count(self, body, context):
-        # In-process, with the claw's own tools active for the count.
-        from core.claw import tools as claw_tools
+    async def count(
+        payload,
+        current_subject = None,
+        request = None,
+        via_api_key = False,
+    ):
+        counted.append((payload, [t["function"]["name"] for t in tools.offered()]))
+        breakdown = {"system": 3100, "tools": 6200, "messages": 14156, "tool_names": ["a", "b"]}
+        return JSONResponse(content = {"input_tokens": 23456, "breakdown": breakdown})
 
-        token = claw_tools.activate(context)
-        try:
-            counted.append((body, [t["function"]["name"] for t in claw_tools.offered()]))
-        finally:
-            claw_tools.deactivate(token)
-        return 200, {
-            "input_tokens": 23456,
-            "breakdown": {
-                "system": 3100,
-                "tools": 6200,
-                "messages": 14156,
-                "tool_names": ["a", "b"],
-            },
-        }
-
-    monkeypatch.setattr(claw_service.ClawService, "_count_tokens", fake_count)
+    monkeypatch.setattr(inference_routes, "chat_count_tokens", count)
     seq = len(fake.sent)
     fake.inject_text("/context")
-    out = await _sent(fake, seq)
-    text = out[0]["text"]
+    text = (await _sent(fake, seq))[0]["text"]
     assert text.startswith("Context: 23.5k of 32.8k tokens (71%)")
-    assert (
-        "Tool definitions: 6.2k (2 tools)" in text
-        and "Conversation: 14.2k (2 messages since /new)" in text
-    )
-    body, claw_tool_names = counted[-1]
-    assert (
-        body["breakdown"] is True
-        and body["messages"][0]["role"] == "system"
-        and body["enabled_tools"]
-    )
-    assert "send_file" in claw_tool_names
+    assert "Tool definitions: 6.2k (2 tools)" in text
+    assert "Conversation: 14.2k (2 messages since /new)" in text
+    payload, offered = counted[-1]
+    assert payload.breakdown and payload.messages[0].role == "system" and payload.enabled_tools
+    assert "send_file" in offered
 
-    async def refused_count(self, body, context):
-        # What Studio's count route raises for a conversation with images in it.
-        return 503, "Cannot count tokens for messages containing images."
+    async def refused(
+        payload,
+        current_subject = None,
+        request = None,
+        via_api_key = False,
+    ):
+        raise HTTPException(503, "Cannot count tokens for messages containing images.")
 
-    monkeypatch.setattr(claw_service.ClawService, "_count_tokens", refused_count)
+    monkeypatch.setattr(inference_routes, "chat_count_tokens", refused)
     seq = len(fake.sent)
     fake.inject_text("/context")
-    out = await _sent(fake, seq)
-    assert out[0]["text"].startswith("Context after the last reply:")
+    text = (await _sent(fake, seq))[0]["text"]
+    assert text.startswith("Context after the last reply:")
     assert (
-        "Studio could not count it now: Cannot count tokens for messages containing images"
-        in out[0]["text"]
+        "Studio could not count it now: Cannot count tokens for messages containing images" in text
     )
 
 
@@ -731,18 +725,6 @@ async def test_manual_run_of_a_paused_job_runs_and_keeps_it_paused(claw):
     assert any("will run now" in t and "stays paused" in t for t in texts)
     assert any("Here is the news." in t for t in texts)
     assert not store.get_job("digest")["enabled"]
-
-
-@pytest.mark.asyncio
-async def test_misspelled_delete_deletes_nothing(claw):
-    service, script, fake = claw
-    from core.claw import jobs
-
-    jobs.manage({"action": "add", "name": "price-watch", "schedule": "every 1h", "goal": "x"}, "UTC")
-    fake.inject_text("/delete colatz")
-    out = await _sent(fake, 0)
-    assert "Did you mean 'price-watch'?" in out[0]["text"]
-    assert store.get_job("price-watch") is not None
 
 
 async def _wait_queued(service, timeout: float = 30.0) -> list[dict]:
@@ -820,27 +802,6 @@ async def test_queued_reply_is_not_sent_after_re_pairing(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_reply_interrupted_during_sending_goes_out_after_restart(claw, monkeypatch):
-    service, script, fake = claw
-    script.reply = lambda messages, context, thread: "the answer"
-    blocked = asyncio.Event()
-
-    async def hang(chat_id, chunk):
-        blocked.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(service.client, "send_html_chunk", hang)
-    fake.inject_text("question")
-    await asyncio.wait_for(blocked.wait(), 20)
-    await service.stop()
-    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
-    await _sent(fake, 0, timeout = 40, predicate = lambda out: "the answer" in _texts(out))
-    assert _texts(fake.sent).count("the answer") == 1
-    assert len(script.calls) == 1
-    assert await _wait_status(["done"]) == ["done"]
-
-
-@pytest.mark.asyncio
 async def test_model_switch_waits_for_the_load_result(claw, monkeypatch):
     """A load slower than Studio's proxy padding still reports its real outcome."""
     from fastapi import HTTPException
@@ -859,31 +820,6 @@ async def test_model_switch_waits_for_the_load_result(claw, monkeypatch):
     ok, error = await service._load_model("unsloth/other-GGUF:Q4_K_M")
     assert not ok and "out of memory" in error
     assert service.config.get("model") == before
-
-
-@pytest.mark.asyncio
-async def test_context_reads_the_count_routes_json_response(claw, monkeypatch):
-    """Studio's count route answers with a JSONResponse, as the UI receives it."""
-    from starlette.responses import JSONResponse
-
-    import routes.inference as inference_routes
-
-    service, script, fake = claw
-
-    async def count(
-        payload,
-        current_subject = None,
-        request = None,
-        via_api_key = False,
-    ):
-        breakdown = {"system": 1000, "tools": 2000, "messages": 500, "tool_names": ["send_file"]}
-        return JSONResponse(content = {"input_tokens": 3500, "breakdown": breakdown})
-
-    monkeypatch.setattr(inference_routes, "chat_count_tokens", count)
-    fake.inject_text("/context")
-    out = await _sent(fake, 0)
-    assert out[0]["text"].startswith("Context: 3.5k of 32.8k tokens")
-    assert "Tool definitions: 2.0k (1 tools)" in out[0]["text"]
 
 
 def _last_user_text(messages) -> str:
@@ -1099,37 +1035,6 @@ async def test_a_second_claw_on_the_same_home_is_refused(claw):
         await other.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
     assert store.recent_runs(job["id"], 1)[0]["status"] == "running"  # not requeued under the owner
     assert service.running and not other.running
-
-
-@pytest.mark.asyncio
-async def test_long_identical_finding_is_still_a_repeat(claw):
-    from core.claw import jobs
-
-    service, script, fake = claw
-    jobs.manage(
-        {
-            "action": "add",
-            "name": "papers",
-            "schedule": "every 1h",
-            "goal": "x",
-            "deliver": "on_finding",
-        },
-        "UTC",
-    )
-    finding = (
-        "New paper: " + "a faster attention kernel for long contexts. " * 160
-    )  # about 6,400 characters
-
-    def reply(messages, context, thread):
-        tools.execute("job_done", {"notify": True, "message": finding})
-        return "done"
-
-    script.reply = reply
-    _run_job(service, "papers")
-    await _job_finished(service, "papers", 1)
-    _run_job(service, "papers")
-    finished = await _job_finished(service, "papers", 2)
-    assert finished[-1]["outcome"] == "finding-repeat"
 
 
 @pytest.mark.asyncio

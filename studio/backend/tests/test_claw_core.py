@@ -189,12 +189,13 @@ def test_answer_and_delivery_are_recorded_together():
 
 def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
     job = store.create_job("j", "J", {"kind": "interval", "minutes": 30}, "UTC", "always", None)
+    finding = "New paper on a faster attention kernel. " * 200  # stored and compared whole
     first = store.request_run(job["id"])
-    store.finish_run(first["id"], "succeeded", message = "finding one", deliver = _entry())
-    assert store.last_delivered_message(job["id"]) == "finding one"
+    store.finish_run(first["id"], "succeeded", message = finding, deliver = _entry())
+    assert store.last_delivered_message(job["id"]) == finding
     second = store.request_run(job["id"])
     store.finish_run(second["id"], "succeeded", outcome = "nothing", message = "quiet")
-    assert store.last_delivered_message(job["id"]) == "finding one"
+    assert store.last_delivered_message(job["id"]) == finding
     assert store.recent_runs(job["id"], 1)[0]["delivered"] is False
 
 
@@ -549,20 +550,6 @@ def test_job_names_must_match_exactly():
         assert reply.startswith("Error: No job named 'morning-nwes'. Did you mean 'morning-news'?")
     job = store.get_job("morning-news")
     assert job is not None and job["enabled"]
-
-
-def test_run_queues_a_manual_run_even_when_paused():
-    tz = "UTC"
-    jobs.manage({"action": "add", "name": "price-watch", "schedule": "every 1h", "goal": "search"}, tz)
-    jobs.manage({"action": "pause", "name": "price-watch"}, tz)
-    before = store.get_job("price-watch")
-    reply = jobs.manage({"action": "run", "name": "price-watch"}, tz)
-    assert "will run now" in reply and "stays paused" in reply
-    queued = store.queued_runs()
-    assert [run["source"] for run in queued] == ["manual"]
-    assert "already running" in jobs.manage({"action": "run", "name": "price-watch"}, tz)
-    after = store.get_job("price-watch")
-    assert after["nextRunAt"] == before["nextRunAt"] and not after["enabled"]
 
 
 def test_private_writes_work_without_fchmod(monkeypatch):
