@@ -176,7 +176,6 @@ def _case_replay(rank, world, tmp, head, overrides):
 
 
 def _case_keep(rank, world, tmp, head, overrides):
-    """recompute=False keeps each chunk's local logits: one projection per chunk, same loss and grads."""
     from torch.distributed.device_mesh import init_device_mesh
 
     model = _build(head, overrides)
@@ -330,7 +329,6 @@ def test_vocab_ce_backward_replays_no_row_reductions(head):
 def test_vocab_ce_without_recompute_projects_once_and_matches(head):
     for rank, res in enumerate(_spawn(2, case = _case_keep, head = head, overrides = {})):
         replay, keep = res[True], res[False]
-        # Chunks of the kept rows: the replay path projects each one twice (forward + backward), keep once.
         assert keep["projections"] > 0 and replay["projections"] == 2 * keep["projections"], (
             rank,
             replay["projections"],
