@@ -1359,7 +1359,6 @@ def _unwrap_forward(forward):
 
 
 def _delegate_target(forward, source):
-    """The module-level function a compiled `return f(self, ...)` forward delegates to, else None."""
     try:
         tree = ast.parse(textwrap.dedent(source))
     except SyntaxError:

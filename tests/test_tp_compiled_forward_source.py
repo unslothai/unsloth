@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks must follow a zoo-compiled forward's delegation, which plain CPU loads never produce."""
-
 import importlib.util
 import os
 import pathlib
