@@ -27,12 +27,14 @@ export function parseSampling(
     : null;
 }
 
-/** The pair's other language when the text is in one of them, else null. */
+/** The pair's other language when the text is in one of them, else null.
+ * A pair the model cannot translate both ways does nothing, rather than landing on a fallback. */
 export function bidirectionalTarget(
   pair: LanguagePair,
   detected: string | null,
+  translates: (code: string) => boolean = () => true,
 ): string | null {
-  if (!detected || pair[0] === pair[1]) return null;
+  if (!detected || pair[0] === pair[1] || !pair.every(translates)) return null;
   if (detected === pair[0]) return pair[1];
   if (detected === pair[1]) return pair[0];
   return null;

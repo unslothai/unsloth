@@ -184,6 +184,17 @@ test("Copy after translating puts the finished result on the clipboard", async (
   assert.deepEqual(clipboard, ["FR:Hello"]);
 });
 
+test("a result from other sampling reads as stale and is not the current attempt", async () => {
+  state().setSource("Hello");
+  await state().translate();
+  assert.equal(translationIsStale(state()), false);
+  state().setPrefs({ temperature: 0.3 });
+  assert.equal(translationIsStale(state()), true);
+  assert.notEqual(state().attempt.sampling, JSON.stringify({ temperature: 0.3 }));
+  state().setPrefs({ temperature: null });
+  assert.equal(translationIsStale(state()), false);
+});
+
 test("temperature and top-p overrides reach the run only when set", async () => {
   const seen: (Record<string, number> | undefined)[] = [];
   runner = async (options) => {

@@ -40,7 +40,11 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ICON_ACTION } from "./icon-action";
-import { translateLanguageLabel, translateLanguagesFor } from "./languages";
+import {
+  TRANSLATE_LANGUAGES,
+  translateLanguageLabel,
+  translatesLanguage,
+} from "./languages";
 import { CHAT_TRANSLATE_SAMPLING, translateModelSampling } from "./models";
 import {
   SAMPLING_RANGE,
@@ -183,13 +187,18 @@ function LanguagePairPicker() {
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   const languages = useMemo(
     () =>
-      translateLanguagesFor(dedicated)
+      // A pick Hy-MT cannot translate stays listed, so the picker still names it.
+      TRANSLATE_LANGUAGES.filter(
+        (language) =>
+          translatesLanguage(language.code, dedicated) ||
+          pair.includes(language.code),
+      )
         .map((language) => ({
           code: language.code,
           label: translateLanguageLabel(language, locale),
         }))
         .sort((a, b) => a.label.localeCompare(b.label, locale)),
-    [locale, dedicated],
+    [locale, dedicated, pair],
   );
   const picker = (index: 0 | 1, label: string) => (
     <Select

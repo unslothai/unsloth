@@ -186,6 +186,7 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  samplingKey,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -1326,10 +1327,19 @@ export function TranslatePage() {
   // Read from the store: a target picked by hand stays until the detected language changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
-    const target = bidirectionalTarget(prefs.languagePair, detected);
+    const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
+      translatesLanguage(code, dedicatedLanguages),
+    );
     if (target && target !== useTranslateStore.getState().prefs.target)
       setTarget(target);
-  }, [prefs.bidirectional, prefs.from, prefs.languagePair, detected, setTarget]);
+  }, [
+    prefs.bidirectional,
+    prefs.from,
+    prefs.languagePair,
+    detected,
+    dedicatedLanguages,
+    setTarget,
+  ]);
   const stale = translationIsStale({ result, source, prefs });
   const subtitleFormat = useMemo(
     () =>
@@ -1413,6 +1423,7 @@ export function TranslatePage() {
       attempt.tone === prefs.tone &&
       attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
+      attempt.sampling === samplingKey(prefs) &&
       attempt.modelKey === modelKey
     ) {
       return;

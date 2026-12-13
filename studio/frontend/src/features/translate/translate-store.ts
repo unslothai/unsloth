@@ -105,6 +105,7 @@ type Result = {
   modelKey: string;
   custom: string | null;
   customName: string | null;
+  sampling: string;
 };
 
 type TranslateState = {
@@ -399,7 +400,15 @@ function resultOf(
       prefs.modelId === CUSTOM_TRANSLATE_MODEL
         ? (prefs.customModel?.name ?? null)
         : null,
+    sampling: samplingKey(prefs),
   };
+}
+
+/** Compared like the other settings: a result from other sampling is not the current one. */
+export function samplingKey(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): string {
+  return JSON.stringify(samplingOverrides(prefs));
 }
 
 export function customPromptOf(
@@ -980,6 +989,7 @@ export function translationIsStale(
       result.tone !== prefs.tone ||
       result.keepNames !== prefs.keepNames ||
       result.custom !== customPromptOf(prefs) ||
+      result.sampling !== samplingKey(prefs) ||
       result.modelKey !== translateModelKey(prefs.modelId, prefs.customModel))
   );
 }

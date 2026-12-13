@@ -27,6 +27,13 @@ test("bidirectional target is the pair's other language", () => {
   assert.equal(bidirectionalTarget(["en", "en"], "en"), null);
 });
 
+test("a pair the model cannot translate both ways switches nothing", () => {
+  const hyMt = (code: string) => code !== "sw";
+  assert.equal(bidirectionalTarget(["en", "sw"], "en", hyMt), null);
+  assert.equal(bidirectionalTarget(["en", "sw"], "sw", hyMt), null);
+  assert.equal(bidirectionalTarget(["en", "zh"], "en", hyMt), "zh");
+});
+
 test("picking the other side's language swaps the pair", () => {
   assert.deepEqual(withPairLanguage(["en", "zh"], 0, "fr"), ["fr", "zh"]);
   assert.deepEqual(withPairLanguage(["en", "zh"], 0, "zh"), ["zh", "en"]);
