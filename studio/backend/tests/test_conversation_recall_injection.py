@@ -1822,7 +1822,7 @@ def test_a_turn_sent_with_its_recall_block_still_counts_as_kept():
     assert llama_cpp._branch_boundary_anchor(fitted, branch) == "kept question"
 
 
-def test_a_full_recall_room_drops_only_the_previous_turns_block(sticky, monkeypatch):
+def test_a_full_recall_room_starts_over_once_instead_of_breaking_every_turn(sticky, monkeypatch):
     monkeypatch.setattr(
         conversation_archive,
         "recall",
@@ -1831,24 +1831,18 @@ def test_a_full_recall_room_drops_only_the_previous_turns_block(sticky, monkeypa
             [{"id": str(i)} for i in range(top_k or 1)],
         ),
     )
-    turns = []
-    sent = None
-    for question in ("first question", "second question", "third question"):
-        turns += [("user", question)]
-        sent = sticky(_summarised(*turns))["conversation"]
-        turns += [("assistant", f"answer to {question}")]
-    blocks = [
-        _chars([sent[index]]) - len(question)
-        for index, question in ((3, "first question"), (5, "second question"))
-    ]
+    turns, previous, breaks = [], None, 0
+    for turn in range(8):
+        turns += [("user", f"question {turn}")]
+        sent = sticky(_summarised(*turns), budget = 6_000)["conversation"]
+        blocks = [m for m in sent if "<recalled_conversation>" in _text(m)]
+        if previous is not None and sent[: len(previous)] != previous:
+            breaks += 1
+            assert blocks == [sent[-1]], "a break must start over, not keep older blocks"
+        previous = sent
+        turns += [("assistant", f"answer {turn}")]
 
-    fourth = sticky(_summarised(*turns, ("user", "fourth question")), budget = sum(blocks) + 1000)[
-        "conversation"
-    ]
-
-    assert fourth[:7] == sent[:7]
-    assert fourth[7] == {"role": "user", "content": "third question"}
-    assert "passage 0 about fourth question" in _text(fourth[-1])
+    assert 0 < breaks <= 4
 
 
 def test_a_repeated_exchange_later_on_gets_its_own_lookup(sticky, monkeypatch):

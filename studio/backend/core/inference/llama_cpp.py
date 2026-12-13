@@ -2454,23 +2454,28 @@ def _archive_and_recall(
             )
 
         def assemble(blocks: dict[str, dict]):
-            room = budget
+            room = min(budget, _kept_recall_cap())
             pinned = {index for index in attached if keys[index] in blocks}
             earlier = [
                 index
                 for index in sorted(keys)
                 if index != newest and index not in pinned and keys[index] in blocks
             ]
-            held = sum(blocks[keys[index]]["cost"] for index in earlier[:-1])
             found = None
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
                 if reused is not None and reused["cost"] <= room:
                     found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
                 elif force_recall:
-                    found = lookup(room)
-                    if found is not None and held and room > held and (found[2] or 0) + held > room:
-                        found = lookup(room - held) or found
+                    # Every kept block stays while a full lookup still fits beside them; once one
+                    # does not, start over once rather than break at the previous turn every turn.
+                    left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
+                    if not earlier or _recall_top_k(left) >= _recall_top_k(budget):
+                        found = lookup(left if earlier else budget)
+                    if found is None and earlier:
+                        fresh = lookup(budget)
+                        if fresh is not None:
+                            found, earlier = fresh, []
             kept = {}
             updated = conversation
             if found is not None:
@@ -2516,6 +2521,14 @@ def _archive_and_recall(
     except Exception as exc:
         logger.warning("Could not archive or recall compacted turns: %s", exc)
     return result
+
+
+def _kept_recall_cap() -> int:
+    try:
+        from core.rag import config as rag_config
+        return 4 * max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
+    except Exception:
+        return 8192
 
 
 def _search_recall(
