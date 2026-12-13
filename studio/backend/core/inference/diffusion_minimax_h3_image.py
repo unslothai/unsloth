@@ -5255,6 +5255,13 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
     codes = q.qdata.reshape(-1, q.qdata.shape[-1])
     weight = self.weight
     x_scale = q.scale.reshape(-1, 1).float()
+    # Only our quantizer builds this namespace; torchao results, even asymmetric, keep full correction.
+    if type(q) is types.SimpleNamespace:
+        project = getattr(q, "_h3_fp16_project", None)
+        if project is not None:
+            out = project(self, codes, x_scale, scaled_matmul)
+            if out is not None:
+                return out.reshape(*shape[:-1], out.shape[-1])
     y = scaled_matmul(codes, weight.qdata.contiguous().t(), x_scale)
     zero_point = getattr(q, "zero_point", None)
     if zero_point is not None:

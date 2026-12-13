@@ -16483,7 +16483,7 @@ _MOE_FALLBACK_EXPERT_PATHS = tuple(
 _MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
-def _moe_expert_paths(model) -> tuple:
+def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
     """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
     decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
     stacks = {}
@@ -16493,9 +16493,8 @@ def _moe_expert_paths(model) -> tuple:
             stacks.setdefault(matched.group(1), set()).add(
                 f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
             )
-    if not stacks:
-        return _MOE_FALLBACK_EXPERT_PATHS
-    return tuple(sorted(max(stacks.values(), key = len)))
+    paths = sorted(max(stacks.values(), key = len)) if stacks else _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(path_prefix + path for path in paths)
 
 
 @functools.lru_cache(maxsize = 64)
@@ -16514,6 +16513,25 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+    """MLP leaves the regex fullmatches on any expert path (fused, per-expert, or Gemma4 sibling); None if it does not compile."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return None
+    reachable = set()
+    for path in expert_paths:
+        bare = path[: -len("experts.")]
+        blocks = [path, path + "0.", bare]
+        if not bare.endswith("mlp."):
+            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+        for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
+            if any(pattern.fullmatch(block + leaf) for block in blocks):
+                reachable.add(leaf)
+    return frozenset(reachable)
+
+
 def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     return isinstance(target_modules, str) and any(
         re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
@@ -16521,7 +16539,11 @@ def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     )
 
 
-def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
+def _moe_target_set_from_string(
+    target_modules: str,
+    model = None,
+    path_prefix: str = "",
+) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -16534,10 +16556,16 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set()
     if not targets_mlp_path:
         # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
-        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
+        return set(
+            _moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model, path_prefix))
+        )
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
-        return named
+        # A leaf named only under a sibling such as shared_expert is not expert intent.
+        reachable = _moe_regex_reachable_mlp_leaves(
+            target_modules, _moe_expert_paths(model, path_prefix)
+        )
+        return named & reachable if reachable is not None else named
     # A generic projection under an mlp path (".*mlp.*proj"): any proj occurrence that is not an attention leaf name.
     if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
         return set(_MOE_BROAD_MLP_TARGETS)
@@ -16552,6 +16580,7 @@ def get_moe_target_parameters(
     model,
     target_modules = None,
     moe_module_targets = None,
+    path_prefix: str = "",
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
@@ -16579,7 +16608,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules, model)
+        target_set = _moe_target_set_from_string(target_modules, model, path_prefix)
     else:
         target_set = {
             target

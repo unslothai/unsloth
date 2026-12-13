@@ -1327,7 +1327,12 @@ def _sharded_trainer(trainer):
     return False
 
 
-def _remap_embedding_bits(trainer, inner, state_dict):
+def _remap_embedding_bits(
+    trainer,
+    inner,
+    state_dict,
+    split_groups = None,
+):
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
@@ -1345,6 +1350,18 @@ def _remap_embedding_bits(trainer, inner, state_dict):
     for name, p in trainer.model.named_parameters():
         if p.requires_grad:
             plain[int(name not in decay)].append(p)
+    if split_groups is not None:
+        # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older ones leave it to TP.
+        import transformers.trainer as trainer_module
+        mixed = getattr(trainer_module, "has_mixed_dtensor", None)
+        if mixed is not None and mixed(p for group in plain for p in group):
+            meshes = []
+            for group in plain:
+                by_mesh = {}
+                for p in group:
+                    by_mesh.setdefault(getattr(p, "device_mesh", None), []).append(p)
+                meshes.extend(by_mesh.values())
+            plain = meshes
     parts = []
     for emb in (False, True):
         for group in plain:
@@ -1352,6 +1369,16 @@ def _remap_embedding_bits(trainer, inner, state_dict):
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
+    if split_groups is not None:
+
+        def split(layout):
+            return [
+                (group["params"], emb)
+                for ps, emb in layout
+                for group in split_groups([{"params": ps}])
+            ]
+
+        plain, parts = split(plain), split(parts)
     before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
@@ -1365,6 +1392,15 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         for i, ((ps, _), g) in enumerate(zip(before, saved))
         for p, k in zip(ps, g["params"])
     }
+    if split_groups is not None:
+        sharded = {i for i, key in state_dict["dtensor"]}
+        for ps, _ in before:
+            for p in ps:
+                i = slots[id(p)][1]
+                if i in state_dict["state"] and (i in sharded) != hasattr(p, "_local_tensor"):
+                    raise RuntimeError(
+                        "Unsloth: TP optimizer shard order differs from the checkpoint."
+                    )
     source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
     for live in inner.param_groups:
         # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.
@@ -1382,6 +1418,28 @@ def _remap_embedding_bits(trainer, inner, state_dict):
         origin.append(index)
     inner._unsloth_portable_groups = (origin, len(saved))
     return dict(state_dict, param_groups = groups)
+
+
+def _adam_backend_switch(inner, state_dict):
+    # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
+    state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
+    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+        return False
+    if _is_bnb(inner):
+        return _is_bnb_adam(inner) and all(
+            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            for v in state.values()
+        )
+    return (
+        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        and not any(g.get("amsgrad") for g in inner.param_groups)
+        and all(
+            isinstance(v, dict)
+            and {"state1", "state2"}
+            <= (v.get(_BNB_WRAPPED) if isinstance(v.get(_BNB_WRAPPED), dict) else v).keys()
+            for v in state.values()
+        )
+    )
 
 
 def install_portable_resume(trainer):
@@ -1433,7 +1491,21 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                if _adam_backend_switch(inner, state_dict):
+                    migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
+                    if migrate is not None:
+                        state_dict = migrate(state_dict)
+                    state_dict = dict(
+                        state_dict,
+                        state = {k: v for k, v in state_dict["state"].items() if v},
+                    )
+                    return _load_named(
+                        trainer.model,
+                        inner,
+                        _named_from_positional(trainer.model, inner, state_dict),
+                    )
                 from ..optimizers.cpu_offload_step import float_moments_of
+
                 state = float_moments_of(
                     inner,
                     state_dict,
