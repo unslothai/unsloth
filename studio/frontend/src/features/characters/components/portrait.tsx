@@ -5,7 +5,8 @@ import { cn } from "@/lib/utils";
 import type { CSSProperties, MouseEvent } from "react";
 import type { AvatarKind } from "../api";
 import { useAvatarUrl, useIsCutout } from "../images";
-import { assistantColor, initials, nameHue } from "./portrait-monogram";
+import { RAISED_SURFACE } from "@/features/library/surface";
+import { initials, nameHue } from "./portrait-monogram";
 
 /** Whose avatar to show: a Character, Persona or ResolvedPersona fits as is. */
 export type PortraitSubject = {
@@ -50,11 +51,10 @@ export function Portrait({
   const cutout = useIsCutout(url, allowCutout);
   const hue = nameHue(name);
   const emoji = subject.assistant?.emoji?.trim();
-  const style: CSSProperties = {
-    background: subject.assistant
-      ? assistantColor(name)
-      : `linear-gradient(150deg, hsl(${hue} 42% 62%), hsl(${(hue + 28) % 360} 46% 40%))`,
-  };
+  const neutral = Boolean(subject.assistant);
+  const style: CSSProperties | undefined = neutral
+    ? undefined
+    : { background: `linear-gradient(150deg, hsl(${hue} 42% 62%), hsl(${(hue + 28) % 360} 46% 40%))` };
   const content = url ? (
     <img
       src={url}
@@ -70,7 +70,8 @@ export function Portrait({
     <span
       aria-hidden={true}
       className={cn(
-        "flex size-full select-none items-center justify-center font-heading font-semibold leading-none text-white/95",
+        "flex size-full select-none items-center justify-center font-heading font-semibold leading-none",
+        neutral ? "text-foreground/80" : "text-white/95",
         // Sized by the frame (a container), so a monogram fills a 20px dot and a full card alike.
         variant === "card" ? "text-[30cqw]" : "text-[40cqw]",
         emoji && liftEmoji && "pb-[32%]",
@@ -81,7 +82,7 @@ export function Portrait({
   );
   const classes = cn(
     "relative block shrink-0 overflow-hidden transition-[filter,opacity] [container-type:inline-size]",
-    !cutout && "bg-muted",
+    !cutout && (neutral && !url ? RAISED_SURFACE : "bg-muted"),
     dimmed && "opacity-55 grayscale-[35%]",
     className,
   );
