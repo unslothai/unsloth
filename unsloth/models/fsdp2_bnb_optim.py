@@ -739,6 +739,10 @@ class _LocalShardMixin:
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
+        # _import_state calls init_state before the first step would resolve
+        # Trainer's per-module precision overrides (notably FP32 embeddings).
+        if not self.initialized:
+            self.check_overrides()
         slots = [
             (group, p, gindex, pindex)
             for gindex, group in enumerate(self.param_groups)
