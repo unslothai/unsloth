@@ -1273,3 +1273,30 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
     asyncio.run(inference._mlx_count_chat_tokens(payload))
 
     assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected
+
+
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        (r"{{- '<|im_start|>assistant\n' }}", False),
+        (r'{{ "<|im_start|>" ~ "assistant\n" }}', False),
+        ("<|im_start|>assistant\n<think>\n", True),
+        ("<|im_start|>assistant{{ missing.prompt }}", True),
+    ],
+)
+def test_qwen3_instruct_2507_history_does_not_force_thinking(prompt, expected):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from core.inference.mlx_inference import _template_reasons
+
+    # Trimmed from unsloth/Qwen3-4B-Instruct-2507 @ 992063681dc2.
+    template = (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}" + prompt + "{% endif %}"
+    )
+    model = "unsloth/Qwen3-4B-Instruct-2507"
+    flags = detect_reasoning_flags(template, model)
+    assert (flags["supports_reasoning"], flags["reasoning_always_on"]) == (expected, expected)
+    tokenizer = SimpleNamespace(chat_template = template)
+    assert _template_reasons(tokenizer, None, template, model) is expected
+    assert _template_reasons(tokenizer, None, template, "unsloth/Qwen3-30B-A3B-Thinking-2507")

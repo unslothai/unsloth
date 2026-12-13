@@ -3703,20 +3703,25 @@ def detect_reasoning_flags(
             flags["supports_reasoning"] = True
             _log(f"{prefix}model supports reasoning (DeepSeek thinking)")
 
-    # Hardcoded <think> or reasoning_content means thinking is always on.
-    if not flags["supports_reasoning"]:
-        if ("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl:
-            flags["supports_reasoning"] = True
-            flags["reasoning_always_on"] = True
-            _log(f"{prefix}model always reasons (<think> tags in template)")
+    from core.inference.template_capabilities import (
+        has_plain_chatml_generation_prompt,
+        template_supports_tools,
+    )
+
+    if (
+        not flags["supports_reasoning"]
+        and (("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl)
+        and not has_plain_chatml_generation_prompt(tpl, model_identifier)
+    ):
+        flags["supports_reasoning"] = True
+        flags["reasoning_always_on"] = True
+        _log(f"{prefix}model always reasons (<think> tags in template)")
 
     # preserve_thinking is an independent kwarg on some Qwen templates that keeps prior <think> blocks.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
         flags["preserve_thinking_default"] = bool(_QWEN38_MODEL_RE.search(model_identifier or ""))
         _log(f"{prefix}model supports preserve_thinking")
-
-    from core.inference.template_capabilities import template_supports_tools
 
     if isinstance(tpl, str) and template_supports_tools(tpl):
         flags["supports_tools"] = True

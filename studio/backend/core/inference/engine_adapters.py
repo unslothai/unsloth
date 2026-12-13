@@ -42,13 +42,17 @@ _SGLANG_REASONING_PARSERS = {
 }
 
 
-def reasoning_parser_for_template(template, engine):
+def reasoning_parser_for_template(
+    template,
+    engine,
+    model_identifier = None,
+):
     """Reasoning parser for the model's own thinking markup; None leaves the launch unchanged."""
-    parser = _vllm_reasoning_parser(template)
+    parser = _vllm_reasoning_parser(template, model_identifier)
     return parser if engine == "vllm" else _SGLANG_REASONING_PARSERS.get(parser, parser)
 
 
-def _vllm_reasoning_parser(template):
+def _vllm_reasoning_parser(template, model_identifier):
     if not isinstance(template, str):
         return None
     if "<|channel|>" in template and "<|message|>" in template:
@@ -69,7 +73,13 @@ def _vllm_reasoning_parser(template):
             return None
         return "deepseek_v3" if "thinking" in template.replace("think>", "") else "deepseek_r1"
     if "<|im_start|>" in template:
-        return "qwen3" if "enable_thinking" in template else "deepseek_r1"
+        if "enable_thinking" in template:
+            return "qwen3"
+        from core.inference.template_capabilities import has_plain_chatml_generation_prompt
+
+        if has_plain_chatml_generation_prompt(template, model_identifier):
+            return None
+        return "deepseek_r1"
     return None
 
 
