@@ -768,3 +768,74 @@ def test_the_replica_build_is_priced_against_the_cards_free_memory(monkeypatch, 
     else:
         _assert_split_matches(out, ref)
         assert len(built) == 1 and router.stats["sequence_splits"] == STEPS - 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["loan", "cancel", "short", "off", "fits", "still_short", "edit", "small", "lost", "rollback"],
+)
+def test_klein_split_encoder_loan(monkeypatch, case):
+    from core.inference import diffusion_flux3 as f3
+    from core.inference import diffusion_vae_oom as recovery
+
+    model = _model()
+    encoder = torch.nn.Sequential(torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(32)]))
+    pipe = f3.flux3_pipeline_class()(
+        transformer = model,
+        vae = diffusers.AutoencoderKLFlux2(
+            block_out_channels = (32,) * 4, layers_per_block = 1, norm_num_groups = 8
+        ),
+        scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
+        text_encoder = encoder,
+        tokenizer = None,
+    )
+    router, built = _router(model)
+    mg._CFG_ROUTERS[pipe] = router
+    parked, returned = [], []
+    monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
+    monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
+    monkeypatch.setattr(recovery, "_host_free_mib", lambda: 1024 if case == "short" else 8192)
+
+    def park(layer):
+        parked.append(layer)
+        if case == "rollback" and len(parked) == 3:
+            raise RuntimeError("move failed")
+
+    monkeypatch.setattr(recovery, "_to_host", park)
+    monkeypatch.setattr(recovery, "_return_to", lambda layer, device: returned.append(layer))
+
+    def room():
+        freed = len(parked) == 16 and case != "still_short"
+        if case == "lost" and parked:
+            return None, None
+        return (5000 if freed or case == "fits" else 500), 15360
+
+    try:
+        assert router.build_at_load(4096) is None
+        router.admitted_tokens = (
+            IMG - 1
+        )  # The small CPU model exercises the same larger-call check.
+        monkeypatch.setattr(router, "_secondary_free_total_mib", room)
+        side = 1024 if case == "small" else 2048
+        kwargs = dict(height = side, width = side, image = 1 if case == "edit" else None)
+        try:
+            with mg.flux3_split_room(pipe, 16, kwargs):
+                assert not parked
+                result = _loop(model)
+                if case != "rollback":
+                    assert not returned
+                if case == "cancel":
+                    raise InterruptedError
+        except InterruptedError:
+            assert case == "cancel"
+        _assert_split_matches(result, _loop(_model()))
+        assert router._lend_split_room is None
+        count = 16 if case in ("loan", "cancel", "still_short", "lost") else 0
+        assert parked == list(encoder[0])[: (3 if case == "rollback" else count)]
+        assert returned == parked[::-1]
+        assert router.stats["sequence_splits"] == (
+            STEPS if case in ("loan", "cancel", "fits") else 0
+        )
+        assert len(built) == 1
+    finally:
+        mg.uninstall_cfg_parallel(pipe)
