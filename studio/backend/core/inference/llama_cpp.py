@@ -9651,8 +9651,7 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
-# CUDA moves an op with host weights to the GPU from 32 rows. With CPU experts behind a weak
-# link, a 33-47 row prompt chunk then pays a full routed-expert upload per layer.
+# CUDA offloads host-weight ops from 32 rows; 33-47 row chunks would re-upload routed experts per layer.
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
@@ -9661,14 +9660,12 @@ _MOE_SHORT_CPU_MIN_BATCH = "48"
 def _moe_short_cpu_env(
     env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
 ) -> Optional[dict]:
-    """The child env with op offload from 48 rows; None when switched off or the threshold is inherited."""
     if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
         return None
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
-# Inkling's ngram-mod verify batch is the last sampled token plus up to 64 drafted ones. With CPU
-# experts behind a weak link, a batch of 32 or more rows uploads the routed experts per layer.
+# Verify batch = 1 sampled token + drafts; keep it under CUDA's 32-row offload or experts re-upload per layer.
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
 _INKLING_CPU_NGRAM_N = 30
 
@@ -9678,8 +9675,6 @@ def _inkling_cpu_ngram_flags(
     spec_flags,
     env: Optional[Mapping[str, str]] = None,
 ) -> Optional[list]:
-    """ngram-mod spec flags drafting at most 30 tokens, or None when switched off, not the stock
-    ngram-mod block, or the user set the offload threshold."""
     env = os.environ if env is None else env
     if (
         _moe_switch(_INKLING_CPU_NGRAM_ENV, env) == "off"
@@ -39897,10 +39892,6 @@ class LlamaCppBackend:
                         self._vocab_size or "unknown",
                     )
                     spec_flags.extend(_no_backend_draft)
-                # Inkling on a weak link: a 64-token offer moves routed expert
-                # weights back over PCIe. Keep the last sampled token + draft
-                # below CUDA's 32-row op-offload threshold. Require a full proposal
-                # before the server applies the remaining request budget.
                 if (
                     _weak_link_cpu_experts
                     and getattr(self, "_architecture", None) == "inkling2_loop"
@@ -42077,10 +42068,7 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
-                        # Pinned CPU experts move back over PCIe at 32 rows. Keep small
-                        # prompt chunks on the host on the weak-link plan only. The
-                        # GGML threshold covers all host weights, so scope it to this
-                        # attempt and leave explicit settings and retries alone.
+                        # GGML's offload threshold covers all host weights, so set it on this child only.
                         _attempt_env = env
                         if (
                             _weak_link_cpu_experts

@@ -160,5 +160,4 @@ def test_inkling_cpu_ngram_keeps_the_verify_batch_under_32_rows(caps, flags, env
         assert out is None
         return
     assert out == ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_min = 30, n_max = 30)]
-    # One sampled token plus the longest proposal stays below CUDA's 32-row op offload.
     assert 1 + int(out[out.index("--spec-ngram-mod-n-max") + 1]) < 32

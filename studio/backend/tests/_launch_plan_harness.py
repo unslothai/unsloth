@@ -142,7 +142,7 @@ def cells(full = None):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
-    # The RTX 5060 Vast box: 8 GB, PCIe 3 x8, 128 threads, 251 GB of RAM, so the CPU experts load pinned.
+    # RTX 5060 Vast box (PCIe 3 x8, 251 GB RAM): CPU experts load pinned.
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
