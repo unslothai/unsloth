@@ -15,7 +15,7 @@ import { loadedContextFields } from "@/features/model-picker/model-config/per-mo
 import { getLocale, translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import type { CharacterTurn } from "./chat-runtime";
-import { routeSpeakerModel, speakerModelLabel } from "./speaker-model";
+import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
 import type { CharacterReplyMeta } from "./types";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -95,9 +95,12 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
 
 export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
   // A chat where nobody has a model of their own runs exactly as before.
-  if (!turn.cast.some((character) => character.model?.id)) return { runtime };
+  if (!turn.cast.some((character) => speakerModelOf(character))) return { runtime };
   const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
-  const own = speaker?.model?.id ? speaker.model : null;
+  const chosen = speakerModelOf(speaker);
+  const own = chosen?.model ?? null;
+  // A preferred model is a hint: the composer already suggests it, so a miss stays quiet and unstamped.
+  const quiet = !turn.cast.some((character) => speakerModelOf(character)?.preferred === false);
   const names = new Map(runtime.models.map((model) => [model.id, model.name]));
   const chatCheckpoint = runtime.params.checkpoint;
   const chatVariant = isExternalModelId(chatCheckpoint) ? null : (runtime.activeGgufVariant ?? null);
@@ -111,7 +114,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
   });
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
-  if (route.kind === "chat") return { runtime, meta: { model: chatLabel } };
+  if (route.kind === "chat") return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   if (route.kind === "external") {
     return {
       runtime: { ...runtime, params: { ...runtime.params, checkpoint: route.checkpoint } },
@@ -132,6 +135,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
       };
     }
   }
+  if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

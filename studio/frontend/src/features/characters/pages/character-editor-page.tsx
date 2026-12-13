@@ -36,6 +36,7 @@ import { AssistantDefaultsEditor } from "../components/editor/assistant-defaults
 import { AssistantDrafter } from "../components/editor/assistant-drafter";
 import { StartersEditor } from "../components/editor/starters-editor";
 import { SpeakerModelEditor } from "../components/editor/speaker-model-editor";
+import { preferredModelOf, speakerModelOf } from "../speaker-model";
 import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
@@ -253,8 +254,15 @@ export function CharacterEditorPage({
             />
           </EditorSection>
 
-          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(draft.model?.id)}>
-            <SpeakerModelEditor model={draft.model} onChange={(model) => set("model", model)} />
+          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(speakerModelOf(draft))}>
+            <SpeakerModelEditor
+              model={speakerModelOf(draft)?.model}
+              onChange={(model) => {
+                set("model", model);
+                // An assistant's preferred model is the exported half: a repo id that another install can load.
+                if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
+              }}
+            />
           </EditorSection>
 
           {promptKept || kept.examples || kept.lorebook ? (

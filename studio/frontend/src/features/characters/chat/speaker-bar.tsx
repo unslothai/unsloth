@@ -11,7 +11,9 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { ArrowDown01Icon, ArrowDataTransferHorizontalIcon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { isPreferredModel, modelLabel } from "../assistant-model";
+import { chatModelIsResident, chatModelLoadedTarget } from "@/features/chat/components/chat-model-notice-switch";
+import { modelLabel } from "../assistant-model";
+import { speakerModelOf } from "../speaker-model";
 import { PlayIcon } from "@/lib/play-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -35,6 +37,8 @@ export function CharacterSpeakerBar() {
   const thread = useCharacterChat();
   const threadId = thread?.threadId ?? null;
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
+  const variant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   // Every composer mounts this bar; in an ordinary chat its selectors do no work per token.
   const active = thread !== null;
   const running = useAuiState(({ thread: state }) => active && state.isRunning);
@@ -58,8 +62,13 @@ export function CharacterSpeakerBar() {
   if (thread?.soloAssistant) {
     const settings = thread.soloAssistant.assistant;
     const starters = settings?.starters ?? [];
-    const preferred = settings?.preferredModel;
-    const suggested = preferred && !isPreferredModel(preferred, checkpoint) ? preferred : null;
+    // Only a local model that is not loaded at all: one loaded beside the chat's answers on its own.
+    const chosen = speakerModelOf(thread.soloAssistant)?.model;
+    const wanted = chosen && !isExternalModelId(chosen.id) ? { modelId: chosen.id, ggufVariant: chosen.variant ?? null } : null;
+    const suggested =
+      wanted && !chatModelIsResident(wanted, checkpoint, variant ?? null) && !chatModelLoadedTarget(wanted, loadedModels)
+        ? wanted.modelId
+        : null;
     if (starters.length === 0 && !suggested) return null;
     return (
       <div className="flex min-w-0 items-start gap-1.5">

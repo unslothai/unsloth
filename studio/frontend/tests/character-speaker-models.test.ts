@@ -14,7 +14,7 @@ registerBundlerResolver();
 installLocalStorageFake();
 
 const speakerModel = await import("../src/features/characters/speaker-model.ts");
-const { routeSpeakerModel, speakerModelOptions, speakerModelKey } = speakerModel;
+const { routeSpeakerModel, speakerModelOptions, speakerModelKey, speakerModelOf, preferredModelOf } = speakerModel;
 const noticeSwitch = await import("../src/features/chat/components/chat-model-notice-switch.ts");
 const externalProviders = await import("../src/features/chat/external-providers.ts");
 const modelIdentity = await import("../src/features/hub/lib/model-identity.ts");
@@ -181,10 +181,14 @@ const gemmaStatus = {
   context_length: 4096,
 };
 
-function turnOf(models: Record<string, { id: string; variant?: string } | null>, speakerId: string) {
+function turnOf(
+  models: Record<string, { id: string; variant?: string } | null>,
+  speakerId: string,
+  assistants: Record<string, { preferredModel?: string }> = {},
+) {
   return {
     scene: { threadId: "t1", personaId: null, settings: {}, cast: [] },
-    cast: Object.entries(models).map(([id, model]) => ({ id, name: id.toUpperCase(), model })),
+    cast: Object.entries(models).map(([id, model]) => ({ id, name: id.toUpperCase(), model, assistant: assistants[id] ?? null })),
     persona: { id: null, name: "You", description: "", hasAvatar: false, avatarRev: 0 },
     speaker: { speakerId },
   } as never;
@@ -277,4 +281,46 @@ test("the adapter picks the speaker before reading the model, and builds the pro
   assert.match(adapter, /prepareCharacterRun\(\{[\s\S]{0,200}turn: characterTurn,\s*model: speakerModelMeta,/);
   // The chat's own pick is what reopening it offers, not the speaker's model.
   assert.match(adapter, /speakerChatModel\?\.checkpoint \?\? modelId/);
+});
+
+test("an assistant's own model wins, else its preferred model; a pick writes the portable preferred id", () => {
+  assert.deepEqual(speakerModelOf({ model: { id: GEMMA }, assistant: { emoji: "", starters: [], preferredModel: QWEN } }), {
+    model: { id: GEMMA },
+    preferred: false,
+  });
+  assert.deepEqual(speakerModelOf({ model: null, assistant: { emoji: "", starters: [], preferredModel: `${GEMMA}:Q8_0` } }), {
+    model: { id: GEMMA, variant: "Q8_0" },
+    preferred: true,
+  });
+  assert.deepEqual(speakerModelOf({ model: null, assistant: { emoji: "", starters: [], preferredModel: " " } }), null);
+  assert.equal(speakerModelOf({ model: null, assistant: null }), null);
+  assert.equal(preferredModelOf({ id: GEMMA, variant: "Q8_0" }), `${GEMMA}:Q8_0`);
+  assert.equal(preferredModelOf({ id: buildExternalModelId("conn-1", "alice") }), undefined);
+  assert.equal(preferredModelOf(null), undefined);
+});
+
+test("an assistant's preferred model answers when loaded, and a miss stays quiet", async () => {
+  const signal = new AbortController().signal;
+  serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  const loaded = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), chatRuntime(), signal);
+  assert.equal(loaded.runtime.params.checkpoint, GEMMA);
+  assert.equal(loaded.meta?.model, "gemma-3-270m-it-GGUF");
+
+  serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
+  const before = toastCalls.length;
+  const runtime = chatRuntime();
+  const missed = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), runtime, signal);
+  assert.equal(missed.runtime, runtime);
+  assert.equal(missed.meta, undefined);
+  assert.equal(toastCalls.length, before);
+});
+
+test("assistants edit their model in the one Model section, and the composer only suggests a model not loaded at all", () => {
+  const editor = readSrc("features/characters/pages/character-editor-page.tsx");
+  const section = editor.slice(editor.indexOf("<SpeakerModelEditor"), editor.indexOf("</EditorSection>", editor.indexOf("<SpeakerModelEditor")));
+  assert.match(section, /model=\{speakerModelOf\(draft\)\?\.model\}/);
+  assert.match(section, /if \(assistant\) set\("assistant", \{ \.\.\.assistant, preferredModel: preferredModelOf\(model\) \}\)/);
+  assert.doesNotMatch(readSrc("features/characters/components/editor/assistant-defaults-editor.tsx"), /assistant-preferred-model/);
+  const bar = readSrc("features/characters/chat/speaker-bar.tsx");
+  assert.match(bar, /!chatModelIsResident\(wanted, checkpoint, variant \?\? null\) && !chatModelLoadedTarget\(wanted, loadedModels\)/);
 });
