@@ -842,7 +842,12 @@ def _hub_files(monkeypatch, files):
     info = SimpleNamespace(model_info = lambda *a, **k: hub if files else 1 / 0)
     monkeypatch.setattr("huggingface_hub.HfApi", lambda token = None: _TOKENS.append(token) or info)
     monkeypatch.setattr("hub.utils.mlx_variants._HUB_SIBLINGS", {})  # the Hub's contents changed
-    for name in ("UNSLOTH_STUDIO_HUB_SOURCE", "TRANSFORMERS_OFFLINE"):
+    for name in (
+        "UNSLOTH_STUDIO_HUB_SOURCE",
+        "TRANSFORMERS_OFFLINE",
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+    ):
         monkeypatch.delenv(name, raising = False)
 
 
@@ -941,6 +946,9 @@ def test_a_far_cache_row_loads_refs_main_over_a_newer_mtime(tmp_path):
     (b / "model-00001-of-00002.safetensors").rename(b / "model.safetensors")
     # Only the newest holds a GGUF quant.
     (repo / "snapshots" / ("a" * 40) / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
+    os.utime(
+        repo / "snapshots" / ("a" * 40), (2e9, 2e9)
+    )  # a coarse-mtime filesystem can tie it with b
     rows = local_inventory._scan_hf_cache(repo.parent, active_cache = False)
     assert {(r.model_format, r.load_id) for r in rows} == {("gguf", a), ("safetensors", a)}
 
