@@ -11044,6 +11044,16 @@ _KFD_DEVICE = "/dev/kfd"
 _DRI_DIR = "/dev/dri"
 
 
+def _device_opens(path: str) -> bool:
+    """A real open: os.access reads mode bits only, so a device cgroup that denies the node
+    still passes it. Never used on /dev/kfd, whose open initialises KFD."""
+    try:
+        os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
+    except OSError:
+        return False
+    return True
+
+
 def _kfd_rocm_gfx_targets() -> list[str]:
     """gfx arch of each AMD GPU node amdkfd enumerates whose render node this process can open,
     in node order; [] when unreadable. sysfs is not namespaced, so a container sees every GPU,
@@ -11072,9 +11082,7 @@ def _kfd_rocm_gfx_targets() -> list[str]:
         ):
             continue
         render = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
-        if render is None or not os.access(
-            os.path.join(_DRI_DIR, f"renderD{render.group(1)}"), os.R_OK | os.W_OK
-        ):
+        if render is None or not _device_opens(os.path.join(_DRI_DIR, f"renderD{render.group(1)}")):
             continue
         major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
         if minor > 9 or step > 15:

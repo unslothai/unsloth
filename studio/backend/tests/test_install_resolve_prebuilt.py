@@ -4465,3 +4465,20 @@ def test_explicit_rocm_skips_a_gpu_whose_render_node_is_not_passed_through(
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.rocm_gfx_targets == ["gfx1036"]
     assert route.host.rocm_gfx_target == "gfx1036"
+
+
+def test_explicit_rocm_skips_a_render_node_a_device_cgroup_denies(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    # Mode bits allow it (os.access passes), but the container's device cgroup refuses the open.
+    denied = os.path.join(ilp._DRI_DIR, "renderD128")
+    real_open = os.open
+
+    def _open(path, flags, *args):
+        if os.fspath(path) == denied:
+            raise PermissionError(1, "Operation not permitted", path)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(ilp.os, "open", _open)
+    assert os.access(denied, os.R_OK | os.W_OK)
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
