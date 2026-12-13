@@ -2145,7 +2145,29 @@ def _load_rank_optimizer(
     if payload is None:
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
-        optimizer.load_state_dict(payload["optimizer"])
+        saved = payload["optimizer"]
+        from ..optimizers.cpu_offload_step import _is_q4_entry, _is_q8_blockwise_entry
+        from .fsdp2_native import _inner_optimizer
+
+        inner = _inner_optimizer(optimizer)
+        if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) and any(
+            _is_q4_entry(entry) or _is_q8_blockwise_entry(entry)
+            for entry in (saved.get("state") or {}).values()
+        ):
+            # Unsloth's AdamW4bit state (packed 4-bit moments, 8-bit blockwise embeddings) resumed by torch Adam /
+            # AdamW: torch would take the codes as populated state and fail on the missing exp_avg at the first
+            # step. Decode them to float32 exp_avg / exp_avg_sq on this rank with each group's saved eps, and keep
+            # the live optimizer's group options (foreach, fused, ...).
+            from ..optimizers.cpu_offload_step import float_moments_of
+            from .fsdp2_bnb_optim import _align_param_group_keys
+
+            saved = dict(
+                saved,
+                state = float_moments_of(inner, saved, dense_8bit = True),
+                param_groups = [dict(g) for g in saved["param_groups"]],
+            )
+            _align_param_group_keys(inner, saved)
+        optimizer.load_state_dict(saved)
 
 
 def _refuse(what):
