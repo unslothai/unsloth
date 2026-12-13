@@ -353,6 +353,20 @@ def test_compact_overflow_respects_budget_and_lru(rig, monkeypatch):
     assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 400
 
 
+def test_promoting_a_cfg_positive_keeps_the_probed_negative(rig):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    # Rows: a 224, bb 352, ccc 480 bytes. a + bb fit; bb + ccc do not.
+    store.budget = 700
+    first = r.batched(["a", "bb", "ccc", "dddd"])
+    assert r.client.cached(["a"], MAX_LEN) and r.client.cached(["bb"], MAX_LEN)
+    before = r.counts()
+    out = r.encode("a", cfg = True, negative = "bb")
+    assert r.counts() == before
+    assert torch.equal(out[0], first[0][:1]) and torch.equal(out[2], first[0][1:2])
+    assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 700
+
+
 def test_duplicate_prompts_encode_once(rig):
     r = rig(with_prompt_cache = False)
     out = r.batched([PROMPTS[0], PROMPTS[1], PROMPTS[0]])

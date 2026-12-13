@@ -1708,6 +1708,11 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
         def _hosts(*texts: list[str]) -> list:
             """Cached (read-only) tensors per prompt list, all encoded under one lease."""
             restore = _lend(*texts)
+            # Promoting one probed hit must not trim another probed hit out of the outer cache.
+            held = len(texts) if isinstance(client, Ltx25TextEncoderClient) else 0
+            if held:
+                with client._lock:
+                    client._hold += held
             try:
                 return [
                     client.encode(t, max_sequence_length, copy = False, **transport) for t in texts
@@ -1719,6 +1724,10 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
                     stop()
                 raise
             finally:
+                if held:
+                    with client._lock:
+                        client._hold = max(0, client._hold - held)
+                        client._trim_rows()
                 if restore is not None:
                     restore()
 
