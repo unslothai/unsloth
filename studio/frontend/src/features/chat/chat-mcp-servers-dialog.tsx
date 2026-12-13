@@ -637,6 +637,7 @@ export function ChatMcpServersDialog({
     try {
       const decoded = await decodeMcpStdioCommand(form.url);
       if (formGenerationRef.current !== generation) return;
+      setCodecError(null);
       setForm((prev) => ({
         ...prev,
         url: decoded.command,

@@ -141,7 +141,7 @@ test("a command line is only split by the backend after the offer is clicked", (
   );
   assert.match(
     split,
-    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
+    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;\s*setCodecError\(null\);[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
   );
   assert.equal(
     CHAT_MCP_SERVERS_DIALOG.match(/splitCommandLine\(\)/g)?.length,
