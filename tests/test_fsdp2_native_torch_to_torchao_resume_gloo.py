@@ -7,8 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 import sys  # noqa: E402
 import warnings  # noqa: E402
 
@@ -36,7 +35,6 @@ def _case(native, dist, rank, tmp, width, sharded):
         _step(src, src_opt, step, rank)
     native.native_save_optimizer(src, src_opt, path)
     if sharded:
-        # The directory format: dcp.load put torch's float lr into torchao's group.
         native.native_save_optimizer_sharded(src, src_opt, os.path.join(tmp, "optimizer_dcp"))
     dist.barrier()
     full = torch.load(path, map_location = "cpu", weights_only = True)
@@ -145,6 +143,5 @@ def test_torch_adamw_optimizer_resumes_into_torchao_low_bit(tmp_path, monkeypatc
         assert "load_error" not in r, (rank, r)
         assert r["packed"] and r["dense"] and r["mismatch"] == [], (rank, r)
         assert r["steps"] == [2], (rank, r)
-        # Saved lr (1e-2) wins over the receiver's 3e-3.
         assert all(t == "Tensor" and abs(v - 1e-2) < 1e-8 for t, v in r["lr"]), r["lr"]
         assert "step_error" not in r and torch.isfinite(torch.tensor(r["loss"])), r
