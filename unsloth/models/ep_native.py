@@ -2157,6 +2157,13 @@ def _load_rank_optimizer(
                 saved = _remap_embedding_bits(trainer, inner, saved)
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
+        if cpu_step is None:
+            from .portable_resume import _adam_backend_switch
+
+            # torch AdamW <-> bitsandbytes AdamW (on CPU, UNSLOTH_CPU_8BIT_OPTIMIZER picks one for adamw_8bit):
+            # this rank's parameters are plain tensors, so the tensor parallel rank loader converts the moments.
+            if _adam_backend_switch(inner, saved):
+                return _tpn()._load_optimizer_local_state(optimizer, dict(saved, dtensor = []))
         # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
         if (
             cpu_step is None

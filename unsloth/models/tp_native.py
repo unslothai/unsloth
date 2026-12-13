@@ -9303,6 +9303,20 @@ def _load_optimizer_local_state(optimizer, saved):
     if host:
         # The class method: the instance's load_state_dict is the offloader's override.
         return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
+    from .portable_resume import _adam_backend_switch
+
+    if not wrap and _is_bnb(inner) and _adam_backend_switch(inner, loaded):
+        # torch Adam moments into a stock bitsandbytes Adam (a pipeline stage or expert parallel rank's plain
+        # parameters): its own loader would keep exp_avg / exp_avg_sq and fail at the first step without state1.
+        from .fsdp2_bnb_optim import _align_param_group_keys
+        from .portable_resume import _bnb_import
+
+        loaded = {
+            "state": {k: v for k, v in state.items() if v},
+            "param_groups": [dict(group) for group in param_groups],
+        }
+        _align_param_group_keys(inner, loaded)
+        return _bnb_import(inner, loaded)
     inner.load_state_dict(loaded)
 
 
