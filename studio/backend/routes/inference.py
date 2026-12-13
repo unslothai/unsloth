@@ -25038,7 +25038,14 @@ async def _cancel_id_state(cancel_id: str) -> dict:
 
 @studio_router.get("/cancel/{cancel_id}")
 async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
-    """Running, cancelling (Studio or llama-server still holds it), cancel_pending, or stopped."""
+    """State of the requests registered under a cancel_id.
+
+    running        - registered and not cancelled.
+    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
+                     decoding it after Studio closed the connection.
+    cancel_pending - cancel stashed before the request registered; applied when it does.
+    stopped        - not running in Studio or llama-server, or the id was never seen.
+    """
     return await _cancel_id_state(cancel_id)
 
 
