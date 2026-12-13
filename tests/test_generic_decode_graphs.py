@@ -516,6 +516,33 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["eager_steps"] == 8, s
 
 
+def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
+    # An RL loop invalidates the state every step (adapters / weights change): a key whose capture raised
+    # (host copy inside the step) must not be captured again, and the rest of the call skips the key build.
+    resets = []
+    monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
+    host.fail = True
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and len(resets) == 1, s
+    keys = []
+    real_window_state = GG._window_state
+    monkeypatch.setattr(
+        GG, "_window_state", lambda cache: keys.append(1) or real_window_state(cache)
+    )
+    for _ in range(2):
+        GG.release(llama)
+        eager = _generate(llama, ids, mask, False)
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 0 and len(resets) == 1 and len(s["capture_errors"]) == 1, (resets, s)
+    # One key build per graphed call (the step that finds the failed key), not one per decode step.
+    assert len(keys) == 2, keys
+    host.fail = False
+    # A fresh state (another model / process) still captures.
+    assert _both(llama, ids, mask)["captures"] == 1
+
+
 def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
     host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
     ids, mask = _ids(llama)

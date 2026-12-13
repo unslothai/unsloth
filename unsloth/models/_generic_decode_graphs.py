@@ -824,6 +824,11 @@ class _State:
         self.cache_sig = None
         # Keys refused for the process (host sync in capture, host state, validation mismatch).
         self.refused = {}
+        # Keys whose capture raised (a host copy / sync inside the step, not out of memory): the same
+        # step raises again, so unlike `refused` these outlive invalidate() (weights / adapters change,
+        # every RL step); call_eager then sends the rest of the call eager without building the key.
+        self.capture_failed = {}
+        self.call_eager = None
         self.validated = set()
         self.moved = None
         self.key_captures = collections.Counter()
@@ -910,6 +915,7 @@ def begin(
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
+    state.call_eager = None
     _unrotate_layers(state)
     state.ring_mask_ok = not attentions and (
         caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
@@ -2276,6 +2282,8 @@ def decode_step(
     ):
         return None
     state.step += 1
+    if state.call_eager is not None:
+        return _refusal(state, state.call_eager)
     if ids.shape[0] > MAX_BSZ:
         return _refusal(state, "batch over max")
     full_cache = get_cache_kwarg(kwargs)
@@ -2364,6 +2372,10 @@ def decode_step(
         eager_regions is not None,
     )
     refused = state.refused.get(key)
+    failed = state.capture_failed.get(key)
+    if failed is not None:
+        state.call_eager = failed
+        return _refusal(state, failed)
     if refused is not None:
         return _refusal(state, refused)
     # Graphs address this cache's tensors: a new cache re-captures; one reordered in place stays eager.
@@ -2592,6 +2604,8 @@ def _capture(state, key, forward, kwargs, leaves, cache):
                 state.capture_errors.append((reason, _where(error)))
             state.pool = None
             state.refused[key] = reason
+            state.capture_failed[key] = reason
+            state.call_eager = reason
             state.refusals[reason] += 1
             _reset_rng_capture(_capture_cards(error))
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
