@@ -4053,15 +4053,8 @@ html[data-chat-font] .aui-root {
 		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(34rem * var(--plus-s)));
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.1);
 	}
-	.unsloth-plus-menu.composer-plus-menu.composer-plus-sub[data-slot] {
-		padding-block: calc(8px * var(--plus-s));
-	}
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		box-shadow: 0 8px 28px -6px var(--background), 0 0 0 0.5px rgb(255 255 255 / 0.12);
-	}
-	.composer-plus-menu [data-slot="dropdown-menu-viewport"] {
-		background-color: inherit;
-		scroll-padding-bottom: calc(3rem * var(--plus-s));
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
 		gap: calc(8.5px * var(--plus-s));
@@ -4136,54 +4129,14 @@ html[data-chat-font] .aui-root {
 		padding-inline: calc(8.5px * var(--plus-s));
 		font-size: calc(11px * var(--plus-s)) !important;
 	}
-	/* Cherry Studio's quick panel footer: settings left, key hints right, pinned to the bottom. */
+	/* ChatGPT's hint line: muted, in line with the section labels, the last thing in the list. */
 	.plus-menu-footer {
-		position: sticky;
-		bottom: 0;
-		z-index: 1;
-		display: flex;
-		align-items: center;
-		gap: calc(0.5rem * var(--ui-space-scale, 1));
-		margin-top: calc(3px * var(--plus-s, 1));
 		margin-inline: calc(-8px * var(--plus-s, 1));
-		padding: calc(3px * var(--plus-s, 1)) calc(8px * var(--plus-s, 1));
-		border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-		background-color: inherit;
-		container-type: inline-size;
-	}
-	.unsloth-plus-menu.composer-plus-menu .plus-menu-footer :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-menu-footer-item {
-		flex-shrink: 0;
-		gap: calc(8.5px * var(--plus-s));
-		min-height: calc(28px * var(--plus-s));
-		font-size: calc(12px * var(--plus-s));
-		color: var(--muted-foreground);
-	}
-	.unsloth-plus-menu.composer-plus-menu .plus-menu-footer-item > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
-		width: calc(16px * var(--plus-s)) !important;
-		height: calc(16px * var(--plus-s)) !important;
-	}
-	.plus-menu-hints {
-		font-size: calc(11px * var(--plus-s, 1));
-		display: flex;
-		align-items: center;
-		gap: calc(0.875rem * var(--ui-space-scale, 1));
-		margin-left: auto;
-		padding-right: calc(8px * var(--ui-space-scale, 1));
-		white-space: nowrap;
-		color: var(--muted-foreground);
-	}
-	.plus-menu-hints .shortcut-kbd {
-		margin-right: 0.3em;
-	}
-	@container (width < 30rem) {
-		.plus-menu-hints {
-			display: none;
-		}
-	}
-	@media (pointer: coarse) {
-		.plus-menu-hints {
-			display: none;
-		}
+		padding: calc(9px * var(--plus-s, 1)) calc(18px * var(--plus-s, 1)) calc(13px * var(--plus-s, 1));
+		font-size: calc(13px * var(--plus-s, 1));
+		line-height: calc(18px * var(--plus-s, 1));
+		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+		user-select: none;
 	}
 
 

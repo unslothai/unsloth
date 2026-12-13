@@ -39,14 +39,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { AiSpeechIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import {
   PLUS_ITEM_DESCRIPTIONS,
-  PLUS_ITEM_LABELS,
   PlusItemText,
   PlusMenuFooter,
+  PlusComposerSettingsItem,
   PlusMenuNoResults,
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
-  plusMoreDescription,
+  sectionPlusItems,
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
@@ -151,7 +151,6 @@ import {
   LayoutTwoColumnIcon,
   McpServerIcon,
   Scroll01Icon,
-  MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
@@ -2800,12 +2799,16 @@ export function SharedComposer({
   const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  // Searching lifts the More items into the list, so every feature is one Enter away.
-  const listedPlusItems = (query ? [...pinnedPlusItems, ...overflowPlusItems] : pinnedPlusItems)
-    .filter((id) => plusMenuNodes[id] != null && shows(id));
+  const sections = sectionPlusItems(pinnedPlusItems, overflowPlusItems);
+  const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
+  const toolPlusItems = sections.tools.filter(visible);
+  const chatPlusItems = sections.chat.filter(visible);
+  const settingsShown = shows("composerSettings");
   const noResults =
     !!query &&
-    listedPlusItems.length === 0 &&
+    toolPlusItems.length === 0 &&
+    chatPlusItems.length === 0 &&
+    !settingsShown &&
     !["addFiles", "webSearch", "tools"].some(shows) &&
     !(activeModel?.hasAudioInput && shows("uploadAudio")) &&
     !(showImagePill && shows("images"));
@@ -3072,32 +3075,16 @@ export function SharedComposer({
                   </DropdownMenuItem>
                 )}
                 {/* Browser use sits right under Chat with files, or leads this section without it. */}
-                {listedPlusItems.map((id) => (
+                {toolPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {!query && overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger>
-                      <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                      <PlusItemText
-                        label="More"
-                        description={plusMoreDescription(
-                          overflowPlusItems
-                            .filter((id) => plusMenuNodes[id] != null)
-                            .map((id) => PLUS_ITEM_LABELS[id]),
-                        )}
-                      />
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent
-                      collisionPadding={16}
-                      className="unsloth-plus-menu composer-plus-menu composer-plus-sub w-[calc(420px*var(--ui-space-scale,1))]"
-                    >
-                      {overflowPlusItems.map((id) => (
-                        <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-                      ))}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                ) : null}
+                {query || (chatPlusItems.length === 0 && !settingsShown) ? null : (
+                  <PlusMenuSection>Chat</PlusMenuSection>
+                )}
+                {chatPlusItems.map((id) => (
+                  <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+                ))}
+                {settingsShown ? <PlusComposerSettingsItem /> : null}
                 </PlusMenuQueryContext.Provider>
                 <PlusMenuFooter />
               </DropdownMenuContent>

@@ -537,14 +537,14 @@ import {
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import {
   PLUS_ITEM_DESCRIPTIONS,
-  PLUS_ITEM_LABELS,
   PlusItemText,
   PlusMenuFooter,
+  PlusComposerSettingsItem,
   PlusMenuNoResults,
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
-  plusMoreDescription,
+  sectionPlusItems,
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
@@ -7745,7 +7745,8 @@ const ComposerToolsMenu: FC<{
   };
   const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
     splitPlusMenuItems(plusOrder, plusPins);
-  const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
+  // Deep research keeps its slot under Tools wherever Settings ranks it.
+  const deepResearchWithTools = plusMenuNodes.deepResearch != null;
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
   const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
@@ -7753,12 +7754,16 @@ const ComposerToolsMenu: FC<{
     id === "characters" ? t("characters.plusMenu") : undefined;
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
-  // Searching lifts the More items into the list, so every feature is one Enter away.
-  const listedPlusItems = (query ? [...pinnedPlusItems, ...overflowPlusItems] : pinnedPlusItems)
-    .filter((id) => id !== "deepResearch" && plusMenuNodes[id] != null && shows(id, itemLabel(id)));
+  const sections = sectionPlusItems(pinnedPlusItems, overflowPlusItems);
+  const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id, itemLabel(id));
+  const toolPlusItems = sections.tools.filter((id) => id !== "deepResearch" && visible(id));
+  const chatPlusItems = sections.chat.filter(visible);
+  const settingsShown = shows("composerSettings");
   const noResults =
     !!query &&
-    listedPlusItems.length === 0 &&
+    toolPlusItems.length === 0 &&
+    chatPlusItems.length === 0 &&
+    !settingsShown &&
     !["addFiles", "library", "webSearch", "tools"].some((key) => shows(key)) &&
     !(deepResearchWithTools && shows("deepResearch")) &&
     !(imageToolShown && shows("images")) &&
@@ -7928,32 +7933,16 @@ const ComposerToolsMenu: FC<{
           </DropdownMenuItem>
         )}
         {isDictating && shows("permissions") ? <BypassPermissionsMenuItem /> : null}
-        {listedPlusItems.map((id) => (
+        {toolPlusItems.map((id) => (
           <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
         ))}
-        {!query && overflowPlusItems.some((id) => plusMenuNodes[id] != null) ? (
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-            <PlusItemText
-              label="More"
-              description={plusMoreDescription(
-                overflowPlusItems
-                  .filter((id) => plusMenuNodes[id] != null)
-                  .map((id) => (id === "characters" ? t("characters.plusMenu") : PLUS_ITEM_LABELS[id])),
-              )}
-            />
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent
-            collisionPadding={16}
-            className="unsloth-plus-menu composer-plus-menu composer-plus-sub w-[calc(420px*var(--ui-space-scale,1))]"
-          >
-            {overflowPlusItems.map((id) => (
-              <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        ) : null}
+        {query || (chatPlusItems.length === 0 && !settingsShown) ? null : (
+          <PlusMenuSection>Chat</PlusMenuSection>
+        )}
+        {chatPlusItems.map((id) => (
+          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+        ))}
+        {settingsShown ? <PlusComposerSettingsItem /> : null}
         </PlusMenuQueryContext.Provider>
         <PlusMenuFooter />
       </DropdownMenuContent>

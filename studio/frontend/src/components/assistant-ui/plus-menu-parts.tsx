@@ -5,7 +5,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
-import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
@@ -97,6 +96,7 @@ const SEARCH_LABELS: Record<string, string> = {
   images: "Images",
   characters: "Chat with a character",
   permissions: "Tool permissions",
+  composerSettings: "Composer settings",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -120,6 +120,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   projects: "folder workspace",
   characters: "persona roleplay character",
   permissions: "sandbox approve access",
+  composerSettings: "settings preferences reorder customize menu",
 };
 
 /** Whether a row's label or keywords contain every typed word. Descriptions are left out: their
@@ -216,10 +217,27 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, contentRef };
 }
 
-/** What sits under More, so the row says what it hides. */
-export function plusMoreDescription(labels: readonly string[]): string {
-  if (labels.length === 0) return "Library, settings and more";
-  return labels.length > 3 ? `${labels.slice(0, 3).join(", ")} and more` : labels.join(", ");
+const TOOL_ITEMS = new Set<PlusMenuItemId>([
+  "deepResearch",
+  "chatWithFiles",
+  "browserUse",
+  "computerUse",
+  "mcp",
+  "skills",
+  "memory",
+]);
+
+/** Every item, in the Tools or Chat section by kind. Pinned items lead, then the rest, each in the
+ *  Settings order: there is no More submenu, so pins only rank. */
+export function sectionPlusItems(
+  pinned: readonly PlusMenuItemId[],
+  overflow: readonly PlusMenuItemId[],
+): { tools: PlusMenuItemId[]; chat: PlusMenuItemId[] } {
+  const all = [...pinned, ...overflow];
+  return {
+    tools: all.filter((id) => TOOL_ITEMS.has(id)),
+    chat: all.filter((id) => !TOOL_ITEMS.has(id)),
+  };
 }
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
@@ -283,33 +301,28 @@ export function usePlusMenuPlacement(
 }
 
 /** Composer settings on the left, key hints on the right. */
-export function PlusMenuFooter() {
+/** Composer settings as a row of the Chat section; More used to carry it. */
+export function PlusComposerSettingsItem() {
   const t = useT();
   return (
-    <div className="plus-menu-footer">
-      <DropdownMenuItem
-        className="plus-menu-footer-item"
-        onSelect={() =>
-          useSettingsDialogStore.getState().openDialog("chat", {
-            scrollTarget: "chat-menu",
-          })
-        }
-      >
-        <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-        {t("composerSettings.settings")}
-      </DropdownMenuItem>
-      <span className="plus-menu-hints" aria-hidden="true">
-        <span>Type to search</span>
-        <span>
-          <ShortcutKbd>↑↓</ShortcutKbd> Select
-        </span>
-        <span>
-          <ShortcutKbd>↵</ShortcutKbd> Confirm
-        </span>
-        <span>
-          <ShortcutKbd>Esc</ShortcutKbd> Close
-        </span>
-      </span>
+    <DropdownMenuItem
+      onSelect={() =>
+        useSettingsDialogStore.getState().openDialog("chat", {
+          scrollTarget: "chat-menu",
+        })
+      }
+    >
+      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+      <PlusItemText label={t("composerSettings.settings")} description="Reorder this menu" />
+    </DropdownMenuItem>
+  );
+}
+
+/** ChatGPT's quiet hint line at the bottom of the panel. */
+export function PlusMenuFooter() {
+  return (
+    <div className="plus-menu-footer" aria-hidden="true">
+      Type to search features
     </div>
   );
 }

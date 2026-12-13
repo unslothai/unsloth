@@ -207,9 +207,20 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
     assert.match(src, /onKeyDown=\{search\.onKeyDown\}/);
     assert.match(src, /ref=\{search\.contentRef\}/);
     assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
-    // Searching lists the More items inline and hides the More row.
-    assert.match(src, /query \? \[\.\.\.pinnedPlusItems, \.\.\.overflowPlusItems\] : pinnedPlusItems/);
-    assert.match(src, /\{!query && overflowPlusItems\.some/);
+    // No More submenu: every item is listed, in the Tools or Chat section.
+    assert.match(src, /const sections = sectionPlusItems\(pinnedPlusItems, overflowPlusItems\);/);
+    assert.ok(!src.includes("plusMoreDescription"));
+    assert.match(src, /<PlusMenuSection>Chat<\/PlusMenuSection>/);
+    assert.match(src, /<PlusComposerSettingsItem \/>/);
     assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
   }
+});
+
+test("pins only rank items now; unpinned ones still show, after the pinned", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /const all = \[\.\.\.pinned, \.\.\.overflow\];/);
+  // The hint line scrolls with the list: no sticky footer.
+  const css = readSrc("index.css");
+  const footer = css.slice(css.indexOf(".plus-menu-footer {"), css.indexOf("}", css.indexOf(".plus-menu-footer {")));
+  assert.ok(!footer.includes("sticky"), "the hint should only show at the end of the list");
 });
