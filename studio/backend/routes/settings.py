@@ -5673,6 +5673,8 @@ class PlusMenuPrefsPayload(BaseModel):
     order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    # Default-layout generation; a client upgrades a record saved on an older one.
+    layout: Optional[int] = Field(None, ge = 1, le = 1000)
 
 
 _GlassMaterial = Literal["transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"]

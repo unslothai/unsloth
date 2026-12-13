@@ -186,3 +186,16 @@ test("a + menu still on the v1 defaults moves to the new layout; a customized on
   assert.equal(custom.pins.computerUse, true);
   assert.equal(custom.order[0], "mcp");
 });
+
+test("a v1 menu with only its order or only its pins changed keeps its whole layout", async () => {
+  const { migrateV1Defaults } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
+  const reordered = ["skills", ...v1Order.filter((id) => id !== "skills")];
+  const onlyOrder = migrateV1Defaults({ pins: v1Pins, order: reordered });
+  assert.equal(onlyOrder.pins.computerUse, true);
+  assert.deepEqual(onlyOrder.order, reordered);
+  const onlyPins = migrateV1Defaults({ pins: { ...v1Pins, memory: true }, order: v1Order });
+  assert.equal(onlyPins.pins.mcp, false);
+  assert.deepEqual(onlyPins.order, v1Order);
+});
