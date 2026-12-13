@@ -220,6 +220,7 @@ function loadRunner(sent: string[]) {
       "./models": {
         CUSTOM_TRANSLATE_MODEL: "custom",
         dedicatedTranslateModel: () => null,
+        translateModelSampling: () => null,
         translatePromptModel: () => "custom",
         translateMessages: (
           _id: string,

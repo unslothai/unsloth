@@ -1547,9 +1547,14 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
@@ -3115,7 +3120,14 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # the chunks read the child conv's weights directly: a hooked child (offload, LoRA, output transforms)
+        # keeps the stock call, which runs its hooks
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None

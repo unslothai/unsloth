@@ -79,7 +79,7 @@ PROFILES = {
 
 def _ram_avail_gb(ram_gb):
     # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0}[ram_gb]
+    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
 def cells(full = None):
@@ -142,6 +142,7 @@ def cells(full = None):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")

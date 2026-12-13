@@ -129,7 +129,15 @@ def test_long_check_records_the_bit_identical_layout(monkeypatch):
     found = _verify(monkeypatch)
     assert found["vblk_equal"] is True
     assert (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
-    assert _launches(calls) == [(None, False), (1, False), (None, True), (1, True), (None, False)]
+    # ragged, its V^T; full key tile, its sharp run, its V^T; the ragged sharp run
+    assert _launches(calls) == [
+        (None, False),
+        (1, False),
+        (None, True),
+        (None, True),
+        (1, True),
+        (None, False),
+    ]
 
 
 def test_long_check_rejects_a_layout_that_differs(monkeypatch):
@@ -367,3 +375,43 @@ def test_block_layout_kernel_is_bit_identical_under_interpret(mode, tmp_path):
         assert line == "BAD []"
     else:
         assert line != "BAD []"
+
+
+@pytest.mark.parametrize("bad", ["inf", "nan", "zeros"])
+def test_a_long_kernel_wrong_only_at_a_full_key_tile_is_not_verified(monkeypatch, bad):
+    """Fails on main: the full-key-tile (EVEN_K) binary was compared only against its own block V^T layout, so a
+    common-mode error in both layouts passed and was stored."""
+    from core.inference import diffusion_int8_attention_triton as T
+
+    _fake_gfx1151(monkeypatch)
+    bn = int(I.select_config(_table(), 100000)["bn"])
+    real = T._int8_attention
+
+    def even_k_wrong(
+        q,
+        k,
+        v,
+        config,
+        scale = None,
+    ):
+        out = real(q, k, v, config, scale = scale)
+        if k.shape[1] % bn:
+            return out
+        if bad == "zeros":
+            return torch.zeros_like(out)
+        return torch.full_like(out, float(bad))
+
+    monkeypatch.setattr(T, "_int8_attention", even_k_wrong)
+    I._VERIFIED.add((0, HD, "torch.float32", "triton"))
+    found = I._long_check("cuda", torch.float32, HD, "triton")
+    assert found is not None and not found["ok"]
+    assert not I._LONG_VERIFIED and not I._VBLK_VERIFIED
+    calls = []
+    monkeypatch.setattr(
+        T,
+        "_int8_attention",
+        lambda q, k, v, config, scale = None: calls.append(dict(config)) or real(q, k, v, config),
+    )
+    out = I.int8_attention_impl(*_qkv(56, 8000))
+    assert torch.isfinite(out).all()
+    assert all(c.get("long_keys") is None for c in calls)
