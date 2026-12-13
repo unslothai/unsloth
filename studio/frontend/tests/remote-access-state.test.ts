@@ -437,7 +437,7 @@ test("a Restart acks the new URL after applying it, without holding the busy sta
   );
   assert.match(
     afterPerform,
-    /await perform\([\s\S]*\);\s*\/\/[^\n]*\n\s*if \(ack\.url\) \{\s*void acknowledgeRemoteAccessRestart\(ack\.url\);/,
+    /await perform\([\s\S]*\);\s*if \(ack\.url\) \{\s*void acknowledgeRemoteAccessRestart\(ack\.url\);/,
   );
 });
 
