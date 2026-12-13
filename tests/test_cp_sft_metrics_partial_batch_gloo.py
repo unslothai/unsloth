@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SFT token counts and accuracy on a partial final batch under pure context parallelism, two gloo ranks."""
-
 from __future__ import annotations
 
 import json
@@ -86,10 +84,9 @@ def test_partial_batch_keeps_every_context_shard_scalar(tmp_path, rows):
     mp.spawn(_worker, args = (free_port(), str(tmp_path), rows), nprocs = CP, join = True)
     results = json.loads((tmp_path / "result.json").read_text())
     for result in results:
-        # accelerate itself trims the one-row tail to rank 0's shard: the defect this guards against.
+        # Plain accelerate trims the one-row tail to rank 0's shard: the defect.
         assert result["plain"][-1] == [1.0], result
         assert all(step == [1.0, 2.0] for step in result["wrapped"]), result
-        # Row tensors keep accelerate's trimming (CP peers share the rows).
         assert result["rows"][-1] == (2 if rows % 2 == 0 else 1), result
 
 
@@ -103,7 +100,6 @@ def test_scalar_gather_is_left_alone_with_data_parallel_replicas():
         gather_for_metrics = lambda x, *a, **k: calls.append("gather_for_metrics"),
     )
     original = accelerator.gather_for_metrics
-    # DP x CP: the last data replica may hold duplicated rows, so accelerate's trimming stays.
     cp._gather_cp_shard_scalars(accelerator, 2)
     assert accelerator.gather_for_metrics is original
     accelerator.num_processes = 2

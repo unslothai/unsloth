@@ -1830,8 +1830,6 @@ def test_position_bound_is_the_callers_before_alignment_padding(backend):
 
 
 def test_pure_cp_sft_trainer_keeps_every_shard_scalar_in_metrics(monkeypatch):
-    # TRL's SFT token counts and accuracy go through accelerator.gather_for_metrics: under pure CP its
-    # partial-batch trimming would drop the other shards' scalars, so the CP trainer gathers them all.
     import types
 
     def make(num_processes):
@@ -1852,7 +1850,6 @@ def test_pure_cp_sft_trainer_keeps_every_shard_scalar_in_metrics(monkeypatch):
     trainer.accelerator.gather_for_metrics(torch.tensor(3.0))
     trainer.accelerator.gather_for_metrics(torch.ones(2))
     assert calls == ["gather", "trimmed"]
-    # D = 2 data replicas of N = 2 peers: accelerate's trimming stays.
     accelerator, calls = make(4)
     Trainer, _, _ = _gated_trainer(monkeypatch, accelerator = accelerator)
     Trainer().accelerator.gather_for_metrics(torch.tensor(3.0))

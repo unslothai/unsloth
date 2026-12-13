@@ -1502,8 +1502,7 @@ def _cp_gather_for_metrics(accelerator, size: int):
 
 
 def _gather_cp_shard_scalars(accelerator, size: int) -> None:
-    # Per-rank scalars are sequence shards of the same rows, so partial-batch row trimming drops shards.
-    # Only pure CP: with DP replicas the last one may hold duplicated rows.
+    # Pure CP only: row trimming drops shards' scalars; DP replicas need it to dedupe the last batch.
     if getattr(accelerator, "num_processes", None) != size or getattr(
         accelerator, "_unsloth_cp_shard_scalars", False
     ):
