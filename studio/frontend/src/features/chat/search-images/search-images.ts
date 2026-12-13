@@ -265,8 +265,10 @@ export function placeSubjectImages(
 const LIST_ITEM_MARKER_RE = /^[ \t]*(?:\d{1,2}[.)]|[-*+•])[ \t]+/;
 const LIST_ITEM_RE =
   /^(?:\*\*|__)?[ \t\r]*([^\s*_\n][^*_\n]{0,58}?[^\s*_\n])(?:[ \t\r]*(?:\*\*|__))?[ \t\r]*(?::|[-–—][ \t\r]|\(|$)/;
-const HEADING_RE =
-  /^[ \t]*#{2,4}[ \t]+(?:\d{1,2}[.)][ \t]+)?([^\s\n#][^\n#]{0,58}?[^\s\n#])(?:[ \t\r]*#*)?[ \t\r]*$/;
+// Headings are deliberately not subjects (#23118): prose structure ("The Issue
+// is the Harness") is not a photographable entity, and a bare heading word
+// ("Apple") loses the context that would disambiguate it. Only list leads,
+// which the model wrote as items, are looked up.
 const MAX_AUTO_SUBJECTS = 5;
 const STEP_VERBS = new Set([
   "add",
@@ -395,6 +397,9 @@ function isAbstractHead(name: string): boolean {
   return ABSTRACT_HEADS.has(name.toLowerCase().replace(/\s+/g, " ").trim());
 }
 
+// One shared empty map: the toggle-off branch must not allocate per render.
+export const EMPTY_SEARCH_IMAGES: ReadonlyMap<string, SearchImageEntry> = new Map();
+
 /** Text parts only: a model's reasoning must never be illustrated. */
 export function answerTextFromParts(
   parts: ReadonlyArray<{ type: string; text?: unknown }>,
@@ -427,9 +432,7 @@ export function extractListSubjects(text: string): string[] {
     offset += line.length + 1;
     if (isInRegion(at, codeRegions)) continue;
     const marker = LIST_ITEM_MARKER_RE.exec(line);
-    const match = marker
-      ? LIST_ITEM_RE.exec(line.slice(marker[0].length))
-      : HEADING_RE.exec(line);
+    const match = marker ? LIST_ITEM_RE.exec(line.slice(marker[0].length)) : null;
     if (!match) continue;
     const name = match[1].replace(/[\s:.,;!?]+$/g, "").trim();
     const words = name.split(/\s+/);

@@ -22,6 +22,7 @@ import {
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
+  EMPTY_SEARCH_IMAGES,
   holdBackPartialSearchImageToken,
   parseSearchImagesSignature,
   placeSubjectImages,
@@ -1638,10 +1639,17 @@ function MarkdownTextRenderer({
       ]),
     [threadId, projectId],
   );
-  const searchImages = useMemo(
+  const searchImagesEnabled = useChatRuntimeStore(
+    (state) => state.searchImages,
+  );
+  const parsedSearchImages = useMemo(
     () => parseSearchImagesSignature(searchImagesKey),
     [searchImagesKey],
   );
+  // The setting gates placement at render time too (#23118): turning it off
+  // must stop already-fetched cards appearing, not only new lookups.
+  const searchImages =
+    searchImagesEnabled ? parsedSearchImages : EMPTY_SEARCH_IMAGES;
   const messageTexts = useMemo(
     () => JSON.parse(messageTextKey) as string[],
     [messageTextKey],
