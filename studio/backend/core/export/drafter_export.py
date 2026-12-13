@@ -254,7 +254,7 @@ def convert_dspark_to_gguf(
         "--outfile",
         str(out_path),
     ]
-    result = subprocess.run(cmd, capture_output = True, text = True)
+    result = subprocess.run(cmd, capture_output = True, text = True, encoding = "utf-8", errors = "replace")
     if result.returncode != 0 or not os.path.isfile(out_path):
         raise RuntimeError(
             f"DSpark GGUF conversion failed:\n{result.stdout[-2000:]}\n{result.stderr[-4000:]}"
