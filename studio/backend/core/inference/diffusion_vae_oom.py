@@ -952,8 +952,7 @@ def install(
                     )  # a split VAE never decodes before it is repaired
                 return _retrying(z, args, kwargs, holder)
             except BaseException as exc:
-                # Nothing retries a non-OOM error; the resident VAE would hold its causal cache (GiBs at video
-                # sizes) until the next decode starts. An OOM keeps the ladder's own release.
+                # Nothing retries a non-OOM error, so drop the causal cache here; an OOM keeps the ladder's release.
                 if not is_oom(exc):
                     _clear_causal_cache(vae)
                 raise

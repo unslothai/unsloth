@@ -2507,7 +2507,7 @@ def _wan_batched_tiled_decode(
                 del out
                 s += len(chunk)
     finally:
-        # also on an error that leaves the loop: the resident VAE would hold the causal cache until the next decode
+        # also on an error: the resident VAE would hold the causal cache until the next decode
         self.clear_cache()
     rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
     dec = _assemble_tiles(
@@ -2542,8 +2542,7 @@ def wan_paired_decode(
     return_dict: bool = True,
     frames_per_call: int = 2,
 ) -> Any:
-    """:func:`_wan_paired_decode`; a decode that raises (any error, not only an OOM) drops the causal cache, which the
-    resident VAE would otherwise hold (GiBs at video sizes) until the next decode starts."""
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
     try:
         return _wan_paired_decode(vae, z, return_dict, frames_per_call)
     except BaseException:

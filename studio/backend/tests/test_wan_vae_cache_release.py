@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Wan decode that raises part way (any error, not only an OOM) must not leave the causal feature cache
-(``vae._feat_map``) filled: the VAE stays resident between requests, so a filled cache pins activation memory
-until the next decode starts, after that request's denoise has already run."""
+"""A Wan decode that raises part way (any error, not only an OOM) must not leave ``vae._feat_map`` filled."""
 
 import pytest
 
