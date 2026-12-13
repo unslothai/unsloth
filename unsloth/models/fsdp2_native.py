@@ -6077,7 +6077,6 @@ def _decode_dcp_adamw4bit(
                         entry[key] = entry[key][rows]
                 entry = AdamW4bit._export_shard(p, entry, group, codebook)
             if torchao is not None:
-                # Match a dense DCP load into torchao's live buffers.
                 for key in ("exp_avg", "exp_avg_sq"):
                     buffer = torchao._new_buffer(p, key == "exp_avg")
                     buffer.copy_(entry[key])
