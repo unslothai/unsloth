@@ -8327,6 +8327,61 @@ def _sync_replicated_reference(model, target_model, alpha):
         del value
 
 
+def _checkpoint_synced_reference(trainer, reference):
+    """The moving reference mixes every earlier policy, so the policy weights alone cannot rebuild it.
+    Save it next to the optimizer state (rank 0 writes; every rank holds the same replicated copy)."""
+    from .fsdp2_save import _dist
+    from .tp_native import _agree_write, _atomic_torch_save
+
+    while hasattr(reference, "_orig_mod"):
+        reference = reference._orig_mod
+    filename = "unsloth_synced_ref.pt"
+    save = trainer._save_optimizer_and_scheduler
+    load = trainer._load_optimizer_and_scheduler
+
+    @functools.wraps(save)
+    def save_with_reference(output_dir, *args, **kwargs):
+        result = save(output_dir, *args, **kwargs)
+
+        def write():
+            if trainer.args.should_save:
+                _atomic_torch_save(reference.state_dict(), os.path.join(output_dir, filename))
+
+        _agree_write(write)
+        return result
+
+    @functools.wraps(load)
+    def load_with_reference(checkpoint, *args, **kwargs):
+        result = load(checkpoint, *args, **kwargs)
+        if checkpoint is None:
+            return result
+        path = os.path.join(checkpoint, filename)
+        present = os.path.isfile(path)
+        distributed = _dist() is not None
+        if distributed:
+            present, missing = _all_ranks_agree([present, not present], None)
+            if not present and not missing:
+                raise RuntimeError(f"Unsloth: ranks disagree on the presence of {path}.")
+        if not present:
+            _print_rank0(
+                f"Unsloth: {path} is absent. Keeping the initial reference for this checkpoint."
+            )
+            return result
+        error = None
+        try:
+            reference.load_state_dict(_resume_torch_load(path, map_location = "cpu", mmap = True))
+        except Exception as exc:
+            error = exc
+        if distributed and not _all_ranks_agree(error is None, None):
+            _raise_agreed_failure(error, None, "Unsloth: loading the synced reference")
+        if error is not None:
+            raise error
+        return result
+
+    trainer._save_optimizer_and_scheduler = save_with_reference
+    trainer._load_optimizer_and_scheduler = load_with_reference
+
+
 def _install_reference_sync(trainer):
     if not getattr(getattr(trainer, "args", None), "sync_ref_model", False):
         return
@@ -8340,6 +8395,8 @@ def _install_reference_sync(trainer):
         if type(callback) is SyncRefModelCallback and callback.ref_model is not None:
             if not any(hasattr(p, "device_mesh") for p in callback.ref_model.parameters()):
                 callback.sync_target_model = _sync_replicated_reference
+                _checkpoint_synced_reference(trainer, callback.ref_model)
+                break
 
 
 def wrap_native_fsdp2_shard_reference(trainer_cls):
