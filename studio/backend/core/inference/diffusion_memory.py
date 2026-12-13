@@ -7169,6 +7169,13 @@ def release_for_decode(
             - int(torch.cuda.memory_allocated(dev))
             - _graph_held_cache_bytes(dev.index),
         )
+        # A free block inside a segment still partly in use cannot back the decode's one large allocation (5 GiB at
+        # Qwen-Image 1024^2): counting it let a 7900 XTX release too little and OOM on every queued request.
+        stats = getattr(torch.cuda, "memory_stats", None)
+        split = int(
+            (stats(dev) if callable(stats) else {}).get("inactive_split_bytes.all.current", 0) or 0
+        )
+        cached = max(0, cached - split)
         short = need + _DECODE_SLACK_MIB - ((free + cached) >> 20)
     except Exception as exc:  # noqa: BLE001 - unreadable: the decode's OOM retry still frees the card
         if logger is not None:
@@ -7176,7 +7183,17 @@ def release_for_decode(
         return None
     if short <= 0:
         return None
-    return release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    if restore is not None:
+        # The released weights sit in the allocator cache; hand whole segments back to the driver so the decode's
+        # largest allocation can map them instead of failing next to cache it cannot use.
+        empty_cache = getattr(torch.cuda, "empty_cache", None)
+        if callable(empty_cache):
+            try:
+                empty_cache()
+            except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
+                pass
+    return restore
 
 
 def resident_group_mib(pipe: Any) -> int:
