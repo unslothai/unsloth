@@ -21,7 +21,6 @@ ACTION = re.compile(r"\{\{-?\s*(if|range|with|else|end)\b[^}]*\}\}")
 
 
 def _system_block(template):
-    """Text Go's text/template only emits when .System or .Tools is set."""
     start = template.index(SYSTEM_IF) + len(SYSTEM_IF)
     depth = 1
     for m in ACTION.finditer(template, start):
@@ -41,7 +40,6 @@ def test_eot_closes_the_system_header_inside_its_block(name):
     inside, after = _system_block(OLLAMA_TEMPLATES[name])
     assert inside.startswith("<|start_header_id|>system<|end_header_id|>")
     assert inside.rstrip().endswith("<|eot_id|>")
-    # Outside the block the first thing emitted must be a message header, not a lone <|eot_id|>.
     assert not after.lstrip().startswith("<|eot_id|>")
 
 
@@ -51,12 +49,20 @@ def _assistant_branch(template):
     return template[start:end]
 
 
+# Assistant branch of ollama.com/library/llama3.1 (blob 948af2743fc7).
+OFFICIAL_ASSISTANT = """{{- else if eq .Role "assistant" }}<|start_header_id|>assistant<|end_header_id|>
+{{- if .ToolCalls }}
+{{ range .ToolCalls }}
+{"name": "{{ .Function.Name }}", "parameters": {{ .Function.Arguments }}}{{ end }}
+{{- else }}
+
+{{ .Content }}
+{{- end }}{{ if not $last }}<|eot_id|>{{ end }}
+"""
+
+
 @pytest.mark.parametrize(
     "name", ["llama-3.1", "llama-31", "llama-3.2", "llama-3.3", "llama-32", "llama-33"]
 )
-def test_tool_call_turn_is_closed_with_eot(name):
-    # Official ollama.com/library/llama3.1 template and Meta's chat template: an
-    # assistant tool call turn is "\n\n{json}<|eot_id|>" before the ipython result.
-    branch = _assistant_branch(OLLAMA_TEMPLATES[name])
-    assert branch.rstrip("\n").endswith("{{- end }}{{ if not $last }}<|eot_id|>{{ end }}")
-    assert "{{- if .ToolCalls }}\n\n{{ range .ToolCalls }}" in branch
+def test_assistant_branch_matches_official(name):
+    assert _assistant_branch(OLLAMA_TEMPLATES[name]) == OFFICIAL_ASSISTANT
