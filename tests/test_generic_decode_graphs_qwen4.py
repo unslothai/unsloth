@@ -207,6 +207,98 @@ def test_qwen4_snapshot_restores_compression_tail(host, model, monkeypatch):
     )
 
 
+def _host_table(model, host, monkeypatch):
+    """Stands the PLE n-gram table in for one kept in host RAM: its lookup cannot be recorded (as a real
+    capture refuses the host copy), and only it counts as a host parameter."""
+    tables = [m.ngram_embedding for m in model.modules() if hasattr(m, "ngram_embedding")]
+    assert len(tables) == 1
+    table = tables[0]
+    real = table.forward
+
+    def lookup(ids):
+        if host.recording:
+            raise RuntimeError(
+                "Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU tensor is pinned."
+            )
+        return real(ids)
+
+    monkeypatch.setattr(table, "forward", lookup)
+    monkeypatch.setattr(GG, "_is_host_param", lambda p: p is table.weight, raising = False)
+    return table
+
+
+@host_only
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_host_ngram_table_replays(host, model, monkeypatch, bsz, pads):
+    # transformers keeps Qwen4's PLE n-gram table off the GPU (_no_placement_params): every decode step looks
+    # its rows up on the host. The rows are looked up before the replay, so the step still records.
+    model.__dict__.pop(GG._ATTR, None)
+    _host_table(model, host, monkeypatch)
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager_trace, graph_trace = [], []
+    eager = _generate(model, ids, mask, False, new, eager_trace)
+    graphed = _generate(model, ids, mask, True, new, graph_trace)
+    s = GG.stats(model)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    for step, (a, b) in enumerate(zip(eager_trace, graph_trace)):
+        for x, y in zip(a, b):
+            assert torch.equal(x, y), f"state differs after step {step}"
+    model.__dict__.pop(GG._ATTR, None)
+
+
+@host_only
+def test_qwen4_host_ngram_rows_are_validated(host, model, monkeypatch):
+    # Rows that differ from the forward's own lookup fail validation: the key stays eager, tokens unchanged.
+    model.__dict__.pop(GG._ATTR, None)
+    _host_table(model, host, monkeypatch)
+    real = getattr(GG, "_host_ngram_rows", None)
+    if real is None:
+        pytest.fail("no host n-gram rows: the step cannot record a host table lookup")
+
+    def wrong(modules, ids, cache):
+        rows = real(modules, ids, cache)
+        return None if rows is None else tuple(r + 1 for r in rows)
+
+    monkeypatch.setattr(GG, "_host_ngram_rows", wrong)
+    ids, mask = _ids(1)
+    eager = _generate(model, ids, mask, False, 12, [])
+    graphed = _generate(model, ids, mask, True, 12, [])
+    s = GG.stats(model)
+    assert torch.equal(eager, graphed), s
+    assert s["replays"] == 0 and s["refusals"].get("validation mismatch"), s
+    model.__dict__.pop(GG._ATTR, None)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "NVIDIA CUDA")
+def test_real_capture_host_ngram_table_qwen4(monkeypatch):
+    import unsloth.models._decode_graphs as G
+
+    monkeypatch.setattr(G, "ENABLED", True)
+    dtype = torch.float16 if torch.cuda.get_device_capability()[0] < 8 else torch.bfloat16
+    model = _tiny().to(dtype).cuda()
+    for m in model.modules():
+        if hasattr(m, "ngram_embedding"):
+            m.ngram_embedding.cpu()
+    assert {p.device.type for p in model.parameters()} == {"cuda", "cpu"}
+    model.__dict__.pop(GG._ATTR, None)
+    ids, mask = _ids(2, pads = (3, 0))
+    ids, mask = ids.cuda(), mask.cuda()
+    eager_trace, graph_trace = [], []
+    eager = _generate(model, ids, mask, False, 48, eager_trace)
+    graphed = _generate(model, ids, mask, True, 48, graph_trace)
+    s = GG.stats(model)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["replays"] == 46 and not s["refusals"], s
+    assert s["check"]["mismatches"] == 0, s
+    for a, b in zip(eager_trace, graph_trace):
+        for x, y in zip(a, b):
+            assert torch.equal(x, y)
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "NVIDIA CUDA")
 def test_real_capture_matches_eager_qwen4(monkeypatch):
