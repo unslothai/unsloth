@@ -70,6 +70,7 @@ import {
   checkFailureDetail,
   connectionStatus,
   formatCheckedAgo,
+  splitChatCatalog,
   suggestedModelIds,
 } from "./connection-status";
 import {
@@ -323,6 +324,10 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure the SGLang server is running, then reload — or enter model IDs manually below.",
     },
+    omlx: {
+      title: "No oMLX chat models found.",
+      description: "Check that oMLX is serving a chat model, then reload or enter a model ID below.",
+    },
     vllm: {
       title: "No vLLM models found.",
       description:
@@ -354,6 +359,7 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
     providerType === "sglang" ||
+    providerType === "omlx" ||
     providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
   );
@@ -481,6 +487,7 @@ export function ChatProvidersSettings({
   );
   const [registry, setRegistry] = useState<ProviderRegistryEntry[]>([]);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [otherModels, setOtherModels] = useState<{ id: string; label: string }[]>([]);
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
   const [providersReady, setProvidersReady] = useState(false);
   const [syncingProviders, setSyncingProviders] = useState(false);
@@ -604,6 +611,7 @@ export function ChatProvidersSettings({
     setFormCheck(null);
     setProviderType(value);
     setReasoningConfig(null);
+    setOtherModels([]);
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -808,10 +816,12 @@ export function ChatProvidersSettings({
     ) {
       return;
     }
-    const timer = window.setTimeout(
-      () => void loadModels({ keepSelection: true }),
-      AUTO_CHECK_DELAY_MS,
-    );
+    // An endpoint edit can retire a check before the debounce timer fires.
+    const request = formCheckRequestRef.current;
+    const timer = window.setTimeout(() => {
+      if (request !== formCheckRequestRef.current) return;
+      void loadModels({ keepSelection: true });
+    }, AUTO_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [apiKey, page, providerType]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -985,6 +995,7 @@ export function ChatProvidersSettings({
     setApiType("chat_completions");
     setReasoningConfig(null);
     setEditingBackendProviderType(null);
+    setOtherModels([]);
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -1107,10 +1118,10 @@ export function ChatProvidersSettings({
 
   async function loadModels({
     autoLoad,
-    keepSelection = false,
+    keepSelection = providerType === "omlx",
   }: {
     autoLoad?: { key: string };
-    /** Nobody asked for this load, so it must not untick an id the fresh list happens to lack. */
+    /** Keep explicit selections when a refresh omits a model or its type changes. */
     keepSelection?: boolean;
   } = {}): Promise<{ listed: string[]; ticked: string[] } | null> {
     const silent = autoLoad !== undefined;
@@ -1219,19 +1230,13 @@ export function ChatProvidersSettings({
       learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
       if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
+      const { ids, other } = splitChatCatalog(providerType, models);
+      setOtherModels(other);
       const registryDefaults = supportsRemoteModelCatalog(providerType)
         ? []
-        : liveModelSeeds(
-            registryByType.get(providerType)?.default_models ?? [],
-            models.map((model) => model.id.trim()),
-          );
+        : liveModelSeeds(registryByType.get(providerType)?.default_models ?? [], ids);
       const modelIds = pruneProviderModelIds(providerType, [
-        ...new Set(
-          [
-            ...registryDefaults,
-            ...models.map((model) => model.id.trim()),
-          ].filter((id) => id.length > 0),
-        ),
+        ...new Set([...registryDefaults, ...ids].filter((id) => id.length > 0)),
       ]);
       let ticked: string[] = [];
       // OpenRouter routing variants (:nitro, :floor) are valid ids that /models never lists.
@@ -1932,6 +1937,7 @@ export function ChatProvidersSettings({
     setClearApiKeyRequested(false);
     setShowApiKey(false);
     setBaseUrlDraft(provider.baseUrl);
+    setOtherModels([]);
     setAutoReloadModels(provider.autoReloadModels === true);
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
@@ -2541,7 +2547,18 @@ export function ChatProvidersSettings({
                     id="provider-base-url"
                     type="text"
                     value={baseUrlDraft}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
+                    onChange={(event) => {
+                      setBaseUrlDraft(event.target.value);
+                      if (providerType === "omlx") {
+                        // Retire any listing for the previous server, keeping explicitly saved IDs.
+                        formCheckRequestRef.current += 1;
+                        setModelsLoading(false);
+                        setFormCheck(null);
+                        setOtherModels([]);
+                        if (!editingProviderId) setSelectedModelIds([]);
+                        setAvailableModels(editingProviderId ? selectedModelIds : []);
+                      }
+                    }}
                     placeholder={customProviderBaseUrlPlaceholder(providerType)}
                     className="mt-[var(--ui-title-cap-inset)] h-9 text-sm @max-[520px]:mt-0"
                   />
@@ -3254,6 +3271,20 @@ export function ChatProvidersSettings({
                   !allowsManualModelIdsWithCatalog(providerType) ? null : (
                   <div className="space-y-3 py-3">
                     {availableModels.length === 0 ? null : modelChecklist(false)}
+                    {otherModels.length > 0 ? (
+                      <details className="text-sm text-muted-foreground">
+                        <summary className="cursor-pointer">
+                          Other oMLX models ({otherModels.length})
+                        </summary>
+                        <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+                          {otherModels.map(({ id, label }) => (
+                            <li key={id} className="break-all">
+                              <span className="font-mono">{id}</span> ({label})
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
                     {allowsManualModelIdsWithCatalog(providerType) ? (
                       <div className="space-y-2">
                         <Label

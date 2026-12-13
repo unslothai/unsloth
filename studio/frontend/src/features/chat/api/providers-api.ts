@@ -75,6 +75,7 @@ export interface ProviderModelInfo {
   display_name: string;
   context_length?: number | null;
   owned_by?: string | null;
+  model_type?: string | null;
   /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
   vision?: boolean | null;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */

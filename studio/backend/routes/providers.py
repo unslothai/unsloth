@@ -1847,6 +1847,13 @@ async def list_provider_models(
                 or m.get("context_length")
                 or m.get("context_window"),
                 owned_by = m.get("owned_by"),
+                model_type = (
+                    m.get("model_type")
+                    if payload.provider_type == "custom"
+                    and m.get("owned_by") == "omlx"
+                    and isinstance(m.get("model_type"), str)
+                    else None
+                ),
                 capabilities = _model_capability_names(m),
             )
             for m in models

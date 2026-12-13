@@ -9,6 +9,7 @@ import {
   checkFailureDetail,
   connectionStatus,
   formatCheckedAgo,
+  splitChatCatalog,
   suggestedModelIds,
 } from "../src/features/chat/connection-status.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -219,7 +220,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
+    ["llama_cpp", "vllm", "sglang", "ollama", "omlx"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -230,6 +231,51 @@ test("the gallery leads with popular providers and always offers the self-hosted
     groups[3].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
   );
+});
+
+test("oMLX uses Custom chat completions and keeps its identity after a rename", async () => {
+  const providers = await vite.ssrLoadModule("/src/features/chat/external-providers.ts");
+  const sync = await vite.ssrLoadModule("/src/features/chat/sync-external-providers.ts");
+  const url = "http://localhost:8000/v1";
+  assert.equal(providers.customProviderBaseUrlPlaceholder("omlx"), url);
+  assert.equal(providers.toExternalBackendProviderType("omlx"), "custom");
+  assert.equal(providers.supportsRemoteModelCatalog("omlx"), true);
+  assert.equal(providers.allowsManualModelIdsWithCatalog("omlx"), true);
+  assert.equal(providers.isCloudPresetProviderType("omlx"), false);
+  const resolve = sync.resolveUiProviderTypeFromConfig;
+  assert.equal(resolve("custom", "My Mac", url, [], "omlx"), "omlx");
+  assert.equal(resolve("custom", "oMLX", url, [], undefined), "custom");
+  assert.equal(resolve("openai", "oMLX", url, [], undefined), "openai");
+});
+
+test("only oMLX separates known nonchat models from chat suggestions", () => {
+  const models = [
+    { id: "my-alias", model_type: "llm" },
+    { id: "vision", model_type: "vlm" },
+    { id: "search", model_type: "embedding" },
+    { id: "rank", model_type: "reranker" },
+    { id: "transcribe", model_type: "audio_stt" },
+    { id: "speak", model_type: "audio_tts" },
+    { id: "audio", model_type: "audio_sts" },
+    { id: "classify", model_type: "decision" },
+    { id: "future", model_type: "new_type" },
+    { id: "missing" },
+  ];
+  const { ids, other } = splitChatCatalog("omlx", models);
+  assert.deepEqual(ids, ["my-alias", "vision", "future", "missing"]);
+  assert.deepEqual(suggestedModelIds([], ids), ids);
+  assert.deepEqual(other, [
+    { id: "search", label: "Embedding" },
+    { id: "rank", label: "Reranker" },
+    { id: "transcribe", label: "Speech to text" },
+    { id: "speak", label: "Text to speech" },
+    { id: "audio", label: "Speech to speech" },
+    { id: "classify", label: "Decision" },
+  ]);
+  assert.deepEqual(splitChatCatalog("custom", models), {
+    ids: models.map((model) => model.id),
+    other: [],
+  });
 });
 
 test("Remote Unsloth leads the picker just before Custom, in one group only", () => {
@@ -320,7 +366,11 @@ test("a typed key is checked once it stops changing, and a late answer cannot la
   );
   assert.match(
     dialog,
-    /window\.setTimeout\(\s*\(\) => void loadModels\(\{ keepSelection: true \}\),\s*AUTO_CHECK_DELAY_MS,\s*\)/,
+    /const request = formCheckRequestRef\.current;\s*const timer = window\.setTimeout\(/,
+  );
+  assert.match(
+    dialog,
+    /if \(request !== formCheckRequestRef\.current\) return;\s*void loadModels\(\{ keepSelection: true \}\);\s*\}, AUTO_CHECK_DELAY_MS\)/,
   );
   // Only a load the user asked for may untick a model the fresh list lacks.
   assert.match(

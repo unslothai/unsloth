@@ -174,6 +174,36 @@ def test_gemini_later_page_error_is_reported(mock_http):
         _run(ExternalProviderClient("gemini", base, "AIza").list_models())
 
 
+def test_custom_catalog_keeps_omlx_aliases_and_model_types(mock_http):
+    rows = [
+        {"id": "my-alias", "model_type": "llm", "max_model_len": 2048},
+        {"id": "vision", "model_type": "vlm"},
+        {"id": "search", "model_type": "embedding"},
+        {"id": "rank", "model_type": "reranker"},
+        {"id": "future", "model_type": "new_type"},
+        {"id": "missing"},
+        {"id": "malformed", "model_type": ["llm"]},
+    ]
+    mock_http.state["handler"] = lambda request: httpx.Response(
+        200, json = {"data": [dict(row, owned_by = "omlx") for row in rows]}
+    )
+    payload = ProviderModelsRequest(provider_type = "custom", base_url = "http://gw.example/v1")
+    listed = _run(providers_route.list_provider_models(payload, "tester", False))
+
+    assert [request.url.path for request in mock_http] == ["/v1/models"]
+    assert [model.id for model in listed] == [row["id"] for row in rows]
+    assert listed[0].context_length == 2048
+    assert [model.model_type for model in listed] == [
+        "llm",
+        "vlm",
+        "embedding",
+        "reranker",
+        "new_type",
+        None,
+        None,
+    ]
+
+
 def test_gemini_route_lists_allowlisted_models_from_later_pages(mock_http):
     filler = [_gemini_row(f"gemma-3-{n}b-it") for n in range(50)]
     pages = {

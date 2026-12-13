@@ -4,6 +4,7 @@
 import type {
   ProviderAuthKind,
   ProviderAuthStatus,
+  ProviderModelInfo,
   ProviderTestErrorKind,
 } from "./api/providers-api";
 
@@ -144,4 +145,29 @@ export function suggestedModelIds(
   const suggested = seeds.filter((id) => live.has(id)).slice(0, limit);
   if (suggested.length > 0) return suggested;
   return seeds.length === 0 && listed.length <= limit ? [...listed] : [];
+}
+
+// These oMLX model types require dedicated endpoints. Unknown types may still support chat.
+const OMLX_OTHER_MODELS = new Map([
+  ["embedding", "Embedding"],
+  ["reranker", "Reranker"],
+  ["audio_stt", "Speech to text"],
+  ["audio_tts", "Text to speech"],
+  ["audio_sts", "Speech to speech"],
+  ["decision", "Decision"],
+]);
+
+export function splitChatCatalog(
+  providerType: string,
+  models: readonly Pick<ProviderModelInfo, "id" | "model_type">[],
+) {
+  const ids: string[] = [];
+  const other: { id: string; label: string }[] = [];
+  for (const model of models) {
+    const id = model.id.trim();
+    const label = providerType === "omlx" && OMLX_OTHER_MODELS.get(model.model_type ?? "");
+    if (label) other.push({ id, label });
+    else ids.push(id);
+  }
+  return { ids, other };
 }
