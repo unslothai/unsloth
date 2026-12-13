@@ -96,3 +96,15 @@ def test_ep_adamw4bit_rank_state_still_resumes_into_adamw4bit():
         for key, value in saved_opt.state[p].items():
             if torch.is_tensor(value):
                 assert torch.equal(opt.state[q][key], value), key
+
+
+def test_ep_adamw4bit_rank_state_left_to_the_cpu_optimizer_step_loader():
+    saved_params, saved_opt = _stepped(1e-8, 4)
+    payload = {"optimizer": saved_opt.state_dict()}
+    params = [torch.nn.Parameter(p.detach().clone()) for p in saved_params]
+    opt = torch.optim.AdamW(params, lr = 1e-2, weight_decay = 0.01)
+    seen = []
+    opt._unsloth_cpu_optimizer_step = type("Step", (), {"engine": object()})()
+    opt.load_state_dict = seen.append
+    epn._load_rank_optimizer(None, opt, None, payload = payload)
+    assert seen == [payload["optimizer"]]

@@ -2150,9 +2150,15 @@ def _load_rank_optimizer(
         from .fsdp2_native import _inner_optimizer
 
         inner = _inner_optimizer(optimizer)
-        if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) and any(
-            _is_q4_entry(entry) or _is_q8_blockwise_entry(entry)
-            for entry in (saved.get("state") or {}).values()
+        # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
+        cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
+        if (
+            cpu_step is None
+            and isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            and any(
+                _is_q4_entry(entry) or _is_q8_blockwise_entry(entry)
+                for entry in (saved.get("state") or {}).values()
+            )
         ):
             # Unsloth's AdamW4bit state (packed 4-bit moments, 8-bit blockwise embeddings) resumed by torch Adam /
             # AdamW: torch would take the codes as populated state and fail on the missing exp_avg at the first
