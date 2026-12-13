@@ -1411,14 +1411,17 @@ def _remap_embedding_bits(
     inner,
     state_dict,
     split_groups = None,
+    numels = None,
 ):
+    if numels is None:
+        numels = inner._embedding_numels
     saved = state_dict.get("param_groups", [])
     inner.__dict__.pop("_unsloth_portable_groups", None)
 
     def signature(groups):
         return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
 
-    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+    if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
     if any(
         "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
@@ -1444,7 +1447,7 @@ def _remap_embedding_bits(
     parts = []
     for emb in (False, True):
         for group in plain:
-            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            part = [p for p in group if (p.numel() in numels) == emb]
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
@@ -1458,7 +1461,9 @@ def _remap_embedding_bits(
             ]
 
         plain, parts = split(plain), split(parts)
-    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    before, after = (
+        (plain, parts) if getattr(inner, "embedding_bits", None) == 32 else (parts, plain)
+    )
     for layout, groups in ((before, saved), (after, inner.param_groups)):
         if [(len(ps), emb) for ps, emb in layout] != signature(groups):
             return state_dict
@@ -1497,6 +1502,62 @@ def _remap_embedding_bits(
         origin.append(index)
     inner._unsloth_portable_groups = (origin, len(saved))
     return dict(state_dict, param_groups = groups)
+
+
+def _written_by_adamw_4bit(saved):
+    # Any one signal marks AdamW4bit, even with no packed slot (small or unstepped weights stay dense).
+    # Inline, not via unsloth.optimizers: importing it probes the device, which a plain resume must not do.
+    entries = [
+        dict(v, **v[_BNB_WRAPPED]) if isinstance(v.get(_BNB_WRAPPED), dict) else v
+        for v in (saved.get("state") or {}).values()
+        if isinstance(v, dict) and v
+    ]
+    if any("m_codes" in v and "v_codes" in v for v in entries):
+        return True
+    codes = [torch.is_tensor(v.get("state1")) and v["state1"].dtype == torch.uint8 for v in entries]
+    if any(torch.is_tensor(v.get("state1")) and not c for v, c in zip(entries, codes)):
+        return False
+    if any(codes) and any("exp_avg" in v for v in entries):
+        return True
+    bits = [g.get("optim_bits") == 32 for g in saved.get("param_groups") or []]
+    return any(bits) and not all(bits)
+
+
+def _prepare_packed_adam(trainer, inner, saved):
+    if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
+        return saved
+    torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    if not torch_adam and not _is_bnb_adam(inner):
+        return saved
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
+    if trainer is not None:
+        saved = _remap_embedding_bits(
+            trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
+        )
+    from ..optimizers.cpu_offload_step import float_moments_of
+
+    state = float_moments_of(inner, saved, dense_8bit = True)
+    if not torch_adam:
+        return dict(saved, state = state)
+    from .fsdp2_bnb_optim import _align_param_group_keys
+
+    # torch load overwrites live groups: keep this run's amsgrad / fused / foreach.
+    groups = [dict(g) for g in saved["param_groups"]]
+    _align_param_group_keys(inner, {"param_groups": groups})
+    if len(groups) == len(inner.param_groups):
+        for group, live in zip(groups, inner.param_groups):
+            for key in ("amsgrad", "fused", "foreach", "maximize", "capturable", "differentiable"):
+                if key in live:
+                    group[key] = live[key]
+    for group in groups:
+        if group.get("amsgrad"):
+            # A non-empty entry skips torch's amsgrad init: seed max_exp_avg_sq from exp_avg_sq.
+            for i in group["params"]:
+                entry = state.get(i)
+                if isinstance(entry, dict) and "exp_avg_sq" in entry:
+                    state[i] = dict(entry)
+                    state[i].setdefault("max_exp_avg_sq", entry["exp_avg_sq"].clone())
+    return dict(saved, state = state, param_groups = groups)
 
 
 def _adam_backend_switch(inner, state_dict):
@@ -1570,6 +1631,13 @@ def install_portable_resume(trainer):
                 state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                prepared = _prepare_packed_adam(trainer, inner, state_dict)
+                remap = (
+                    inner.__dict__.get("_unsloth_portable_groups")
+                    if prepared is not state_dict
+                    else None
+                )
+                state_dict = prepared
                 if _adam_backend_switch(inner, state_dict):
                     migrate = inner.__dict__.get("_unsloth_migrate_legacy_state")
                     if migrate is not None:
@@ -1578,11 +1646,15 @@ def install_portable_resume(trainer):
                         state_dict,
                         state = {k: v for k, v in state_dict["state"].items() if v},
                     )
-                    return _load_named(
+                    result = _load_named(
                         trainer.model,
                         inner,
                         _named_from_positional(trainer.model, inner, state_dict),
                     )
+                    if remap is not None:
+                        # The named load saw regrouped state; the scheduler did not.
+                        inner._unsloth_portable_groups = remap
+                    return result
                 from ..optimizers.cpu_offload_step import float_moments_of
 
                 state = float_moments_of(
