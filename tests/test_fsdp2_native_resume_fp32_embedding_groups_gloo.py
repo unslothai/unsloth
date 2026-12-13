@@ -245,29 +245,29 @@ def _run(tmp_path, layout, plan, extra_env):
     for key in ("UNSLOTH_FSDP2", "UNSLOTH_FSDP2_DCP_OPTIM", "UNSLOTH_TP_SIZE"):
         env.pop(key, None)
     env.update(
-        CUDA_VISIBLE_DEVICES="",
-        UNSLOTH_NO_LOCAL_GPU="1",
-        UNSLOTH_FORCE_CPU="1",
-        UNSLOTH_CPU_COMPILE="0",
-        UNSLOTH_CPU_THREADS="1",
-        UNSLOTH_CPU_ADAMW4BIT_NATIVE="0",
-        UNSLOTH_CPU_SR_NATIVE="0",
-        OMP_NUM_THREADS="1",
-        MKL_NUM_THREADS="1",
-        WANDB_DISABLED="true",
-        HF_HUB_OFFLINE="1",
-        ACCELERATE_USE_CPU="true",
-        GLOO_SOCKET_IFNAME="lo",
-        TORCHINDUCTOR_CACHE_DIR=str(tmp_path / "inductor"),
-        UNSLOTH_COMPILE_LOCATION=str(tmp_path / "compiled"),
-        PYTHONPATH=os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
+        CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_NO_LOCAL_GPU = "1",
+        UNSLOTH_FORCE_CPU = "1",
+        UNSLOTH_CPU_COMPILE = "0",
+        UNSLOTH_CPU_THREADS = "1",
+        UNSLOTH_CPU_ADAMW4BIT_NATIVE = "0",
+        UNSLOTH_CPU_SR_NATIVE = "0",
+        OMP_NUM_THREADS = "1",
+        MKL_NUM_THREADS = "1",
+        WANDB_DISABLED = "true",
+        HF_HUB_OFFLINE = "1",
+        ACCELERATE_USE_CPU = "true",
+        GLOO_SOCKET_IFNAME = "lo",
+        TORCHINDUCTOR_CACHE_DIR = str(tmp_path / "inductor"),
+        UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
+        PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
         **extra_env,
     )
     cmd = [sys.executable]
     if layout != "one":
         cmd += ["-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
     cmd += [str(probe), str(tmp_path), str(_ROOT), layout, json.dumps(plan)]
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1500, cwd=tmp_path)
+    proc = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 1500, cwd = tmp_path)
     files = [
         tmp_path / f"result_{layout}{rank}.json" for rank in ((0,) if layout == "one" else (0, 1))
     ]
@@ -299,7 +299,7 @@ def _check(results, expect):
 
 @pytest.mark.skipif(
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
-    reason="torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
+    reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
 )
 def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
     pytest.importorskip("trl")
