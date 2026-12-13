@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from ..qualcomm_npu import probe as _windows_qualcomm_probe
 from ..npu_runtime_config import custom_runtime_configured
 
 _AMD_VENDOR = "1022"
@@ -118,48 +119,6 @@ def _reg_value(key, name: str) -> Optional[str]:
     except OSError:
         return None
     return str(value) if value is not None else None
-
-
-_QUALCOMM_NPU_KEY = r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
-
-
-def _windows_qualcomm_probe() -> dict[str, Any]:
-    try:
-        import winreg
-        qcom = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _QUALCOMM_NPU_KEY)
-    except (ImportError, OSError):
-        return {"present": False}
-    driver_version = None
-    name = None
-    with qcom:
-        try:
-            instance = winreg.EnumKey(qcom, 0)
-            with winreg.OpenKey(qcom, instance) as device:
-                name = _reg_value(device, "FriendlyName") or _reg_value(device, "DeviceDesc")
-                driver_key = _reg_value(device, "Driver")
-        except OSError:
-            return {"present": False}
-    if driver_key:
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                rf"SYSTEM\CurrentControlSet\Control\Class\{driver_key}",
-            ) as driver:
-                driver_version = _reg_value(driver, "DriverVersion")
-        except OSError:
-            pass
-    if name and ";" in name:
-        name = name.rsplit(";", 1)[1]
-    return {
-        "present": True,
-        "vendor": "qualcomm",
-        "family": "Hexagon",
-        "name": name or "Qualcomm Hexagon NPU",
-        "driver": "installed" if driver_version else None,
-        "driver_version": driver_version,
-        "firmware_version": None,
-        "device_node": None,
-    }
 
 
 def detect_amd_npu() -> dict[str, Any]:

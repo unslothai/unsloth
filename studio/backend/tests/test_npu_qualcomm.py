@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import install_lemonade_prebuilt as installer  # noqa: E402
 from core.inference import geniex_exports as gx  # noqa: E402
 from core.inference import geniex_host as gh  # noqa: E402
+from utils import qualcomm_npu  # noqa: E402
 from utils.hardware import npu  # noqa: E402
 
 FAKE_GENIEX = textwrap.dedent(
@@ -112,9 +113,19 @@ def _fake_winreg(keys: dict[str, _Key]) -> types.ModuleType:
     return module
 
 
+_KEY = r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
+
+
+@pytest.fixture(autouse = True)
+def mock_device_list(monkeypatch):
+    from backend.utils import qualcomm_npu as installer_probe
+    for mod in (qualcomm_npu, installer_probe):
+        monkeypatch.setattr(mod, "_present_accelerators", lambda: None)
+
+
 _SNAPDRAGON = {
-    npu._QUALCOMM_NPU_KEY: _Key({}, ["3&1"]),
-    npu._QUALCOMM_NPU_KEY + "\\3&1": _Key(
+    _KEY: _Key({}, ["3&1"]),
+    _KEY + "\\3&1": _Key(
         {"DeviceDesc": "@qcnspmcdm.inf,%npu%;Snapdragon(R) X 45 TOPS NPU", "Driver": "{cls}\\0001"}
     ),
     "SYSTEM\\CurrentControlSet\\Control\\Class\\{cls}\\0001": _Key({"DriverVersion": "30.0.222.0"}),
@@ -142,6 +153,7 @@ def test_an_amd_npu_wins_and_the_qualcomm_probe_never_runs(monkeypatch):
 
 
 def test_an_unreadable_driver_key_still_reports_the_npu(monkeypatch):
+    monkeypatch.setattr(npu.sys, "platform", "win32")
     keys = {k: v for k, v in _SNAPDRAGON.items() if "Control\\Class" not in k}
     monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(keys))
     info = npu._windows_qualcomm_probe()
@@ -155,6 +167,7 @@ def test_a_respawn_never_raises_a_small_pinned_context():
 
 
 def test_no_npu_key_means_no_qualcomm_npu(monkeypatch):
+    monkeypatch.setattr(npu.sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
     assert npu._windows_qualcomm_probe() == {"present": False}
 
@@ -222,6 +235,7 @@ def test_the_model_list_ignores_text_geniex_prints_around_it(output):
     [
         (0.4, 16, 10, "in_ram_npu", [-1, -1]),
         (17.0, 16, 8, "hybrid_npu_ssd", [2, 0]),
+        (9.0, 16, 8, "hybrid_npu_ssd", [2, 0]),
         (17.0, 16, 3, "hybrid_npu_ssd", [0]),
         (25.0, 32, 20, "hybrid_npu_ssd", [23, 11, 0]),
     ],
@@ -441,3 +455,59 @@ def test_stop_kills_a_child_that_is_still_warming_up(host):
     stale = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
     assert not serving.track_starting(stale, serving.generation - 1)
     assert stale.wait(timeout = 10) is not None
+
+
+def test_only_present_qualcomm_compute_devices_are_selected(monkeypatch):
+    from backend.utils import qualcomm_npu as installer_probe
+
+    monkeypatch.setattr(npu.sys, "platform", "win32")
+    ids = [r"PCI\VEN_1234\GPU", r"ACPI\QCOMFFFF\missing", r"ACPI\QCOMFFFF\second"]
+    keys = dict(_SNAPDRAGON)
+    keys[qualcomm_npu._ENUM + "\\" + ids[0]] = _Key({"FriendlyName": "Other NPU"})
+    keys[qualcomm_npu._ENUM + "\\" + ids[2]] = _Key({"DeviceDesc": "Qualcomm Hexagon NPU"})
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(keys))
+    for mod in (qualcomm_npu, installer_probe):
+        monkeypatch.setattr(mod, "_present_accelerators", lambda: ids)
+    assert npu._windows_qualcomm_probe()["device_node"] == ids[2]
+    assert installer._qualcomm_npu()
+    ids.clear()
+    assert not npu._windows_qualcomm_probe()["present"]
+    assert not installer._qualcomm_npu()
+
+
+def test_two_exports_of_the_same_precision_are_selectable(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "shared"
+    exports.mkdir(parents = True)
+    for model in ("a", "b"):
+        (exports / f"{model}-Q4_0.gguf").write_bytes(b"model")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    cache = tmp_path / "geniex"
+    assert gx.scan_studio_exports(cache) == 2
+    assert len(list(cache.glob("models/studio-export/*/geniex.json"))) == 2
+
+
+def test_failed_export_link_is_reported(tmp_path, monkeypatch, caplog):
+    exports = tmp_path / "studio" / "exports"
+    exports.mkdir(parents = True)
+    (exports / "a-Q4_0.gguf").write_bytes(b"model")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+
+    def fail(*args):
+        raise OSError("cross-device link")
+
+    monkeypatch.setattr(gx.os, "link", fail)
+    assert gx.scan_studio_exports(tmp_path / "cache") == 0
+    assert "cross-device link" in caplog.text
+
+
+def test_delete_supersedes_a_model_still_warming(host):
+    client, serving, _ = host
+    model = "unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"
+    with serving.lock:
+        generation = serving.supersede()
+        serving.loading_id = model
+    child = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
+    assert serving.track_starting(child, generation)
+    assert client.post("/v1/delete", json = {"model_name": model}).status_code == 200
+    assert child.wait(timeout = 10) is not None
+    assert serving.generation != generation

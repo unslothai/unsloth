@@ -414,10 +414,12 @@ class Serving:
         self.port: Optional[int] = None
         self.desired_load: Optional[dict[str, Any]] = None
         self.generation = 0
+        self.loading_id: Optional[str] = None
 
     def supersede(self) -> int:
         """Drop the desired model and return the new generation; call with self.lock held."""
         self.desired_load = None
+        self.loading_id = None
         self.generation += 1
         return self.generation
 
@@ -516,7 +518,9 @@ def plan_model_execution(
     headroom_gb = avail_ram_gb - size_gb - 1.2
     mtp_path = row.get("mtp_path") or None
 
-    ssd_offload = size_gb > usable_npu_ram_gb
+    # QAIRT contexts are precompiled. Only GGUF can spill layers to mmap.
+    runtime = str(row.get("runtime") or "llama_cpp").strip().lower()
+    ssd_offload = runtime != "qairt" and size_gb > min(usable_npu_ram_gb, avail_ram_gb)
     if total_ram_gb <= 10.0:
         max_ctx = 4096
     elif total_ram_gb <= 20.0:
@@ -535,7 +539,6 @@ def plan_model_execution(
     )
     ctx = min(req_ctx, max_ctx)
 
-    runtime = str(row.get("runtime") or "llama_cpp").strip().lower()
     attempts: list[dict[str, Any]] = []
     if not ssd_offload:
         tier = "in_ram_npu"
@@ -558,7 +561,11 @@ def plan_model_execution(
                 attempts.append(_attempt(0, ctx, 540.0))
         else:
             ngl = max(
-                4, min(total_layers - 2, int((usable_npu_ram_gb * 0.72 / size_gb) * total_layers))
+                4,
+                min(
+                    total_layers - 2,
+                    int((min(usable_npu_ram_gb, avail_ram_gb) * 0.72 / size_gb) * total_layers),
+                ),
             )
             if mtp_path:
                 attempts += [_attempt(ngl, ctx, 90.0, use_mtp = True), _attempt(ngl, ctx, 90.0)]
@@ -981,6 +988,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     replaced = serving.generation != generation
                     if not replaced:
                         serving.starting = None
+                        serving.loading_id = None
                         serving.process = process
                         serving.model_id = row["id"]
                         serving.tag = row["checkpoint"]
@@ -1060,6 +1068,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             )
             with serving.lock:
                 generation = serving.supersede()
+                serving.loading_id = row["id"]
             result, last_error = self._start_serving(
                 row,
                 int(requested_ctx),
@@ -1071,13 +1080,14 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return
             with serving.lock:
                 if serving.generation == generation:
+                    serving.loading_id = None
                     serving.desired_load = None
             self._error(500, f"Failed to load model '{row['id']}': {last_error}")
 
         def _unload(self, body: dict[str, Any]) -> None:
             with serving.lock:
-                serving.supersede()
-            serving.stop()
+                generation = serving.supersede()
+            serving.stop(generation)
             self._json(200, {"status": "success"})
 
         def _delete(self, body: dict[str, Any]) -> None:
@@ -1092,11 +1102,11 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return
             with serving.lock:
                 desired_id = (serving.desired_load or {}).get("row", {}).get("id")
-                in_use = row["id"] in (serving.model_id, desired_id)
+                in_use = row["id"] in (serving.model_id, desired_id, serving.loading_id)
                 if in_use:
-                    serving.supersede()
+                    generation = serving.supersede()
             if in_use:
-                serving.stop()
+                serving.stop(generation)
             _exports().forget_export(geniex._geniex_data_dir(), row["checkpoint"])
             code, output = geniex.run("remove", row["checkpoint"], "-y", timeout = 120.0)
             if code and ":" in row["checkpoint"]:
@@ -1110,6 +1120,16 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 self._json(200, {"status": "success"})
 
         def _proxy(self, method: str) -> None:
+            # On Windows, closing a socket with unread POST bytes can reset the connection
+            # before the client receives a 503.
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length < 0:
+                    raise ValueError
+            except ValueError:
+                self._error(400, "Invalid Content-Length")
+                return
+            raw = self.rfile.read(length) if method == "POST" else b""
             with serving.lock:
                 port, tag = (serving.port, serving.tag) if serving.alive() else (None, None)
             if port is None:
@@ -1127,11 +1147,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                         f"No route {self.path}, and no NPU model is loaded.",
                     )
                     return
-            raw = (
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                if method == "POST"
-                else b""
-            )
             payload_obj: Optional[dict[str, Any]] = None
             is_stream = False
             if raw and "json" in (self.headers.get("Content-Type") or ""):
@@ -1300,14 +1315,29 @@ def exit_with_parent(parent_pid: int, serving: Serving) -> None:
         return
     import ctypes
 
-    kernel32 = ctypes.windll.kernel32
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     handle = kernel32.OpenProcess(0x00100000, False, parent_pid)
+    if not handle:
+        log(f"Parent monitor unavailable (Windows error {ctypes.get_last_error()})")
+        return
 
     def wait() -> None:
-        if handle:
-            kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
-        serving.stop()
-        os._exit(0)
+        try:
+            result = kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+        finally:
+            kernel32.CloseHandle(handle)
+        if result == 0:  # WAIT_OBJECT_0
+            serving.stop()
+            os._exit(0)
+        log(f"Parent monitor wait failed ({result})")
 
     threading.Thread(target = wait, daemon = True, name = "parent-watch").start()
 
@@ -1320,12 +1350,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--host", default = "127.0.0.1")
     args, _ = parser.parse_known_args(argv)
     sys.stdout.reconfigure(encoding = "utf-8", errors = "replace")
+    os.environ.pop("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", None)
     geniex = GenieX(args.cache_dir)
     serving = Serving()
     exit_with_parent(os.getppid(), serving)
     server = ThreadingHTTPServer(
         ("127.0.0.1", args.port),
-        make_handler(geniex, serving, os.environ.get("LEMONADE_API_KEY", "")),
+        make_handler(geniex, serving, os.environ.pop("LEMONADE_API_KEY", "")),
     )
     server.daemon_threads = True
     log(f"Qualcomm GenieX NPU host on 127.0.0.1:{args.port} using {geniex.binary}")

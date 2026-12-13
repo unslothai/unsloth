@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -78,12 +80,34 @@ def derive_repo_name(source_path: Path) -> str:
     return f"{EXPORT_OWNER}/{slug[:48]}-{digest}"
 
 
+def _export_repo(cache: Path, src: Path, quant: str) -> str:
+    # Preserve the original id for existing exports. Split only a conflicting slot.
+    repo = derive_repo_name(src)
+    manifest = cache / "models" / repo / "geniex.json"
+    try:
+        files = json.loads(manifest.read_text(encoding = "utf-8"))["ModelFile"]
+        current = files[quant]["Name"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return repo
+    if os.path.normcase(str(current)) == os.path.normcase(src.name):
+        return repo
+    digest = hashlib.sha256(os.path.normcase(src.name).encode("utf-8")).hexdigest()[:10]
+    return f"{repo}-{digest}"
+
+
 def _link(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents = True, exist_ok = True)
     if dst.exists():
         if os.path.samefile(src, dst):
             return
-        dst.unlink()
+        # A failed cross-volume link must not remove the previously registered model.
+        tmp = dst.with_name(f".{uuid.uuid4().hex}.link")
+        os.link(src, tmp)
+        try:
+            os.replace(tmp, dst)
+        finally:
+            tmp.unlink(missing_ok = True)
+        return
     os.link(src, dst)
 
 
@@ -191,13 +215,17 @@ def scan_studio_exports(geniex_cache: Path) -> int:
             quant = detect_quant_from_gguf(src)
             if quant not in HEXAGON_NATIVE_QUANTS:
                 continue
-            repo = derive_repo_name(src)
+            repo = _export_repo(geniex_cache, src, quant)
             try:
                 stat = src.stat()
                 if removed.get(f"{repo}:{quant}") == [stat.st_size, stat.st_mtime_ns]:
                     continue
                 register_in_geniex(src, repo, quant, geniex_cache)
                 count += 1
-            except OSError:
-                continue
+            except OSError as exc:
+                logging.getLogger(__name__).warning(
+                    "Could not hardlink %s into the GenieX cache. Check both paths are on the same volume. %s",
+                    src.name,
+                    exc,
+                )
     return count
