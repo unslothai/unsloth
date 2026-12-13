@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native TP / FSDP2 sync_ref_model: resuming a Trainer checkpoint must restore the mixed (moving) reference,
-not fall back to the initial weights."""
 
 import importlib.util
 import json
@@ -127,6 +125,6 @@ def test_sync_ref_model_native_parallel_resume(tmp_path, mode, arch, trainer):
         assert r["error"] is None, r["error"]
         assert r["sharded"] > 0 and r["moved"] > 0, r
         assert r["policy_diff"] == 0, r
-        # Before the fix every reference tensor reverted to the initial weights on resume.
+        # Regression guard: resume must not revert the reference to its initial weights.
         assert r["ref_diff"] == 0, r
         assert r["saved"], r

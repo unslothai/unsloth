@@ -8328,8 +8328,7 @@ def _sync_replicated_reference(model, target_model, alpha):
 
 
 def _checkpoint_synced_reference(trainer, reference):
-    """The moving reference mixes every earlier policy, so the policy weights alone cannot rebuild it.
-    Save it next to the optimizer state (rank 0 writes; every rank holds the same replicated copy)."""
+    """Policy weights alone can't rebuild the mixed reference; rank 0 writes it, every rank holds a replica."""
     from .fsdp2_save import _dist
     from .tp_native import _agree_write, _atomic_torch_save
 
