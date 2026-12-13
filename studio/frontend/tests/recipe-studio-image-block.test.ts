@@ -50,22 +50,17 @@ function rebuild(input: string) {
   };
 }
 
-test("the product photos template rebuilds into the same image column and preset", () => {
+test("the product photos template round-trips through two saves", () => {
   const source = JSON.parse(PRODUCT_PHOTOS).recipe;
-  const { built } = rebuild(PRODUCT_PHOTOS);
-
-  // As saved: JSON drops the builders' undefined fields.
-  const saved = JSON.parse(JSON.stringify(built.payload.recipe));
-  assert.deepEqual(built.errors, []);
+  const first = rebuild(PRODUCT_PHOTOS).built;
+  // JSON drops the builders' undefined fields.
+  const saved = JSON.parse(JSON.stringify(first.payload.recipe));
+  assert.deepEqual(first.errors, []);
   assert.deepEqual(saved.columns, source.columns);
   assert.deepEqual(saved.model_configs, source.model_configs);
-});
 
-test("an image preset and Image block survive a second save and reopen", () => {
-  const first = rebuild(PRODUCT_PHOTOS).built.payload;
-  const second = rebuild(JSON.stringify(first)).built.payload;
-
-  assert.deepEqual(second.recipe, first.recipe);
+  const second = rebuild(JSON.stringify(first.payload)).built.payload;
+  assert.deepEqual(second.recipe, first.payload.recipe);
 });
 
 test("an AI text step on an image preset, or an Image block on a text preset, is refused", () => {

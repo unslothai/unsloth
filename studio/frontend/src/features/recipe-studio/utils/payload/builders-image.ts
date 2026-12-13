@@ -3,7 +3,6 @@
 
 import type { ImageConfig } from "../../types";
 
-// Prompt and preset are checked per node (getConfigErrors), so nothing is repeated here.
 export function buildImageColumn(config: ImageConfig): Record<string, unknown> {
   return {
     // biome-ignore lint/style/useNamingConvention: api schema

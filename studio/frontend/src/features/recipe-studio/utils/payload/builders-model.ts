@@ -71,7 +71,6 @@ function assignFiniteNumber(
 
 const IMAGE_SIZE_PATTERN = /^\d+x\d+$/;
 
-// Data Designer passes image options through extra_body; Studio reads size, steps and guidance.
 function buildImageInferenceParameters(
   config: ModelConfig,
   errors: string[],
@@ -143,7 +142,6 @@ export function buildModelConfig(
   const inference = buildInferenceParameters(config, errors);
   const ggufVariant = config.gguf_variant?.trim();
 
-  // A local image preset runs whichever image model is loaded; the server fills in its name.
   const model =
     config.generation === "image" && !config.model.trim()
       ? "local"

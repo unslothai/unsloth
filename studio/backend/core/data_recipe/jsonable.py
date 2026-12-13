@@ -183,7 +183,6 @@ _GENERATED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 def image_column_names(recipe: Any) -> list[str]:
-    """Only these columns' cells are read as generated images."""
     columns = recipe.get("columns") if isinstance(recipe, dict) else None
     return [
         column["name"]
@@ -202,7 +201,6 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
         and not relative.is_absolute()
         and not relative.drive
     ):
-        # A full run's images/<column>/<file>; nothing outside images/ is read.
         root = dataset_dir.resolve()
         target = (root / relative).resolve()
         if not target.is_relative_to(root / "images"):
@@ -227,7 +225,6 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
 
 
 def image_cell_to_preview(value: Any, *, dataset_dir: Path | None = None) -> Any:
-    """A generated image cell (base64 strings or images/ paths) as one thumbnail; unreadable cells pass through."""
     items = value if isinstance(value, list) else [value]
     items = [item for item in items if isinstance(item, str) and item]
     if not items:
@@ -248,7 +245,6 @@ def render_image_columns(
     *,
     dataset_dir: Path | None = None,
 ) -> list[Any]:
-    """Copies of *rows* with thumbnails in *columns*; the rows themselves keep the original cells."""
     if not columns:
         return rows
     return [

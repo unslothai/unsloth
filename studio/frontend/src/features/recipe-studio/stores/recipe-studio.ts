@@ -264,7 +264,6 @@ function connectSemantic(
   };
 }
 
-// An AI step auto-connects to the only preset of its kind: image presets for Image blocks.
 function addModelStepNode(
   state: RecipeStudioState,
   type: LlmType | "image",

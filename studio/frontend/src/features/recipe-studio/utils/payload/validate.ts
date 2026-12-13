@@ -88,7 +88,6 @@ export function validateModelAliasLinks(
   }
 }
 
-/** An LLM step on an image preset would get text from the chat model, and the reverse fails. */
 export function validateModelAliasKinds(
   configs: Record<string, NodeConfig>,
   modelConfigConfigs: ModelConfig[],

@@ -200,27 +200,20 @@ def _resolve_local_v1_endpoint(request: Request) -> str:
     return f"http://{host}:{int(port)}/v1"
 
 
-def _used_llm_model_aliases(recipe: dict[str, Any]) -> set[str]:
-    """Return model_aliases actually referenced by an LLM column. Narrows the "Chat model loaded" gate
-    so orphan model_config nodes don't block unrelated runs."""
-    return _used_model_aliases(recipe, lambda column_type: column_type.startswith("llm-"))
-
-
-def _used_image_model_aliases(recipe: dict[str, Any]) -> set[str]:
-    return _used_model_aliases(recipe, lambda column_type: column_type == "image")
-
-
-def _used_model_aliases(recipe: dict[str, Any], matches: Any) -> set[str]:
+def _used_llm_model_aliases(recipe: dict[str, Any], *, image: bool = False) -> set[str]:
+    """model_aliases referenced by an LLM (or, with *image*, an image) column. Narrows the "model loaded"
+    gates so orphan model_config nodes don't block unrelated runs."""
     aliases: set[str] = set()
     for column in recipe.get("columns", []):
         if not isinstance(column, dict):
             continue
         column_type = column.get("column_type")
-        if not isinstance(column_type, str) or not matches(column_type):
+        if not isinstance(column_type, str):
             continue
-        alias = column.get("model_alias")
-        if isinstance(alias, str) and alias:
-            aliases.add(alias)
+        if (column_type == "image") if image else column_type.startswith("llm-"):
+            alias = column.get("model_alias")
+            if isinstance(alias, str) and alias:
+                aliases.add(alias)
     return aliases
 
 
@@ -229,29 +222,9 @@ def _is_image_model_config(model_config: dict[str, Any]) -> bool:
     return isinstance(params, dict) and params.get("generation_type") == "image"
 
 
-def _loaded_local_image_model() -> str | None:
-    """The name /v1/images/generations serves with the loaded image model, or None."""
+def _local_image_model_loaded() -> bool:
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
-    from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
-
-    status = get_active_diffusion_engine().status()
-    if not status.get("loaded"):
-        return None
-    # With media auto-switch off the request's model is informational.
-    if not get_media_auto_switch_enabled():
-        return str(status.get("repo_id") or status.get("display_repo_id") or "local-image-model")
-    from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_auto_switch import resident_request_name
-
-    name = resident_request_name(status, owner = DIFFUSION)
-    if name is None:
-        # Any other name would make the switch replace the loaded model or refuse every row.
-        raise ValueError(
-            "Media auto-switch can't keep the loaded image model, since it isn't in the model list. "
-            "Load one from the Images page list, or turn off media auto-switch in Settings, then "
-            "run the recipe."
-        )
-    return name
+    return bool(get_active_diffusion_engine().status().get("loaded"))
 
 
 def _used_local_model_selections(
@@ -432,24 +405,6 @@ def _inject_local_structured_response_format(
 _LOCAL_IMAGE_TIMEOUT_S = 600
 
 
-def _point_image_model_config_at_studio(
-    model_config: dict[str, Any],
-    params: dict[str, Any],
-    extra_body: dict[str, Any],
-    image_model: str | None,
-) -> None:
-    from core.data_recipe.service import DIFFUSION_ROUTE_KEY
-
-    if image_model:
-        # Auto-switch, when on, 404s an unknown name.
-        model_config["model"] = image_model
-    model_config[DIFFUSION_ROUTE_KEY] = True
-    # Keyless callers get a 403 for the default url format.
-    extra_body["response_format"] = "b64_json"
-    params["extra_body"] = extra_body
-    params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
-
-
 # Generation settings a recipe may send to the loaded model. Every other field Studio's own /v1 chat
 # request declares (tools, permission / sandbox level, provider rerouting, MCP) is control, not sampling:
 # a shared recipe must not set it behind a "Local model" label, nor a keyless caller reach it this way.
@@ -526,16 +481,11 @@ def _inject_local_providers(
 
     local_aliases = {mc["alias"] for mc in local_configs if isinstance(mc.get("alias"), str)}
     uses_local_chat = bool(local_aliases & _used_llm_model_aliases(recipe))
-    uses_local_image = bool(local_aliases & _used_image_model_aliases(recipe))
+    uses_local_image = bool(local_aliases & _used_llm_model_aliases(recipe, image = True))
 
     # Point-in-time checks; /v1 still returns a clear error if a model changes later.
-    image_model: str | None = None
-    if uses_local_image:
-        image_model = _loaded_local_image_model()
-        if image_model is None:
-            raise ValueError(
-                "No image model loaded. Load one on the Images page, then run the recipe."
-            )
+    if uses_local_image and not _local_image_model_loaded():
+        raise ValueError("No image model loaded. Load one on the Images page, then run the recipe.")
     served, slot = None, None
     if uses_local_chat:
         try:
@@ -586,7 +536,12 @@ def _inject_local_providers(
         control = _local_extra_body_control_keys()
         extra_body = {key: value for key, value in extra_body.items() if key not in control}
         if _is_image_model_config(mc):
-            _point_image_model_config_at_studio(mc, params, extra_body, image_model)
+            from core.data_recipe.service import DIFFUSION_ROUTE_KEY
+
+            mc[DIFFUSION_ROUTE_KEY] = True
+            # Keyless callers get a 403 for the default url format.
+            params["extra_body"] = {**extra_body, "response_format": "b64_json"}
+            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
             continue
         if served:
             mc["model"] = served

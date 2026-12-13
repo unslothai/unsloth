@@ -4,7 +4,6 @@
 import base64
 import io
 import json
-import sys
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,10 +111,6 @@ def _recipe(
     }
 
 
-def _paths(requests):
-    return [path for path, _ in requests]
-
-
 def test_a_local_image_model_is_generated_through_images_generations(tmp_path, provider):
     pytest.importorskip("data_designer")
     from core.data_recipe.jsonable import image_column_names
@@ -126,9 +121,9 @@ def test_a_local_image_model_is_generated_through_images_generations(tmp_path, p
     designer = create_data_designer(recipe, artifact_path = str(tmp_path))
     results = designer.preview(build_config_builder(recipe), num_records = 2)
 
-    assert _paths(requests) == ["/v1/images/generations"] * 2
+    assert [path for path, _ in requests] == ["/v1/images/generations"] * 2
     for _, body in requests:
-        assert body["model"] == IMAGE_MODEL
+        assert body["model"] == ""
         assert body["prompt"] in {"A product photo of a mug", "A product photo of a lamp"}
         assert body["response_format"] == "b64_json"
         assert (body["size"], body["steps"], body["guidance"]) == ("512x512", 1, 0)
@@ -139,30 +134,12 @@ def test_a_local_image_model_is_generated_through_images_generations(tmp_path, p
     assert rows[0]["photo"]["mime"] == "image/jpeg"
 
 
-def test_a_cloud_image_model_keeps_data_designers_own_route(tmp_path, provider):
+def test_unmarked_image_presets_keep_data_designers_own_route(tmp_path, provider):
     pytest.importorskip("data_designer")
     from core.data_recipe.service import build_config_builder, create_data_designer
 
     endpoint, requests = provider
-    # Same name as a local model, but nothing marked it as one.
-    recipe = _recipe(endpoint, local = False)
-    designer = create_data_designer(recipe, artifact_path = str(tmp_path))
-    with pytest.raises(Exception):
-        designer.preview(build_config_builder(recipe), num_records = 1)
-    assert set(_paths(requests)) == {"/v1/chat/completions"}
-
-    requests.clear()
-    recipe = _recipe(endpoint, model = "gpt-image-1", local = False)
-    designer = create_data_designer(recipe, artifact_path = str(tmp_path))
-    designer.preview(build_config_builder(recipe), num_records = 1)
-    assert _paths(requests) == ["/v1/images/generations"]
-
-
-def test_a_remote_preset_naming_the_local_model_keeps_its_own_route(tmp_path, provider):
-    pytest.importorskip("data_designer")
-    from core.data_recipe.service import build_config_builder, create_data_designer
-
-    endpoint, requests = provider
+    # A remote preset naming the local model still goes to chat.
     recipe = _recipe(endpoint + "/local")
     recipe["model_providers"].append(
         {"name": "remote", "endpoint": endpoint + "/remote", "provider_type": "openai"}
@@ -172,20 +149,23 @@ def test_a_remote_preset_naming_the_local_model_keeps_its_own_route(tmp_path, pr
     remote.update(alias = "remote_painter", provider = "remote")
     recipe["model_configs"].append(remote)
     recipe["columns"].append(
-        {
-            "column_type": "image",
-            "name": "remote_photo",
-            "model_alias": "remote_painter",
-            "prompt": "a cat",
-        }
+        {"column_type": "image", "name": "remote", "model_alias": "remote_painter", "prompt": "a"}
     )
     designer = create_data_designer(recipe, artifact_path = str(tmp_path))
     with pytest.raises(Exception):
         designer.preview(build_config_builder(recipe), num_records = 1)
+    assert {path for path, _ in requests} == {
+        "/v1/local/images/generations",
+        "/v1/remote/chat/completions",
+    }
 
-    assert "/v1/local/images/generations" in _paths(requests)
-    assert "/v1/remote/images/generations" not in _paths(requests)
-    assert "/v1/remote/chat/completions" in _paths(requests)
+    requests.clear()
+    recipe = _recipe(endpoint, model = "gpt-image-1", local = False)
+    designer = create_data_designer(recipe, artifact_path = str(tmp_path))
+    designer.preview(build_config_builder(recipe), num_records = 1)
+    assert [(path, body["model"]) for path, body in requests] == [
+        ("/v1/images/generations", "gpt-image-1")
+    ]
 
 
 def test_a_full_run_writes_images_that_dataset_pages_show(tmp_path, provider, monkeypatch):
@@ -301,7 +281,7 @@ def fixture_inject(monkeypatch):
     def run(
         recipe,
         *,
-        image_model = IMAGE_MODEL,
+        image_loaded = True,
         chat_loaded = True,
     ):
         from core.inference import model_slots
@@ -313,7 +293,7 @@ def fixture_inject(monkeypatch):
             lambda: (chat_loaded, "unsloth/Qwen3-0.6B", "Q4_K_M"),
         )
         monkeypatch.setattr(route, "_local_chat_serves_gguf", lambda: chat_loaded)
-        monkeypatch.setattr(route, "_loaded_local_image_model", lambda: image_model)
+        monkeypatch.setattr(route, "_local_image_model_loaded", lambda: image_loaded)
         monkeypatch.setattr(
             route, "_resolve_local_v1_endpoint", lambda request: "http://127.0.0.1:8888/v1"
         )
@@ -325,13 +305,13 @@ def fixture_inject(monkeypatch):
     return run
 
 
-def test_an_image_only_local_recipe_gets_a_key_and_the_loaded_image_model(inject):
+def test_an_image_only_local_recipe_gets_a_key_and_the_image_route(inject):
     recipe = _local_recipe()
 
     assert inject(recipe, chat_loaded = False) == 7
     assert recipe["model_providers"][0]["api_key"] == "sk-unsloth-test"
     painter = recipe["model_configs"][0]
-    assert painter["model"] == IMAGE_MODEL
+    assert painter["model"] == "local"
     assert painter["unsloth_diffusion_route"] is True
     assert painter["skip_health_check"] is True
     assert painter["inference_parameters"] == {
@@ -347,7 +327,7 @@ def test_an_image_only_local_recipe_gets_a_key_and_the_loaded_image_model(inject
 
 def test_a_local_image_column_with_no_image_model_loaded_is_refused(inject):
     with pytest.raises(ValueError, match = "No image model loaded"):
-        inject(_local_recipe(), image_model = None)
+        inject(_local_recipe(), image_loaded = False)
 
 
 def test_a_chat_and_image_recipe_explains_keeping_both_models_loaded(inject):
@@ -367,7 +347,7 @@ def test_mixed_recipe_routes_the_image_and_pins_the_chat_quant(inject):
     writer.update(model = "unsloth/Qwen3-0.6B", gguf_variant = "Q4_K_M")
 
     assert inject(recipe) == 7
-    assert painter["model"] == IMAGE_MODEL
+    assert painter["unsloth_diffusion_route"] is True
     assert painter["inference_parameters"]["extra_body"] == {
         "steps": 1,
         "response_format": "b64_json",
@@ -375,71 +355,22 @@ def test_mixed_recipe_routes_the_image_and_pins_the_chat_quant(inject):
     assert writer["model"] == "unsloth/Qwen3-0.6B:Q4_K_M"
 
 
-def test_the_loaded_image_model_is_read_from_the_active_engine(monkeypatch):
-    status = {"loaded": True, "repo_id": IMAGE_MODEL}
-    engine = SimpleNamespace(status = lambda: status)
-    monkeypatch.setitem(
-        sys.modules,
-        "core.inference.diffusion_engine_router",
-        SimpleNamespace(get_active_diffusion_engine = lambda: engine),
-    )
-
-    assert route._loaded_local_image_model() == IMAGE_MODEL
-    status["loaded"] = False
-    assert route._loaded_local_image_model() is None
-
-
-def test_image_columns_count_toward_column_progress(monkeypatch):
-    from core.data_recipe.jobs import manager as manager_module
-
-    started = {}
-
-    class _Proc:
-        pid = 1
-
-        def start(self):
-            pass
-
-        def is_alive(self):
-            return False
-
-    monkeypatch.setattr(manager_module._CTX, "Process", lambda **kwargs: _Proc())
-    monkeypatch.setattr(
-        manager_module, "account_thread", lambda **kwargs: SimpleNamespace(start = lambda: None)
-    )
-    manager = manager_module.JobManager()
-    manager.start(recipe = _local_recipe(with_llm = True), run = {})
-    started["total"] = manager._job.progress_columns_total
-    started["image_columns"] = manager._job.image_columns
-
-    assert started == {"total": 2, "image_columns": ["photo"]}
-
-
-def test_a_preview_shows_thumbnails_but_downloads_the_original_images(monkeypatch):
+def test_a_preview_counts_image_columns_and_shows_thumbnails_but_downloads_originals(monkeypatch):
     from core.data_recipe.jobs import manager as manager_module
     from core.data_recipe.jobs.constants import EVENT_JOB_COMPLETED
 
-    class _Proc:
-        pid = 1
-
-        def start(self):
-            pass
-
-        def is_alive(self):
-            return False
-
-    monkeypatch.setattr(manager_module._CTX, "Process", lambda **kwargs: _Proc())
-    monkeypatch.setattr(
-        manager_module, "account_thread", lambda **kwargs: SimpleNamespace(start = lambda: None)
-    )
+    idle = SimpleNamespace(pid = 1, start = lambda: None, is_alive = lambda: False)
+    monkeypatch.setattr(manager_module._CTX, "Process", lambda **kwargs: idle)
+    monkeypatch.setattr(manager_module, "account_thread", lambda **kwargs: idle)
     manager = manager_module.JobManager()
-    job_id = manager.start(recipe = _local_recipe(), run = {})
+    job_id = manager.start(recipe = _local_recipe(with_llm = True), run = {})
+    assert (manager._job.progress_columns_total, manager._job.image_columns) == (2, ["photo"])
+
     cell = [_png((0, 0, 255), (900, 600)), _png()]
     manager._handle_event(
         manager._job,
         {"type": EVENT_JOB_COMPLETED, "dataset": [{"photo": cell, "subject": "mug"}]},
     )
-
     streamed = manager._events[-1]["dataset"][0]["photo"]
     page = manager.get_dataset(job_id, limit = 10)["dataset"][0]["photo"]
     assert streamed == page

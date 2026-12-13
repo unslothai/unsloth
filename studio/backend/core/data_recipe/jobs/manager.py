@@ -411,7 +411,7 @@ class JobManager:
         offset: int = 0,
         raw: bool = False,
     ) -> dict[str, Any] | None:
-        """Load dataset page (offset + limit) and include total rows. Image cells are thumbnails unless *raw*."""
+        """Load dataset page (offset + limit) and include total rows."""
         with self._lock:
             if self._job is None or self._job.job_id != job_id:
                 return None

@@ -3,7 +3,6 @@
 
 import type {
   ExpressionConfig,
-  ImageConfig,
   LlmConfig,
   ModelConfig,
   NodeConfig,
@@ -45,12 +44,6 @@ export function isExpressionConfig(
   config: NodeConfig | null | undefined,
 ): config is ExpressionConfig {
   return Boolean(config && config.kind === "expression");
-}
-
-export function isImageConfig(
-  config: NodeConfig | null | undefined,
-): config is ImageConfig {
-  return Boolean(config && config.kind === "image");
 }
 
 export function isImageModelConfig(
