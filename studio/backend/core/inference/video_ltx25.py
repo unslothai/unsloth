@@ -1777,12 +1777,14 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
             for text in dict.fromkeys(texts):
                 if not is_cached([text], length):
                     missing.append(text)
-        if len(missing) < 2:
-            # Nothing to share: each clip's call encodes (or reads its cache hit) as before.
+        hold = len(missing)
+        if hold < 2:
+            # A lone cold prompt keeps a slot for its own entry so it can't evict a later clip's hit first.
+            hold = hold if len(texts) > 1 else 0
             missing = []
         scope = {"counted": False}
         client._batch_render = scope
-        client._hold = len(missing)
+        client._hold = hold
         try:
             if missing:
                 scope["counted"] = True
