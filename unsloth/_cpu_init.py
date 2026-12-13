@@ -17,10 +17,13 @@ from ._version import __version__
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
+    _TOKEN_ROWS_SPLIT,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
     _install_legacy_scheduler_resume,
+    _token_rows,
+    _trainable_token_row_ids,
 )
 from unsloth_zoo.cpu import (
     FastCPUModel,
@@ -723,16 +726,20 @@ class UnslothTrainer(_SFTTrainer):
                 f"Unsloth: embedding_learning_rate cannot be combined with optim = {self.args.optim!r} on CPU."
             )
         getter_ids = set()
-        for getter in ("get_input_embeddings", "get_output_embeddings"):
-            module = getattr(model, getter, lambda: None)()
-            if getattr(module, "weight", None) is not None:
-                getter_ids.add(id(module.weight))
+        modules = [
+            getattr(model, getter, lambda: None)()
+            for getter in ("get_input_embeddings", "get_output_embeddings")
+        ]
         for owner in (model, getattr(getattr(model, "base_model", None), "model", None)):
-            weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+            modules.append(getattr(owner, "lm_head", None))
+        for module in modules:
+            # A trainable_token_indices wrapper's .weight is a merged copy, never a parameter: skip building it.
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             if weight is not None:
                 getter_ids.add(id(weight))
-        embedding_ids = getter_ids | _embedding_module_weight_ids(model)
-        groups, previous_groups = {}, {}
+        row_ids = _trainable_token_row_ids(model)
+        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids
+        groups, previous_groups, module_groups = {}, {}, {}
         layout_changed = False
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -744,6 +751,9 @@ class UnslothTrainer(_SFTTrainer):
             decays = name in decay
             groups.setdefault((is_embedding, decays), []).append(param)
             previous_groups.setdefault((was_embedding, decays), []).append(param)
+            # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
+            by_module = is_embedding and id(param) not in row_ids
+            module_groups.setdefault((by_module, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
         def layout(groups):
@@ -761,15 +771,16 @@ class UnslothTrainer(_SFTTrainer):
 
         grouped = layout(groups)
         if layout_changed:
+            marker = _TOKEN_ROWS_SPLIT if row_ids else _MODULE_IDENTITY_SPLIT
             for group in grouped:
-                group[_EMBEDDING_SPLIT_MARKER] = _MODULE_IDENTITY_SPLIT
+                group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
-            _install_legacy_resume(
-                self.optimizer,
-                previous_layouts = {None: previous_layout, True: previous_layout},
-            )
+            previous_layouts = {None: previous_layout, True: previous_layout}
+            if row_ids:
+                previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
+            _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
         # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
         return super().create_optimizer(*args, **kwargs)
 
