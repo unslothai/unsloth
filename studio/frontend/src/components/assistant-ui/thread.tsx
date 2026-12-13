@@ -213,6 +213,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -338,6 +339,7 @@ import {
   shortcutMatchingEvent,
   useKeyboardShortcutsStore,
   useShortcut,
+  useShortcutLabel,
   useShortcutAvailable,
   useSettingsDialogStore,
   isMacPlatform,
@@ -7357,6 +7359,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -7752,6 +7755,7 @@ const ComposerToolsMenu: FC<{
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
           Add photos &amp; files
+          {attachShortcut ? <DropdownMenuShortcut>{attachShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={searchDisabled}
