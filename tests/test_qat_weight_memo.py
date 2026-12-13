@@ -506,8 +506,6 @@ def _int4_quantizer(monkeypatch):
 
 
 def test_int4_vocabulary_weight_quantized_in_row_blocks(monkeypatch):
-    # A vocabulary sized frozen weight (lm_head) is fake quantized in row blocks on a cache miss, so the float32
-    # temporaries stay bounded; the output is bitwise the whole-matrix result.
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     quantizer, rows = _int4_quantizer(monkeypatch)
     torch.manual_seed(0)

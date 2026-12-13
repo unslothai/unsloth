@@ -444,10 +444,8 @@ def _patch_quantizer_class(cls):
         return
     from ._qat_lora_merged import _no_autocast
 
-    # On a cache miss (always the first optimizer step, and every step with the cache off or full), torchao's
-    # bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries at once: 2.3 GiB each for
-    # a 151936 x 4096 lm_head, sitting on top of the step's activations. Its groups never cross a row, so
-    # quantizing row blocks into one output is bitwise the same and bounds each temporary to 64 MiB.
+    # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
+    # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
     def weight_forward(self, w):
         if (
             type(w) not in _PLAIN_TENSOR_TYPES
