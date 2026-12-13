@@ -934,33 +934,44 @@ def _torch_gpu_count() -> int:
         return 0
 
 
-def _hsa_override_unmappable() -> bool:
-    """A per-node override, or one ROCr accepts with no gfx name; a rejected value leaves the real target."""
-    if any(key.startswith("HSA_OVERRIDE_GFX_VERSION_") for key in os.environ):
-        return True
-    value = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").lstrip()
+def _hsa_override_target(value: str) -> tuple[bool, str | None]:
+    """(libhsakmt accepts it, the gfx target it names); an accepted value may name none."""
+    value = value.lstrip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
-        return False
+        return False, None
     major, minor, step = (int(part) for part in value.split("."))
-    return major <= 63 and minor <= 255 and step <= 255
+    if major > 63 or minor > 255 or step > 255:
+        return False, None
+    if major == 0 or minor > 9 or step > 15:
+        return True, None
+    return True, f"gfx{major}{minor}{step:x}"
 
 
 def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
-    from utils.hardware.amd import amd_kfd_gpu_gfx_targets, hsa_override_gfx_target
+    from utils.hardware.amd import amd_kfd_gpu_nodes
 
     arches = _known_rocm_gpu_arches(wait = wait)
     if arches and gpu_id is None and len(arches) < _torch_gpu_count():
         # torch named only some GPUs; an unnamed one may be supported.
         return None
     if not arches:
-        kernel = amd_kfd_gpu_gfx_targets()
-        override = hsa_override_gfx_target()
-        if override is None and _hsa_override_unmappable():
-            return None
+        kernel = amd_kfd_gpu_nodes()
+        accepted, override = _hsa_override_target(os.environ.get("HSA_OVERRIDE_GFX_VERSION", ""))
         if kernel is not None:
-            # ROCr presents a global override for every GPU KFD lists; the kernel's target ignores it.
-            arches = dict(enumerate([override] * len(kernel) if override else kernel))
+            # The kernel's target ignores overrides; ROCr presents a node's own one, else the global one.
+            arches = {}
+            for position, (node, target) in enumerate(kernel):
+                node_accepted, node_override = _hsa_override_target(
+                    os.environ.get(f"HSA_OVERRIDE_GFX_VERSION_{node}", "")
+                )
+                if node_accepted:
+                    target = node_override
+                elif accepted:
+                    target = override
+                arches[position] = target
+        elif accepted and override is None:
+            return None
         elif gpu_id is None:
             # No KFD (Windows): the OS inventory, which cannot name a selected GPU's target.
             from utils.hardware.hardware import get_physical_gpu_inventory

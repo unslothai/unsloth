@@ -1739,6 +1739,11 @@ def test_strata_counts_tool_call_history_without_changing_the_chat_request():
     assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]
 
 
+def _kfd_nodes(targets):
+    # Node 0 is the CPU, so GPU N is KFD node N + 1.
+    return None if targets is None else [(n + 1, t) for n, t in enumerate(targets)]
+
+
 @pytest.fixture()
 def strata_on_rocm(monkeypatch):
     from utils.hardware import amd, hardware
@@ -1754,7 +1759,7 @@ def strata_on_rocm(monkeypatch):
         monkeypatch.delenv(key)
 
     def kfd(*targets):
-        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: list(targets))
+        monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(list(targets)))
 
     return kfd
 
@@ -1795,7 +1800,7 @@ def test_strata_is_not_offered_when_unsloth_can_use_no_amd_gpu(strata_on_rocm, m
 def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, monkeypatch):
     from utils.hardware import amd, hardware
 
-    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(None))
     monkeypatch.setattr(
         hardware,
         "get_physical_gpu_inventory",
@@ -1809,7 +1814,7 @@ def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, mo
 def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
     from utils.hardware import amd, hardware
 
-    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(None))
     # Windows leaves gfx blank for some cards (an RX 5700 XT on tester); it may be a supported one.
     monkeypatch.setattr(
         hardware,
@@ -1827,21 +1832,30 @@ def test_strata_uses_the_kfd_target_when_rocr_rejects_the_override(
 ):
     from utils.hardware import amd
 
-    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx90c"])
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(["gfx90c"]))
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", value)
     assert "found gfx90c" in engine_install.support_reason("strata")
 
 
-@pytest.mark.parametrize(
-    "key, value",
-    [("HSA_OVERRIDE_GFX_VERSION", "10.10.0"), ("HSA_OVERRIDE_GFX_VERSION_1", "10.3.0")],
-)
-def test_strata_passes_an_override_with_no_known_target(strata_on_rocm, monkeypatch, key, value):
+def test_strata_passes_an_override_with_no_known_target(strata_on_rocm, monkeypatch):
     from utils.hardware import amd
 
-    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx90c"])
-    monkeypatch.setenv(key, value)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: [(1, "gfx90c")])
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.10.0")
     assert engine_install.support_reason("strata") is None
+
+
+def test_strata_scopes_a_per_node_override_to_its_kfd_node(strata_on_rocm, monkeypatch):
+    from utils.hardware import amd
+
+    # Node 0 is the CPU, so GPU 0 and 1 are KFD nodes 1 and 2.
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: [(1, "gfx1034"), (2, "gfx90c")])
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_2", "10.10.0")
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_1", "10.3.0")
+    assert engine_install.support_reason("strata", 0) is None
 
 
 def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monkeypatch):
@@ -1859,7 +1873,7 @@ def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monke
 def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, monkeypatch):
     from utils.hardware import amd, hardware
 
-    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(None))
     # tester's RX 5700 XT: the registry has no AdapterFamily, so the booted backend saw no gfx.
     devices = [
         {"vendor": "amd", "name": "AMD Radeon RX 5700 XT"},

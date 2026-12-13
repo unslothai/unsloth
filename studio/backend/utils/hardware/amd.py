@@ -629,12 +629,21 @@ def amd_kfd_gpu_gfx_targets(
     HSA_OVERRIDE_GFX_VERSION; it encodes major * 10000 + minor * 100 + stepping, the stepping
     in hex (110501 is gfx1151, 90010 is gfx90a), as install_python_stack._kfd_gfx_targets reads
     it. Unlike that one, an unreadable node fails the whole answer, since it would shift ordinals."""
+    gpus = amd_kfd_gpu_nodes(nodes)
+    return None if gpus is None else [target for _node, target in gpus]
+
+
+def amd_kfd_gpu_nodes(
+    nodes: str = "/sys/class/kfd/kfd/topology/nodes",
+) -> Optional[list[tuple[int, str]]]:
+    """(KFD node id, gfx target) per AMD GPU agent, as amd_kfd_gpu_gfx_targets orders them;
+    per-node HSA_OVERRIDE_GFX_VERSION_<n> names the node id."""
     try:
         entries = sorted((int(e), e) for e in os.listdir(nodes) if e.isdigit())
     except OSError:
         return None
     targets = []
-    for _node, entry in entries:
+    for node, entry in entries:
         try:
             with open(os.path.join(nodes, entry, "properties"), encoding = "utf-8") as fh:
                 properties = fh.read()
@@ -649,7 +658,7 @@ def amd_kfd_gpu_gfx_targets(
         raw = int(version.group(1)) if version else 0
         major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
         targets.append(
-            f"gfx{major}{minor}{step:x}" if raw > 0 and minor <= 9 and step <= 15 else ""
+            (node, f"gfx{major}{minor}{step:x}" if raw > 0 and minor <= 9 and step <= 15 else "")
         )
     return targets
 
