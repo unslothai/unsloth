@@ -228,6 +228,59 @@ def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
     assert _chat(pi.SOURCE, "s1")[0]["title"] == "Greeting"
 
 
+def test_pi_imports_shell_executions(monkeypatch, tmp_path):
+    def shell(eid, parent, command, output, **status):
+        message = {
+            "role": "bashExecution",
+            "command": command,
+            "output": output,
+            "cancelled": False,
+            "truncated": False,
+            "timestamp": 1774089172000,
+            **status,
+        }
+        return {"type": "message", "id": eid, "parentId": parent, "message": message}
+
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", "Run commands", timestamp = 1774089171000),
+            shell("e2", "e1", "printf ok", "ok", exitCode = 0),
+            shell(
+                "e3",
+                "e2",
+                "sleep 10",
+                "",
+                cancelled = True,
+                excludeFromContext = True,
+                timestamp = 1774089173000,
+            ),
+            shell(
+                "e4",
+                "e3",
+                "false",
+                "error",
+                exitCode = 7,
+                truncated = True,
+                fullOutputPath = "/tmp/pi-bash-output.log",
+                timestamp = 1774089174000,
+            ),
+            _pi("e5", "e4", "assistant", "Done", timestamp = 1774089175000),
+        ],
+    )
+    assert _imported(pi.SOURCE, "s1") == [
+        "Run commands",
+        "Ran `printf ok`\n```\nok\n```",
+        "Ran `sleep 10`\n(no output)\n\n(command cancelled)",
+        (
+            "Ran `false`\n```\nerror\n```\n\nCommand exited with code 7\n\n"
+            "[Output truncated. Full output: /tmp/pi-bash-output.log]"
+        ),
+        "Done",
+    ]
+
+
 def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     path = _pi_session(monkeypatch, tmp_path)
     entries = [

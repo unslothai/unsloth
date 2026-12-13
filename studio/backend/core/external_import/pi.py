@@ -108,6 +108,25 @@ def _parts(message: dict) -> list[dict]:
     return parts
 
 
+def _bash_parts(message: dict) -> list[dict]:
+    text = f"Ran `{message.get('command') or ''}`\n"
+    output = message.get("output")
+    text += f"```\n{output}\n```" if output else "(no output)"
+    if message.get("cancelled"):
+        text += "\n\n(command cancelled)"
+    elif message.get("exitCode") not in (None, 0):
+        text += f"\n\nCommand exited with code {message['exitCode']}"
+    if message.get("truncated"):
+        if message.get("fullOutputPath"):
+            note = f"Output truncated. Full output: {message['fullOutputPath']}"
+        elif message.get("fullOutputError"):
+            note = f"Output truncated. Could not save the full output: {message['fullOutputError']}"
+        else:
+            note = "Output truncated"
+        text += f"\n\n[{note}]"
+    return text_part(text)
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     created, updated = file_times_ms(path)
     entries = [record for record in read_jsonl(path) if record.get("type") != "session"]
@@ -142,6 +161,9 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                         if isinstance(b, dict) and b.get("type") == "text"
                     )
                 )
+            continue
+        if role == "bashExecution":
+            turns.append((str(entry.get("id") or len(turns)), "user", _bash_parts(message), stamp))
             continue
         if role not in ("user", "assistant"):
             continue
