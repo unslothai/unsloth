@@ -8452,9 +8452,12 @@ def _refuse_tp_trainer_args(
         problems.append(
             "evaluation during training with context parallel x tensor parallel (set eval_strategy = 'no')"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     optim = _optim_name(args)
     if (
         any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
@@ -8847,6 +8850,7 @@ def tp_trainer_setup(
         ("_save_optimizer_and_scheduler", _tp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _tp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     sync = None
@@ -9412,6 +9416,31 @@ def _tp_load_from_checkpoint(
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
+
+
+def _tp_load_best_model(self):
+    """load_best_model_at_end: every rank restores its local shards of the best checkpoint through the installed
+    TP / PP weight loader; the final optimizer and scheduler state stay, as Trainer does on one GPU."""
+    import os
+
+    import torch.distributed as dist
+
+    best = self.state.best_model_checkpoint
+    if dist.is_initialized():
+        # Each rank picks the best step from its own metrics; restoring different steps would mix checkpoints.
+        names = [None] * dist.get_world_size()
+        dist.all_gather_object(names, os.path.basename(os.path.normpath(best)))
+        if len(set(names)) != 1:
+            raise RuntimeError(
+                f"Unsloth: load_best_model_at_end: the ranks picked different best checkpoints {sorted(set(names))} "
+                "(their evaluation metrics differ), so no single checkpoint can be restored. Return the same "
+                "metric on every rank, or set load_best_model_at_end = False."
+            )
+    try:
+        self._load_from_checkpoint(best)
+    finally:
+        # No optimizer load follows (unlike a resume) to drop the cached rank payload.
+        self.__dict__.pop("_unsloth_tp_resume", None)
 
 
 def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
