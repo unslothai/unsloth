@@ -1921,8 +1921,13 @@ def test_strata_waits_for_the_first_windows_inventory_read(strata_on_rocm, monke
     monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", None)
     monkeypatch.setattr(hardware, "_schedule_physical_gpu_inventory_refresh", lambda: None)
     # Before the first read lands, a non-blocking status must not call an off-list card allowed.
-    assert engine_install.support_reason("strata", wait = False) == "Checking for a supported AMD GPU."
-    devices = {"available": True, "devices": [{"vendor": "amd", "gfx": "gfx1034"}], "unknown": False}
+    assert (
+        engine_install.support_reason("strata", wait = False) == "Checking for a supported AMD GPU."
+    )
+    devices = {
+        "available": True,
+        "devices": [{"vendor": "amd", "gfx": "gfx1034"}],
+        "unknown": False,
+    }
     monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (time.monotonic(), devices))
     assert "found gfx1034" in engine_install.support_reason("strata", wait = False)
-
