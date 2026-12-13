@@ -223,6 +223,51 @@ def test_mapped_host_mib_counts_only_file_mapped_weights(tmp_path):
     assert H.mapped_host_mib({}) == 0
 
 
+def _packed_weight_cls():
+    import torch
+    class PackedWeight(torch.Tensor):
+        @staticmethod
+        def __new__(cls, qdata):
+            return torch.Tensor._make_wrapper_subclass(
+                cls, qdata.shape, dtype = torch.bfloat16, device = qdata.device
+            )
+
+        def __init__(self, qdata):
+            self.qdata = qdata
+
+        def __tensor_flatten__(self):
+            return ["qdata"], None
+
+        @classmethod
+        def __torch_dispatch__(
+            cls,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            raise NotImplementedError(func)
+
+    return PackedWeight
+
+
+def test_mapped_host_mib_counts_a_quantized_subclass_by_its_packed_data(tmp_path):
+    """Before: the wrapper's own storage (none, or a null pointer) was read, so a mapped int8 / fp8 weight counted as 0 MiB."""
+    import sys
+
+    import torch
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip(reason = "reads /proc/self/maps")
+    path = tmp_path / "q.bin"
+    path.write_bytes(b"\0" * (4 << 20))
+    qdata = torch.from_file(str(path), shared = True, size = 4 << 20, dtype = torch.int8)
+    weight = _packed_weight_cls()(qdata)
+    mod = torch.nn.Module()
+    mod.register_buffer("weight", weight)
+    assert H.mapped_host_mib({"transformer": mod}) == 4
+
+
 def test_native_stream_prices_the_mapped_injected_weights():
     """Before: an injected text encoder read from its mmap beside the dense denoisers was not priced at all."""
     import core.inference.video_native_stream as VS

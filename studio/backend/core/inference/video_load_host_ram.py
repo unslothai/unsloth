@@ -73,20 +73,38 @@ def mapped_host_mib(modules: Any) -> int:
         except Exception:  # noqa: BLE001 - a path, a config, None
             continue
         for tensor in tensors:
-            try:
-                if tensor.device.type != "cpu":
+            for storage in _host_storages(tensor):
+                try:
+                    ptr = storage.data_ptr()
+                    if not ptr or ptr in seen:
+                        continue
+                    seen.add(ptr)
+                    i = bisect.bisect_right(starts, ptr) - 1
+                    if i >= 0 and ptr < ranges[i][1]:
+                        total += int(storage.nbytes())
+                except Exception:  # noqa: BLE001
                     continue
-                storage = tensor.untyped_storage()
-                ptr = storage.data_ptr()
-                if not ptr or ptr in seen:
-                    continue
-                seen.add(ptr)
-                i = bisect.bisect_right(starts, ptr) - 1
-                if i >= 0 and ptr < ranges[i][1]:
-                    total += int(storage.nbytes())
-            except Exception:  # noqa: BLE001
-                continue
     return total // _MIB
+
+
+def _host_storages(tensor: Any, depth: int = 0) -> list:
+    """CPU storages behind ``tensor``. A traceable subclass (torchao int8 / fp8 weights) has no storage of its own:
+    its packed inner tensors hold the mapped bytes."""
+    flatten = getattr(type(tensor), "__tensor_flatten__", None)
+    if flatten is not None and depth < 4:
+        try:
+            names, _ctx = tensor.__tensor_flatten__()
+            inner = [getattr(tensor, name, None) for name in names]
+            if inner:
+                return [s for t in inner if t is not None for s in _host_storages(t, depth + 1)]
+        except Exception:  # noqa: BLE001 - its own storage below
+            pass
+    try:
+        if tensor.device.type != "cpu":
+            return []
+        return [tensor.untyped_storage()]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def compile_workers_for_host(
