@@ -721,7 +721,7 @@ class TrainingStartRequest(BaseModel):
             "LoRA with qat_scheme only: quantization-aware distillation. The loss becomes "
             "(1 - qat_distill) * CE + qat_distill * KD, where the teacher is the same model with its adapters "
             "and fake quantizers off (the 16-bit base, no second copy of the weights). 1.0 is pure KD. "
-            "null or 0 = off (plain QAT)"
+            "0 = off (plain QAT); null = off unless UNSLOTH_QAT_DISTILL is set"
         ),
     )
     offload_optimizer_state: bool = Field(

@@ -48,11 +48,13 @@ def test_reaches_the_worker_config(coef):
     assert config["qat_scheme"] == "int4" and config["qat_distill"] == coef
 
 
-def test_zero_is_off():
+def test_zero_is_an_explicit_off():
     config = _build_training_worker_config(
         _request(qat_scheme = "int4", qat_distill = 0.0).model_dump()
     )
-    assert config["qat_distill"] is None
+    assert config["qat_distill"] == 0.0
+    # False, not omitted: an omitted qat_distill lets Core fall back to UNSLOTH_QAT_DISTILL.
+    assert _trainer("int4", 0.0)._qat_peft_kwargs() == {"qat_scheme": "int4", "qat_distill": False}
     assert _trainer("int4", None)._qat_peft_kwargs() == {"qat_scheme": "int4"}
 
 
@@ -91,7 +93,7 @@ def test_start_route_and_resume_forward_it():
         for key, value in zip(node.keys, node.values)
         if isinstance(key, ast.Constant) and key.value == "qat_distill"
     ]
-    assert found == ["request.qat_distill or None"]
+    assert found == ["request.qat_distill"]
     assert 'request.qat_distill = stored.get("qat_distill")' in inspect.getsource(training_routes)
 
 

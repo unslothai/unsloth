@@ -1122,9 +1122,10 @@ class UnslothTrainer:
             return {}
         kwargs = {"qat_scheme": self.qat_scheme}
         # Core's get_peft_model(qat_distill = coef): CE mixed with KD from the adapter-off, fake-quantizer-off base.
+        # 0 is sent as False: Core reads None (omitted) as "use UNSLOTH_QAT_DISTILL".
         qat_distill = getattr(self, "qat_distill", None)
-        if qat_distill:
-            kwargs["qat_distill"] = float(qat_distill)
+        if qat_distill is not None:
+            kwargs["qat_distill"] = float(qat_distill) if qat_distill else False
         return kwargs
 
     def _report_low_precision(self) -> None:
