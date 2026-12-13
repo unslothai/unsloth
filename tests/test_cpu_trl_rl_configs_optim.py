@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On the CPU backend the stock TRL DPO / KTO / ORPO / CPO / GRPO / RLOO configs take optim = "muon", "muon_8bit" and
-"adamw_4bit_unsloth" like SFTConfig does: muon_8bit used to fall back to torch AdamW ("needs a GPU") and the
-other two failed transformers' OptimizerNames validation."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +62,6 @@ def test_cpu_rl_configs_honour_unsloth_optimizers_like_sft(tmp_path):
     assert lines, run.stdout[-2000:] + run.stderr[-4000:]
     result = json.loads(lines[-1][6:])
     sft = {k.split(":")[1]: v for k, v in result.items() if k.startswith("SFTConfig:")}
-    # SFT is the reference: Muon (8-bit momentum only for muon_8bit), AdamW4bit, torch AdamW.
     assert sft["muon"] == ["UnslothMuon", False], sft
     assert sft["muon_8bit"] == ["UnslothMuon", True], sft
     assert sft["adamw_4bit_unsloth"][0] != "error" and "4bit" in sft["adamw_4bit_unsloth"][0], sft

@@ -644,8 +644,6 @@ def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
 
 
 _install_cpu_adamw_4bit()
-# Translate before Zoo's CPU normalization mistakes muon_8bit for a GPU-only
-# optimizer, and before TrainingArguments validates the other names.
 for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
     try:
         _config = getattr(sys.modules.get("trl"), _name, None)
