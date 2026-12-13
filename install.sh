@@ -4632,7 +4632,7 @@ _nvidia_gpu_count() {
 }
 
 # NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range ordinal,
-# or a GPU-/MIG- UUID prefix nvidia-smi lists. Anything else stays HIP's.
+# or a GPU-/MIG- UUID prefix exactly one nvidia-smi device matches. Anything else stays HIP's.
 _nvidia_gpu_visible() {
     _has_usable_nvidia_gpu || return 1
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
@@ -4642,7 +4642,7 @@ _nvidia_gpu_visible() {
             [ -n "${_nvsmi:-}" ] || return 1
             _run_bounded "$_nvsmi" -L 2>/dev/null | tr '[:upper:]' '[:lower:]' \
                 | grep -o 'uuid: *[^ )]*' | sed 's/^uuid: *//' \
-                | awk -v t="$_ngv_first" 'index($0, t) == 1 { f = 1 } END { exit !f }'
+                | awk -v t="$_ngv_first" 'index($0, t) == 1 && !s[$0]++ { f++ } END { exit f != 1 }'
             return
             ;;
         ''|*[!0-9]*) return 1 ;;

@@ -3173,7 +3173,7 @@ def _nvidia_gpu_count() -> "int | None":
 
 def _nvidia_gpu_visible() -> bool:
     """NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range
-    ordinal, or a GPU-/MIG- UUID prefix the NVIDIA listing shows. Anything else stays HIP's."""
+    ordinal, or a GPU-/MIG- UUID prefix one listed NVIDIA device matches. Anything else stays HIP's."""
     if not _has_usable_nvidia_gpu():
         return False
     if "CUDA_VISIBLE_DEVICES" not in os.environ:
@@ -3188,7 +3188,8 @@ def _nvidia_gpu_visible() -> bool:
     _inv = _nvidia_library_inventory()
     if _inv is not None and _inv.source == "nvml":
         _uuids += [str(_row.get("uuid", "")).lower() for _row in _inv.devices]
-    return any(_u and _u.startswith(_first) for _u in _uuids)
+    # CUDA reads an abbreviation that matches several devices as selecting none.
+    return len({_u for _u in _uuids if _u and _u.startswith(_first)}) == 1
 
 
 @contextlib.contextmanager

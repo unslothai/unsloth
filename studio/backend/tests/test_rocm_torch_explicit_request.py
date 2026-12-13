@@ -2664,6 +2664,7 @@ def test_the_python_count_falls_back_to_nvml_only(stack, monkeypatch, source, co
 _SMI_L = (
     "GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-1a2b3c4d-0000-1111-2222-333344445555)\n"
     "  MIG 1g.10gb     Device  0: (UUID: MIG-9f8e7d6c-0000-1111-2222-333344445555)\n"
+    "GPU 1: NVIDIA GeForce RTX 4090 (UUID: GPU-1a2b9999-0000-1111-2222-333344445555)\n"
 )
 
 
@@ -2672,6 +2673,7 @@ _SMI_L = (
     [
         ("GPU-1a2b3c4d-0000-1111-2222-333344445555", True),
         ("gpu-1a2b3c4d", True),
+        ("GPU-1a2b", False),
         ("MIG-9f8e7d6c-0000-1111-2222-333344445555", True),
         ("GPU-deadbeef-0000-1111-2222-333344445555", False),
         ("not-a-device", False),
