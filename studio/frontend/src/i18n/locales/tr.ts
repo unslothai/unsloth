@@ -4330,6 +4330,8 @@ export const tr = {
       description: "Sağlayıcıları ve harici bağlantıları yönetin.",
     },
     remoteLan: {
+      toolsPaused: "Bu uzaktan erişim bağlantısında Studio araçları ve bağlayıcıları duraklatıldı.",
+      allowToolCalls: "Araç çağrılarına izin ver",
       title: "Uzak ve LAN",
       description:
         "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",

@@ -4348,6 +4348,8 @@ export const cs = {
       description: "Spravujte poskytovatele a externí připojení.",
     },
     remoteLan: {
+      toolsPaused: "Nástroje Studia a konektory jsou pro tento odkaz pro vzdálený přístup pozastavené.",
+      allowToolCalls: "Povolit volání nástrojů",
       title: "Vzdálený přístup a LAN",
       description:
         "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo dočasnou veřejnou adresu URL.",

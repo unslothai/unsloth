@@ -14,7 +14,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { refreshToolCallsPaused } from "@/config/env";
 import {
+  RemoteToolsPausedNotice,
   createMcpServer,
   deleteMcpServer,
   listMcpServerTools,
@@ -141,6 +143,7 @@ export function ConnectorsPage() {
   }, [t]);
 
   useEffect(() => {
+    void refreshToolCallsPaused();
     void reload();
     listConnectorCatalog()
       .then((entries) => mounted.current && setCatalog(entries))
@@ -682,6 +685,7 @@ export function ConnectorsPage() {
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
+        <RemoteToolsPausedNotice />
         <SettingsSection
           title={`${t("settings.tabs.connectors")} (${listed.length})`}
           description={`${t("settings.mcp.tools.title")} · ${toolTotal} ${t("settings.mcp.status.on")}`}

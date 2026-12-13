@@ -4330,6 +4330,8 @@ export const id = {
       description: "Kelola penyedia dan koneksi eksternal.",
     },
     remoteLan: {
+      toolsPaused: "Alat dan konektor Studio dijeda untuk tautan akses jarak jauh ini.",
+      allowToolCalls: "Izinkan pemanggilan alat",
       title: "Jarak jauh & LAN",
       description:
         "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",

@@ -4073,6 +4073,8 @@ export const ptBR = {
       description: "Gerencie provedores e conexões externas.",
     },
     remoteLan: {
+      toolsPaused: "As ferramentas e os conectores do Studio estão pausados para este link de acesso remoto.",
+      allowToolCalls: "Permitir chamadas de ferramentas",
       title: "Remoto e LAN",
       description:
         "Acesse este Unsloth dos seus outros dispositivos, pela rede local ou por uma URL pública temporária.",

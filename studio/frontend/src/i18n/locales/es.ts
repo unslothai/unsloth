@@ -4101,6 +4101,8 @@ export const es = {
       description: "Gestiona proveedores y conexiones externas.",
     },
     remoteLan: {
+      toolsPaused: "Las herramientas y los conectores de Studio están en pausa para este enlace de acceso remoto.",
+      allowToolCalls: "Permitir llamadas a herramientas",
       title: "Remoto y LAN",
       description:
         "Accede a este Unsloth desde tus otros dispositivos, por tu red local o mediante una URL pública temporal.",

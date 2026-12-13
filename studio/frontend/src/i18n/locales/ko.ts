@@ -4032,6 +4032,8 @@ export const ko = {
       description: "제공자 및 외부 연결을 관리합니다.",
     },
     remoteLan: {
+      toolsPaused: "이 원격 접속 링크에서는 Studio 도구와 커넥터 사용이 일시 중지되었습니다.",
+      allowToolCalls: "도구 호출 허용",
       title: "원격 및 LAN",
       description:
         "로컬 네트워크나 임시 공개 URL을 통해 다른 기기에서 이 Unsloth에 접속합니다.",

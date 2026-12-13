@@ -4134,6 +4134,8 @@ export const zhTW = {
       description: "管理供應商與外部連線。",
     },
     remoteLan: {
+      toolsPaused: "此遠端存取連結已暫停使用 Studio 工具和連接器。",
+      allowToolCalls: "允許呼叫工具",
       title: "遠端與區域網路",
       description: "透過區域網路或臨時公開 URL，從您的其他裝置存取此 Unsloth。",
     },

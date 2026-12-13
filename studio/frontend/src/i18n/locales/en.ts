@@ -4075,6 +4075,8 @@ export const en = {
       description: "Manage providers and external connections.",
     },
     remoteLan: {
+      toolsPaused: "Studio tools and connectors are paused for this remote link.",
+      allowToolCalls: "Allow tool calls",
       title: "Remote & LAN",
       description:
         "Reach this Unsloth from your other devices, over your local network or a temporary public URL.",

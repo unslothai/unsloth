@@ -4239,6 +4239,8 @@ export const sv = {
       description: "Hantera leverantörer och externa anslutningar.",
     },
     remoteLan: {
+      toolsPaused: "Verktyg och anslutningar i Studio är pausade för den här fjärråtkomstlänken.",
+      allowToolCalls: "Tillåt verktygsanrop",
       title: "Fjärråtkomst och LAN",
       description:
         "Anslut till denna Unsloth från andra enheter, via ditt lokala nätverk eller en tillfällig offentlig URL.",

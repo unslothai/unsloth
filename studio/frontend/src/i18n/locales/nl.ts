@@ -4374,6 +4374,8 @@ export const nl = {
       description: "Beheer providers en externe verbindingen.",
     },
     remoteLan: {
+      toolsPaused: "Studio-tools en connectoren zijn gepauzeerd voor deze link voor externe toegang.",
+      allowToolCalls: "Toolaanroepen toestaan",
       title: "Extern en LAN",
       description:
         "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",

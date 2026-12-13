@@ -4111,6 +4111,8 @@ export const fr = {
       description: "Gérez les fournisseurs et les connexions externes.",
     },
     remoteLan: {
+      toolsPaused: "Les outils et connecteurs de Studio sont suspendus pour ce lien d’accès à distance.",
+      allowToolCalls: "Autoriser les appels d’outils",
       title: "Accès distant et LAN",
       description:
         "Accédez à cet Unsloth depuis vos autres appareils, via votre réseau local ou une URL publique temporaire.",

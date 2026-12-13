@@ -4378,6 +4378,8 @@ export const pl = {
       description: "Zarządzaj dostawcami i połączeniami zewnętrznymi.",
     },
     remoteLan: {
+      toolsPaused: "Narzędzia i łączniki Studio są wstrzymane dla tego linku do zdalnego dostępu.",
+      allowToolCalls: "Zezwól na wywołania narzędzi",
       title: "Zdalnie i LAN",
       description:
         "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub tymczasowy publiczny adres URL.",

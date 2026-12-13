@@ -6,6 +6,7 @@ import { type ReactElement, useEffect } from "react";
 import { refreshToolCallsPaused, usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
 
@@ -23,9 +24,8 @@ export function ToolCallsPausedNotice({
         : selectedToolsRunInStudio(s)),
   );
   const anyToolOn = useChatRuntimeStore(
-    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled,
+    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat,
   );
-  const isOwner = useIsAccountOwner();
   useEffect(() => {
     if (!anyToolOn) return;
     const refresh = () => {
@@ -41,17 +41,21 @@ export function ToolCallsPausedNotice({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [anyToolOn]);
-  if (!(paused && toolsOn)) {
-    return null;
-  }
+  return toolsOn ? <RemoteToolsPausedNotice /> : null;
+}
+
+export function RemoteToolsPausedNotice(): ReactElement | null {
+  const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const isOwner = useIsAccountOwner();
+  const t = useT();
+  if (!paused) return null;
   return (
     <p
       role="status"
       data-tool-calls-paused-notice=""
-      className="mb-2 px-3 text-pretty text-muted-foreground text-xs leading-relaxed"
+      className="mb-2 rounded-lg bg-amber-500/10 px-3 py-2 text-pretty text-xs leading-relaxed text-amber-900 dark:text-amber-200"
     >
-      Tool calls are paused while Global HTTPS is on, so web search and code
-      tools will not run.{" "}
+      {t("settings.remoteLan.toolsPaused")}{" "}
       {isOwner && (
         <button
           type="button"
@@ -60,7 +64,7 @@ export function ToolCallsPausedNotice({
             useSettingsDialogStore.getState().openDialog("remote-lan")
           }
         >
-          Allow tool calls
+          {t("settings.remoteLan.allowToolCalls")}
         </button>
       )}
     </p>

@@ -228,6 +228,7 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
   const off = {
     toolsEnabled: false,
     codeToolsEnabled: false,
+    mcpEnabledForChat: false,
     deepResearchEnabled: false,
     external: true,
     supportsStudioTools: true,
@@ -251,6 +252,16 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
     false,
   );
   assert.equal(selectedToolsRunInStudio(off), false);
+  const mcpOnly = { ...off, mcpEnabledForChat: true };
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, external: false }), true);
+  assert.equal(selectedToolsRunInStudio(mcpOnly), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
+  assert.equal(selectedToolsRunInStudio({
+    ...mcpOnly,
+    codeToolsEnabled: true,
+    hostedCodeExecutionForThisTurn: true,
+    providerHostsCodeExecution: true,
+  }), true);
 });
 
 test("both the single and the compare composer show the tool-calls-paused notice", () => {

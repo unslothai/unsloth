@@ -5,7 +5,7 @@ import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { ConnectionStatusLine } from "@/features/chat";
+import { ConnectionStatusLine, RemoteToolsPausedNotice } from "@/features/chat";
 import type {
   McpServerConfig,
   McpServerToolInfo,
@@ -165,6 +165,7 @@ export function ConnectorDetail({
         ) : null}
 
         <section className="flex flex-col">
+          <RemoteToolsPausedNotice />
           <FieldRow
             id="connector-enabled"
             label={t("settings.connectors.use")}

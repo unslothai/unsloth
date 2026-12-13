@@ -3943,6 +3943,8 @@ export const it = {
       description: "Gestisci provider e connessioni esterne.",
     },
     remoteLan: {
+      toolsPaused: "Gli strumenti e i connettori di Studio sono in pausa per questo link di accesso remoto.",
+      allowToolCalls: "Consenti chiamate agli strumenti",
       title: "Remoto e LAN",
       description:
         "Raggiungi questo Unsloth dagli altri tuoi dispositivi, tramite la rete locale o un URL pubblico temporaneo.",

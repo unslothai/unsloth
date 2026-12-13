@@ -4110,6 +4110,8 @@ export const de = {
       description: "Verwalten Sie Anbieter und externe Verbindungen.",
     },
     remoteLan: {
+      toolsPaused: "Studio-Tools und Konnektoren sind für diesen Fernzugriffslink pausiert.",
+      allowToolCalls: "Tool-Aufrufe zulassen",
       title: "Remote & LAN",
       description:
         "Erreiche dieses Unsloth von deinen anderen Geräten über dein lokales Netzwerk oder eine temporäre öffentliche URL.",

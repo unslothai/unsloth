@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useT } from "@/i18n";
+import { usePlatformStore } from "@/config/env";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { McpServerIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -111,6 +112,7 @@ export function McpComposerButton({
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
+  const paused = usePlatformStore((s) => s.toolCallsPaused);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
@@ -289,7 +291,7 @@ export function McpComposerButton({
       s.is_enabled &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
   ).length;
-  const active = usable && mcpEnabledForChat && enabledCount > 0;
+  const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
 
   function renderEditorRow(id: EditorMcpId) {
     const enabled = servers.some((server) => server.builtin_id === id && server.is_enabled);
@@ -487,6 +489,11 @@ export function McpComposerButton({
           className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
         >
           <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
+          {usable && paused ? (
+            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+              {t("settings.remoteLan.toolsPaused")}
+            </DropdownMenuLabel>
+          ) : null}
           {usable ? null : (
             <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
               The loaded model cannot use MCP tools

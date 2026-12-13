@@ -3987,6 +3987,8 @@ export const zhCN = {
       description: "管理提供方和外部服务的连接。",
     },
     remoteLan: {
+      toolsPaused: "此远程访问链接已暂停使用 Studio 工具和连接器。",
+      allowToolCalls: "允许调用工具",
       title: "远程与局域网",
       description:
         "通过局域网或临时公开 URL，从其他设备访问此 Unsloth。",
