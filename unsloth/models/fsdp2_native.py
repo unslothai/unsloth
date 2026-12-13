@@ -8154,7 +8154,7 @@ def _restore_shards_after_eval(trainer, method):
             return method(*args, **kwargs)
         from .fsdp2_save import _reshard_units, fsdp2_units
 
-        # Eval leaves units gathered; an adapter switch can clear shard requires_grad, so restore the flags.
+        # Eval leaves units gathered; adapter switches can clear shard requires_grad.
         units = fsdp2_units(model)
         _reshard_units(units)
         saved = [(p, p.requires_grad) for p in model.parameters()] if _is_peft(model) else ()
