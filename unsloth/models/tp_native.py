@@ -8439,9 +8439,42 @@ def _refuse_full_finetuning_fsdp2(model):
         )
 
 
+def _tp_repeat_sampler_set_epoch(sampler, epoch):
+    """set_epoch for TRL's RepeatSampler: one randperm per epoch from its private seeded generator.
+
+    The Trainer skips whole epochs on resume and only restores the global RNG, so the private generator restarted
+    at the first permutation: a resumed GRPO / RLOO epoch replayed an earlier epoch's prompt order (prompts
+    trained twice, others skipped). Consecutive epochs keep TRL's own continuous stream; a jump reseeds and
+    discards the skipped permutations; repeated calls for one epoch are idempotent."""
+    previous, state = getattr(sampler, "_unsloth_epoch_state", (0, None))
+    epoch = int(epoch)
+    if state is not None and epoch == previous:
+        sampler.generator.set_state(state)
+        return
+    if state is None and epoch == 0:
+        sampler._unsloth_epoch_state = (0, sampler.generator.get_state())
+        return
+    if state is None or epoch != previous + 1:
+        sampler.generator.manual_seed(sampler.seed)
+        for _ in range(epoch):
+            torch.randperm(sampler.num_samples, generator = sampler.generator)
+    sampler._unsloth_epoch_state = (epoch, sampler.generator.get_state())
+
+
 def _tp_fix_train_sampler(sampler, args, dp_size, dp_rank):
     """Make a Trainer train sampler identical on the tp ranks of one data parallel replica."""
     from transformers import trainer_pt_utils
+
+    if (
+        dp_size == 1
+        and type(sampler).__name__ == "RepeatSampler"
+        and type(sampler).__module__.startswith("trl.")
+        and not hasattr(sampler, "set_epoch")
+        and getattr(sampler, "shuffle", False)
+        and getattr(sampler, "seed", None) is not None
+        and isinstance(getattr(sampler, "generator", None), torch.Generator)
+    ):
+        sampler.set_epoch = functools.partial(_tp_repeat_sampler_set_epoch, sampler)
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     if rebalance is not None and type(sampler) is rebalance:
