@@ -392,7 +392,12 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           else delete ttsStudioBuiltinVoices[key];
           if (voice && family) ttsStudioBuiltinFamilies[key] = family;
           else delete ttsStudioBuiltinFamilies[key];
-          return { ttsStudioBuiltinVoices, ttsStudioBuiltinFamilies };
+          // An idle unload before the next read aloud must still find this model's speaker.
+          return {
+            ttsStudioBuiltinVoices,
+            ttsStudioBuiltinFamilies,
+            ttsStudioLastModel: model,
+          };
         }),
       ttsStudioLastModel: "",
       setTtsStudioLastModel: (ttsStudioLastModel) => set({ ttsStudioLastModel }),

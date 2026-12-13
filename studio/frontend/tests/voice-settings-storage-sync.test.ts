@@ -63,3 +63,10 @@ test("writes to other keys leave the settings alone", () => {
   fireWindowEvent("storage", { key: "unsloth_theme" });
   assert.equal(useVoiceSettingsStore.getState().dictionary, before);
 });
+
+test("picking a built-in speaker remembers its model for a reload after an idle unload", () => {
+  useVoiceSettingsStore.getState().setTtsStudioLastModel("org/other-tts");
+  useVoiceSettingsStore.getState().setTtsStudioBuiltinVoice("org/Qwen3-TTS-GGUF:Q8_0", "ryan");
+  assert.equal(saved().ttsStudioLastModel, "org/Qwen3-TTS-GGUF:Q8_0");
+  assert.deepEqual(saved().ttsStudioBuiltinVoices, { "org/qwen3-tts-gguf": "ryan" });
+});

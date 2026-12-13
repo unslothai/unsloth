@@ -342,13 +342,18 @@ export async function generateStudioTtsAudio(
   if (model && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
   }
-  const builtinVoice =
-    ttsStudioVoiceId || (!voiceId && settings.ttsStudioVoiceId)
-      ? ""
-      : builtinVoiceFor(
-          settings.ttsStudioBuiltinVoices,
-          speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
-        );
+  let builtinVoice = "";
+  if (!ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
+    const voices = settings.ttsStudioBuiltinVoices;
+    builtinVoice = builtinVoiceFor(
+      voices,
+      speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
+    );
+    // A character may name its model by a local load path; speakers are keyed by the public id.
+    if (!builtinVoice && speechModel && Object.keys(voices).length > 0) {
+      builtinVoice = builtinVoiceFor(voices, await resolveReadAloudModel(false, signal));
+    }
+  }
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

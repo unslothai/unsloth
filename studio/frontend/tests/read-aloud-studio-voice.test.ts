@@ -477,6 +477,20 @@ test("a character's model finds its speaker by its own path, and leaves the last
   assert.deepEqual(lastModels, []);
 });
 
+test("a character's model named by a local path finds its speaker by the loaded public id", async () => {
+  const { adapter, posted } = load(
+    "",
+    undefined,
+    { data: [{ id: QWEN, loaded: true, task: "text-to-speech", audio_workflows: ["speak"] }] },
+    { voices: { [modelCatalog.speechModelKey(QWEN)]: "ryan" }, loadedAs: "/cache/snapshots/abc" },
+  );
+  await adapter.generateStudioTtsAudio("hello", undefined, undefined, {
+    path: "/cache/snapshots/abc",
+    automatic: false,
+  });
+  assert.equal(posted[0].voice, "ryan");
+});
+
 function pickStore() {
   const calls: unknown[][] = [];
   return {
