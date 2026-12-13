@@ -8440,10 +8440,7 @@ def _refuse_full_finetuning_fsdp2(model):
 
 
 def _tp_repeat_sampler_set_epoch(sampler, epoch):
-    """set_epoch for TRL's RepeatSampler: epoch e starts from the seed advanced by e permutations (TRL's own stream).
-
-    Computed from the last recorded epoch, never the live generator; an earlier epoch is ignored because Accelerate
-    < 1.15 rebuilds the skipped resume loader at iteration 0 and calls set_epoch(0) after the Trainer's set_epoch."""
+    """Advance from the last recorded epoch and never rewind: Accelerate < 1.15 sends set_epoch(0) late."""
     previous, state = sampler._unsloth_epoch_state
     epoch = max(int(epoch), previous)
     sampler.generator.set_state(state)
@@ -8524,8 +8521,7 @@ def _tp_forward_set_epoch(data_loader):
         return
     inner = getattr(shard, "batch_sampler", None)
     if inner is None:
-        # dp 1: on resume a SkipBatchSampler wraps this BatchSampler, which hides the RepeatSampler from
-        # accelerate < 1.7 and leaves Transformers 5.x only the BatchSampler to call.
+        # dp 1: on resume a SkipBatchSampler hides the RepeatSampler from accelerate < 1.7; hook the batch sampler.
         hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
         if callable(hook):
             _tp_install_batch_set_epoch(shard, hook, through_skip = True)
@@ -8565,8 +8561,7 @@ def _tp_install_batch_set_epoch(batch_sampler, set_epoch, through_skip):
     if hasattr(SkipBatchSampler, "set_epoch"):
         return
 
-    # Transformers 5.0-5.16 resume with skip_first_batches, then call set_epoch only on the skipped loader, whose
-    # SkipBatchSampler accelerate cannot see through: forward to the batch samplers marked here, nothing else.
+    # Transformers 5.0-5.16 call set_epoch only on the skipped loader: forward to the marked batch samplers only.
     def _unsloth_skip_set_epoch(self, epoch):
         inner = getattr(self, "batch_sampler", None)
         if getattr(inner, "_unsloth_tp_set_epoch_forward", False):

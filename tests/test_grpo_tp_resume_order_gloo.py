@@ -73,7 +73,7 @@ def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_p
             pytest.skip(reason = f"{name} is not installed: the GRPO worker needs it")
     dp = nproc // 2
     per_epoch = 8 // dp
-    resume = per_epoch + 2  # two updates into the second epoch
+    resume = per_epoch + 2
     _torchrun(tmp_path, nproc)
     _torchrun(tmp_path, nproc, str(tmp_path / "full" / f"checkpoint-{resume}"))
     full = [json.loads((tmp_path / f"full_{r}.json").read_text()) for r in range(nproc)]
@@ -84,7 +84,7 @@ def test_grpo_tensor_parallel_resume_after_an_epoch_keeps_the_prompt_order(tmp_p
         assert rows == list(range(8)), [f["seen"] for f in full]
     for rank in range(nproc):
         assert full[rank]["step"] == resumed[rank]["step"] == 2 * per_epoch
-        assert full[rank]["seen"] == full[rank ^ 1]["seen"]  # tp peers share rows
+        assert full[rank]["seen"] == full[rank ^ 1]["seen"]
         got, want = resumed[rank]["seen"], full[rank]["seen"][resume:]
         assert got == want, (rank, got, full[rank]["seen"])
 
@@ -111,17 +111,14 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
     got = []
     for epoch in range(4):
         fixed._unsloth_tp_set_epoch(epoch)
-        fixed._unsloth_tp_set_epoch(epoch)  # the Trainer and Accelerate both call it
+        fixed._unsloth_tp_set_epoch(epoch)
         got.append(list(fixed))
     assert got == expected
     for epoch in range(1, 4):
         resumed = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
         resumed._unsloth_tp_set_epoch(epoch)
-        resumed._unsloth_tp_set_epoch(
-            0
-        )  # accelerate < 1.15: the rebuilt skip loader starts at iteration 0
+        resumed._unsloth_tp_set_epoch(0)
         assert list(resumed) == expected[epoch], epoch
-    # A late call for the running epoch must not shift the next one.
     late = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
     late._unsloth_tp_set_epoch(0)
     list(late)
@@ -145,8 +142,6 @@ class _EpochAwareRows(list):
 @pytest.mark.parametrize("dp", [1, 2], ids = ["tp", "dp_x_tp"])
 @pytest.mark.parametrize("order", ["transformers_4", "transformers_5_0", "transformers_5_17"])
 def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
-    # Real accelerate loaders, each Trainer call order: 4.x calls set_epoch before skip_first_batches, 5.0-5.16
-    # after it on the skipped loader only, 5.17+ also on the batch sampler the skip wraps.
     trl_utils = pytest.importorskip("trl.trainer.utils")
     data_loader = pytest.importorskip("accelerate.data_loader")
     import torch
@@ -174,7 +169,7 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
         if order == "transformers_4":
             loader.set_epoch(1)
             loader = data_loader.skip_first_batches(loader, 2)
-            loader.iteration = 0  # accelerate < 1.15 rebuilds the skipped loader at iteration 0
+            loader.iteration = 0
         else:
             loader = data_loader.skip_first_batches(loader, 2)
             loader.set_epoch(1)
@@ -187,8 +182,6 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
 
 
 def test_length_grouped_resume_ignores_the_stale_skip_loader_epoch():
-    # dp x tp: its set_epoch is not monotone, so the RepeatSampler skip forward must not hand it the skipped
-    # loader's stale set_epoch(0) (accelerate < 1.15).
     dp = 2
     data_loader = pytest.importorskip("accelerate.data_loader")
     import torch
