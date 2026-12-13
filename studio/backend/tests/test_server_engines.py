@@ -1822,7 +1822,9 @@ def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_
 
 
 @pytest.mark.parametrize("value", ["11", "gfx1100", "99.0.0"])
-def test_strata_uses_the_kfd_target_when_rocr_rejects_the_override(strata_on_rocm, monkeypatch, value):
+def test_strata_uses_the_kfd_target_when_rocr_rejects_the_override(
+    strata_on_rocm, monkeypatch, value
+):
     from utils.hardware import amd
 
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx90c"])
@@ -1831,7 +1833,8 @@ def test_strata_uses_the_kfd_target_when_rocr_rejects_the_override(strata_on_roc
 
 
 @pytest.mark.parametrize(
-    "key, value", [("HSA_OVERRIDE_GFX_VERSION", "10.10.0"), ("HSA_OVERRIDE_GFX_VERSION_1", "10.3.0")]
+    "key, value",
+    [("HSA_OVERRIDE_GFX_VERSION", "10.10.0"), ("HSA_OVERRIDE_GFX_VERSION_1", "10.3.0")],
 )
 def test_strata_passes_an_override_with_no_known_target(strata_on_rocm, monkeypatch, key, value):
     from utils.hardware import amd
@@ -1839,4 +1842,3 @@ def test_strata_passes_an_override_with_no_known_target(strata_on_rocm, monkeypa
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx90c"])
     monkeypatch.setenv(key, value)
     assert engine_install.support_reason("strata") is None
-
