@@ -27,24 +27,24 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "deepResearch",
   "chatWithFiles",
   "browserUse",
-  "computerUse",
   "mcp",
+  "computerUse",
   "skills",
   "memory",
   "enhancePrompt",
   "savedPrompts",
   "compareChat",
-  "exportChat",
   "projects",
   "characters",
+  "exportChat",
 ];
 
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,
-  computerUse: true,
-  mcp: false,
+  computerUse: false,
+  mcp: true,
   skills: true,
   memory: false,
   projects: false,
@@ -67,6 +67,26 @@ export function plusMenuAtDefaults(
 }
 
 export const PLUS_MENU_PINS_STORAGE_KEY = "unsloth_plus_menu_pins";
+
+// The v1 defaults: a menu still exactly on them moves to the current ones, a customized one stays.
+const V1_ORDER: PlusMenuItemId[] = [
+  "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
+  "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
+];
+const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = { ...DEFAULT_PINS, computerUse: true, mcp: false };
+
+/** Saved v1 prefs, moved to the current defaults when the user never changed them. */
+export function migrateV1Defaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(saved: T): T {
+  const pins = saved.pins ?? {};
+  const untouchedPins = Object.entries(V1_PINS).every(([id, on]) => (pins[id] ?? on) === on);
+  const order = Array.isArray(saved.order) ? saved.order.filter((id) => V1_ORDER.includes(id)) : null;
+  const untouchedOrder = order === null || order.every((id, i) => id === V1_ORDER.filter((v) => order.includes(v))[i]);
+  return {
+    ...saved,
+    ...(untouchedPins ? { pins: { ...pins, computerUse: false, mcp: true } } : {}),
+    ...(untouchedOrder ? { order: [...PLUS_MENU_ORDER] } : {}),
+  };
+}
 
 /** Drops unknown ids; ids missing from an older save go after their default predecessor. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuItemId[] {
@@ -156,11 +176,12 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 1,
-      // Saved pins hold every default, so older installs would keep MCP on top without this.
+      version: 2,
+      // Saved pins hold every default, so older installs would keep the old layout without this.
       migrate: (persisted, version) => {
-        const saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
-        if (version < 1 && saved.pins) return { ...saved, pins: { ...saved.pins, mcp: false } };
+        let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
+        if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
+        if (version < 2) saved = migrateV1Defaults(saved);
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a
