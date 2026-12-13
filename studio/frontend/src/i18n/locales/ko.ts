@@ -1095,6 +1095,7 @@ export const ko = {
       translate: "번역",
       characters: "캐릭터",
       monitor: "모니터",
+      assistants: "어시스턴트",
       imagesDescription: "이미지 생성",
       videoDescription: "동영상 생성",
       audioDescription: "오디오 생성",
@@ -5486,6 +5487,7 @@ export const ko = {
       personas: "페르소나",
     },
     assistants: {
+      title: "어시스턴트",
       description: "선생님, 재무 상담사, 건강 기록 도우미처럼 일상 작업을 돕는 도우미입니다. 각자 고유한 지침과 추천 프롬프트를 가지고 자기 역할에 맞게 답합니다.",
       search: "어시스턴트 검색",
       templates: "템플릿",

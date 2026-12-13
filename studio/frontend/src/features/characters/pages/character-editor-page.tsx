@@ -87,7 +87,7 @@ export function CharacterEditorPage({
           size="icon-sm"
           className="rounded-full"
           aria-label={t("characters.editor.back")}
-          onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: "/characters" })}
+          onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: assistant ? "/assistants" : "/characters" })}
         >
           <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
         </Button>

@@ -1141,6 +1141,7 @@ export const zhTW = {
       translate: "翻譯",
       characters: "角色",
       monitor: "監控",
+      assistants: "助理",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
       audioDescription: "生成音訊",
@@ -5565,6 +5566,7 @@ export const zhTW = {
       personas: "人設",
     },
     assistants: {
+      title: "助理",
       description: "協助處理日常事務的助理，例如老師、理財顧問或健康紀錄員。每位助理都依自己的角色回答，並有專屬的指示和建議提示詞。",
       search: "搜尋助理",
       templates: "範本",

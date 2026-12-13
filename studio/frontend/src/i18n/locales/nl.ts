@@ -1209,6 +1209,7 @@ export const nl = {
       translate: "Vertalen",
       characters: "Personages",
       monitor: "Monitor",
+      assistants: "Assistenten",
       imagesDescription: "Afbeeldingen genereren",
       videoDescription: "Video's genereren",
       audioDescription: "Audio genereren",
@@ -5901,6 +5902,7 @@ export const nl = {
       personas: "Persona's",
     },
     assistants: {
+      title: "Assistenten",
       description: "Helpers voor alledaagse taken, zoals een leraar, een financieel adviseur of een gezondheidstracker. Elk antwoordt vanuit zijn rol, met eigen instructies en voorgestelde prompts.",
       search: "Assistenten zoeken",
       templates: "Sjablonen",

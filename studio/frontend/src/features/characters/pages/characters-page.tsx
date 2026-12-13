@@ -10,7 +10,7 @@ import { PersonasList } from "../components/personas-list";
 export function CharactersPage() {
   const navigate = useNavigate();
   const search = useSearch({ from: "/characters" });
-  const tab = search.view ?? "characters";
+  const tab = search.view === "personas" ? "personas" : "characters";
   useAppShellReadySignal();
 
   return (
@@ -20,12 +20,12 @@ export function CharactersPage() {
         onValueChange={(value) =>
           void navigate({
             to: "/characters",
-            search: value === "personas" || value === "assistants" ? { view: value } : {},
+            search: value === "personas" ? { view: "personas" } : {},
             replace: true,
           })
         }
       >
-        {tab === "personas" ? <PersonasList /> : <CharactersLibrary key={tab} kind={tab === "assistants" ? "assistant" : "character"} />}
+        {tab === "personas" ? <PersonasList /> : <CharactersLibrary kind="character" />}
       </Tabs>
     </main>
   );

@@ -1097,6 +1097,7 @@ export const ja = {
       translate: "翻訳",
       characters: "キャラクター",
       monitor: "モニター",
+      assistants: "アシスタント",
       imagesDescription: "画像を生成",
       videoDescription: "動画を生成",
       audioDescription: "音声を生成",
@@ -5448,6 +5449,7 @@ export const ja = {
       personas: "ペルソナ",
     },
     assistants: {
+      title: "アシスタント",
       description: "先生、ファイナンシャルアドバイザー、健康記録など、日々のタスクを手伝うヘルパーです。それぞれが独自の指示とおすすめのプロンプトを持ち、役割に沿って答えます。",
       search: "アシスタントを検索",
       templates: "テンプレート",

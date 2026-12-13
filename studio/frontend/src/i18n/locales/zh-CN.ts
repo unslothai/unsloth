@@ -1093,6 +1093,7 @@ export const zhCN = {
       translate: "翻译",
       characters: "角色",
       monitor: "监控",
+      assistants: "助手",
       imagesDescription: "生成图像",
       videoDescription: "生成视频",
       audioDescription: "生成音频",
@@ -5396,6 +5397,7 @@ export const zhCN = {
       personas: "人设",
     },
     assistants: {
+      title: "助手",
       description: "帮你处理日常事务的助手，比如老师、理财顾问或健康记录员。每个助手都按自己的角色回答，并带有专属的指令和推荐提示词。",
       search: "搜索助手",
       templates: "模板",

@@ -1100,6 +1100,7 @@ export const ru = {
       translate: "Перевод",
       characters: "Персонажи",
       monitor: "Монитор",
+      assistants: "Ассистенты",
       imagesDescription: "Создать изображения",
       videoDescription: "Создать видео",
       audioDescription: "Создать аудио",
@@ -5543,6 +5544,7 @@ export const ru = {
       personas: "Персоны",
     },
     assistants: {
+      title: "Ассистенты",
       description: "Помощники для повседневных задач, например учитель, финансовый консультант или трекер здоровья. Каждый отвечает в своей роли, со своими инструкциями и предложенными промптами.",
       search: "Поиск ассистентов",
       templates: "Шаблоны",

@@ -1150,6 +1150,7 @@ export const sv = {
       translate: "Översätt",
       characters: "Karaktärer",
       monitor: "Övervakning",
+      assistants: "Assistenter",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
       audioDescription: "Generera ljud",
@@ -5730,6 +5731,7 @@ export const sv = {
       personas: "Personor",
     },
     assistants: {
+      title: "Assistenter",
       description: "Hjälpare för vardagliga uppgifter, som en lärare, en ekonomisk rådgivare eller en hälsodagbok. Var och en svarar i sin roll, med egna instruktioner och föreslagna prompter.",
       search: "Sök assistenter",
       templates: "Mallar",

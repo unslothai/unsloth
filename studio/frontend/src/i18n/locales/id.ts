@@ -1198,6 +1198,7 @@ export const id = {
       translate: "Terjemahkan",
       characters: "Karakter",
       monitor: "Monitor",
+      assistants: "Asisten",
       imagesDescription: "Hasilkan gambar",
       videoDescription: "Hasilkan video",
       audioDescription: "Hasilkan audio",
@@ -5855,6 +5856,7 @@ export const id = {
       personas: "Persona",
     },
     assistants: {
+      title: "Asisten",
       description: "Asisten untuk tugas sehari-hari, seperti guru, penasihat keuangan, atau pelacak kesehatan. Masing-masing menjawab sesuai perannya, dengan instruksi dan prompt saran sendiri.",
       search: "Cari asisten",
       templates: "Templat",

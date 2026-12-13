@@ -147,6 +147,7 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
+  AiChat02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -3799,6 +3800,44 @@ export function AppSidebar() {
             closeMobileIfOpen();
           }}
           className="sidebar-row-action group-hover/characters-item:opacity-100 group-hover/characters-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
+        >
+          <span className="sidebar-row-action-glyph">
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
+          </span>
+        </button>
+      ),
+    },
+    assistants: {
+      icon: AiChat02Icon,
+      label: t("shell.navigation.assistants"),
+      badge: t("shell.navigation.newBadge"),
+      active: pathname === "/assistants",
+      onClick: () => {
+        navigateFromRow({ to: "/assistants" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/assistants" }));
+      },
+      className: "group/assistants-item relative",
+      newAction: {
+        label: t("characters.assistants.new"),
+        run: () => {
+          setMoreOpen(false);
+          navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" }, search: { assistant: true } });
+          closeMobileIfOpen();
+        },
+      },
+      children: (
+        <button
+          type="button"
+          aria-label={t("characters.assistants.new")}
+          onClick={(e) => {
+            e.stopPropagation();
+            navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" }, search: { assistant: true } });
+            closeMobileIfOpen();
+          }}
+          className="sidebar-row-action group-hover/assistants-item:opacity-100 group-hover/assistants-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
         >
           <span className="sidebar-row-action-glyph">
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />

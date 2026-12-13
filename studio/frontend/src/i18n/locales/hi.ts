@@ -1100,6 +1100,7 @@ export const hi = {
       translate: "अनुवाद",
       characters: "किरदार",
       monitor: "मॉनिटर",
+      assistants: "सहायक",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
       audioDescription: "ऑडियो बनाएँ",
@@ -5524,6 +5525,7 @@ export const hi = {
       personas: "पर्सोना",
     },
     assistants: {
+      title: "सहायक",
       description: "रोज़ के कामों के लिए सहायक, जैसे शिक्षक, वित्तीय सलाहकार या हेल्थ ट्रैकर। हर एक अपनी भूमिका में, अपने निर्देशों और सुझाए गए प्रॉम्प्ट के साथ जवाब देता है।",
       search: "सहायक खोजें",
       templates: "टेम्पलेट",

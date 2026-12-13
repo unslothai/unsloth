@@ -1190,6 +1190,7 @@ export const fa = {
       translate: "ترجمه",
       characters: "شخصیت‌ها",
       monitor: "پایش",
+      assistants: "دستیارها",
       imagesDescription: "تولید تصویر",
       videoDescription: "تولید ویدیو",
       audioDescription: "تولید صدا",
@@ -5829,6 +5830,7 @@ export const fa = {
       personas: "پرسوناها",
     },
     assistants: {
+      title: "دستیارها",
       description: "دستیارهایی برای کارهای روزمره، مثل معلم، مشاور مالی یا پیگیری سلامت. هر کدام در نقش خود و با دستورالعمل‌ها و پیام‌های پیشنهادی خودش پاسخ می‌دهد.",
       search: "جستجوی دستیارها",
       templates: "الگوها",

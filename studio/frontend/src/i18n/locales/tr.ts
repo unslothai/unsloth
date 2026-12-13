@@ -1192,6 +1192,7 @@ export const tr = {
       translate: "Çeviri",
       characters: "Karakterler",
       monitor: "İzleme",
+      assistants: "Asistanlar",
       imagesDescription: "Görsel üret",
       videoDescription: "Video üret",
       audioDescription: "Ses üret",
@@ -5853,6 +5854,7 @@ export const tr = {
       personas: "Personalar",
     },
     assistants: {
+      title: "Asistanlar",
       description: "Öğretmen, finans danışmanı veya sağlık takipçisi gibi günlük işler için yardımcılar. Her biri kendi talimatları ve önerilen istemleriyle kendi rolünde yanıt verir.",
       search: "Asistan ara",
       templates: "Şablonlar",

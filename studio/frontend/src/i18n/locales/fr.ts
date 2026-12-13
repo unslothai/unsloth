@@ -1102,6 +1102,7 @@ export const fr = {
       translate: "Traduire",
       characters: "Personnages",
       monitor: "Moniteur",
+      assistants: "Assistants",
       imagesDescription: "Générer des images",
       videoDescription: "Générer des vidéos",
       audioDescription: "Générer de l’audio",
@@ -5604,6 +5605,7 @@ export const fr = {
       personas: "Personas",
     },
     assistants: {
+      title: "Assistants",
       description: "Des aides pour les tâches du quotidien, comme un professeur, un conseiller financier ou un suivi de santé. Chacun répond dans son rôle, avec ses propres instructions et suggestions de prompts.",
       search: "Rechercher des assistants",
       templates: "Modèles",

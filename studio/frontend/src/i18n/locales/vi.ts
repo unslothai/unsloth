@@ -1197,6 +1197,7 @@ export const vi = {
       translate: "Dịch",
       characters: "Nhân vật",
       monitor: "Giám sát",
+      assistants: "Trợ lý",
       imagesDescription: "Tạo hình ảnh",
       videoDescription: "Tạo video",
       audioDescription: "Tạo âm thanh",
@@ -5850,6 +5851,7 @@ export const vi = {
       personas: "Persona",
     },
     assistants: {
+      title: "Trợ lý",
       description: "Trợ thủ cho các việc hằng ngày, như giáo viên, cố vấn tài chính hay theo dõi sức khỏe. Mỗi trợ lý trả lời theo vai trò của mình, với hướng dẫn và lời nhắc gợi ý riêng.",
       search: "Tìm trợ lý",
       templates: "Mẫu",

@@ -1145,6 +1145,7 @@ export const th = {
       translate: "แปลภาษา",
       characters: "ตัวละคร",
       monitor: "มอนิเตอร์",
+      assistants: "ผู้ช่วย",
       imagesDescription: "สร้างรูปภาพ",
       videoDescription: "สร้างวิดีโอ",
       audioDescription: "สร้างเสียง",
@@ -5621,6 +5622,7 @@ export const th = {
       personas: "เพอร์โซนา",
     },
     assistants: {
+      title: "ผู้ช่วย",
       description: "ผู้ช่วยสำหรับงานประจำวัน เช่น ครู ที่ปรึกษาการเงิน หรือตัวติดตามสุขภาพ แต่ละตัวตอบตามบทบาทของตน พร้อมคำสั่งและพรอมต์แนะนำของตัวเอง",
       search: "ค้นหาผู้ช่วย",
       templates: "เทมเพลต",

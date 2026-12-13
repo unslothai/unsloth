@@ -1100,6 +1100,7 @@ export const ptBR = {
       translate: "Traduzir",
       characters: "Personagens",
       monitor: "Monitor",
+      assistants: "Assistentes",
       imagesDescription: "Gerar imagens",
       videoDescription: "Gerar vídeos",
       audioDescription: "Gerar áudio",
@@ -5544,6 +5545,7 @@ export const ptBR = {
       personas: "Personas",
     },
     assistants: {
+      title: "Assistentes",
       description: "Ajudantes para tarefas do dia a dia, como um professor, um consultor financeiro ou um acompanhamento de saúde. Cada um responde no seu papel, com instruções e prompts sugeridos próprios.",
       search: "Buscar assistentes",
       templates: "Modelos",

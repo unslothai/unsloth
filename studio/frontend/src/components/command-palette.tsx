@@ -50,6 +50,7 @@ import {
   ApiIcon,
   Clock01Icon,
   MaskTheater02Icon,
+  AiChat02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
@@ -358,6 +359,13 @@ function PaletteContent() {
           >
             <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
             <span>{t("shell.navigation.characters")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/assistants" }))}
+            keywords={["assistants", "agents", "teacher", "advisor", "tutor", "coach", "templates"]}
+          >
+            <HugeiconsIcon icon={AiChat02Icon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.assistants")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}

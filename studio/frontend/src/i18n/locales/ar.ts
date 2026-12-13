@@ -1096,6 +1096,7 @@ export const ar = {
       translate: "الترجمة",
       characters: "الشخصيات",
       monitor: "المراقبة",
+      assistants: "المساعدون",
       imagesDescription: "توليد الصور",
       videoDescription: "توليد الفيديو",
       audioDescription: "توليد الصوت",
@@ -5514,6 +5515,7 @@ export const ar = {
       personas: "هوياتك",
     },
     assistants: {
+      title: "المساعدون",
       description: "مساعدون للمهام اليومية، مثل معلم أو مستشار مالي أو متتبع صحي. يجيب كل منهم وفق دوره، بتعليماته الخاصة وموجّهاته المقترحة.",
       search: "ابحث في المساعدين",
       templates: "القوالب",

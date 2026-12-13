@@ -15,6 +15,7 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
+  AiChat02Icon,
   ActivityIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -51,6 +52,7 @@ const ITEM_META: Record<
   tasks: { icon: Clock01Icon, labelKey: "shell.navigation.tasks" },
   translate: { icon: AiTranslateIcon, labelKey: "shell.navigation.translate" },
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
+  assistants: { icon: AiChat02Icon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
 };
 

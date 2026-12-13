@@ -1199,6 +1199,7 @@ export const cs = {
       translate: "Překlad",
       characters: "Postavy",
       monitor: "Monitor",
+      assistants: "Asistenti",
       imagesDescription: "Generovat obrázky",
       videoDescription: "Generovat videa",
       audioDescription: "Generovat zvuk",
@@ -5876,6 +5877,7 @@ export const cs = {
       personas: "Persony",
     },
     assistants: {
+      title: "Asistenti",
       description: "Pomocníci pro každodenní úkoly, třeba učitel, finanční poradce nebo sledování zdraví. Každý odpovídá ve své roli, s vlastními pokyny a navrhovanými prompty.",
       search: "Hledat asistenty",
       templates: "Šablony",

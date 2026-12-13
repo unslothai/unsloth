@@ -193,7 +193,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
                 character={character}
                 align="start"
                 onDuplicated={(copy) => void navigate({ to: "/characters/$characterId", params: { characterId: copy.id } })}
-                onDeleted={() => void navigate({ to: "/characters" })}
+                onDeleted={() => void navigate({ to: character.assistant ? "/assistants" : "/characters" })}
                 trigger={
                   <Button variant="ghost" size="icon" className="rounded-full" aria-label={t("characters.moreActions", { name: character.name })}>
                     <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-icon" />

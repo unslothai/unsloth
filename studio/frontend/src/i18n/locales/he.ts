@@ -1131,6 +1131,7 @@ export const he = {
       translate: "תרגום",
       characters: "דמויות",
       monitor: "ניטור",
+      assistants: "עוזרים",
       imagesDescription: "יצירת תמונות",
       videoDescription: "יצירת סרטונים",
       audioDescription: "יצירת אודיו",
@@ -5587,6 +5588,7 @@ export const he = {
       personas: "פרסונות",
     },
     assistants: {
+      title: "עוזרים",
       description: "עוזרים למשימות יומיומיות, כמו מורה, יועץ פיננסי או מעקב בריאות. כל אחד עונה בתפקידו, עם הוראות והנחיות מוצעות משלו.",
       search: "חיפוש עוזרים",
       templates: "תבניות",

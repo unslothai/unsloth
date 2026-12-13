@@ -1100,6 +1100,7 @@ export const en = {
       translate: "Translate",
       characters: "Characters",
       monitor: "Monitor",
+      assistants: "Assistants",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
       videoDescription: "Generate videos",
@@ -5539,6 +5540,7 @@ export const en = {
       personas: "Personas",
     },
     assistants: {
+      title: "Assistants",
       description: "Helpers for everyday tasks, like a teacher, a financial advisor or a health tracker. Each answers in its role, with its own instructions and suggested prompts.",
       search: "Search assistants",
       templates: "Templates",
