@@ -1340,7 +1340,6 @@ _SKILL_SCOPE: ContextVar[Optional[frozenset[str]]] = ContextVar("skill_scope", d
 
 
 def set_skill_scope(names: Optional[Iterable[str]]) -> Token:
-    """Limits this context to these skills; None means every enabled skill."""
     return _SKILL_SCOPE.set(None if names is None else frozenset(names))
 
 

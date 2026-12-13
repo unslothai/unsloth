@@ -1082,7 +1082,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             "ALTER TABLE scheduled_tasks ADD COLUMN max_tool_calls INTEGER NOT NULL DEFAULT 50"
         )
     if "max_run_minutes" not in scheduled_task_cols:
-        # Tasks made before the limit had no total cap: they get the largest one, new tasks 30.
         conn.execute("SAVEPOINT scheduled_task_run_minutes")
         conn.execute(
             "ALTER TABLE scheduled_tasks ADD COLUMN max_run_minutes INTEGER NOT NULL DEFAULT 30"

@@ -297,7 +297,6 @@ def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[
 
 
 def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
-    """The UI words the two scheduled-only reasons itself; "other" keeps the server's text."""
     if reason is None:
         return None
     return {SETTING_OFF: "off", NO_IDLE_TIME: "no_idle_time"}.get(reason, "other")
@@ -305,7 +304,6 @@ def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
 
 @contextlib.contextmanager
 def unattended_computer_use(since: float) -> Iterator[None]:
-    """Computer use stops for good once the user touches the computer after `since`."""
     token = _unattended_since.set(since)
     try:
         yield
@@ -314,7 +312,6 @@ def unattended_computer_use(since: float) -> Iterator[None]:
 
 
 def in_scheduled_run() -> bool:
-    """A scheduled run: what it does must not open the computer to a chat that shares its folder."""
     return _unattended_since.get() is not None
 
 
