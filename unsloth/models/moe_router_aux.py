@@ -225,11 +225,9 @@ def _record_packed_rows(inner, module, args, kwargs):
     if not torch.is_tensor(ids) or ids.dim() < 2:
         return None
     if mask is not None:
-        # Non-CP CPU batches can contain multiple BFD rows with different amounts of right padding.
         if torch.is_tensor(mask) and mask.device.type == "cpu" and mask.shape == ids.shape[:2]:
             keep = mask.flatten().nonzero().flatten()
             if 0 < keep.numel() < mask.numel():
-                # Keep the zero-copy slice when the only padding is at the end of the batch.
                 selection = keep.numel() if int(keep[-1]) + 1 == keep.numel() else keep
                 _PACKED_ROWS.value = (selection, mask.numel())
                 _PACKED_ROWS.owner = inner
@@ -245,8 +243,7 @@ def _record_packed_rows(inner, module, args, kwargs):
 
 
 def packed_real_prefix(gate_logits):
-    """Select real tokens from a tagged packed batch (a prefix, or indices for ragged CPU rows).
-    Another model's logits (a reference model in the same step) carry no tag."""
+    """Real tokens of a tagged packed batch (prefix, or indices for ragged CPU rows); untagged logits pass through."""
     if not isinstance(gate_logits, (tuple, list)) or not gate_logits:
         return gate_logits
     rows = getattr(gate_logits[0], _TAG, None)

@@ -859,7 +859,7 @@ del _install_cpu_parallel_resume_guard
 
 
 def _cpu_router_collate(collator, examples):
-    # A real attention_mask would disable packed-document isolation. Only the router needs the row ends.
+    # A real attention_mask would disable packed-document isolation.
     batch = type(collator).torch_call(collator, examples)
     if "attention_mask" not in batch:
         lengths = [len(row["input_ids"]) for row in examples]

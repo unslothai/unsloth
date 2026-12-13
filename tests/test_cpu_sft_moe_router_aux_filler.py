@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: packed SFT batches on a MoE model carry filler (right padding of BFD rows, or the
-pad_to_multiple_of tail of a padding-free row) and no attention_mask. The filler must not enter the router
-load-balancing loss: the aux loss equals the loss over the real tokens only and filler router logits get no
-gradient. A batch without filler is unchanged. Fresh interpreter since the backend is chosen at import."""
+"""Runs in a fresh interpreter because the CPU backend is chosen at import."""
 
 from __future__ import annotations
 
@@ -104,7 +101,6 @@ def test_cpu_packed_moe_router_aux_ignores_filler():
     res = json.loads(line[7:])
     packed = [res[k] for k in ("bfd", "aligned") if not res[k]["attention_mask"]]
     for case in packed:
-        # Same keys with and without filler: Accelerate's dispatch_batches concatenates by the first batch's keys.
         assert case["router_mask"], res
         assert case["err"] < 1e-5, res
         assert case["filler_grad"] == 0.0, res
