@@ -7919,7 +7919,15 @@ def test_update_before_its_manifest_does_not_count_the_old_revision(
     assert result["target_present"] is True, result
 
 
-def _copy_layout_update_progress(monkeypatch, tmp_path, *, manifest_hash, new_hash, state):
+def _copy_layout_update_progress(
+    monkeypatch,
+    tmp_path,
+    *,
+    manifest_hash,
+    new_hash,
+    state,
+    claimed_at = 0.0,
+):
     """Progress of an update whose old quant sits in a Windows copy-layout snapshot (no blobs, no symlink) that an earlier Studio download recorded a manifest for."""
     old_commit = "a" * 40
     entry = tmp_path / "models--Org--Model-GGUF"
@@ -7949,7 +7957,9 @@ def _copy_layout_update_progress(monkeypatch, tmp_path, *, manifest_hash, new_ha
         hf_token = None,
         registry = SimpleNamespace(
             get_job = lambda _key: SimpleNamespace(state = state),
-            get_job_metadata = lambda _key: SimpleNamespace(completed_baseline_bytes = 0),
+            get_job_metadata = lambda _key: SimpleNamespace(
+                completed_baseline_bytes = 0, claimed_at = claimed_at
+            ),
         ),
         metadata_resolver = lambda *_a: (1000, frozenset({new_hash})),
         variant = "Q4_K_M",
@@ -7962,7 +7972,12 @@ def _copy_layout_update_progress(monkeypatch, tmp_path, *, manifest_hash, new_ha
 def test_update_ignores_the_previous_downloads_manifest(monkeypatch, tmp_path):
     """Until the update's worker writes its own manifest, the one an earlier Studio download left names the old revision, and read as that revision being this download, finished (#23195)."""
     result = _copy_layout_update_progress(
-        monkeypatch, tmp_path, manifest_hash = "old" * 8, new_hash = "new" * 8, state = "running"
+        monkeypatch,
+        tmp_path,
+        manifest_hash = "old" * 8,
+        new_hash = "new" * 8,
+        state = "running",
+        claimed_at = time.time() + 60,
     )
 
     assert result["downloaded_bytes"] == 0, result
@@ -7980,6 +7995,20 @@ def test_running_download_keeps_its_own_manifest(monkeypatch, tmp_path):
     assert result["downloaded_bytes"] == 1000, result
     assert result["progress"] == 1.0, result
     assert result["complete_on_disk"] is True, result
+
+
+def test_running_download_keeps_its_manifest_after_the_hub_head_moves(monkeypatch, tmp_path):
+    """The worker pins its commit, so a manifest it wrote after the claim stays this download's even once the Hub head names other hashes."""
+    result = _copy_layout_update_progress(
+        monkeypatch,
+        tmp_path,
+        manifest_hash = "pinned" * 4,
+        new_hash = "moved" * 4,
+        state = "running",
+        claimed_at = time.time() - 60,
+    )
+
+    assert result["downloaded_bytes"] == 1000, result
 
 
 def test_manifest_names_other_hashes():

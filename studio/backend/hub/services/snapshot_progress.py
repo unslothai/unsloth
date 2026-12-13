@@ -9,6 +9,7 @@ import asyncio
 import os
 import stat as stat_module
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Generic, Optional, Sequence, TypeVar
 
@@ -369,6 +370,19 @@ def manifest_names_other_hashes(
     return any(sha not in expected_hashes for sha in recorded)
 
 
+def _manifest_predates_job(
+    manifest: download_manifest.Manifest, metadata: Optional[download_registry.DownloadMetadata]
+) -> bool:
+    """Unknown on either side counts as predating, leaving the hash check to decide."""
+    claimed_at = float(getattr(metadata, "claimed_at", 0.0) or 0.0)
+    if claimed_at <= 0:
+        return True
+    try:
+        return datetime.fromisoformat(manifest.started_at).timestamp() < claimed_at
+    except (TypeError, ValueError):
+        return True
+
+
 def compute_snapshot_progress(
     *,
     repo_type: RepoType,
@@ -513,11 +527,12 @@ def compute_snapshot_progress(
         entry_manifest: "_Lazy[Optional[download_manifest.Manifest]]" = _Lazy(
             lambda raw_manifest = raw_manifest: raw_manifest.get()
             if manifest_matches_download(raw_manifest.get(), metadata)
-            # A running update reads the previous download's manifest until its worker writes one: that manifest names the old revision, so the old copy read as this download, finished.
+            # Until an update's worker writes its manifest, the previous download's names the old revision and read as this download, finished. One written after the claim is this job's, even if the Hub head has since moved.
             and not (
                 force_active
                 and variant is not None
                 and manifest_names_other_hashes(raw_manifest.get(), expected_hashes)
+                and _manifest_predates_job(raw_manifest.get(), metadata)
             )
             else None
         )
