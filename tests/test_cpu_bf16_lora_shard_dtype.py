@@ -92,6 +92,65 @@ if rank == 0:
 """
 
 
+_RESOLVE = r"""
+import os, sys
+import unsloth
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[1]))
+import torch
+from trl import SFTConfig
+from unsloth.models._utils import _cpu_float32_lora_before_shard
+
+
+def init(self, model = None, args = None, data_collator = None, train_dataset = None, eval_dataset = None,
+         processing_class = None, compute_loss_func = None, compute_metrics = None, callbacks = None,
+         optimizers = (None, None), optimizer_cls_and_kwargs = None):
+    pass
+
+
+cases = {
+    "no_args": {},
+    "default": {"args": SFTConfig(output_dir = "o", report_to = "none")},
+    "adamw_torch": {"args": SFTConfig(output_dir = "o", optim = "adamw_torch", report_to = "none")},
+    "sgd": {"args": SFTConfig(output_dir = "o", optim = "sgd", report_to = "none")},
+    "cls_adamw": {"optimizer_cls_and_kwargs": (torch.optim.AdamW, {})},
+    "cls_sgd": {"optimizer_cls_and_kwargs": (torch.optim.SGD, {})},
+}
+for name, kwargs in cases.items():
+    model = torch.nn.Module()
+    model.layer = torch.nn.Module()
+    model.layer.lora_A = torch.nn.ModuleDict({"default": torch.nn.Linear(4, 4, bias = False, dtype = torch.bfloat16)})
+    model._unsloth_cpu_lora_dtype = torch.bfloat16
+    _cpu_float32_lora_before_shard(object(), init, (), kwargs, model)
+    print("CASE", name, str(model.layer.lora_A["default"].weight.dtype), flush = True)
+"""
+
+
+def test_cpu_bf16_lora_keeps_bfloat16_only_for_torch_adamw(tmp_path):
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
+    env.pop("UNSLOTH_BF16_STOCHASTIC_ROUNDING", None)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")]))
+    probe = tmp_path / "resolve.py"
+    probe.write_text(_RESOLVE)
+    proc = subprocess.run(
+        [sys.executable, str(probe), str(_ROOT)],
+        env = env,
+        cwd = str(tmp_path),
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    got = dict(l.split()[1:] for l in proc.stdout.splitlines() if l.startswith("CASE "))
+    assert got == {
+        "no_args": "torch.bfloat16",  # the Trainer's default optim is torch AdamW
+        "default": "torch.bfloat16",
+        "adamw_torch": "torch.bfloat16",
+        "sgd": "torch.float32",
+        "cls_adamw": "torch.bfloat16",
+        "cls_sgd": "torch.float32",
+    }, proc.stdout[-3000:]
+
+
 def _port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -100,7 +159,12 @@ def _port():
 
 @pytest.mark.parametrize(
     "layout, optim",
-    [("tp", "sgd"), ("tp", "adamw_4bit_unsloth"), ("fsdp2", "adamw_4bit_unsloth")],
+    [
+        ("tp", "sgd"),
+        ("tp", "adamw_4bit_unsloth"),
+        ("fsdp2", "adamw_4bit_unsloth"),
+        ("tp", "adamw_torch"),  # stochastic rounding keeps bfloat16
+    ],
 )
 def test_cpu_bf16_lora_float32_fallback_before_sharding(tmp_path, layout, optim):
     env = {
@@ -152,9 +216,12 @@ def test_cpu_bf16_lora_float32_fallback_before_sharding(tmp_path, layout, optim)
     result = json.loads(lines[-1][7:])
     print(result)
     if not result["bf16"]:
-        pytest.skip(f"CPU without bfloat16 support refuses lora_dtype = torch.bfloat16: {result}")
+        pytest.skip(
+            reason = f"CPU without bfloat16 support refuses lora_dtype = torch.bfloat16: {result}"
+        )
     assert len(result["seen"]) == 2, result  # the fresh run and the resume both trained
     for seen in result["seen"]:
         assert seen["n"] == seen["dtensors"] == 4, result
         assert seen["mismatch"] == 0, result
-        assert seen["dtypes"] == ["torch.float32"], result
+        want = "torch.bfloat16" if optim == "adamw_torch" else "torch.float32"
+        assert seen["dtypes"] == [want], result

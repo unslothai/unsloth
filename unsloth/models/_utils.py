@@ -8141,7 +8141,9 @@ def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
         return 0
     else:
         from ..parallel_capabilities import _optimizer_name
-        torch_adamw = _optimizer_name(_trainer_init_args(trainer, init, args, kwargs)) in (
+        training_args = _trainer_init_args(trainer, init, args, kwargs)
+        # No args: the Trainer builds default ones, whose optim is torch AdamW.
+        torch_adamw = training_args is None or _optimizer_name(training_args) in (
             "adamw_torch",
             "adamw_torch_fused",
         )
