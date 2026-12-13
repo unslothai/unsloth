@@ -2148,7 +2148,7 @@ def _load_rank_optimizer(
         saved = payload["optimizer"]
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
-            inner = inner.optimizer  # accelerate's AcceleratedOptimizer
+            inner = inner.optimizer
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
         # Detected inline: importing unsloth.optimizers probes the device, which a plain torch resume never needed.
@@ -2167,10 +2167,7 @@ def _load_rank_optimizer(
                 for entry in (saved.get("state") or {}).values()
             )
         ):
-            # Unsloth's AdamW4bit state (packed 4-bit moments, 8-bit blockwise embeddings) resumed by torch Adam /
-            # AdamW: torch would take the codes as populated state and fail on the missing exp_avg at the first
-            # step. Decode them to float32 exp_avg / exp_avg_sq on this rank with each group's saved eps, and keep
-            # the live optimizer's group options (foreach, fused, ...).
+            # Torch Adam/AdamW would fail at step 1 (no exp_avg): decode codes to float32 moments with the saved eps.
             from ..optimizers.cpu_offload_step import float_moments_of
             from .fsdp2_bnb_optim import _align_param_group_keys
 

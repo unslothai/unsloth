@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An expert parallel rank checkpoint written with Unsloth's AdamW4bit (packed 4-bit local expert moments,
-8-bit embedding state) resumes into torch AdamW: the moments are decoded with the saved eps, the live group
-options are kept, and the first resumed step is torch AdamW's on the decoded moments."""
-
 import os
 import sys
 
@@ -22,9 +18,9 @@ def _stepped(eps, embedding_bits):
     from unsloth.optimizers.adamw_4bit import AdamW4bit
 
     torch.manual_seed(0)
-    experts = torch.nn.Parameter(torch.randn(2, 64, 128))  # packed 4-bit
+    experts = torch.nn.Parameter(torch.randn(2, 64, 128))
     embed = torch.nn.Parameter(torch.randn(96, 128))
-    small = torch.nn.Parameter(torch.randn(16))  # float32 state
+    small = torch.nn.Parameter(torch.randn(16))
     params = [experts, embed, small]
     opt = AdamW4bit(params, lr = 1e-2, weight_decay = 0.01, eps = eps)
     if embedding_bits == 8:
