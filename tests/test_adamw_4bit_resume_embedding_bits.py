@@ -152,9 +152,7 @@ def test_resume_across_embedding_bits(tmp_path):
         if resume_bits == 32:
             assert exact == total, result
         assert seen["moved"] == total, result
-        assert (
-            seen["kinds"] == [str(resume_bits)] * 2
-        ), result  # the requested embedding state format engaged
+        assert seen["kinds"] == [str(resume_bits)] * 2, result
     assert result["32->4"]["saved_groups"] == [7, 3, 2] and result["32->4"]["groups"] == [
         9,
         3,
