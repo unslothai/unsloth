@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""torchrun worker: TRL sync_ref_model with a native tensor parallel / FSDP2 full fine-tuning policy."""
-
 import json
 import os
 import sys
@@ -141,7 +139,6 @@ packed = sum(
 )
 assert sharded > 0 and not any(isinstance(p, DTensor) for p in reference.values())
 assert policy.keys() == reference.keys(), (sorted(policy), sorted(reference))
-# The dense reference starts as the checkpoint: the gathered, unpacked policy must match it bit for bit.
 initial = all(torch.equal(logical(policy[k]), reference[k]) for k in reference)
 # Without the packed layout the plain gather is out of order for fused qkv_proj / gate_up_proj.
 naive = sum(

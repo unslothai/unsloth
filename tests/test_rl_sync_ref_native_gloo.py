@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""TRL sync_ref_model with native tensor parallel / FSDP2 full fine-tuning: the dense reference is mixed
-with the whole (gathered, unpacked) policy instead of failing on a dense + DTensor in-place add."""
+"""Native TP / FSDP2 sync_ref_model must mix the gathered policy into the dense reference, not add DTensor in place."""
 
 import importlib.util
 import json
@@ -35,7 +34,7 @@ def _zoo_has_cpu_backend():
 @pytest.mark.parametrize(
     "mode, arch, trainer",
     [
-        ("tp", "Phi3", "dpo"),  # fused qkv_proj / gate_up_proj: packed tensor parallel layouts
+        ("tp", "Phi3", "dpo"),
         ("tp", "Qwen3", "grpo"),
         ("fsdp2", "Qwen3Tied", "dpo"),
     ],
@@ -103,5 +102,4 @@ def test_sync_ref_model_native_parallel_full_finetuning(tmp_path, mode, arch, tr
         assert [c["step"] for c in r["checks"]] == [1, 2], r["checks"]
         for check in r["checks"]:
             assert check["exact"] and check["close"] and check["moved"] > 0, check
-    # Every rank holds the same replicated reference.
     assert results[0]["digest"] == results[1]["digest"], results
