@@ -31,6 +31,12 @@ function sentAt(time: unknown): { [SOURCE_TIME]?: number } {
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const objects = (value: unknown): Json[] =>
+  Array.isArray(value) ? value.filter(isObject) : [];
+
+const fileName = (name: unknown): string =>
+  typeof name === "string" && name.trim() ? name : "Attachment";
+
 // ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
 
@@ -123,7 +129,19 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       .trim();
 
     if (role === "user") {
-      if (text) messages.push({ role: "user", content: text, ...sent });
+      const files = objects(metadata.attachments).map((file) =>
+        fileName(file.name),
+      );
+      if (
+        files.length === 0 &&
+        objects(content.parts).some(
+          (part) => part.content_type === "image_asset_pointer",
+        )
+      ) {
+        files.push("Image");
+      }
+      const body = [...(text ? [text] : []), ...files].join("\n\n");
+      if (body) messages.push({ role: "user", content: body, ...sent });
       continue;
     }
     if (role === "assistant") {
@@ -226,19 +244,26 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         ? message.content.filter(isObject)
         : [{ type: "text", text: message.text }];
     if (message.sender === "human") {
-      const files = (
-        Array.isArray(message.attachments) ? message.attachments : []
-      )
-        .filter(isObject)
-        .filter(
-          (file) =>
-            typeof file.extracted_content === "string" &&
-            file.extracted_content.trim(),
-        )
-        .map(
-          (file) =>
-            `${typeof file.file_name === "string" ? file.file_name : "Attachment"}:\n\n${file.extracted_content}`,
-        );
+      const attached = [
+        ...objects(message.attachments),
+        ...objects(message.files),
+      ];
+      const extracted = attached.filter(
+        (file) =>
+          typeof file.extracted_content === "string" &&
+          file.extracted_content.trim(),
+      );
+      const read = new Set(extracted.map((file) => fileName(file.file_name)));
+      const files = [
+        ...extracted.map(
+          (file) => `${fileName(file.file_name)}:\n\n${file.extracted_content}`,
+        ),
+        ...new Set(
+          attached
+            .map((file) => fileName(file.file_name))
+            .filter((name) => !read.has(name)),
+        ),
+      ];
       const text = [
         ...blocks.flatMap((block) =>
           block.type === "text" &&

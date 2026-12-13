@@ -277,6 +277,104 @@ test("time keys written into a plain messages file do not set message times", ()
   ]);
 });
 
+const chatGPTUserTurns = (turns: unknown[]) => {
+  const mapping: Record<string, unknown> = { root: node("root", null, null) };
+  let parent = "root";
+  turns.forEach((turn, index) => {
+    mapping[`u${index}`] = node(`u${index}`, parent, { author: { role: "user" }, ...(turn as object) });
+    parent = `u${index}`;
+  });
+  return serviceExportToRecord({ title: "Files", current_node: parent, mapping })?.messages;
+};
+
+const imagePart = { content_type: "image_asset_pointer", asset_pointer: "file-service://file-1" };
+
+test("a ChatGPT turn that is only a photo or a file is kept under the file's name", () => {
+  assert.deepEqual(
+    chatGPTUserTurns([
+      {
+        content: { content_type: "multimodal_text", parts: [imagePart] },
+        metadata: { attachments: [{ id: "file-1", name: "ticket.png", mime_type: "image/png" }] },
+      },
+      {
+        content: { content_type: "text", parts: [""] },
+        metadata: { attachments: [{ id: "file-2", name: "q3-report.pdf" }, { id: "file-3", name: "notes.txt" }] },
+      },
+      { content: { content_type: "multimodal_text", parts: [imagePart] } },
+      {
+        content: { content_type: "multimodal_text", parts: [imagePart, "What is in this photo?"] },
+        metadata: { attachments: [{ id: "file-1", name: "cat.jpg" }] },
+      },
+    ]),
+    [
+      { role: "user", content: "ticket.png" },
+      { role: "user", content: "q3-report.pdf\n\nnotes.txt" },
+      { role: "user", content: "Image" },
+      { role: "user", content: "What is in this photo?\n\ncat.jpg" },
+    ],
+  );
+});
+
+test("a ChatGPT turn with no text and no file is still left out", () => {
+  assert.deepEqual(
+    chatGPTUserTurns([
+      { content: { content_type: "text", parts: [""] } },
+      { content: { content_type: "text", parts: ["Hello"] }, metadata: { attachments: [] } },
+      {
+        content: { content_type: "text", parts: [""] },
+        metadata: { is_visually_hidden_from_conversation: true, attachments: [{ id: "file-9", name: "hidden.txt" }] },
+      },
+    ]),
+    [{ role: "user", content: "Hello" }],
+  );
+});
+
+test("a Claude turn that is only a photo or a file is kept under the file's name", () => {
+  const human = (fields: object) => ({ sender: "human", text: "", ...fields });
+  const record = serviceExportToRecord({
+    uuid: "c2",
+    name: "Files",
+    chat_messages: [
+      human({ files: [{ file_name: "ticket.jpg" }] }),
+      human({ attachments: [{ file_name: "scan.pdf", extracted_content: "" }] }),
+      human({ text: "What is in this photo?", files: [{ file_name: "cat.jpg" }, { file_name: "dog.jpg" }] }),
+      human({
+        attachments: [{ file_name: "notes.pdf", extracted_content: "Line one" }],
+        files: [{ file_name: "notes.pdf" }, { file_name: "chart.png" }],
+      }),
+      human({}),
+    ],
+  });
+  assert.deepEqual(record?.messages, [
+    { role: "user", content: "ticket.jpg" },
+    { role: "user", content: "scan.pdf" },
+    { role: "user", content: "What is in this photo?\n\ncat.jpg\n\ndog.jpg" },
+    { role: "user", content: "notes.pdf:\n\nLine one\n\nchart.png" },
+  ]);
+});
+
+test("an imported photo-only turn keeps its time", () => {
+  const march = Date.UTC(2025, 2, 10, 9) / 1000;
+  const times = importedTimes({
+    title: "Photo",
+    create_time: march,
+    current_node: "a1",
+    mapping: {
+      u1: node("u1", null, {
+        author: { role: "user" },
+        create_time: march + 30,
+        content: { content_type: "multimodal_text", parts: [imagePart] },
+        metadata: { attachments: [{ id: "file-1", name: "ticket.png" }] },
+      }),
+      a1: node("a1", "u1", { author: { role: "assistant" }, create_time: march + 40, content: { content_type: "text", parts: ["A train ticket"] } }),
+    },
+  });
+  assert.deepEqual(times, [
+    [(march + 30) * 1000, "real"],
+    [(march + 40) * 1000, "real"],
+  ]);
+});
+
 test("other records are left to the existing readers", () => {
   assert.equal(serviceExportToRecord({ messages: [{ role: "user", content: "hi" }] }), null);
   assert.equal(serviceExportToRecord([1, 2]), null);
