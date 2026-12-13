@@ -658,6 +658,7 @@ def stop_lan_access(app) -> dict:
         raise RuntimeError("launch_managed")
     with _management_lock:
         _stop_address_poller_locked()
+        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
         if stop_lan_listener():
             clear_lan_listener_error()
         return lan_access_status(app)
