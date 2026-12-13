@@ -54,6 +54,10 @@ def decoded(st, n, eps):
     return st["exp_avg"].reshape(-1).float(), st["exp_avg_sq"].reshape(-1).float()
 
 
+def kind(st):
+    return "4" if "m_codes" in st else "8" if "state1" in st else "32" if "exp_avg" in st else "?"
+
+
 class Names(TrainerCallback):
     def on_save(self, args, state, control, optimizer = None, model = None, **kw):
         name_of = {id(p): n for n, p in model.named_parameters()}
@@ -89,6 +93,8 @@ for save_bits, resume_bits in cases:
                     exact += torch.equal(m0, m1) and torch.equal(v0, v1)
                     close += bool((m1 - m0).norm() <= 0.25 * m0.norm() and (v1 - v0).norm() <= 0.5 * v0.norm())
             seen["restored"] = [exact, close, total]
+            seen["kinds"] = sorted(kind(optimizer.state[p]) for g in optimizer.param_groups for p in g["params"]
+                                   if p.numel() == EMB)
             seen["before"] = {n: p.detach().clone() for n, p in model.named_parameters()}
 
         def on_step_end(self, args, state, control, model = None, **kw):
@@ -146,6 +152,9 @@ def test_resume_across_embedding_bits(tmp_path):
         if resume_bits == 32:
             assert exact == total, result
         assert seen["moved"] == total, result
+        assert (
+            seen["kinds"] == [str(resume_bits)] * 2
+        ), result  # the requested embedding state format engaged
     assert result["32->4"]["saved_groups"] == [7, 3, 2] and result["32->4"]["groups"] == [
         9,
         3,
