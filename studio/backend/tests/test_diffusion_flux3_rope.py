@@ -251,6 +251,58 @@ def test_a_failed_launch_disables_the_fused_path_for_the_load(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 64.00 MiB"),
+        RuntimeError("HIP out of memory. Tried to allocate 64.00 MiB"),
+        RuntimeError("Triton Error [HIP]: an illegal memory access was encountered"),
+    ],
+    ids = ["torch_oom", "hip_oom_text", "sticky_illegal_address"],
+)
+def test_launch_oom_and_sticky_errors_propagate_and_keep_fusion(monkeypatch, exc):
+    calls = []
+
+    def failing_launch(x, cos, sin):
+        calls.append(1)
+        raise exc
+
+    monkeypatch.setattr(fr, "_kernel", lambda: failing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    with pytest.raises(type(exc)):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    # raised, so no stock retry on the failing device; the next call still tries the fused kernel
+    assert not fr._FAILED[0]
+    with pytest.raises(type(exc)):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert len(calls) == 2
+
+
+def test_a_failed_launch_clears_the_pending_device_error(monkeypatch):
+    from core.inference import host_pinning
+
+    cleared = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: cleared.append(1))
+
+    def failing_launch(x, cos, sin):
+        raise RuntimeError("Triton Error [HIP]: invalid device function")
+
+    monkeypatch.setattr(fr, "_kernel", lambda: failing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    assert torch.equal(
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1), stock_rope(x, freqs, sequence_dim = 1)
+    )
+    assert cleared == [1] and fr._FAILED[0]
+
+
 @needs_cuda
 @pytest.mark.parametrize(
     "shape,x_dtype,freq_dtype",
