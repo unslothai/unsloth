@@ -60,6 +60,21 @@ test("reads selected facts and chat attribution independently of prompt wording"
   assert.equal(urls[0].searchParams.get("context_length"), "3000");
 });
 
+test("a connection chat lets the backend size memory like the chat request", async () => {
+  const snapshot = { status: "enabled", omitted: 0, facts: [], saved_here: [] };
+  const { api, urls } = memoryApi(snapshot);
+  await api.loadChatContextMemory("chat", null, "load error", {
+    providerType: "openrouter",
+    providerId: "conn-1",
+    model: "vendor/new-model",
+  });
+  const params = urls[0].searchParams;
+  assert.equal(params.get("context_length"), null);
+  assert.equal(params.get("provider_type"), "openrouter");
+  assert.equal(params.get("provider_id"), "conn-1");
+  assert.equal(params.get("model"), "vendor/new-model");
+});
+
 test("distinguishes why a chat has no memory", async () => {
   for (const status of [
     "settings_disabled",

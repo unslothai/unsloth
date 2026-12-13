@@ -338,8 +338,8 @@ import {
   shortcutMatchingEvent,
   useKeyboardShortcutsStore,
   useShortcut,
-  useShortcutAvailable,
   useShortcutLabel,
+  useShortcutAvailable,
   useSettingsDialogStore,
   isMacPlatform,
   resolveBindings,
@@ -7375,6 +7375,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -7740,7 +7741,6 @@ const ComposerToolsMenu: FC<{
     ),
   };
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
-  const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
   const itemLabel = (id: PlusMenuItemId) =>
     id === "characters" ? t("characters.plusMenu") : undefined;
@@ -7827,7 +7827,7 @@ const ComposerToolsMenu: FC<{
           onSelect={() => pickAttachment()}
         >
           <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-          <PlusItemText label="Add photos & files" description={PLUS_ITEM_DESCRIPTIONS.addFiles} />
+          <PlusItemText label="Add photos & files" />
           {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
         </DropdownMenuItem>
         ) : null}

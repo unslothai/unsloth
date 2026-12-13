@@ -39,29 +39,12 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "characters",
 ];
 
-// The default before the panel lost More; a saved order still equal to it is moved to the new one.
-const PLUS_MENU_ORDER_V1: readonly PlusMenuItemId[] = [
-  "deepResearch",
-  "chatWithFiles",
-  "browserUse",
-  "computerUse",
-  "mcp",
-  "skills",
-  "memory",
-  "enhancePrompt",
-  "savedPrompts",
-  "compareChat",
-  "exportChat",
-  "projects",
-  "characters",
-];
-
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,
-  computerUse: true,
-  mcp: false,
+  computerUse: false,
+  mcp: true,
   skills: true,
   memory: false,
   projects: false,
@@ -84,6 +67,50 @@ export function plusMenuAtDefaults(
 }
 
 export const PLUS_MENU_PINS_STORAGE_KEY = "unsloth_plus_menu_pins";
+
+// The v1 defaults: a menu still exactly on them moves to the current ones, a customized one stays.
+const V1_ORDER: PlusMenuItemId[] = [
+  "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
+  "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
+];
+const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = { ...DEFAULT_PINS, computerUse: true, mcp: false };
+
+// The v2 order (MCP up front, Computer use under More): an order still on it moves to the panel's.
+const V2_ORDER: PlusMenuItemId[] = [
+  "deepResearch", "chatWithFiles", "browserUse", "mcp", "computerUse", "skills", "memory",
+  "enhancePrompt", "savedPrompts", "compareChat", "projects", "characters", "exportChat",
+];
+
+/** Saved v1 prefs, moved to the current defaults when the user never changed them. */
+export function migrateV1Defaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(saved: T): T {
+  const pins = saved.pins ?? {};
+  const untouchedPins = Object.entries(V1_PINS).every(([id, on]) => (pins[id] ?? on) === on);
+  const order = Array.isArray(saved.order) ? saved.order.filter((id) => V1_ORDER.includes(id)) : null;
+  const untouchedOrder = order === null || order.every((id, i) => id === V1_ORDER.filter((v) => order.includes(v))[i]);
+  // Either one customized keeps the whole layout as the user left it.
+  if (!untouchedPins || !untouchedOrder) return saved;
+  return { ...saved, pins: { ...pins, computerUse: false, mcp: true }, order: [...PLUS_MENU_ORDER] };
+}
+
+/** Saved v2 prefs: an order still on the v2 default takes the panel's; a reordered one stays. The
+ *  panel lists every item, so pins no longer place anything and are left as saved. */
+export function migrateV2Order<T extends { order?: unknown }>(saved: T): T {
+  if (!Array.isArray(saved.order)) return saved;
+  const order = saved.order.filter((id) => V2_ORDER.includes(id));
+  const expected = V2_ORDER.filter((id) => order.includes(id));
+  if (!order.every((id, i) => id === expected[i])) return saved;
+  return { ...saved, order: [...PLUS_MENU_ORDER] };
+}
+
+/** Both older layouts, oldest first. */
+export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(
+  saved: T,
+): T {
+  return migrateV2Order(migrateV1Defaults(saved));
+}
+
+/** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
+export const PLUS_MENU_LAYOUT = 3;
 
 /** Drops unknown ids; ids missing from an older save go after their default predecessor. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuItemId[] {
@@ -127,6 +154,32 @@ export function splitPlusMenuItems(
   };
 }
 
+const TOOL_ITEMS = new Set<PlusMenuItemId>([
+  "deepResearch",
+  "chatWithFiles",
+  "browserUse",
+  "computerUse",
+  "mcp",
+  "skills",
+  "memory",
+]);
+
+const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
+
+/** Every item, in the Add, Tools or Chat section by kind, in the Settings order. Nothing hides
+ *  under More any more, so the Settings switches no longer move items. */
+export function sectionPlusItems(order: readonly PlusMenuItemId[]): {
+  add: PlusMenuItemId[];
+  tools: PlusMenuItemId[];
+  chat: PlusMenuItemId[];
+} {
+  return {
+    add: order.filter((id) => ADD_ITEMS.has(id)),
+    tools: order.filter((id) => TOOL_ITEMS.has(id)),
+    chat: order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id)),
+  };
+}
+
 export interface PlusMenuPrefsState {
   pins: Record<PlusMenuItemId, boolean>;
   setPin: (id: PlusMenuItemId, value: boolean) => void;
@@ -135,6 +188,9 @@ export interface PlusMenuPrefsState {
   setOrder: (order: PlusMenuItemId[]) => void;
   /** Default order and pins; saved prompt and list pins are kept. */
   resetMenu: () => void;
+  layout: number;
+  /** After an account record loads: one saved before this layout moves to it, unless customized. */
+  upgradeSyncedLayout: (remote: unknown) => void;
   // Prompt ids pinned to the submenu; kept client-side since prompts use stable server ids.
   pinnedPromptIds: string[];
   togglePinnedPrompt: (id: string) => void;
@@ -144,7 +200,7 @@ export interface PlusMenuPrefsState {
 
 export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       pins: { ...DEFAULT_PINS },
       setPin: (id, value) =>
         set((state) => ({ pins: { ...state.pins, [id]: value } })),
@@ -156,6 +212,22 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         forcePending("plusMenu", ["pins", "order"], () =>
           set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
         ),
+      layout: PLUS_MENU_LAYOUT,
+      upgradeSyncedLayout: (remote) => {
+        const saved = remote as { layout?: unknown } | null;
+        if (typeof saved?.layout === "number" && saved.layout >= PLUS_MENU_LAYOUT) return;
+        const { pins, order } = get();
+        const next = migrateLayoutDefaults({ pins, order });
+        if (next.pins === pins && next.order === order) return;
+        // Forced: the new stamp may already be here, and the account must get it with the layout.
+        forcePending("plusMenu", ["pins", "order", "layout"], () =>
+          set({
+            pins: { ...DEFAULT_PINS, ...next.pins },
+            order: normalizePlusMenuOrder(next.order),
+            layout: PLUS_MENU_LAYOUT,
+          }),
+        );
+      },
       pinnedPromptIds: [],
       togglePinnedPrompt: (id) =>
         set((state) => ({
@@ -173,21 +245,12 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 2,
+      version: 3,
+      // Saved pins hold every default, so older installs would keep the old layout without this.
       migrate: (persisted, version) => {
         let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
-        // Saved pins hold every default, so older installs would keep MCP on top without this.
         if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
-        // Every save writes the order, so an untouched default would otherwise pin the old one.
-        const order = saved.order;
-        if (
-          version < 2 &&
-          Array.isArray(order) &&
-          order.length === PLUS_MENU_ORDER_V1.length &&
-          order.every((id, index) => id === PLUS_MENU_ORDER_V1[index])
-        ) {
-          saved = { ...saved, order: [...PLUS_MENU_ORDER] };
-        }
+        if (version < 3) saved = { ...migrateLayoutDefaults(saved), layout: PLUS_MENU_LAYOUT };
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a
@@ -198,6 +261,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           ...current,
           pins: { ...DEFAULT_PINS, ...(saved?.pins ?? {}) },
           order: normalizePlusMenuOrder(saved?.order),
+          layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],
         };

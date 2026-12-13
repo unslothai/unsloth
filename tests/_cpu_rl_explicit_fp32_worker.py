@@ -120,6 +120,6 @@ for name, (Config, Trainer) in (
         scaler = type(trainer.accelerator.scaler).__name__,
     )
     del trainer, model
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 dist.destroy_process_group()

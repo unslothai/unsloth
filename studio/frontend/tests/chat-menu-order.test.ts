@@ -14,7 +14,7 @@ const {
   keepSavedSlot,
   normalizePlusMenuOrder,
   plusMenuAtDefaults,
-  splitPlusMenuItems,
+  sectionPlusItems,
   usePlusMenuPrefsStore,
 } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
 
@@ -26,14 +26,15 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("memory starts under More, after MCP, and joins an older saved menu after skills", () => {
-  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
-  assert.equal(pins.memory, false);
-  const { overflow } = splitPlusMenuItems(order, pins);
-  assert.equal(overflow[overflow.indexOf("mcp") + 1], "memory");
+test("the default Tools order: files, skills, browser, MCP, research, computer, memory", () => {
+  const { order } = usePlusMenuPrefsStore.getInitialState();
+  const { tools, add } = sectionPlusItems(order);
+  assert.deepEqual(tools, ["chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory"]);
+  assert.deepEqual(add, ["projects"]);
+  // An older save without memory gains it after its default neighbour.
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
   const restored = normalizePlusMenuOrder(saved);
-  assert.equal(restored[restored.indexOf("skills") + 1], "memory");
+  assert.equal(restored[restored.indexOf("computerUse") + 1], "memory");
 });
 
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
@@ -46,24 +47,17 @@ test("a saved order drops unknown ids and slots new ones after their default nei
   // The user's own items keep their relative order.
   const mine = order.filter((id) => ["skills", "chatWithFiles", "mcp"].includes(id));
   assert.deepEqual(mine, ["skills", "chatWithFiles", "mcp"]);
-  // Browser use follows chat with files, as it does by default.
-  assert.equal(order[order.indexOf("chatWithFiles") + 1], "browserUse");
+  // Browser use follows skills, as it does by default.
+  assert.equal(order[order.indexOf("skills") + 1], "browserUse");
   assert.deepEqual(normalizePlusMenuOrder(undefined), PLUS_MENU_ORDER);
 });
 
-test("the menu shows pinned items in the saved order and the rest under More in that order", () => {
-  const pins = Object.fromEntries(PLUS_MENU_ORDER.map((id) => [id, false])) as Record<
-    (typeof PLUS_MENU_ORDER)[number],
-    boolean
-  >;
-  pins.skills = true;
-  pins.deepResearch = true;
+test("the panel lists every item in the saved order, sectioned by kind", () => {
   const order = normalizePlusMenuOrder(["skills", "mcp", "deepResearch"]);
-  const { pinned, overflow } = splitPlusMenuItems(order, pins);
-  assert.deepEqual(pinned, ["skills", "deepResearch"]);
-  // More keeps the saved order too: mcp was placed before chat with files.
-  assert.ok(overflow.indexOf("mcp") < overflow.indexOf("chatWithFiles"));
-  assert.equal(pinned.length + overflow.length, PLUS_MENU_ORDER.length);
+  const { add, tools, chat } = sectionPlusItems(order);
+  const mine = tools.filter((id) => ["skills", "mcp", "deepResearch"].includes(id));
+  assert.deepEqual(mine, ["skills", "mcp", "deepResearch"]);
+  assert.equal(add.length + tools.length + chat.length, PLUS_MENU_ORDER.length);
 });
 
 test("an install that saved pins before ordering existed gets the default order and new pins", async () => {
@@ -85,7 +79,7 @@ test("an install that saved pins before ordering existed gets the default order 
 test("both + menus render from the saved order, with no hard-coded browser use slot", () => {
   for (const path of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(path);
-    assert.match(src, /splitPlusMenuItems\(plusOrder, plusPins\)/, path);
+    assert.match(src, /sectionPlusItems\(plusOrder\)/, path);
     assert.match(src, /browserUse: <BrowserAgentMenuItem \/>/, path);
     assert.ok(!src.includes('pinnedPlusItems.includes("chatWithFiles")'), path);
   }
@@ -103,13 +97,10 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
   assert.ok(!readSrc("features/settings/settings-dialog.tsx").includes("layoutScroll"));
 });
 
-test("a pinned Deep research sits right under Tools, not with the other pinned items", () => {
+test("Deep research has no fixed slot in the panel; it follows the saved order", () => {
   const src = readSrc("components/assistant-ui/thread.tsx");
-  const tools = src.indexOf('label="Tools"');
-  const research = src.indexOf('{deepResearchWithTools && shows("deepResearch") ? plusMenuNodes.deepResearch : null}');
-  const images = src.indexOf('{imageToolShown && shows("images") && (', tools);
-  assert.ok(tools > 0 && research > tools && research < images, "Deep research is not between Tools and Images");
-  assert.match(src, /\.filter\(\(id\) => id !== "deepResearch" && /);
+  assert.ok(!src.includes("deepResearchWithTools"));
+  assert.match(src, /const toolPlusItems = sections\.tools\.filter\(visible\);/);
 });
 
 test("Settings shows Deep research under Tools with a switch and no drag handle", () => {
@@ -152,13 +143,12 @@ test("Reset to default greys out only while the menu is at its defaults", () => 
   assert.equal(plusMenuAtDefaults(initial.pins, [...initial.order].reverse()), false);
 });
 
-test("Enhance prompt is a Chat menu item under More, after Memory, with an empty-draft hint", () => {
-  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
-  assert.equal(pins.enhancePrompt, false);
-  assert.equal(order[order.indexOf("memory") + 1], "enhancePrompt");
+test("Enhance prompt leads the Chat section, with an empty-draft hint", () => {
+  const { order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(sectionPlusItems(order).chat[0], "enhancePrompt");
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "enhancePrompt");
   const restored = normalizePlusMenuOrder(saved);
-  assert.equal(restored[restored.indexOf("memory") + 1], "enhancePrompt");
+  assert.equal(restored[restored.indexOf("projects") + 1], "enhancePrompt");
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /id: "enhancePrompt",/);
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /enhancePrompt: enhancePromptNode,/);
@@ -208,16 +198,14 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
     assert.match(src, /ref=\{search\.contentRef\}/);
     assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
     // No More submenu: every item is listed, in the Tools or Chat section.
-    assert.match(src, /const sections = sectionPlusItems\(pinnedPlusItems, overflowPlusItems\);/);
+    assert.match(src, /const sections = sectionPlusItems\(plusOrder\);/);
     assert.ok(!src.includes("plusMoreDescription"));
     assert.match(src, /<PlusMenuSection>Chat<\/PlusMenuSection>/);
     assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
   }
 });
 
-test("pins only rank items now; unpinned ones still show, after the pinned", () => {
-  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
-  assert.match(parts, /const all = \[\.\.\.pinned, \.\.\.overflow\];/);
+test("the hint line ends the list rather than pinning to the bottom", () => {
   // The hint line scrolls with the list: no sticky footer.
   const css = readSrc("index.css");
   const footer = css.slice(css.indexOf(".plus-menu-footer {"), css.indexOf("}", css.indexOf(".plus-menu-footer {")));
@@ -243,5 +231,30 @@ test("on rows say how to turn them off instead of showing a tick", () => {
   assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /className="plus-customize-btn"/);
   // Submenus open at the chevron, and the panel takes the composer's corner.
   assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /radius: getComputedStyle\(surface\)\.borderTopLeftRadius,/);
-  assert.match(css, /border-radius: var\(--plus-radius, /);
+  assert.match(css, /border-radius: calc\(var\(--plus-radius, /);
+});
+
+test("a + menu still on the v1 defaults moves to the new layout; changing its order or pins keeps it", async () => {
+  const { migrateV1Defaults, PLUS_MENU_ORDER } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
+  const moved = migrateV1Defaults({ pins: v1Pins, order: v1Order });
+  assert.equal(moved.pins.mcp, true);
+  assert.deepEqual(moved.order, PLUS_MENU_ORDER);
+  const reordered = ["skills", ...v1Order.filter((id) => id !== "skills")];
+  assert.deepEqual(migrateV1Defaults({ pins: v1Pins, order: reordered }).order, reordered);
+  assert.equal(migrateV1Defaults({ pins: { ...v1Pins, memory: true }, order: v1Order }).pins.mcp, false);
+});
+
+test("a + menu still on the v2 default order moves to the panel's; a reordered one stays", async () => {
+  const { migrateV2Order, migrateLayoutDefaults, PLUS_MENU_LAYOUT } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v2Order = ["deepResearch", "chatWithFiles", "browserUse", "mcp", "computerUse", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "projects", "characters", "exportChat"];
+  assert.deepEqual(migrateV2Order({ order: v2Order }).order, PLUS_MENU_ORDER);
+  const reordered = ["skills", ...v2Order.filter((id) => id !== "skills")];
+  assert.deepEqual(migrateV2Order({ order: reordered }).order, reordered);
+  // A v1 menu goes straight through both steps to today's order.
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
+  assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
+  assert.equal(PLUS_MENU_LAYOUT, 3);
 });

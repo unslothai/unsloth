@@ -105,9 +105,7 @@ test("Shorten is a built-in option with its own icon and progress label", () => 
   assert.match(MENU, /shorten: \{ verb: "Shortening", icon: ArrowShrink02Icon \}/);
 });
 
-test("Enhance prompt carries a New tag in the + menu", () => {
-  assert.match(
-    MENU,
-    /label="Enhance prompt"[^\n]*\/>\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
-  );
+test("Enhance prompt shows no New tag in the + panel", () => {
+  assert.match(MENU, /<PlusItemText label="Enhance prompt"/);
+  assert.doesNotMatch(MENU, />\s*New\s*<\/span>/);
 });

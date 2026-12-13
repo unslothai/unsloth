@@ -2515,6 +2515,7 @@ export function SharedComposer({
   };
   useShortcut("queueMessage", sendFollowUp, followUpOptions);
   useShortcut("steerMessage", sendFollowUp, followUpOptions);
+  const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
     () => {
@@ -2792,7 +2793,6 @@ export function SharedComposer({
     ),
   };
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
-  const attachShortcut = useShortcutLabel("attachFiles");
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
   const sections = sectionPlusItems(plusOrder);
@@ -2975,7 +2975,7 @@ export function SharedComposer({
                 {shows("addFiles") ? (
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                   <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-                  <PlusItemText label="Add photos & files" description={PLUS_ITEM_DESCRIPTIONS.addFiles} />
+                  <PlusItemText label="Add photos & files" />
                   {attachShortcut ? <ShortcutKbd className="plus-item-kbd">{attachShortcut}</ShortcutKbd> : null}
                 </DropdownMenuItem>
                 ) : null}

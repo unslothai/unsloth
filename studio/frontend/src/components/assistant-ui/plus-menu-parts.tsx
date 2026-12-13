@@ -91,27 +91,27 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   characters: "Characters",
 };
 
+// ChatGPT's voice: a short action. A toggle says what picking it does ("Turn MCP on").
 export const PLUS_ITEM_DESCRIPTIONS = {
-  addFiles: "Upload from your computer",
-  uploadAudio: "Transcribe or ask about a clip",
-  library: "Files already in Studio",
-  webSearch: "Find real-time news and info",
-  tools: "Run code and call tools",
-  images: "Generate and edit images",
-  deepResearch: "Get a detailed, cited report",
-  chatWithFiles: "Ask questions about your documents",
-  browserUse: "Let the model drive a browser",
-  computerUse: "Let the model use your desktop",
-  mcp: "Use your connected MCP servers",
-  skills: "Load agent skills when relevant",
-  memory: "Remember things across chats",
-  enhancePrompt: "Rewrite your message before sending",
-  savedPrompts: "Insert a saved prompt or run a list",
-  compareChat: "Two models side by side",
-  exportChat: "JSONL, CSV, Markdown, HTML or PDF",
-  projects: "Start a chat in a project",
-  characters: "One persona or a whole group",
-  permissions: "Sandbox and approval mode",
+  uploadAudio: "Transcribe a clip",
+  library: "Pick a file from your library",
+  webSearch: "Turn web search on",
+  tools: "Turn tools on",
+  images: "Turn images on",
+  deepResearch: "Turn deep research on",
+  chatWithFiles: "Turn chat with files on",
+  browserUse: "Turn browser use on",
+  computerUse: "Turn computer use on",
+  mcp: "Turn MCP on",
+  skills: "Turn skills on",
+  memory: "Turn memory on",
+  enhancePrompt: "Rewrite your message",
+  savedPrompts: "Insert a saved prompt",
+  compareChat: "Compare two models",
+  exportChat: "Download this chat",
+  projects: "Choose project for new chats",
+  characters: "Pick one or a group",
+  permissions: "Set sandbox and approvals",
 } as const;
 
 /** An on toggle's description: what picking it now does, as ChatGPT's rows say. */
@@ -289,31 +289,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, contentRef };
 }
 
-const TOOL_ITEMS = new Set<PlusMenuItemId>([
-  "deepResearch",
-  "chatWithFiles",
-  "browserUse",
-  "computerUse",
-  "mcp",
-  "skills",
-  "memory",
-]);
-
-const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
-
-/** Every item, in the Add, Tools or Chat section by kind, in the Settings order. Nothing hides
- *  under More any more, so the Settings switches no longer move items. */
-export function sectionPlusItems(order: readonly PlusMenuItemId[]): {
-  add: PlusMenuItemId[];
-  tools: PlusMenuItemId[];
-  chat: PlusMenuItemId[];
-} {
-  return {
-    add: order.filter((id) => ADD_ITEMS.has(id)),
-    tools: order.filter((id) => TOOL_ITEMS.has(id)),
-    chat: order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id)),
-  };
-}
+export { sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 5;

@@ -1322,6 +1322,63 @@ def _sharded_trainer(trainer):
     return False
 
 
+def _remap_embedding_bits(trainer, inner, state_dict):
+    saved = state_dict.get("param_groups", [])
+    inner.__dict__.pop("_unsloth_portable_groups", None)
+
+    def signature(groups):
+        return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
+
+    if not inner._embedding_numels or signature(saved) == signature(inner.param_groups):
+        return state_dict
+    if any(
+        "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
+    ):
+        return state_dict
+    decay = set(trainer.get_decay_parameter_names(trainer.model))
+    plain = [[], []]
+    for name, p in trainer.model.named_parameters():
+        if p.requires_grad:
+            plain[int(name not in decay)].append(p)
+    parts = []
+    for emb in (False, True):
+        for group in plain:
+            part = [p for p in group if (p.numel() in inner._embedding_numels) == emb]
+            if part:
+                parts.append((part, emb))
+    plain = [(g, False) for g in plain]
+    before, after = (plain, parts) if inner.embedding_bits == 32 else (parts, plain)
+    for layout, groups in ((before, saved), (after, inner.param_groups)):
+        if [(len(ps), emb) for ps, emb in layout] != signature(groups):
+            return state_dict
+    if any(
+        p is not q for (ps, _), g in zip(after, inner.param_groups) for p, q in zip(ps, g["params"])
+    ):
+        return state_dict
+    slots = {
+        id(p): (i, k)
+        for i, ((ps, _), g) in enumerate(zip(before, saved))
+        for p, k in zip(ps, g["params"])
+    }
+    source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
+    for live in inner.param_groups:
+        # A decayed lr can match while base rates differ (a separate embedding_learning_rate): not mergeable.
+        if len({repr(source[slots[id(p)][0]].get("initial_lr")) for p in live["params"]}) > 1:
+            return state_dict
+    groups, origin = [], []
+    for live in inner.param_groups:
+        ids = [id(p) for p in live["params"]]
+        index = slots[ids[0]][0] if ids else 0
+        _check_merged_groups(ids, {p: source[slots[p][0]] for p in ids}, source[index])
+        group = dict(source[index], params = [slots[p][1] for p in ids])
+        if not ids:
+            group["weight_decay"] = live["weight_decay"]
+        groups.append(group)
+        origin.append(index)
+    inner._unsloth_portable_groups = (origin, len(saved))
+    return dict(state_dict, param_groups = groups)
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1365,11 +1422,13 @@ def install_portable_resume(trainer):
                     f"Unsloth: {checkpoint}'s {PORTABLE_OPTIMIZER} holds expert parallel rank 0's experts only "
                     "(written by an older Unsloth); its optimizer state only resumes on the layout it was saved on."
                 )
+            from ..optimizers.adamw_4bit import AdamW4bit, AdamW4bitFromTrainer
+
+            if isinstance(inner, AdamW4bitFromTrainer):
+                state_dict = _remap_embedding_bits(trainer, inner, state_dict)
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
-                from ..optimizers.adamw_4bit import AdamW4bit
                 from ..optimizers.cpu_offload_step import float_moments_of
-
                 state = float_moments_of(
                     inner,
                     state_dict,

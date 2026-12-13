@@ -798,6 +798,13 @@ export const tr = {
     seedPlaceholder: "Motor varsayılanı",
     seedHelp:
       "Motorun rastgele tohumunu ayarlar. Eşzamanlı sohbetler örneklenen yanıtları yine de değiştirebilir.",
+    strataMtp: "Taslak katmanı (MTP)",
+    strataAuto: "Otomatik",
+    strataOn: "Açık",
+    strataOff: "Kapalı",
+    strataMtpHelp: "Yanıtların daha hızlı gelmesi için birkaç token önceden tahmin eder. Kapalıyken yaklaşık 1 GB daha az GPU belleği kullanır.",
+    strataParallel: "Paralel istekler",
+    strataParallelHelp: "Strata'nın aynı anda yanıtladığı istek sayısı. Otomatik, bunu GPU'ya göre ayarlar. Bazı modeller istekleri tek tek yanıtlar.",
     default: "Varsayılan",
     installRequired: "kurulum gerekli",
     ownerRequired: "Bu motoru kurması için Unsloth sahibine başvurun.",
@@ -1779,14 +1786,12 @@ export const tr = {
     },
     keyboardShortcuts: {
       title: "Klavye kısayolları",
-      intro:
-        "Bir kısayolu değiştirmek için tuş bileşimini seçin ve ardından yeni tuşlara basın",
+      intro: "Klavye kısayollarını gözden geçirin ve değiştirin",
       searchPlaceholder: "Kısayollarda ara…",
       keystrokePlaceholder: "Aramak için kısayola basın",
       searchByKeystrokes: "Tuş vuruşlarına göre ara",
       searchByName: "Ada göre ara",
       noResults: "Bu aramayla eşleşen kısayol yok.",
-      unassigned: "yok",
       recording: "Tuş dizisine basın",
       needsModifier:
         "⌘, Ctrl veya Alt ekleyin. Tek başına bir tuş yazmayı engeller.",
@@ -1801,6 +1806,10 @@ export const tr = {
       metaUnsupported: "Windows tuşu kısayollarda kullanılamaz.",
       altGraphUnsupported: "AltGr tuş bileşimleri kısayol olarak kullanılamaz.",
       desktopOnly: "Yalnızca masaüstü uygulaması",
+      all: "Tümü",
+      addShortcut: "Kısayol ekle",
+      remove: "Kısayolu kaldır",
+      sendMultilineDescription: "Tek satır göndermek için Enter, çok satırlı mesaj göndermek için {mod}",
       groups: {
         composer: "Yazma alanı",
         chat: "Sohbet",

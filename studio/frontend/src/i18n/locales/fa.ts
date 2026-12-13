@@ -796,6 +796,13 @@ export const fa = {
     seedPlaceholder: "پیش‌فرض موتور",
     seedHelp:
       "بذر تصادفی موتور را تنظیم می‌کند. گفتگوهای هم‌زمان همچنان می‌توانند پاسخ‌های نمونه‌برداری‌شده را تغییر دهند.",
+    strataMtp: "لایهٔ پیش‌نویس (MTP)",
+    strataAuto: "خودکار",
+    strataOn: "روشن",
+    strataOff: "خاموش",
+    strataMtpHelp: "چند توکن را از پیش حدس می‌زند تا پاسخ‌ها سریع‌تر برسند. حالت خاموش حدود 1 GB حافظهٔ GPU کمتری مصرف می‌کند.",
+    strataParallel: "درخواست‌های موازی",
+    strataParallelHelp: "تعداد درخواست‌هایی که Strata هم‌زمان پاسخ می‌دهد. حالت خودکار آن را با GPU تنظیم می‌کند. برخی مدل‌ها هر بار فقط به یک درخواست پاسخ می‌دهند.",
     default: "پیش‌فرض",
     installRequired: "نیاز به نصب",
     ownerRequired: "از مالک Unsloth بخواهید این موتور را نصب کند.",
@@ -1771,14 +1778,12 @@ export const fa = {
     },
     keyboardShortcuts: {
       title: "میان‌برهای صفحه‌کلید",
-      intro:
-        "برای تغییر یک میان‌بر، ترکیب کلید را انتخاب کنید و سپس کلیدهای جدید را تایپ کنید",
+      intro: "میان‌برهای صفحه‌کلید را ببینید و تغییر دهید",
       searchPlaceholder: "جستجوی میان‌برها…",
       keystrokePlaceholder: "برای جستجو میان‌بر را فشار دهید",
       searchByKeystrokes: "جستجو بر اساس کلیدها",
       searchByName: "جستجو بر اساس نام",
       noResults: "هیچ میان‌بری با این جستجو مطابقت ندارد.",
-      unassigned: "هیچ",
       recording: "دنبالهٔ کلیدها را فشار دهید",
       needsModifier:
         "⌘، Ctrl یا Alt را اضافه کنید. یک کلید تنها مانع تایپ می‌شود.",
@@ -1794,6 +1799,10 @@ export const fa = {
       altGraphUnsupported:
         "ترکیب‌های AltGr را نمی‌توان به‌عنوان میان‌بر استفاده کرد.",
       desktopOnly: "فقط برنامهٔ دسکتاپ",
+      all: "همه",
+      addShortcut: "افزودن میان‌بر",
+      remove: "حذف میان‌بر",
+      sendMultilineDescription: "Enter برای ارسال یک خط یا {mod} برای ارسال پیام چندخطی",
       groups: {
         composer: "کادر نوشتن",
         chat: "گفتگو",

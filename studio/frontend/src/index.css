@@ -4045,7 +4045,8 @@ html[data-chat-font] .aui-root {
 		--plus-s: var(--ui-space-scale, 1);
 	}
 	.unsloth-plus-menu.composer-plus-menu[data-slot] {
-		border-radius: var(--plus-radius, calc(18px * var(--plus-s))) !important;
+		/* A touch under the composer's own corner. */
+		border-radius: calc(var(--plus-radius, calc(28px * var(--plus-s))) - 4px * var(--plus-s)) !important;
 		padding: 0 calc(8px * var(--plus-s));
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
@@ -7357,6 +7358,11 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
 /* On the root, not the masked viewport, so the header strip gets the same shade. The visual novel panel brings its own rounded glass. */
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   background: color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent);
+}
+/* The thread extends behind the Windows caption. Start its reading tint at the
+   scroller edge so the glass title bar samples the wallpaper across the window. */
+html.tauri.client-windows:is([data-glass], [data-glass-clear]):not([data-chat-welcome]) [data-wallpaper-workspace][data-wallpaper-image] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
+  background: linear-gradient(to bottom, transparent var(--studio-chat-scroller-top, 0px), color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent) 0) fixed;
 }
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;
