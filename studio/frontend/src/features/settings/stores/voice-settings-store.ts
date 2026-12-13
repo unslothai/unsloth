@@ -182,7 +182,6 @@ export interface VoiceSettingsState {
     voice: string,
     family?: string | null,
   ) => void;
-  /** After an idle unload the server reloads this model unnamed. */
   ttsStudioLastModel: string;
   setTtsStudioLastModel: (value: string) => void;
 

@@ -445,7 +445,6 @@ test("one key per speech model, whatever pin, case or trailing slash names it", 
   assert.equal(key("org/model-gguf:MXFP4_MOE"), "org/model-gguf");
   assert.equal(key("org/model-gguf:PTQ1_0"), "org/model-gguf");
   assert.equal(key("org/model-gguf:IQ2_XXS"), "org/model-gguf");
-  // Not a quant: kept, so two different models do not share a key.
   assert.equal(key("ollama/llama3:latest"), "ollama/llama3:latest");
   assert.equal(key(""), "");
   assert.equal(modelCatalog.builtinVoiceFor({ "org/model-gguf": "ryan" }, "Org/Model-GGUF:Q8_0"), "ryan");
