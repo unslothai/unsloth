@@ -182,6 +182,9 @@ def test_replaced_or_changed_grads_fall_back():
     assert _counts()[1] == folded
 
 
+SKIPPED = []  # per optimizer step of the last _train: GradScaler skipped it
+
+
 def _train(
     tmp_path,
     defer,
@@ -262,6 +265,22 @@ def _train(
     if zoo:
         from unsloth_zoo.fast_grad_params import enable_fast_grad_params
         enable_fast_grad_params(model)
+    from transformers import TrainerCallback
+
+    class SkipLog(TrainerCallback):
+        # on_step_end runs after zero_grad: it reads no gradients, so it leaves deferral on
+        def on_step_end(
+            self,
+            args,
+            state,
+            control,
+            optimizer = None,
+            **kw,
+        ):
+            SKIPPED.append(bool(getattr(optimizer, "step_was_skipped", False)))
+
+    SKIPPED.clear()
+    callbacks = list(callbacks or []) + [SkipLog()]
     trainer = cls(model = model, args = args, train_dataset = ds, callbacks = callbacks)
     trainer.train()
     torch.cuda.synchronize()
@@ -307,8 +326,10 @@ def _with_defer(fn):
 def test_trainer_grad_scaler_skipped_step_drops_deferred_scale(tmp_path):
     ref, ref_norms, _, _ = _with_defer(lambda: _train(tmp_path, False, 1, fp16 = True, inf_at = 3))
     got, norms, d1, f1 = _with_defer(lambda: _train(tmp_path, True, 1, fp16 = True, inf_at = 3))
-    # the skipped step's deferred scale is dropped, never folded into a later step
-    assert d1 >= 4 and 1 <= f1 <= d1 - 1, (d1, f1)
+    skipped = list(SKIPPED)
+    # the first step builds the plans (not deferred); a skipped step's deferred scale is dropped, never folded later
+    assert skipped[2], skipped
+    assert d1 == len(skipped) - 1 and f1 == d1 - sum(skipped[1:]), (d1, f1, skipped)
     assert [str(x) for x in norms] == [str(x) for x in ref_norms]
     for a, b in zip(ref, got):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
@@ -435,8 +456,15 @@ def _fake_trainer(optimizer):
 def test_defer_target_declines_unknown_wrappers_and_promoting_scalars():
     from accelerate.optimizer import AcceleratedOptimizer
 
-    S = _shim()
+    import sys
+
+    stand_in = _shim()
     params, opt = _build(torch.float32, 0)
+    # the copy of the stand-in whose Optimizer8bit this optimizer is (the forced stand-in loads two); installed
+    # bitsandbytes routes its step through Unsloth's copy
+    base = next(c for c in type(opt).__mro__ if c.__name__ == "Optimizer8bit")
+    S = sys.modules.get(base.__module__)
+    S = S if hasattr(S, "_defer_target") else stand_in
     for p, g in zip(params, _grads(params, 0, False)):
         p.grad = g
     opt.step()  # builds the multi-tensor plans
