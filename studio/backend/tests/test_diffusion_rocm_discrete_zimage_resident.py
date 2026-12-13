@@ -220,6 +220,7 @@ def _decode_release(
     free_mib = 3_858,
     cached_mib = 1_097,
     env = None,
+    encoder_mib = 4_446,
 ):
     import core.inference.diffusion_memory as dm
 
@@ -241,7 +242,18 @@ def _decode_release(
         monkeypatch.delenv(dm.ROCM_DECODE_FULL_LEND_ENV, raising = False)
     else:
         monkeypatch.setenv(dm.ROCM_DECODE_FULL_LEND_ENV, env)
-    pipe = types.SimpleNamespace(**{dm.DECODE_LEND_ATTR: _LEND})
+    groups = {}
+    components = {"transformer": types.SimpleNamespace(_unsloth_resident_room = 6_000)}
+    if encoder_mib:
+        encoder = types.SimpleNamespace(_unsloth_resident_room = encoder_mib)
+        components["text_encoder"] = encoder
+        groups[id(encoder)] = [
+            types.SimpleNamespace(
+                _unsloth_resident = True, _unsloth_resident_bytes = encoder_mib * _MIB
+            )
+        ]
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: groups.get(id(m), []))
+    pipe = types.SimpleNamespace(components = components, **{dm.DECODE_LEND_ATTR: _LEND})
     restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
     return restore, asked
 
@@ -256,6 +268,14 @@ def test_nvidia_and_the_kill_switch_stream_only_the_shortfall(monkeypatch):
     assert asked == [2_264]
     _restore, asked = _decode_release(monkeypatch, rocm_torch = True, env = "0")
     assert asked == [2_264]
+
+
+def test_a_rocm_transformer_lend_streams_only_the_shortfall(monkeypatch):
+    # no resident encoder: the lend is the resident DiT, which must not move whole every decode
+    _restore, asked = _decode_release(monkeypatch, rocm_torch = True, encoder_mib = 0)
+    assert asked == [2_264]
+    _restore, asked = _decode_release(monkeypatch, rocm_torch = True, encoder_mib = 3_000)
+    assert asked == [3_000]
 
 
 def test_a_rocm_decode_with_room_streams_nothing(monkeypatch):
