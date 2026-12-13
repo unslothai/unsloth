@@ -211,8 +211,11 @@ def _qwen_xml_call(g: _Grammar, tool: dict, typed: bool) -> str:
     function = tool["function"]
     parameters = function.get("parameters") or {}
     properties = parameters.get("properties")
-    if not isinstance(properties, dict) and any(
-        key in parameters for key in ("$ref", "allOf", "anyOf", "oneOf")
+    dynamic = parameters.get("additionalProperties") not in (None, False)
+    if not properties and (
+        dynamic
+        or "patternProperties" in parameters
+        or any(key in parameters for key in ("$ref", "allOf", "anyOf", "oneOf"))
     ):
         raise ValueError("arguments the XML grammar cannot list")
     params = []
