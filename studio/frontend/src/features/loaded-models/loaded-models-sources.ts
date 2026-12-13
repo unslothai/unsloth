@@ -46,6 +46,12 @@ export type LoadedModelEntry = {
   label?: string;
   servingCheckpoint?: string;
   residentMib?: number;
+  /**
+   * Load token of the resident model this row was built from (image/video only).
+   * Eject names this exact load, so a same-repo reload after the row rendered
+   * answers superseded instead of unloading the replacement (#23301).
+   */
+  residentLoadId?: string | null;
   residentOnGpu?: boolean;
   /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
@@ -378,6 +384,7 @@ export function describeDiffusionStatus(
       name: status.repo_id,
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
+      residentLoadId: status.resident_load_id ?? status.load_id ?? null,
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
@@ -406,6 +413,7 @@ export function describeVideoStatus(
       name: status.repo_id,
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
+      residentLoadId: status.resident_load_id ?? status.load_id ?? null,
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,

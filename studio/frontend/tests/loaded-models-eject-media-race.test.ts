@@ -17,13 +17,14 @@ const { ejectLoadedModel } = await import(
   "../src/features/loaded-models/loaded-models-api.ts"
 );
 
-function mediaRow(source: "image" | "video", name: string) {
+function mediaRow(source: "image" | "video", name: string, residentLoadId?: string) {
   return {
     id: `${source}:${name}`,
     kind: source,
     source,
     name,
     detail: "test",
+    ...(residentLoadId !== undefined ? { residentLoadId } : {}),
   };
 }
 
@@ -61,6 +62,17 @@ test("a row already replaced at the status read unloads nothing", async () => {
   stub.mediaState.diffusion = { repo_id: "model-b", load_id: "load-b" };
   const outcome = await ejectLoadedModel(mediaRow("image", "model-a"));
   assert.deepEqual(stub.mediaState.diffusionUnloads, []);
+  assert.equal(outcome.status, "replaced");
+  assert.equal(stub.mediaState.diffusion?.load_id, "load-b");
+});
+
+test("same-repo reload before the status read is not unloaded (#23301)", async () => {
+  // The row displayed load-a; the same repo was reloaded (load-b) before eject
+  // re-read status. Naming the displayed load must supersede, not unload load-b.
+  stub.resetMediaStub();
+  stub.mediaState.diffusion = { repo_id: "model-a", load_id: "load-b" };
+  const outcome = await ejectLoadedModel(mediaRow("image", "model-a", "load-a"));
+  assert.deepEqual(stub.mediaState.diffusionUnloads, ["load-a"]);
   assert.equal(outcome.status, "replaced");
   assert.equal(stub.mediaState.diffusion?.load_id, "load-b");
 });

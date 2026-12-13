@@ -317,10 +317,11 @@ export async function ejectLoadedModel(
       if (verdict !== "match") {
         return { status: "replaced", resident: before.repo_id ?? entry.name };
       }
-      // Name the exact load the status showed: if another client loads B in the
-      // round trip, the backend answers superseded and B keeps generating (#23301).
+      // Name the exact load this row displayed: a replacement in the round
+      // trip — or a same-repo reload before the status read — answers
+      // superseded and keeps generating (#23301).
       const after = await unloadDiffusionModel(
-        before.resident_load_id ?? before.load_id,
+        entry.residentLoadId ?? before.resident_load_id ?? before.load_id,
       );
       if (after.outcome && after.outcome !== "unloaded") {
         const now = await bounded(getDiffusionStatus).catch(() => before);
@@ -342,7 +343,7 @@ export async function ejectLoadedModel(
         return { status: "replaced", resident: before.repo_id ?? entry.name };
       }
       const after = await unloadVideoModel(
-        before.resident_load_id ?? before.load_id,
+        entry.residentLoadId ?? before.resident_load_id ?? before.load_id,
       );
       if (after.outcome && after.outcome !== "unloaded") {
         const now = await bounded(getVideoStatus).catch(() => before);
