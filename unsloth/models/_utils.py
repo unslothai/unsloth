@@ -16449,7 +16449,6 @@ def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
                 f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
             )
     paths = sorted(max(stacks.values(), key = len)) if stacks else _MOE_FALLBACK_EXPERT_PATHS
-    # path_prefix: the model is a submodule (a wrapper's text core) and the regex names full wrapper paths.
     return tuple(path_prefix + path for path in paths)
 
 
