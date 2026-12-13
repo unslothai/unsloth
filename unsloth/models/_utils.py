@@ -8118,10 +8118,7 @@ def guard_config_cp_after_patch_failure(trainer_cls, error):
 
 
 def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
-    """CPU lora_dtype = bfloat16 adapters train in float32 unless torch AdamW rounds them stochastically. The CPU
-    trainer upcasts them in create_optimizer, after TP / FSDP2 sharded them: `param.data = ...` on a DTensor
-    changes its dtype but not its local shard, so the adapter save and the optimizer checkpoint fail. Upcast
-    before sharding instead, for the optimizers that would get the float32 fallback anyway."""
+    """Upcast before sharding: a later `param.data = ...` on a DTensor changes its dtype but not its local shard."""
     holder = None
     for candidate in (model, getattr(model, "base_model", None)):
         if (
@@ -8133,7 +8130,7 @@ def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
     if holder is None or _prebuilt_optimizer(trainer, init, args, kwargs) is not None:
         return 0
     if any(hasattr(p, "placements") for p in model.parameters()):
-        return 0  # already sharded
+        return 0
     override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
     if isinstance(override, (tuple, list)) and override:
         torch_adamw = override[0] is torch.optim.AdamW
@@ -8142,7 +8139,7 @@ def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
     else:
         from ..parallel_capabilities import _optimizer_name
         training_args = _trainer_init_args(trainer, init, args, kwargs)
-        # No args: the Trainer builds default ones, whose optim is torch AdamW.
+        # No args: the Trainer's default optim is torch AdamW.
         torch_adamw = training_args is None or _optimizer_name(training_args) in (
             "adamw_torch",
             "adamw_torch_fused",
@@ -8153,7 +8150,7 @@ def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
     except ImportError:
         return 0
     if torch_adamw and cpu_bf16_stochastic_rounding_enabled():
-        return 0  # bfloat16 adapters stay, with stochastically rounded updates
+        return 0
     count = _cast_lora_adapters(model, torch.float32)
     holder._unsloth_cpu_lora_dtype = None
     if count:

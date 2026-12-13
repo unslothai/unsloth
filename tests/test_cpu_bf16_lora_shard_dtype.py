@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU lora_dtype = bfloat16 under native TP / FSDP2 with an optimizer that cannot round stochastically
-(AdamW4bit, SGD): the adapters fall back to float32. Casting them after sharding left float32 DTensors over
-bfloat16 local shards, so the TP adapter save and the FSDP2 optimizer checkpoint failed."""
-
 from __future__ import annotations
 
 import json
@@ -142,7 +138,7 @@ def test_cpu_bf16_lora_keeps_bfloat16_only_for_torch_adamw(tmp_path):
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
     got = dict(l.split()[1:] for l in proc.stdout.splitlines() if l.startswith("CASE "))
     assert got == {
-        "no_args": "torch.bfloat16",  # the Trainer's default optim is torch AdamW
+        "no_args": "torch.bfloat16",
         "default": "torch.bfloat16",
         "adamw_torch": "torch.bfloat16",
         "sgd": "torch.float32",
@@ -163,7 +159,7 @@ def _port():
         ("tp", "sgd"),
         ("tp", "adamw_4bit_unsloth"),
         ("fsdp2", "adamw_4bit_unsloth"),
-        ("tp", "adamw_torch"),  # stochastic rounding keeps bfloat16
+        ("tp", "adamw_torch"),
     ],
 )
 def test_cpu_bf16_lora_float32_fallback_before_sharding(tmp_path, layout, optim):
@@ -219,7 +215,7 @@ def test_cpu_bf16_lora_float32_fallback_before_sharding(tmp_path, layout, optim)
         pytest.skip(
             reason = f"CPU without bfloat16 support refuses lora_dtype = torch.bfloat16: {result}"
         )
-    assert len(result["seen"]) == 2, result  # the fresh run and the resume both trained
+    assert len(result["seen"]) == 2, result
     for seen in result["seen"]:
         assert seen["n"] == seen["dtensors"] == 4, result
         assert seen["mismatch"] == 0, result
