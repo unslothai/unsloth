@@ -15,6 +15,7 @@ export interface StreamTimingState<TUsage, TTimings> {
   liveServerTimings: TTimings | undefined;
   finishTimings: TTimings | undefined;
   inToolPass: boolean;
+  passEnded: boolean;
 }
 
 export function createStreamTimingState<TUsage, TTimings>(): StreamTimingState<
@@ -26,6 +27,7 @@ export function createStreamTimingState<TUsage, TTimings>(): StreamTimingState<
     liveServerTimings: undefined,
     finishTimings: undefined,
     inToolPass: false,
+    passEnded: false,
   };
 }
 
@@ -39,7 +41,18 @@ export function consumeServerTimingChunk<TUsage, TTimings>(
     state.liveServerTimings = timings;
   }
   const choice = chunk.choices?.[0];
-  const calls = choice?.delta?.tool_calls;
+  const delta = choice?.delta;
+  // Only the last provider pass's timings may stand for the reply.
+  if (
+    state.passEnded &&
+    delta &&
+    Object.values(delta).some((v) => v != null && v !== "")
+  ) {
+    state.finishTimings = undefined;
+    state.inToolPass = false;
+    state.passEnded = false;
+  }
+  const calls = delta?.tool_calls;
   if (Array.isArray(calls) && calls.length > 0) state.inToolPass = true;
   const finish = choice?.finish_reason;
   // llama.cpp and vLLM can end a tool pass with "stop": its timings are not the reply's.
@@ -50,7 +63,10 @@ export function consumeServerTimingChunk<TUsage, TTimings>(
   } else if (timings) {
     state.finishTimings = timings;
   }
-  if (typeof finish === "string") state.inToolPass = false;
+  if (typeof finish === "string") {
+    state.inToolPass = false;
+    state.passEnded = true;
+  }
   if (chunk.usage) {
     state.serverMetadata = {
       usage: chunk.usage,

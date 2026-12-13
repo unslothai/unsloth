@@ -233,3 +233,20 @@ test("keeps the answer pass timings after a tool pass that ended with stop", () 
 
   assert.deepEqual(resolveStreamServerTimings(state), finishTimings);
 });
+
+test("drops an earlier prose pass's timings when the next pass sends none", () => {
+  const state = createStreamTimingState<Usage, Timings>();
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { content: "I'll search." } }],
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: {}, finish_reason: "stop" }],
+    timings: toolCallTimings,
+  });
+  consumeServerTimingChunk(state, {
+    choices: [{ delta: { content: "Here is the answer." } }],
+  });
+  consumeServerTimingChunk(state, { choices: [], usage: usagePayload });
+
+  assert.equal(resolveStreamServerTimings(state), undefined);
+});
