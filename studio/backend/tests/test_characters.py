@@ -902,12 +902,67 @@ def test_assistant_settings_save_clear_and_travel_with_the_card(client):
     assert too_many.status_code == 422
 
 
+def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
+    defaults = {
+        "emoji": "💰",
+        "starters": [],
+        "temperature": 0.3,
+        "topP": 0.8,
+        "webSearch": True,
+        "codeTools": False,
+        "knowledgeBaseId": "kb-1",
+        "contextMessages": 12,
+        "replyLanguage": "Spanish",
+    }
+    advisor = client.post(
+        "/api/characters", json = {"name": "Advisor", "description": "Money.", "assistant": defaults}
+    ).json()
+    assert advisor["assistant"] == defaults
+    solo = client.post("/api/characters/chats", json = {"characterIds": [advisor["id"]]}).json()
+    settings = studio_db.get_chat_thread(solo["threadId"])["settings"]
+    assert settings["temperature"] == 0.3 and settings["temperatureEdited"] is True
+    assert settings["topP"] == 0.8 and settings["topPEdited"] is True
+    assert settings["toolsEnabled"] is True and settings["codeToolsEnabled"] is False
+    assert settings["ragEnabled"] is True
+    assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
+    # Tools it does not set stay off, as in any character chat.
+    assert settings["webFetchToolsEnabled"] is False and settings["mcpEnabledForChat"] is False
+
+    other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
+    group = client.post(
+        "/api/characters/chats", json = {"characterIds": [advisor["id"], other.json()["id"]]}
+    ).json()
+    group_settings = studio_db.get_chat_thread(group["threadId"])["settings"]
+    assert group_settings["toolsEnabled"] is False and "temperature" not in group_settings
+
+    plain = client.post(
+        "/api/characters",
+        json = {"name": "Tutor", "description": "Teaches.", "assistant": {"emoji": "📚"}},
+    ).json()
+    plain_chat = client.post("/api/characters/chats", json = {"characterIds": [plain["id"]]}).json()
+    plain_settings = studio_db.get_chat_thread(plain_chat["threadId"])["settings"]
+    assert plain_settings["toolsEnabled"] is False and "temperature" not in plain_settings
+
+    bad = client.patch(f"/api/characters/{advisor['id']}", json = {"assistant": {"temperature": 3}})
+    assert bad.status_code == 422
+
+
 def test_malformed_assistant_extension_reads_as_clean_settings(client):
     card = {
         **V2,
         "data": {
             **V2["data"],
-            "extensions": {"unsloth_assistant": {"emoji": 5, "starters": "a,b"}},
+            "extensions": {
+                "unsloth_assistant": {
+                    "emoji": 5,
+                    "starters": "a,b",
+                    "temperature": "hot",
+                    "topP": 7,
+                    "webSearch": "yes",
+                    "contextMessages": 0,
+                    "replyLanguage": "  ",
+                }
+            },
         },
     }
     imported = _import(client, json.dumps(card).encode(), "odd.json").json()["character"]

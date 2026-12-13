@@ -20,6 +20,7 @@ import {
   MaskTheater01Icon,
   Mic01Icon,
   QuillWrite02Icon,
+  Settings02Icon,
   SourceCodeIcon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
@@ -30,9 +31,10 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
+import { AssistantDefaultsEditor } from "../components/editor/assistant-defaults-editor";
 import { StartersEditor } from "../components/editor/starters-editor";
 import { VoiceEditor } from "../components/editor/voice-editor";
-import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
+import { addTags, hasAssistantDefaults, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
@@ -195,6 +197,16 @@ export function CharacterEditorPage({
             onFirstMes={(text) => set("firstMes", text)}
             onAlternates={(alternates) => set("alternateGreetings", alternates)}
           />
+
+          {assistant ? (
+            <EditorSection
+              icon={Settings02Icon}
+              title={t("characters.assistants.defaults")}
+              defaultOpen={hasAssistantDefaults(assistant)}
+            >
+              <AssistantDefaultsEditor assistant={assistant} onChange={(next) => set("assistant", next)} />
+            </EditorSection>
+          ) : null}
 
           <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
             <VoiceEditor

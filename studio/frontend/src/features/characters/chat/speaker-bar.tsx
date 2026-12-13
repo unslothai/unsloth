@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { errorMessage } from "@/lib/error-message";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -9,7 +10,7 @@ import { COMPOSER_INPUT_SELECTOR } from "@/features/settings/hooks/use-shortcut"
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -56,10 +57,11 @@ export function CharacterSpeakerBar() {
   useEffect(() => () => abort.current?.abort(), [threadId]);
   if (thread?.soloAssistant) {
     const starters = thread.soloAssistant.assistant?.starters ?? [];
-    if (started || starters.length === 0) return null;
+    if (starters.length === 0) return null;
     return (
       <AssistantStarters
         starters={starters}
+        collapsed={started}
         faded={hasDraft}
         onPick={(text) => {
           aui.composer().setText(text);
@@ -185,9 +187,46 @@ export function CharacterSpeakerBar() {
   );
 }
 
-/** An assistant chat's suggested first prompts; a pick fills the composer, so it can be edited before sending. */
-function AssistantStarters({ starters, faded, onPick }: { starters: string[]; faded: boolean; onPick: (text: string) => void }) {
+/** An assistant's suggested prompts: chips in an empty chat, a menu once it has started; a pick fills the composer. */
+function AssistantStarters({
+  starters,
+  collapsed,
+  faded,
+  onPick,
+}: {
+  starters: string[];
+  collapsed: boolean;
+  faded: boolean;
+  onPick: (text: string) => void;
+}) {
   const t = useT();
+  if (collapsed) {
+    return (
+      <div
+        className={cn("flex min-w-0 items-center px-0.5 pb-1.5 transition-opacity duration-150", faded && "pointer-events-none opacity-0")}
+        aria-hidden={faded || undefined}
+        inert={faded || undefined}
+        data-testid="assistant-starters-menu"
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild={true}>
+            <button type="button" className={cn(CHIP, "px-3")}>
+              <HugeiconsIcon icon={BubbleChatQuestionIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+              {t("characters.assistants.starters")}
+              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" className="w-80 max-w-[calc(100vw-2rem)]">
+            {starters.map((starter) => (
+              <DropdownMenuItem key={starter} onSelect={() => onPick(starter)} className="whitespace-normal">
+                {starter}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    );
+  }
   return (
     <div
       className={cn(

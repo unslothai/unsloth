@@ -69,6 +69,15 @@ class AssistantConfig(BaseModel):
     starters: list[Annotated[str, Field(max_length = cards.MAX_STARTER_CHARS), NotBlank]] = Field(
         default_factory = list, max_length = cards.MAX_ASSISTANT_STARTERS
     )
+    # Defaults a new one-on-one chat starts with; None leaves the chat's own setting.
+    temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
+    topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    webSearch: Optional[bool] = None
+    codeTools: Optional[bool] = None
+    knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    # How many recent messages the model sees; the rest of the chat stays on screen.
+    contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
+    replyLanguage: Optional[ShortText] = None
 
 
 class CharacterFields(BaseModel):

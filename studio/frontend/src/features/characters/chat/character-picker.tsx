@@ -21,10 +21,14 @@ import { PlusSignIcon, Search01Icon, Tick02Icon, Upload01Icon } from "@hugeicons
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
+import { errorMessage } from "@/lib/error-message";
+import { toast } from "@/lib/toast";
 import { pickCardFiles } from "../actions";
+import { addAssistantTemplate, listAssistantTemplates } from "../api";
 import { LoadFailed } from "../components/load-failed";
 import { Portrait } from "../components/portrait";
 import { useCharactersStore } from "../store";
+import type { AssistantTemplate } from "../types";
 
 type PickerProps = {
   open: boolean;
@@ -45,6 +49,11 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
   const [multiSelect, setMultiSelect] = useState(mode === "add");
   const [picked, setPicked] = useState<string[]>([]);
   const [kind, setKind] = useState<"all" | "character" | "assistant">("all");
+  const [templates, setTemplates] = useState<AssistantTemplate[]>([]);
+  const [adding, setAdding] = useState<string | null>(null);
+  useEffect(() => {
+    if (open && templates.length === 0) listAssistantTemplates().then(setTemplates, () => undefined);
+  }, [open, templates.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,6 +75,31 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
       .filter((c) => kind === "all" || Boolean(c.assistant) === (kind === "assistant"))
       .filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.tags.some((tag) => tag.toLowerCase().includes(needle)));
   }, [order, characters, excludeKey, query, kind]);
+  // Templates not yet in the library, by name, so search finds a Teacher before one was ever added.
+  const shownTemplates = useMemo(() => {
+    if (kind === "character") return [];
+    const needle = query.trim().toLowerCase();
+    const owned = new Set(order.map((id) => characters[id]?.name.toLowerCase()));
+    return templates.filter(
+      (tpl) =>
+        !owned.has(tpl.name.toLowerCase()) &&
+        (!needle || tpl.name.toLowerCase().includes(needle) || tpl.category.toLowerCase().includes(needle)),
+    );
+  }, [templates, order, characters, query, kind]);
+
+  async function addTemplate(template: AssistantTemplate) {
+    setAdding(template.id);
+    try {
+      const character = await addAssistantTemplate(template.id);
+      useCharactersStore.getState().upsert(character);
+      choose(character.id);
+    } catch (error) {
+      toast.error(t("characters.assistants.addFailed"), { description: errorMessage(error) });
+    } finally {
+      setAdding(null);
+    }
+  }
+
   const hasBoth = useMemo(() => {
     const all = order.map((id) => characters[id]).filter(Boolean);
     return all.some((c) => c.assistant) && all.some((c) => !c.assistant);
@@ -137,7 +171,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                 <li>
                   <LoadFailed compact={true} onRetry={() => void useCharactersStore.getState().refresh().catch(() => undefined)} />
                 </li>
-              ) : list.length === 0 ? (
+              ) : list.length === 0 && shownTemplates.length === 0 ? (
                 <li className="py-6 text-center text-ui-14 text-muted-foreground">{t("characters.noMatches")}</li>
               ) : (
                 list.map((character) => {
@@ -178,6 +212,30 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                   );
                 })
               )}
+              {shownTemplates.length > 0 ? (
+                <li className="px-2 pb-1 pt-3 text-ui-12 font-medium text-muted-foreground">{t("characters.assistants.templates")}</li>
+              ) : null}
+              {shownTemplates.map((template) => (
+                <li key={template.id}>
+                  <button
+                    type="button"
+                    disabled={adding !== null}
+                    onClick={() => void addTemplate(template)}
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-60 dark:hover:bg-card"
+                    data-picker-template={template.id}
+                  >
+                    <Portrait
+                      subject={{ id: null, name: template.name, hasAvatar: false, avatarRev: 0, assistant: template }}
+                      className="size-11 rounded-[14px] text-[0.9rem]"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-ui-15 font-semibold text-foreground">{template.name}</span>
+                      <span className="block truncate text-ui-13 text-muted-foreground">{template.summary}</span>
+                    </span>
+                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+                  </button>
+                </li>
+              ))}
             </ul>
           </>
         )}

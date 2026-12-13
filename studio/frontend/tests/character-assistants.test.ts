@@ -94,3 +94,73 @@ test("an assistant draft saves its settings, and a character draft clears them",
   assert.ok(plain.clear.includes("assistant"));
   assert.equal(cleanAssistant({ emoji: "", starters: Array.from({ length: 12 }, (_, i) => `p${i}`) }).starters.length, 8);
 });
+
+test("an assistant's context limit sends only its latest turns, starting on a user message", () => {
+  const history = [
+    { role: "assistant" as const, text: "Hello!" },
+    { role: "user" as const, text: "q1" },
+    { role: "assistant" as const, text: "a1" },
+    { role: "user" as const, text: "q2" },
+    { role: "assistant" as const, text: "a2" },
+    { role: "user" as const, text: "q3" },
+  ];
+  const run = (contextMessages: number) =>
+    buildCharacterPrompt({
+      cast: [{ ...teacher, contextMessages }],
+      speakerId: "t",
+      persona: { name: "Sam", description: "" },
+      scene: {},
+      history,
+      options,
+    }).sent;
+  assert.deepEqual(run(3), [false, false, false, true, true, true]);
+  // Two would start on a reply, so the window moves on to the next user turn.
+  assert.deepEqual(run(2), [false, false, false, false, false, true]);
+  assert.deepEqual(run(50), [true, true, true, true, true, true]);
+  // Continuing a reply with a limit of one still sends the question it answers.
+  const resumed = buildCharacterPrompt({
+    cast: [{ ...teacher, contextMessages: 1 }],
+    speakerId: "t",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history: [...history, { role: "assistant" as const, text: "partial" }],
+    options,
+  }).sent;
+  assert.deepEqual(resumed.slice(-2), [true, true]);
+  // A roleplay character ignores the field.
+  const roleplay = buildCharacterPrompt({
+    cast: [{ ...rin, contextMessages: 1 }],
+    speakerId: "r",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history,
+    options,
+  }).sent;
+  assert.ok(roleplay.every(Boolean));
+});
+
+test("an assistant's reply language joins its frame", () => {
+  const built = buildCharacterPrompt({
+    cast: [{ ...teacher, replyLanguage: " Spanish " }],
+    speakerId: "t",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history: [{ role: "user", text: "Hi" }],
+    options,
+  });
+  assert.ok(built.sections[0].text.endsWith("Always reply in Spanish."));
+});
+
+test("assistant defaults save only what is set", () => {
+  const cleaned = cleanAssistant({
+    emoji: "",
+    starters: [],
+    temperature: 0,
+    webSearch: false,
+    codeTools: true,
+    knowledgeBaseId: "",
+    contextMessages: 500,
+    replyLanguage: "  ",
+  });
+  assert.deepEqual(cleaned, { emoji: "", starters: [], temperature: 0, codeTools: true, contextMessages: 200 });
+});

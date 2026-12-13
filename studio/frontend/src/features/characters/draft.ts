@@ -12,6 +12,7 @@ export const MAX_ALTERNATE_GREETINGS = 64;
 export const MAX_FIELD_CHARS = 200_000;
 export const MAX_ASSISTANT_STARTERS = 8;
 export const MAX_STARTER_CHARS = 500;
+export const MAX_CONTEXT_MESSAGES = 200;
 
 /** Clipped to the server's cap without leaving half a surrogate pair at the cut. */
 export function clipField(text: string): string {
@@ -121,11 +122,26 @@ export function isAssistant(character: { assistant?: AssistantSettings | null })
   return Boolean(character.assistant);
 }
 
+/** Whether an assistant sets any chat default, so the editor opens that section for it. */
+export function hasAssistantDefaults(assistant: AssistantSettings): boolean {
+  const { emoji: _emoji, starters: _starters, ...defaults } = cleanAssistant(assistant);
+  return Object.keys(defaults).length > 0;
+}
+
 /** Blank starters dropped and the rest trimmed, as the server would refuse a blank one. */
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
+  const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
+  const language = replyLanguage?.trim();
   return {
     emoji: assistant.emoji.trim(),
     starters: assistant.starters.map((s) => s.trim()).filter(Boolean).slice(0, MAX_ASSISTANT_STARTERS),
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(topP === undefined ? {} : { topP }),
+    ...(webSearch ? { webSearch } : {}),
+    ...(codeTools ? { codeTools } : {}),
+    ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+    ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),
+    ...(language ? { replyLanguage: language } : {}),
   };
 }
 

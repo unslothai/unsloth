@@ -25,6 +25,9 @@ export interface PromptCharacter {
   characterBook: Lorebook | null;
   /** A task assistant: alone in a chat it answers as a helper, not in a roleplay. */
   assistant?: boolean;
+  /** An assistant's limit on how many recent messages are sent. */
+  contextMessages?: number;
+  replyLanguage?: string;
 }
 
 export interface HistoryEntry {
@@ -266,7 +269,9 @@ function systemSections(args: {
 }): PromptSection[] {
   const { cast, speaker, group, user, steadyChar, lore, expand } = args;
   const sections: PromptSection[] = [];
-  const defaultFrame = expand(group ? GROUP_FRAME : speaker.assistant ? ASSISTANT_FRAME : SOLO_FRAME);
+  const language = !group && speaker.assistant ? speaker.replyLanguage?.trim() : "";
+  const frame = group ? GROUP_FRAME : speaker.assistant ? ASSISTANT_FRAME : SOLO_FRAME;
+  const defaultFrame = expand(language ? `${frame} Always reply in ${language}.` : frame);
   const override = speaker.systemPrompt.trim() && !group ? speaker.systemPrompt : "";
   sections.push({
     label: "Instructions",
@@ -369,6 +374,27 @@ function injectDepthNotes(
   return noted;
 }
 
+/** Unsends all but the last `count` sent messages, starting on a user turn so the template sees one first. */
+function limitContext(history: HistoryEntry[], sent: boolean[], count: number): void {
+  let kept = 0;
+  let first = history.length;
+  for (let index = history.length - 1; index >= 0 && kept < count; index -= 1) {
+    if (!sent[index]) continue;
+    kept += 1;
+    first = index;
+  }
+  if (kept < count) return;
+  while (first < history.length && (!sent[first] || history[first].role !== "user")) first += 1;
+  // A window with no user turn in it (Continue on a reply with a limit of 1) keeps the last one.
+  if (first === history.length) {
+    first = -1;
+    for (let index = history.length - 1; index >= 0 && first < 0; index -= 1) {
+      if (sent[index] && history[index].role === "user") first = index;
+    }
+  }
+  for (let index = 0; index < first; index += 1) sent[index] = false;
+}
+
 export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
   const now = input.now ?? new Date();
   const systemNow = input.startedAt ?? now;
@@ -410,6 +436,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
 
   // An unanswered hidden turn (no greeting) would put two user turns in a row, which strict templates reject.
   const sent = history.map((entry, index) => !isHiddenTurn(entry.meta) || history[index + 1]?.role !== "user");
+  if (assistant && speaker.contextMessages) limitContext(history, sent, speaker.contextMessages);
   // A chat that was a group keeps its history attributed after its other members leave.
   const namesTurns =
     group || history.some((entry) => entry.meta?.kind === "turn") || [...spoken.keys()].some((id) => id !== speaker.id);

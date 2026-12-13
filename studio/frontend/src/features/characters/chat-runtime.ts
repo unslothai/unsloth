@@ -61,6 +61,8 @@ export function toPromptCharacter(character: Character): PromptCharacter {
     depthPrompt: character.depthPrompt,
     characterBook: character.characterBook,
     assistant: Boolean(character.assistant),
+    contextMessages: character.assistant?.contextMessages,
+    replyLanguage: character.assistant?.replyLanguage,
   };
 }
 

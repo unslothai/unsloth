@@ -60,8 +60,17 @@ export interface CharacterVoice {
 export interface AssistantSettings {
   /** Shown in place of a picture when there is none. */
   emoji: string;
-  /** Prompts an assistant chat offers before the first message. */
+  /** Prompts an assistant chat offers before the first message, and later from a menu. */
   starters: string[];
+  /** Defaults a new one-on-one chat starts with; unset leaves that chat setting as it is. */
+  temperature?: number;
+  topP?: number;
+  webSearch?: boolean;
+  codeTools?: boolean;
+  knowledgeBaseId?: string;
+  /** How many recent messages the model sees. */
+  contextMessages?: number;
+  replyLanguage?: string;
 }
 
 export interface Character {
