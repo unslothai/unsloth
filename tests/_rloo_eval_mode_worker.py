@@ -91,7 +91,7 @@ scored = []
 
 
 def reward(prompts, completions, completion_ids, pid, **kwargs):
-    scored.append([phase["eval"], list(pid)])
+    scored.append([phase["eval"], list(pid), trainer.model.training])
     return [float(sum(c)) / 1000 for c in completion_ids]
 
 
@@ -110,6 +110,7 @@ args = RLOOConfig(
     output_dir = os.path.join(out, "run"),
     max_completion_length = 4,
     use_cpu = True,
+    gradient_checkpointing = False,
     use_vllm = False,
     beta = 0.0,
     num_generations = 2,

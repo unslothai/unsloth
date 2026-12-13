@@ -66,8 +66,14 @@ def test_rloo_evaluation_stays_out_of_training_buffer(tmp_path, nproc):
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
     for rank in range(nproc):
         result = json.loads((tmp_path / f"result_{rank}.json").read_text())
-        train_pids = sorted({p for in_eval, pids in result["scored"] if not in_eval for p in pids})
-        eval_calls = [pids for in_eval, pids in result["scored"] if in_eval]
+        train_pids = sorted(
+            {p for in_eval, pids, _ in result["scored"] if not in_eval for p in pids}
+        )
+        eval_calls = [pids for in_eval, pids, _ in result["scored"] if in_eval]
+        # Rollouts are scored in the caller's mode: eval scoring must not run in train mode.
+        assert all(training != in_eval for in_eval, _, training in result["scored"]), result[
+            "scored"
+        ]
         assert not set(train_pids) & set(EVAL_PIDS), result["scored"]
         scored = sorted(p for pids in eval_calls for p in pids)
         assert scored == sorted(EVAL_PIDS * 2 * 2), result["scored"]
