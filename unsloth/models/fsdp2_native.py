@@ -6136,7 +6136,8 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
 
 
 def _torchao_dcp_copy_mode(optimizer):
-    """torchao's cross-format copy_ expects an ordinary tensor as source, so dequantize it first."""
+    """torchao's cross-format copy_ expects an ordinary tensor as source, so dequantize it first; its
+    quantizing copy_ also indexes the destination's qmap with the source, so move a CPU-read source over."""
     from .portable_resume import _torchao_low_bit
 
     if not _torchao_low_bit(optimizer):
@@ -6164,6 +6165,12 @@ def _torchao_dcp_copy_mode(optimizer):
                     (OptimState8bit, OptimState4bit),
                 ):
                     args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
+                elif (
+                    type(dst) in (OptimState4bit, OptimState8bit)
+                    and type(src) is torch.Tensor
+                    and src.device != dst.device
+                ):
+                    args = (dst, src.to(dst.device), *args[2:])
             return func(*args, **(kwargs or {}))
 
     return _CopyMoments()
