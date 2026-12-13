@@ -480,6 +480,8 @@ def _deferring_clip(original):
         optimizer, records = target
         # a clip with no step since: replaced gradients drop it, the same ones get its multiply
         flush_pending_clip(optimizer)
+        # that multiply bumped the gradients' versions: record them after it
+        records = [(p, g, g._version) for p, g, _ in records]
         with torch.no_grad():
             # torch's own coefficient, same ops and dtypes (checked against its source at install)
             clip_coef = float(max_norm) / (total_norm + 1e-6)
