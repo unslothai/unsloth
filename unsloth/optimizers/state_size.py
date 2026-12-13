@@ -230,12 +230,17 @@ def state_bytes_fn(
             args, model, options, kwargs_built
         )
 
+        row_ids = options.get("token_row_ids", ())
+        if not kwargs_built and embedding_bits != 4:
+            row_ids = _sibling("adamw_4bit")._token_row_ids(model)
+
         def per_shard(p, shape, n):
-            if p.numel() in embeddings and embedding_bits == 8:
+            embedding = p.numel() in embeddings or (embedding_bits != 4 and id(p) in row_ids)
+            if embedding and embedding_bits == 8:
                 # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
                 return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
             # As AdamW4bit._bits: the full weight's size picks 4-bit, the local shard's must fit whole blocks.
-            if p.numel() not in embeddings and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
+            if not embedding and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n

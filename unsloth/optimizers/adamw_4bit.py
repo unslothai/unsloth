@@ -85,6 +85,16 @@ def embedding_numels(model):
     return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
 
 
+def _token_row_ids(model):
+    # PEFT trains the replacement rows, not the full weight returned by the embedding getters.
+    # Row count often equals LoRA rank, so matching their numel would also promote unrelated adapters.
+    if not isinstance(model, torch.nn.Module):
+        return frozenset()
+    return frozenset(
+        id(p) for name, p in model.named_parameters() if "trainable_tokens_delta" in name.split(".")
+    )
+
+
 def _on_cuda(params):
     return any(_local(p).is_cuda for p in params)
 
@@ -684,6 +694,8 @@ class AdamW4bit(torch.optim.Optimizer):
         if bits in (8, 32):
             return bits
         full = p.numel() if full_numel is None else full_numel
+        if self.__dict__.get("_token_row_ids") and id(_local(p)) in self._token_row_ids:
+            return self.embedding_bits
         if full in self.__dict__.get("_numels_8bit", ()):
             return 8
         return 4 if full >= self.min_4bit_numel and p.numel() % BLOCK == 0 else 32
@@ -1498,6 +1510,7 @@ class AdamW4bitFromTrainer(AdamW4bit):
         embedding_32bit = False,
         embedding_bits = None,
         embedding_numels = None,
+        token_row_ids = (),
         **kwargs,
     ):
         params = list(params)
@@ -1520,11 +1533,20 @@ class AdamW4bitFromTrainer(AdamW4bit):
             params = [g for g in params if not isinstance(g, dict) or g["params"]] + moved
         super().__init__(params, **kwargs)
         if bits == 8 and not embedding_32bit and embedding_bits is None:
-            emb = [p for p, _ in self._slots() if p.numel() in self._embedding_numels]
+            emb = [
+                p
+                for p, _ in self._slots()
+                if p.numel() in self._embedding_numels or id(p) in token_row_ids
+            ]
             if emb and cpu_keeps_4bit(emb):
                 bits = self.embedding_bits = 4
         if bits == 8:
             self._numels_8bit = frozenset(self._embedding_numels)
+        if token_row_ids and bits in (8, 32):
+            # Keep checkpoint groups unchanged. State initialization and reload see local shards.
+            self._token_row_ids = {
+                id(_local(p)) for p, _ in self._slots() if id(p) in token_row_ids
+            }
 
 
 def _patch_trainer_get_optimizer_cls_and_kwargs():
@@ -1544,7 +1566,11 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
             model = other[0] if other else kwargs.get("model", None)
             cls, found = get_adamw_4bit_cls_and_kwargs(args)
             # per call, not on the class: another Trainer's lookup must not change this optimizer's routing
-            return cls, {**found, "embedding_numels": embedding_numels(model)}
+            return cls, {
+                **found,
+                "embedding_numels": embedding_numels(model),
+                "token_row_ids": _token_row_ids(model),
+            }
         if _has_marker(args):
             import copy
             args = copy.copy(args)
