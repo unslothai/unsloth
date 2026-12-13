@@ -5,7 +5,7 @@
 
 torchao dequantizes with `q.to(float32) * s` on a float8 q, so autograd rounds the gradient times s to
 float8_e4m3fn unscaled: training-sized gradients become 0 (large ones NaN) and only the amax term survives.
-The forward is bitwise equal to torchao's primitives and the gradient passes unchanged with s held
+The forward is bitwise equal to torchao's and the gradient passes straight through with s held
 constant, as torchao's float8 training does (float8_utils.tensor_to_scale under no_grad). UNSLOTH_QAT_FP8_STE=0 opts out.
 The fp8-int4 weight quantizer (Int4WeightFakeQuantizer._fp8_activations_forward) calls the same primitives inline for
 its rowwise fp8 stage, so it gets the same straight-through rowwise stage; its groupwise int4 stage is unchanged.
@@ -76,8 +76,7 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
             and scale.shape == (*x.shape[:-1], 1)
             and not _selective_checkpoint_active()
         ):
-            # torchao's steps in one FP32 buffer (the 16-bit to FP32 cast owns its storage): 6 bytes per value
-            # live instead of 13. Rowwise scales only; compiled graphs keep torchao's ops.
+            # x is 16-bit, so x.float() copies and the in-place steps never write to x.
             ctx.clamped = False
             limit = torch.finfo(float8_dtype).max
             work = x.float().div_(scale).clamp_(-limit, limit)

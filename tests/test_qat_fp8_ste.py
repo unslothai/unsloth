@@ -97,8 +97,7 @@ def test_forward_bitwise_and_gradient_straight_through(ste, granularity, dtype, 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_rowwise_forward_peak_bytes(ste, dtype):
-    """Rowwise 16-bit inputs round trip in one FP32 buffer: 4 bytes of scratch + the 16-bit output per value,
-    not torchao's FP32 cast, scaled, clamped and dequantized copies (13 bytes per value)."""
+    """Rowwise 16-bit round trip peaks at 6 bytes per value (FP32 scratch + 16-bit output), not torchao's 13."""
     import weakref
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_flatten
