@@ -1779,8 +1779,7 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
                     missing.append(text)
         hold = len(missing)
         if hold < 2:
-            # Nothing to share: each clip's call encodes (or reads its cache hit) as before. One cold prompt
-            # among warm ones keeps a slot for its own entry, so it cannot evict a later clip's hit first.
+            # A lone cold prompt keeps a slot for its own entry so it can't evict a later clip's hit first.
             hold = hold if len(texts) > 1 else 0
             missing = []
         scope = {"counted": False}
