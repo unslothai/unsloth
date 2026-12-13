@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`max_steps = None` builds TrainingArguments but crashes Trainer.__init__ (`args.max_steps > 0`).
-
-Unsloth's configs turn it into -1 (no limit). CPU only: the trainer runs in a subprocess with no GPU.
-"""
+"""`max_steps = None` builds TrainingArguments but crashes Trainer.__init__ (`args.max_steps > 0`)."""
 
 import ast
 import json
@@ -24,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _rl_config_extra_args(call_args):
-    """Lift the generated-config `max_steps` check from rl.py and run it on `call_args`."""
     tree = ast.parse((ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
         if (

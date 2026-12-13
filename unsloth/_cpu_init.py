@@ -650,7 +650,6 @@ _install_cpu_adamw_4bit()
 
 
 def _install_cpu_max_steps_none(config_cls = _SFTConfig):
-    # max_steps = None builds but crashes Trainer.__init__ (`args.max_steps > 0`); -1 is the no limit value.
     import functools
 
     if not isinstance(config_cls, type) or getattr(config_cls, "_unsloth_max_steps_none", False):

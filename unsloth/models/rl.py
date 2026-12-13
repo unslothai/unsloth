@@ -4095,7 +4095,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += num_train_epochs_check
 
-    # max_steps = None passes TrainingArguments but Trainer.__init__ compares `args.max_steps > 0`; -1 means no limit.
     if "max_steps" in call_args:
         extra_args += "if max_steps is None: max_steps = -1\n"
 
