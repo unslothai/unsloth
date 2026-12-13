@@ -112,7 +112,7 @@ if rank == 0:
     model.save_pretrained(os.path.join(out, f"adapter_{tag}"))
     with open(os.path.join(out, f"adapter_{tag}", "adapter_model.safetensors"), "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
-with open(os.path.join(out, f"{tag}_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"{tag}_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(
         {
             "seen": seen,

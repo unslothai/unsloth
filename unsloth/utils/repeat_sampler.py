@@ -25,10 +25,9 @@ def repeat_sampler_set_epoch(sampler, epoch):
 
 
 def _is_trl_repeat_sampler(sampler):
-    return any(
-        c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
-        for c in type(sampler).__mro__
-    )
+    # The exact class: No-Positive-Resampling swaps in a subclass that draws extra permutations per epoch.
+    cls = type(sampler)
+    return cls.__name__ == "RepeatSampler" and cls.__module__.startswith("trl.")
 
 
 def make_repeat_sampler_resumable(sampler):
