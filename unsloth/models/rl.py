@@ -4766,7 +4766,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
     if trainer_file in ("dpo_trainer", "kto_trainer"):
-        # TRL >= 0.29 (DPO) / 1.8 (KTO) key the precomputed reference cache with hash_module.
+        # TRL >= 0.29 (DPO) / 1.8 (KTO) key the precomputed reference cache with hash_module, which fails on DTensors.
         if callable(getattr(created_module, "hash_module", None)):
             created_module.hash_module = functools.partial(
                 _sharded_reference_hash, created_module.hash_module
@@ -5041,9 +5041,6 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
 
 
 def _sharded_reference_hash(original, module):
-    """TRL's hash_module calls numpy(), which cannot read the DTensors of Unsloth tensor parallel and native FSDP2
-    models. Hash each rank's local shards with their layout instead and combine the per rank digests, so a change on
-    any rank invalidates the cache. Only 32 byte digests cross ranks, never a full weight. Other models keep TRL's hash."""
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
@@ -5061,7 +5058,6 @@ def _sharded_reference_hash(original, module):
             layout = (tensor.device_mesh.get_coordinate(), tensor.placements, tuple(tensor.shape))
             tensor = tensor.to_local()
         digest.update(repr((name, layout, tensor.dtype, tuple(tensor.shape))).encode())
-        # Raw storage bytes (bf16 included), one local shard at a time.
         digest.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
 
     # TRL broadcasts rank 0's key, so every rank's digest has to be folded in.
@@ -5072,9 +5068,7 @@ def _sharded_reference_hash(original, module):
 
 
 def _wrap_fsdp2_precompute_reshard(trainer_class):
-    """With native FSDP2 and no separate ref_model, the reference precompute runs no-grad forwards with the adapters
-    disabled. PEFT flips requires_grad while FSDP2 holds gathered parameters, and no backward reshards afterwards,
-    so the optimizer would be built on gathered weights with the wrong trainable set. Reshard and restore the flags."""
+    """No backward follows the ref precompute: reshard FSDP2 units and restore the requires_grad PEFT flipped."""
     original = getattr(trainer_class, "_precompute_ref_logps", None)
     if not callable(original) or getattr(original, "_unsloth_fsdp2_reshard", False):
         return

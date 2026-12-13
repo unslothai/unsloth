@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL DPO / KTO key the precomputed reference log-probs cache with hash_module, which calls numpy() and so
-raised on the DTensors of tensor parallel and native FSDP2 models before step 1. Unsloth hashes each rank's local
-shards instead: the key must match on every rank, change when any rank's shard changes, and stay TRL's own hash
-for unsharded models."""
-
 import hashlib
 import os
 import socket
