@@ -231,6 +231,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   assert.deepEqual(pages, [
     {
       key: "sandbox:s:game.html",
+      sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
       code: "<p>hi</p>",
       diff: undefined,

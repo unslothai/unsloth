@@ -3,6 +3,8 @@
 
 "use client";
 
+import { authFetch } from "@/features/auth";
+import { embedSandboxImages } from "@/components/assistant-ui/sandbox-html-images";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { saveSandboxFile } from "@/components/assistant-ui/sandbox-download";
 import type { SandboxFile } from "@/components/assistant-ui/sandbox-files";
@@ -141,9 +143,14 @@ function SandboxHtmlCard({
     // Synchronous in the click so the popup blocker allows the tab.
     void openInDefaultBrowser(async () => {
       const result = await opener.readText({ sessionId, file, maxBytes: EXTERNAL_PAGE_MAX_BYTES });
-      if (result.ok) return result.text;
-      failure = result.reason;
-      throw new PageOpenError(failureMessage(result.reason, title, panelAvailable));
+      if (result.ok) {
+        const html = await embedSandboxImages(result.text, { sessionId, file }, authFetch);
+        if (new Blob([html]).size <= EXTERNAL_PAGE_MAX_BYTES) return html;
+        failure = "too-large";
+      } else {
+        failure = result.reason;
+      }
+      throw new PageOpenError(failureMessage(failure, title, panelAvailable));
     }).finally(() => settle(failure, true));
   };
 
