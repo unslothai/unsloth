@@ -36106,18 +36106,23 @@ async def openai_chat_completions(
             status_code = 403,
             detail = "External providers can only be used from the Unsloth UI or with an API key.",
         )
-    # The Studio UI's legacy stream opts into UI control frames; a tab that merely backgrounds
-    # (mobile browsers freeze timers and sockets) must not cancel its generation, the same
-    # policy durable runs already use. The header alone is client-controlled, so this also
-    # requires a UI (non-API-key) caller: plain API callers keep cancel-on-disconnect, so a
-    # dropped client still stops the work it asked (and may pay) for.
+    # The Studio UI's legacy chat stream may detach from its tab (mobile browsers freeze
+    # timers/sockets when backgrounded) — but only when the caller explicitly opted in via
+    # X-Unsloth-Detach-On-Disconnect, which the chat sends only under "Keep running when
+    # the tab closes". Every other consumer of the shared stream helper (Translate,
+    # prompt-enhance, …) keeps cancel-on-disconnect, so abort/Stop still stops its work.
+    # The UI-events header alone is client-controlled, so detach also requires a UI
+    # (non-API-key) caller: plain API callers always keep cancel-on-disconnect.
+    detach = (
+        _ui_stream_events_enabled(request)
+        and not current_account().via_api_key
+        and request.headers.get("X-Unsloth-Detach-On-Disconnect") == "1"
+    )
     response = await produce_openai_chat_completions(
         payload,
         request,
         current_subject,
-        cancel_on_disconnect = not (
-            _ui_stream_events_enabled(request) and not current_account().via_api_key
-        ),
+        cancel_on_disconnect = not detach,
     )
     if connection is None or not isinstance(response, StreamingResponse):
         return response

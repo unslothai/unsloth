@@ -190,14 +190,18 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
 @pytest.mark.parametrize(
     "headers,expected",
     [
-        ({"X-Unsloth-Events": "1"}, False),
-        ({"X-Unsloth-Events": "0"}, True),
+        # Explicit detach opt-in (chat legacy stream under "keep running"): survives.
+        ({"X-Unsloth-Events": "1", "X-Unsloth-Detach-On-Disconnect": "1"}, False),
+        # UI events alone (Translate and other shared-helper consumers): abort cancels.
+        ({"X-Unsloth-Events": "1"}, True),
+        ({"X-Unsloth-Detach-On-Disconnect": "1"}, True),
+        ({"X-Unsloth-Events": "0", "X-Unsloth-Detach-On-Disconnect": "1"}, True),
         ({}, True),
     ],
 )
 async def test_ui_chat_wrapper_does_not_cancel_on_disconnect(monkeypatch, headers, expected):
-    # The Studio UI legacy stream (X-Unsloth-Events: 1) must survive a backgrounded tab;
-    # plain API callers keep cancel-on-disconnect.
+    # Only an explicit detach opt-in from a UI caller survives a backgrounded tab;
+    # every other consumer keeps cancel-on-disconnect.
     observed = []
 
     async def fake(_payload, _request, _subject, *, cancel_on_disconnect):

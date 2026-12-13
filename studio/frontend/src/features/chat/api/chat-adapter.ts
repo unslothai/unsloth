@@ -7855,6 +7855,12 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
+                    // Legacy fallback detach follows the same preference durable
+                    // admission sends as stopWhenUnattended (off = cancel).
+                    {
+                      detachOnDisconnect:
+                        runtime.keepRunningWhenTabClosed === true,
+                    },
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();

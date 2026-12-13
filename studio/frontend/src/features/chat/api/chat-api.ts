@@ -2269,6 +2269,14 @@ export async function* streamChatCompletions(
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
+  options?: {
+    /**
+     * Survive a backgrounded/closed tab instead of cancelling on disconnect.
+     * Only the chat legacy stream sets this, and only under the keep-running
+     * preference; every other consumer keeps abort-cancels semantics.
+     */
+    detachOnDisconnect?: boolean;
+  },
 ): AsyncGenerator<OpenAIChatChunk> {
   const response = await authFetch("/v1/chat/completions", {
     method: "POST",
@@ -2276,6 +2284,9 @@ export async function* streamChatCompletions(
       "Content-Type": "application/json",
       // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
       "X-Unsloth-Events": "1",
+      ...(options?.detachOnDisconnect
+        ? { "X-Unsloth-Detach-On-Disconnect": "1" }
+        : {}),
     },
     body: JSON.stringify(payload),
     signal,

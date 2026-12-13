@@ -194,6 +194,8 @@ function loadRunner(sent: string[]) {
   return loadWithStubs<typeof Runner>(
     new URL("../src/features/translate/translate-runner.ts", import.meta.url),
     {
+      "@/features/auth": { getAuthToken: () => null },
+      "@/lib/api-base": { apiUrl: (path: string) => path },
       "@/features/chat/api/chat-api": {
         streamChatCompletions: fakeModel(sent),
       },
