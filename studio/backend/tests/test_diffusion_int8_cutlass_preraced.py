@@ -623,8 +623,6 @@ class _ShippedW:
 
 @pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
 def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, card, name):
-    """A matching fresh card plans every shipped shape with no load-time or deferred race; each recorded bucket reads
-    its own verdict, or (older than the two raced ones) the point deciding it."""
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     c = doc["card"]
     f = doc["key"].split("|")
@@ -676,7 +674,6 @@ _SHARED = ((18432, 3072), (3072, 3072), (3072, 9216))
     "name", ["geforce_rtx_3090_24g_20ea20f3c8.json", "geforce_rtx_4090_24g_212a6a8a8c.json"]
 )
 def test_rtx_3090_4090_tables_cover_flux2_klein_4b_and_batch_4(name):
-    """FLUX.2-klein-4B shapes and the batch-4 2048 / 16384-row points of the shared shapes no longer race there."""
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     race = {
         ast.literal_eval(s)[:2]: {int(m): v for m, v in hit.items()}
