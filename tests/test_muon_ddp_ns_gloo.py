@@ -73,7 +73,24 @@ def _run(
     if other is not None:
         groups.append({"params": [p for p in other[0] if p.ndim >= 2], "use_muon": True})
     opt = M.UnslothMuon(groups, lr = 0.02, weight_decay = 0.1, ns_dtype = ns_dtype, **kwargs)
-    if hook:
+    if hook == "observer":
+        # Unsloth's cache counters (kernels/utils.py, dequant_cache.py, dora.py) register like this at import.
+        def observe(*args):
+            return None
+
+        observe._unsloth_step_observer = True
+        from torch.optim.optimizer import (
+            register_optimizer_step_post_hook,
+            register_optimizer_step_pre_hook,
+        )
+
+        register_optimizer_step_post_hook(observe)
+        register_optimizer_step_pre_hook(observe)
+        opt.register_step_post_hook(observe)
+    elif hook == "global":
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+        register_optimizer_step_post_hook(lambda *args: None)
+    elif hook:
         opt.register_step_pre_hook(lambda *args: None)
     if sr is not None:
         assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)
@@ -146,9 +163,10 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             run["other"] = (_params(100 + rank), 100 + rank)
         if mode == "subsets":
             run["drop"] = {0: {2 - rank}, 1: {2}}
-        kwargs = dict(
-            distributed_ns = True, hook = mode == "hooks" or (mode == "hook_rank0" and rank == 0)
-        )
+        hook = mode == "hooks" or (mode == "hook_rank0" and rank == 0)
+        if mode in ("observer", "global"):
+            hook = mode
+        kwargs = dict(distributed_ns = True, hook = hook)
         dtype = torch.bfloat16 if mode == "sr" else torch.float32
         if mode == "sr":
             run["sr"] = _load("bf16_stochastic_rounding.py")
@@ -163,6 +181,21 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             )
             if mode == "subgroups_world":
                 kwargs["process_group"] = dist.group.WORLD
+        elif mode == "frozen_ddp":
+            # Trainer.train builds DDP, then gc.freeze()s the heap after step 1 (models/_gc_train_scope.py).
+            import gc
+            import types
+
+            module = torch.nn.Module()
+            module.weights = torch.nn.ParameterList(params)
+            ddp = torch.nn.parallel.DistributedDataParallel(module)
+            trainer = types.SimpleNamespace(model_wrapped = ddp, model = module)
+            scope = types.ModuleType("unsloth.models._gc_train_scope")
+            scope._ACTIVE_TRAINERS = [lambda: trainer]
+            sys.modules[scope.__name__] = scope
+            keep = (ddp, trainer)
+            gc.collect()
+            gc.freeze()
         elif mode != "ddp_absent":
             kwargs["process_group"] = dist.group.WORLD
         compiling = torch.compiler.is_compiling
@@ -316,6 +349,41 @@ def test_step_hooks_and_compiling_step_locally(mode):
     assert all(r["owned_calls"] == r["local_calls"] for r in rows)
     if mode == "compiling":
         assert all(r["gathers"] == 0 for r in rows)
+
+
+def test_observer_step_hooks_keep_the_split():
+    # Importing Unsloth registers global cache-counter post hooks; they must not switch distributed_ns off.
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "observer")
+    _assert_local(rows)
+    assert len({r["owned"] for r in rows}) == 1
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+def test_ddp_found_after_the_trainer_freezes_the_heap():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "frozen_ddp")
+    _assert_local(rows)
+    assert len({r["owned"] for r in rows}) == 1
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+def test_unmarked_global_step_hook_steps_locally():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "global")
+    _assert_local(rows)
+    assert all(r["owned_calls"] == r["local_calls"] for r in rows)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["unsloth/kernels/utils.py", "unsloth/kernels/dequant_cache.py", "unsloth/kernels/dora.py"],
+)
+def test_unsloth_cache_step_hooks_are_marked_observers(path):
+    import re
+
+    source = open(os.path.join(ROOT, path), encoding = "utf-8").read()
+    names = re.findall(r"register_optimizer_step_post_hook\((\w+)\)", source)
+    assert names
+    for name in names:
+        assert f"{name}._unsloth_step_observer = True" in source, (path, name)
 
 
 def test_single_process_ignores_distributed_ns():

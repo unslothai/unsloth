@@ -2590,9 +2590,9 @@ class UnslothMuon(torch.optim.Optimizer):
         if device is None:
             return None
         # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
-        hooked = bool(
-            self._optimizer_step_pre_hooks
-            or self._optimizer_step_post_hooks
+        hooked = (
+            _vetoing_hooks(self._optimizer_step_pre_hooks)
+            or _vetoing_hooks(self._optimizer_step_post_hooks)
             or _global_step_hooks()
         )
         ok = bool(chunks) and not hooked and all(c[4] == device for c in chunks)
@@ -3295,12 +3295,17 @@ def _compiling():
         return False
 
 
+def _vetoing_hooks(hooks):
+    """Any step hook not marked as an observer (it must not touch weights, grads or optimizer state on any rank).
+    Unsloth's cache epoch counters are marked, so importing Unsloth no longer turns distributed_ns off."""
+    return any(not getattr(h, "_unsloth_step_observer", False) for h in (hooks or {}).values())
+
+
 def _global_step_hooks():
     from torch.optim import optimizer as torch_optimizer
-    return bool(
+    return _vetoing_hooks(
         getattr(torch_optimizer, "_global_optimizer_pre_hooks", None)
-        or getattr(torch_optimizer, "_global_optimizer_post_hooks", None)
-    )
+    ) or _vetoing_hooks(getattr(torch_optimizer, "_global_optimizer_post_hooks", None))
 
 
 def _collective_device(pg, params = ()):
@@ -3324,13 +3329,19 @@ def _ddp_group_of(params):
     from torch.nn.parallel import DistributedDataParallel
 
     ids = {id(p) for p in params}
-    owners = [
-        obj
-        for obj in gc.get_objects()
-        # type(), not isinstance(): isinstance reads __class__, which raises on a dead weakref.proxy in the heap.
-        if issubclass(type(obj), DistributedDataParallel)
-        and ids <= {id(p) for p in obj.module.parameters()}
-    ]
+    # type(), not isinstance(): isinstance reads __class__, which raises on a dead weakref.proxy in the heap.
+    found = {
+        id(obj): obj for obj in gc.get_objects() if issubclass(type(obj), DistributedDataParallel)
+    }
+    # Trainer.train gc.freeze()s the heap after its first step, hiding the DDP wrapper it built from gc.get_objects
+    # (fp16 skips the first optimizer step, so Muon's first step comes after that freeze): ask the trainer too.
+    scope = sys.modules.get("unsloth.models._gc_train_scope")
+    for ref in getattr(scope, "_ACTIVE_TRAINERS", ()):
+        trainer = ref()
+        for obj in (getattr(trainer, "model_wrapped", None), getattr(trainer, "model", None)):
+            if issubclass(type(obj), DistributedDataParallel):
+                found[id(obj)] = obj
+    owners = [obj for obj in found.values() if ids <= {id(p) for p in obj.module.parameters()}]
     return owners[0].process_group if len(owners) == 1 else None
 
 
