@@ -186,6 +186,34 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     assert observed == [True]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers,expected",
+    [
+        ({"X-Unsloth-Events": "1"}, False),
+        ({"X-Unsloth-Events": "0"}, True),
+        ({}, True),
+    ],
+)
+async def test_ui_chat_wrapper_does_not_cancel_on_disconnect(monkeypatch, headers, expected):
+    # The Studio UI legacy stream (X-Unsloth-Events: 1) must survive a backgrounded tab;
+    # plain API callers keep cancel-on-disconnect.
+    observed = []
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+        observed.append(cancel_on_disconnect)
+        return "response"
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    payload = ChatCompletionRequest(
+        model = "local",
+        messages = [{"role": "user", "content": "Hello"}],
+    )
+    request = SimpleNamespace(headers = headers)
+    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
+    assert observed == [expected]
+
+
 @pytest.mark.parametrize(
     "is_mlx,durable_run,generation_run_id,completion_tokens,expected",
     [

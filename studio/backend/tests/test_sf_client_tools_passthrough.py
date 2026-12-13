@@ -1130,7 +1130,11 @@ def test_streaming_generator_error_closes_cleanly(monkeypatch):
 
 
 def test_streaming_disconnect_resets_once(monkeypatch):
+    # A plain API caller (no UI-events header): disconnect cancels the generation, and the
+    # backend state resets exactly once.
     class _DisconnectRequest(_Request):
+        headers = {}
+
         async def is_disconnected(self):
             return True
 
@@ -1146,6 +1150,27 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
     asyncio.run(_run())
     assert backend.reset_count == 1
+
+
+def test_ui_streaming_disconnect_does_not_reset(monkeypatch):
+    # The Studio UI legacy stream (_Request carries X-Unsloth-Events: 1): a backgrounded tab
+    # must not cancel/reset the generation; explicit Stop still arrives via POST /cancel.
+    class _DisconnectRequest(_Request):
+        async def is_disconnected(self):
+            return True
+
+    backend = _ScriptedBackend(_fixed("a", "ab", "abc"))
+    payload = _request(tools = [LOOKUP_TOOL], stream = True)
+    _install(monkeypatch, backend)
+
+    async def _run():
+        resp = await openai_chat_completions(
+            payload, request = _DisconnectRequest(), current_subject = "u"
+        )
+        return [c async for c in resp.body_iterator]
+
+    asyncio.run(_run())
+    assert backend.reset_count == 0
 
 
 def test_mlx_uses_same_path(monkeypatch):

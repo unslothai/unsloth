@@ -18,8 +18,9 @@ from state import run_subscribers
 
 logger = get_logger(__name__)
 
-# Outlasts a reload and a follower's reconnect backoff, yet short enough not to pin the model.
-_GRACE_DEFAULT_S = 30.0
+# Outlasts a reload, a follower's reconnect backoff and a backgrounded mobile tab (whose timers
+# and sockets freeze while the user is away), yet short enough not to pin the model for long.
+_GRACE_DEFAULT_S = 300.0
 _CHECK_INTERVAL_S = 5.0
 
 

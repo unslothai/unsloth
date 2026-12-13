@@ -36106,11 +36106,18 @@ async def openai_chat_completions(
             status_code = 403,
             detail = "External providers can only be used from the Unsloth UI or with an API key.",
         )
+    # The Studio UI's legacy stream opts into UI control frames; a tab that merely backgrounds
+    # (mobile browsers freeze timers and sockets) must not cancel its generation, the same
+    # policy durable runs already use. The header alone is client-controlled, so this also
+    # requires a UI (non-API-key) caller: plain API callers keep cancel-on-disconnect, so a
+    # dropped client still stops the work it asked (and may pay) for.
     response = await produce_openai_chat_completions(
         payload,
         request,
         current_subject,
-        cancel_on_disconnect = True,
+        cancel_on_disconnect = not (
+            _ui_stream_events_enabled(request) and not current_account().via_api_key
+        ),
     )
     if connection is None or not isinstance(response, StreamingResponse):
         return response
