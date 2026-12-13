@@ -1056,6 +1056,76 @@ def test_flux3_engaged_matches_stock_in_fp32(engaged, batch, compact):
     assert [c for c in engaged.calls if c[0] == "rope"] == [("rope", 0, 2)] * 4
 
 
+@needs_f3
+@pytest.mark.parametrize("kernel", ["ln_mod_f32", "rope_f32"])
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("MPS backend out of memory"),
+        RuntimeError("MPS backend out of memory (MPS allocated: 30 GB)"),
+    ],
+    ids = ["torch_oom", "mps_oom_text"],
+)
+def test_flux3_launch_oom_propagates_without_latching(engaged, kernel, exc):
+    def oom(*a, **k):
+        raise exc
+
+    setattr(engaged, kernel, oom)
+    mode, single = _flux3_blocks(torch.float32)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    with pytest.raises(type(exc)):
+        _run_flux3(mode, single, _flux3_inputs(torch.float32))
+    # no stock retry on the same device; the next call still tries the kernels
+    assert not G._FAILED[0] and G.STATS["fallback"] == 0
+
+
+def test_flux2_launch_oom_still_runs_stock_for_that_call(engaged):
+    def oom(*a, **k):
+        raise torch.OutOfMemoryError("MPS backend out of memory")
+
+    engaged.ln_mod_f32 = engaged.rope_f32 = oom
+    double, single = _flux2_blocks(torch.float32)
+    inputs = _flux2_inputs(torch.float32)
+    want = _run_flux2(double, single, inputs)
+    G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
+    got = _run_flux2(double, single, inputs)
+    for x, y in zip(want, got):
+        assert torch.equal(x, y)
+    assert not G._FAILED[0] and G.STATS["fallback"] > 0
+
+
+@needs_f3
+def test_flux3_key_launch_failure_frees_the_fused_query(engaged, monkeypatch):
+    import weakref
+
+    real = engaged.rope_f32
+    seen = {"n": 0, "q": None}
+
+    def q_then_fail(x, ta, tb, w, out, *a, **k):
+        seen["n"] += 1
+        if seen["n"] == 2:
+            raise RuntimeError("command buffer error")
+        real(x, ta, tb, w, out, *a, **k)
+        seen["q"] = weakref.ref(out)
+
+    engaged.rope_f32 = q_then_fail
+    stock_dispatch = f3.dispatch_attention_fn
+    live = []
+
+    def dispatch(*a, **k):
+        live.append(seen["q"] is not None and seen["q"]() is not None)
+        return stock_dispatch(*a, **k)
+
+    monkeypatch.setattr(f3, "dispatch_attention_fn", dispatch)
+    mode, single = _flux3_blocks(torch.float32)
+    inputs = _flux3_inputs(torch.float32)
+    G.install_for_pipe(_flux3_pipe(), "mps", "default", None)
+    _run_flux3(mode, single, inputs)
+    assert seen["n"] == 2 and G._FAILED[0]
+    # the stock fallback ran without the successful fused Q still referenced
+    assert live and live[0] is False
+
+
 def _ref_glue_bf16(mode, single, inputs):
     import copy
 
