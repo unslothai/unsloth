@@ -10,13 +10,13 @@ import pytest
 triton = pytest.importorskip("triton")
 IL = pytest.importorskip("unsloth.kernels.int8_lora")
 if IL.triton is None:
-    pytest.skip("needs Triton", allow_module_level = True)
+    pytest.skip("needs Triton", allow_module_level=True)
 
 try:
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 except ImportError:  # pragma: no cover
-    pytest.skip("this Triton has no offline compile API", allow_module_level = True)
+    pytest.skip("this Triton has no offline compile API", allow_module_level=True)
 
 
 def _triton_at_least(major, minor):
@@ -44,10 +44,18 @@ _TYPES = {
         "*bf16",
         "*bf16",
         "*bf16",
+        "*bf16",
+        "*bf16",
         "i32",
         "i32",
         "i32",
         "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "fp32",
+        "fp32",
     ),
 }
 
@@ -57,16 +65,20 @@ def _compile_sm80(kernel, constexprs, warps, stages):
     types = _TYPES[kernel.__name__]
     sig = dict(zip(names, types))
     sig.update({name: "constexpr" for name in constexprs})
-    attrs = {(names.index(n),): [["tt.divisibility", 16]] for n in names[: len(types)] if n != "M"}
+    attrs = {
+        (names.index(n),): [["tt.divisibility", 16]]
+        for n, t in zip(names, types)
+        if n != "M" and not t.startswith("fp")
+    }
     try:
-        src = ASTSource(fn = kernel, signature = sig, constexprs = constexprs, attrs = attrs)
+        src = ASTSource(fn=kernel, signature=sig, constexprs=constexprs, attrs=attrs)
     except TypeError:
         pytest.skip("this Triton's ASTSource takes another signature format")
     try:
         return triton.compile(
             src,
-            target = GPUTarget("cuda", 80, 32),
-            options = {"num_warps": warps, "num_stages": stages},
+            target=GPUTarget("cuda", 80, 32),
+            options={"num_warps": warps, "num_stages": stages},
         )
     except Exception as exc:  # no ptxas for this target in this install
         pytest.skip(f"cannot compile for sm_80 here: {type(exc).__name__}: {str(exc)[:200]}")
@@ -84,6 +96,8 @@ def _cases(arch):
     bm, br, gm, dwarps, dstages = arch.dgrad_tile
     dg = {
         "HAS_D": True,
+        "HAS_L": False,
+        "BLOCK_LR": 16,
         "INV_SQRT_G": 1.0 / 128**0.5,
         "G": IL.GROUP,
         "BLOCK_M": bm,
@@ -97,10 +111,10 @@ def _cases(arch):
 
 
 @pytest.mark.skipif(
-    not _triton_at_least(3, 8), reason = "Triton < 3.8 does not split 8-bit dots in the prefetch pass"
+    not _triton_at_least(3, 8), reason="Triton < 3.8 does not split 8-bit dots in the prefetch pass"
 )
-@pytest.mark.parametrize("cap", [(8, 0), (8, 9)], ids = ["sm80", "sm89"])
-@pytest.mark.parametrize("case", [0, 1], ids = ["fwd", "dgrad"])
+@pytest.mark.parametrize("cap", [(8, 0), (8, 9)], ids=["sm80", "sm89"])
+@pytest.mark.parametrize("case", [0, 1], ids=["fwd", "dgrad"])
 def test_sm8x_int8_dots_are_not_split_by_prefetch(monkeypatch, case, cap):
     """With prefetch skipped on sm_8x: one shared-memory load per operand per K step."""
     monkeypatch.setenv("TRITON_ALWAYS_COMPILE", "1")  # judge fresh compiles, never a cached cubin
