@@ -5933,7 +5933,6 @@ export const zhTW = {
       timeZone: "時區",
       timeZoneSearch: "搜尋時區…",
       between: "僅在以下時間",
-      // Names the start and end clocks of the "Only between" hour window.
       windowFrom: "開始",
       windowTo: "結束",
       ends: "結束",

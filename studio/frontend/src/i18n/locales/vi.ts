@@ -6219,7 +6219,6 @@ export const vi = {
       timeZone: "Múi giờ",
       timeZoneSearch: "Tìm múi giờ…",
       between: "Chỉ trong khoảng",
-      // Names the start and end clocks of the "Only between" hour window.
       windowFrom: "Từ",
       windowTo: "Đến",
       ends: "Kết thúc",

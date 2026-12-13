@@ -5764,7 +5764,6 @@ export const zhCN = {
       timeZone: "时区",
       timeZoneSearch: "搜索时区…",
       between: "仅在以下时间",
-      // Names the start and end clocks of the "Only between" hour window.
       windowFrom: "开始",
       windowTo: "结束",
       ends: "结束",

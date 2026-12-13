@@ -6263,7 +6263,6 @@ export const uk = {
       timeZone: "Часовий пояс",
       timeZoneSearch: "Пошук часових поясів…",
       between: "Лише між",
-      // Names the start and end clocks of the "Only between" hour window.
       windowFrom: "З",
       windowTo: "До",
       ends: "Закінчується",
