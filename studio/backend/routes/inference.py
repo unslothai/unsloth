@@ -5637,7 +5637,7 @@ _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
 # Keyed requests that left Studio -> (time, llama backend, cancelled); a cancelled one's slot frees up to seconds later.
-_RECENT_EXITS: dict = {}
+_RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
 _RECENT_EXIT_TTL_S = 30.0
 
 
@@ -5651,8 +5651,9 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
-    for k in [k for k, v in _RECENT_EXITS.items() if now - v[0] > _RECENT_EXIT_TTL_S]:
-        _RECENT_EXITS.pop(k, None)
+    # Oldest first, so pruning stops at the first live entry instead of scanning every request.
+    while _RECENT_EXITS and now - next(iter(_RECENT_EXITS.values()))[0] > _RECENT_EXIT_TTL_S:
+        _RECENT_EXITS.popitem(last = False)
 
 
 class _TrackedCancel:
@@ -5735,6 +5736,7 @@ class _TrackedCancel:
                 )
                 for k in self.keys:
                     _RECENT_EXITS[k] = exited
+                    _RECENT_EXITS.move_to_end(k)
             for k in self.keys:
                 bucket = _CANCEL_REGISTRY.get(k)
                 if bucket is None:

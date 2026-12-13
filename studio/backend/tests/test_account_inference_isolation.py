@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import collections
 import asyncio
 import dataclasses
 import threading
@@ -49,7 +50,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(gpu_arbiter, "_owner_account", None)
     monkeypatch.setattr(inference, "_CANCEL_REGISTRY", {})
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
-    monkeypatch.setattr(inference, "_RECENT_EXITS", {})
+    monkeypatch.setattr(inference, "_RECENT_EXITS", collections.OrderedDict())
     active_generations.reset_for_tests()
     yield
     active_generations.reset_for_tests()

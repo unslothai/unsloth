@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import collections
 import threading
 
 import pytest
@@ -20,7 +21,7 @@ from state import active_generations
 def registry(monkeypatch):
     monkeypatch.setattr(inference, "_CANCEL_REGISTRY", {})
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
-    monkeypatch.setattr(inference, "_RECENT_EXITS", {})
+    monkeypatch.setattr(inference, "_RECENT_EXITS", collections.OrderedDict())
     active_generations.reset_for_tests()
     yield
     active_generations.reset_for_tests()
@@ -195,3 +196,16 @@ def test_cancel_after_the_request_finished_is_stopped(client, monkeypatch):
         "cancelled": 0
     }
     assert _state(client, "done")["state"] == "stopped"
+
+
+def test_recent_exits_prune_oldest_first(monkeypatch):
+    for key in ("old", "mid", "new"):
+        with inference._TrackedCancel(threading.Event(), key, model = "m", kind = "completions"):
+            pass
+    now = inference._RECENT_EXITS["new"][0]
+    monkeypatch.setattr(
+        inference, "_RECENT_EXIT_TTL_S", now - inference._RECENT_EXITS["old"][0] - 1e-9
+    )
+    inference._prune_pending(now)
+    assert "old" not in inference._RECENT_EXITS
+    assert list(inference._RECENT_EXITS)[-1] == "new"
