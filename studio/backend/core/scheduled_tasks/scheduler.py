@@ -36,6 +36,8 @@ _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
 # Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+# Tests shrink the minute.
+_SECONDS_PER_MINUTE = 60
 # Not `: keep-alive`: the routes also send it while generation is stalled.
 _PROGRESS_MARKERS = (
     b": tool-heartbeat",
@@ -44,6 +46,9 @@ _PROGRESS_MARKERS = (
     b": admission-done",
 )
 _CANCEL_GRACE_SECONDS = 10.0
+_COMPUTER_AWAY_SECONDS = 300
+# Chat's Code group (features/chat/api/chat-adapter.ts).
+_CODE_TOOLS = ("python", "terminal", "edit_file", "view_image")
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
 _SETTLE_RETRY_SECONDS = 1.0
@@ -856,33 +861,99 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
-    """Use only tools explicitly enabled on the task, with no interactive approval."""
+def task_session_id(task: dict, run: dict) -> str:
+    """The folder Chat opens for the answer's chat: its project's, else the chat's own."""
+    from core.inference.tools import project_session_id
+
+    target = _target_chat(task)
+    # A deleted project's folder is not this task's to write.
+    project_id = _project_or_none((target or task).get("projectId"))
+    if project_id:
+        return project_session_id(project_id)
+    return target["id"] if target is not None else db.chat_id_for_run(run["id"])
+
+
+def _tool_fields(task: dict, run: dict) -> dict:
+    from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
+    tools = set(task.get("tools") or ())
+    skills_on = task.get("skills") is not None
+    mcp_enabled = bool(task.get("mcpServerIds"))
+    web_search = "web_search" in tools
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
-        if mcp_enabled:
-            raise RunFailed(
-                message = TOOL_CALLS_PAUSED_MESSAGE
-                if tool_calls_paused()
-                else "MCP tools are disabled in Unsloth."
-            )
+        if tools & {"code", "computer"} or skills_on or mcp_enabled:
+            if tool_calls_paused():
+                raise RunFailed(message = TOOL_CALLS_PAUSED_MESSAGE)
+            raise RunFailed("tools_disabled")
         web_search = False
-    if not web_search and not mcp_enabled:
+    enabled: list[str] = []
+    if web_search:
+        enabled.append("web_search")
+    if "code" in tools:
+        enabled.extend(_CODE_TOOLS)
+    if skills_on:
+        enabled.append("read_skill")
+    if "computer" in tools:
+        enabled.append(COMPUTER_TOOL_NAME)
+    if not enabled and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
         # means every built-in, python and terminal included.
         return {"tool_choice": "none", "enabled_tools": []}
-    return {
+    fields: dict = {
         "enable_tools": True,
-        "enabled_tools": ["web_search"] if web_search else [],
+        "enabled_tools": enabled,
         "mcp_enabled": mcp_enabled,
-        "permission_mode": "off",
-        "confirm_tool_calls": False,
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
+        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
     }
+    # A stored Full access with Code and computer both off bypasses nothing.
+    if task.get("access") == "full" and tools & {"code", "computer"}:
+        fields.update({"permission_mode": "full", "bypass_permissions": True})
+    else:
+        # confirm_tool_calls is left unset, as Chat sends Off: an explicit False opts out of the gate that
+        # holds a risky call outside the OS sandbox, and that held call is refused, not run, when unattended.
+        fields.update(
+            {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
+        )
+    if tools & {"code", "computer"}:
+        fields["session_id"] = task_session_id(task, run)
+    return fields
+
+
+def _computer_guard(since: Optional[float]) -> Any:
+    if since is None:
+        return contextlib.nullcontext()
+    from core.inference.computer_use import policy
+    return policy.unattended_computer_use(since = since)
+
+
+def _check_computer(task: dict) -> Optional[float]:
+    """Returns when the idle reading was taken; input after it means the user is back."""
+    if "computer" not in (task.get("tools") or ()):
+        return None
+    from core.inference.computer_use import policy
+    from core.inference.computer_use.backends import get_backend
+
+    reason = policy.scheduled_unavailable_reason()
+    if reason:
+        code = {"off": "computer_off", "no_idle_time": "computer_no_idle_time"}.get(
+            policy.scheduled_unavailable_code(reason) or "", "computer_unavailable"
+        )
+        raise RunFailed(code, reason)
+    since = time.time()
+    backend = get_backend()
+    idle = backend.seconds_since_user_input()
+    if idle is None:
+        raise RunFailed("computer_no_idle_time", policy.NO_IDLE_TIME)
+    # A chat's input can hide the user's; a scheduled run's can't, so back-to-back tasks still run.
+    driven = since - backend.last_chat_input_at
+    if idle < _COMPUTER_AWAY_SECONDS or driven < _COMPUTER_AWAY_SECONDS:
+        raise RunFailed("computer_busy")
+    return since
 
 
 def _shows_progress(chunk: Any) -> bool:
@@ -1209,6 +1280,10 @@ async def generate_answer(
         require_for_model_switch,
     )
 
+    # The task's time limit covers everything from here, restoring through generation.
+    deadline = asyncio.get_running_loop().time() + _SECONDS_PER_MINUTE * int(
+        task.get("maxRunMinutes") or 30
+    )
     carried = holder.pending if holder is not None else None
     if carried is not None and not _pins_local_model(task.get("model")):
         holder.pending = None
@@ -1228,8 +1303,15 @@ async def generate_answer(
         nonlocal progressed_at
         progressed_at = loop.time()
 
+    def budget() -> tuple[float, str]:
+        stalled = progressed_at + _RUN_TIMEOUT_SECONDS - loop.time()
+        limited = deadline - loop.time()
+        if limited <= stalled:
+            return max(0.0, limited), "time_limit"
+        return max(0.0, stalled), "timeout"
+
     def time_left() -> float:
-        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+        return budget()[0]
 
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
@@ -1257,9 +1339,9 @@ async def generate_answer(
         try:
             # Also bounds a stuck model load or unload so one wait cannot block other tasks.
             try:
-                await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
+                await asyncio.wait_for(activity.start(cancel_event), timeout = time_left())
             except asyncio.TimeoutError:
-                raise RunFailed("timeout") from None
+                raise RunFailed(budget()[1]) from None
             stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
@@ -1294,11 +1376,12 @@ async def generate_answer(
                     timeout = time_left(),
                 )
             except asyncio.TimeoutError:
-                raise RunFailed("timeout") from None
+                raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
-            tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            tool_fields = _tool_fields(task, run)
             if tool_fields.get("tool_choice") != "none":
                 request.state.ui_stream_events = True
+            computer_since = _check_computer(task)
             if history and history[-1]["role"] == "user":
                 # Strict chat templates need alternating roles; the task prompt is a user turn.
                 history.append(
@@ -1340,6 +1423,8 @@ async def generate_answer(
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
                 payload._scheduled_seed = chat_settings.get("seed")
 
+            if isinstance(task.get("skills"), list):
+                payload._scheduled_skill_names = frozenset(task["skills"])
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids
                 # Stateful MCP sessions last one run, closed in release().
@@ -1351,6 +1436,11 @@ async def generate_answer(
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
                 reply = None
+                if payload._scheduled_skill_names is not None:
+                    from core.inference.skills import set_skill_scope
+
+                    # Not reset: this task's own context ends with it.
+                    set_skill_scope(payload._scheduled_skill_names)
                 try:
                     reply = await produce_openai_chat_completions(
                         payload,
@@ -1394,10 +1484,12 @@ async def generate_answer(
                         and int(getattr(reply, "status_code", 200)) < 400,
                     )
 
-            producer = asyncio.ensure_future(produce())
+            # The producer's task copies this context, so its computer calls see the guard.
+            with _computer_guard(computer_since):
+                producer = asyncio.ensure_future(produce())
             while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
                 if not time_left():
-                    raise RunFailed("timeout")
+                    raise RunFailed(budget()[1])
             try:
                 response = producer.result()
             except HTTPException as exc:
