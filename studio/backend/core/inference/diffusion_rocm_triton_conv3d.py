@@ -556,13 +556,29 @@ def _gated() -> bool:
     return prebuild_enabled() and _manifest_path() is not None
 
 
+# 2: a HIP allocation refusal leaves no verdict. Older manifests recorded one as a failed self-check or a
+# refused variant, so their negative entries are dropped once and rechecked; passes and real faults stay.
+MANIFEST_VERSION = 2
+
+
+def _migrate_manifest(data: dict) -> dict:
+    if data.get("v", 1) >= MANIFEST_VERSION:
+        return data
+    out = dict(data)
+    out["selfcheck"] = {k: v for k, v in (data.get("selfcheck") or {}).items() if v}
+    out["refused"] = {
+        k: r for k, r in (data.get("refused") or {}).items() if not _hip_oom(RuntimeError(str(r)))
+    }
+    return out
+
+
 def _read_manifest(path: str) -> dict:
     import json
     try:
         with open(path, "r", encoding = "utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return data
+            return _migrate_manifest(data)
     except Exception:  # noqa: BLE001 - absent, or mid-replace on Windows: next poll
         pass
     return {}
@@ -609,7 +625,7 @@ def _merge_manifest(
     bad = dict(data.get("refused") or {})
     bad.update(refused or {})
     tmp = f"{path}.{os.getpid()}.tmp"
-    out = {"keys": merged, "selfcheck": checks}
+    out = {"v": MANIFEST_VERSION, "keys": merged, "selfcheck": checks}
     if bad:
         out["refused"] = bad
     with open(tmp, "w", encoding = "utf-8") as f:

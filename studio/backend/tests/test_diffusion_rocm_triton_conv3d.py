@@ -1383,3 +1383,35 @@ def test_hip_runtime_oom_in_module_load_reloads_the_cached_kernel(gpu, monkeypat
     # the retry must load the module again, not launch the cached launcher with function=None
     assert kernel.run(kernel.function) == 2 and loader.call_count == 2
     kernel.module = None
+
+
+def test_a_legacy_manifest_drops_hip_refusal_verdicts_once(cold):
+    import json
+
+    path = R._manifest_path()
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    oom = "RuntimeError: Triton Error [HIP]:  Code: 2, Messsage: out of memory"
+    fault = "RuntimeError: Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access"
+    with open(
+        path, "w", encoding = "utf-8"
+    ) as f:  # written before a HIP refusal stopped leaving a verdict
+        json.dump(
+            {
+                "keys": ["ok"],
+                "selfcheck": {"bad|sc": False, "good|sc": True},
+                "refused": {"oom": oom, "fault": fault},
+            },
+            f,
+        )
+    R._refresh(force = True)
+    assert "ok" in R._READY and R._PB["selfcheck"] == {"good|sc": True}
+    assert R._REFUSED == {
+        "fault"
+    }, "a refused HIP allocation would keep MIOpen forever after the upgrade"
+    R._merge_manifest(path, selfcheck = {"bad|sc": False})
+    data = R._read_manifest(path)
+    assert data["v"] == R.MANIFEST_VERSION and data["selfcheck"] == {
+        "bad|sc": False,
+        "good|sc": True,
+    }
+    assert data["refused"] == {"fault": fault} and data["keys"] == ["ok"]
