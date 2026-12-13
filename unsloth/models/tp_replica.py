@@ -414,8 +414,7 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    # A generation replica also needs the small LoRA shards. Batch those before
-    # streaming the base weights, with the same collective memory vote as adapter saves.
+    # generate / for_inference: the LoRA shards go through the coalesced gather too.
     generation_lora = []
     if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
         generation_lora = [
@@ -426,7 +425,7 @@ def gather_replica(
     replica = _Replica(select, device) if keep else None
     with torch.no_grad():
         pre = {}
-        if coalesce:  # adapters: one all_gather for all of them instead of one per tensor
+        if coalesce:  # one all_gather per bucket instead of one per tensor
             sharded = generation_lora or [param for param, _ in items if tpn._is_dtensor(param)]
             fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
             pre = {id(p): full for p, full in zip(sharded, fulls)}
