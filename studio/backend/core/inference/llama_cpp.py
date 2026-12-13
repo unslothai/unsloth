@@ -39890,6 +39890,10 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
+                elif _gemma_mtp_dropped_for_cache:
+                    # The "off" above is Auto's choice: keep the ask, or every Auto /load relaunches.
+                    self._requested_spec_mode = "auto"
+                    self._spec_fallback_reason = "drafter_moe_spill"
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
                 if (
                     spec_draft_cache_type

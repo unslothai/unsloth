@@ -739,6 +739,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         env_removed = caught.get("env_removed"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
+        requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
+        spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
     )
 
 

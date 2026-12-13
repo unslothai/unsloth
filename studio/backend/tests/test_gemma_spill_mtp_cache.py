@@ -76,7 +76,7 @@ def plans(tmp_path_factory):
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())
-    return {k: res[cid]["argv"] for k, cid in CELLS.items()}
+    return {k: res[cid] for k, cid in CELLS.items()}
 
 
 def _spec(argv):
@@ -84,20 +84,23 @@ def _spec(argv):
 
 
 def test_10gb_drops_the_sidecar_for_the_cache(plans):
-    argv = plans["10gb"]
+    argv = plans["10gb"]["argv"]
     assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert _spec(argv) in (None, "none")
     assert H.flag(argv, "--model-draft", "-md") is None
+    # Auto stays the recorded ask (else the same Auto /load relaunches), with the UI's reason.
+    assert plans["10gb"]["requested_spec_mode"] == "auto"
+    assert plans["10gb"]["spec_fallback_reason"] == "drafter_moe_spill"
 
 
 def test_kill_switch_keeps_the_sidecar(plans):
-    argv = plans["off"]
+    argv = plans["off"]["argv"]
     assert _spec(argv) == "draft-mtp"
     assert H.flag(argv, "--moe-cache-mib") is None
     # Same context either way: only the drafter / cache trade moves.
-    assert H.flag(argv, "-c", "--ctx-size") == H.flag(plans["10gb"], "-c", "--ctx-size")
+    assert H.flag(argv, "-c", "--ctx-size") == H.flag(plans["10gb"]["argv"], "-c", "--ctx-size")
 
 
 @pytest.mark.parametrize("cell", ["12gb", "8gb", "win"])
 def test_other_gemma_launches_keep_the_sidecar(plans, cell):
-    assert _spec(plans[cell]) == "draft-mtp"
+    assert _spec(plans[cell]["argv"]) == "draft-mtp"
