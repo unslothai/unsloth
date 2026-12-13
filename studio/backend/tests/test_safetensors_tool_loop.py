@@ -6121,6 +6121,35 @@ def test_a_client_call_in_xml_comes_back_typed_to_the_callers_schema(reply, expe
     calls[0]["function"]["arguments"].encode("utf-8")
 
 
+@pytest.mark.parametrize("client", [True, False])
+def test_a_client_tool_named_background_task_does_not_run_studio_calls_in_the_background(client):
+    seen = []
+
+    def execute(
+        name,
+        arguments,
+        *,
+        background_tasks = False,
+        **_kwargs,
+    ):
+        seen.append(background_tasks)
+        return "RESULT"
+
+    call = '<tool_call>{"name": "python", "arguments": {"code": "1"}}</tool_call>'
+    turns = iter([[call], ["Done."]])
+    names = ("python", "background_task")
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in names],
+            execute_tool = execute,
+            client_tool_names = {"background_task"} if client else frozenset(),
+        )
+    )
+    assert seen == [not client]
+
+
 # Eight repeats fill the per-turn cap, so kept repeats would crowd out the search.
 def test_repeats_of_a_client_tool_the_turn_does_not_offer_are_collapsed():
     lookup = '<tool_call>{"name": "lookup", "arguments": {}}</tool_call>'

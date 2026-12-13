@@ -1947,7 +1947,7 @@ def run_safetensors_tool_loop(
                         kwargs["mcp_image"] = image_share["image"]
                     if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
                         kwargs["python_analyses"] = _analyses
-                    if offers_background_tasks(tools) and _accepts_kwarg(
+                    if offers_background_tasks(studio_tools) and _accepts_kwarg(
                         execute_tool, "background_tasks"
                     ):
                         kwargs["background_tasks"] = True
