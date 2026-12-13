@@ -975,7 +975,7 @@ export const ar = {
   },
   picker: {
     unifiedTightFit: "ملاءمة محدودة",
-    unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على جهاز Mac هذا.",
+    unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على هذا الجهاز.",
     residentToRun: "للتشغيل",
     residentToRunHint: "ذاكرة GPU التي يتطلبها فحص التحميل أثناء التشغيل",
     onDevice: "على الجهاز",

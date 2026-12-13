@@ -975,7 +975,7 @@ export const ja = {
   },
   picker: {
     unifiedTightFit: "ぎりぎり",
-    unifiedTightFitHint: "この Mac では短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
+    unifiedTightFitHint: "このコンピューターでは短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
     residentToRun: "実行に必要",
     residentToRunHint: "実行中に読み込みチェックが必要とする GPU メモリ",
     onDevice: "デバイス上",

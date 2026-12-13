@@ -1068,7 +1068,7 @@ export const tr = {
   picker: {
     unifiedTightFit: "Sınırda",
     unifiedTightFitHint:
-      "Bu Mac'te daha kısa bir bağlamla yüklenebilir veya daha yavaş çalışabilir.",
+      "Bu bilgisayarda daha kısa bir bağlamla yüklenebilir veya daha yavaş çalışabilir.",
     residentToRun: "çalıştırmak için",
     residentToRunHint:
       "Yükleme denetiminin çalışırken gerektirdiği GPU belleği",

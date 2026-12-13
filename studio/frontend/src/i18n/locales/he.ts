@@ -1011,7 +1011,7 @@ export const he = {
   },
   picker: {
     unifiedTightFit: "התאמה צפופה",
-    unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר ב-Mac הזה.",
+    unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר במחשב הזה.",
     residentToRun: "להרצה",
     residentToRunHint: "זיכרון GPU שבדיקת הטעינה דורשת בזמן הריצה",
     onDevice: "במכשיר",

@@ -1084,7 +1084,7 @@ export const nl = {
   picker: {
     unifiedTightFit: "Krap",
     unifiedTightFitHint:
-      "Wordt op deze Mac mogelijk geladen met een kortere context of werkt langzamer.",
+      "Wordt op deze computer mogelijk geladen met een kortere context of werkt langzamer.",
     residentToRun: "om te draaien",
     residentToRunHint:
       "GPU-geheugen dat de laadcontrole tijdens het draaien vereist",

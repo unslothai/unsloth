@@ -720,8 +720,8 @@ const CapabilityScope = createContext<readonly (keyof ModelCapabilities)[] | nul
   null,
 );
 
-/** `GpuInfo.unifiedLoadBudgetGb` of the inventory GGUF chat loads into: non-null only on an Apple
- *  MLX host, where `marginal` means past the loader's unified budget rather than the VRAM Budget. */
+/** `GpuInfo.unifiedLoadBudgetGb` of the inventory GGUF chat loads into: non-null only on a host-shared
+ *  pool (Apple, APU, iGPU), where `marginal` means past the unified budget rather than the VRAM Budget. */
 const UnifiedLoadBudget = createContext<number | null>(null);
 
 /** `audioCppCardGb` of the picker's load, which audio.cpp variants are judged on; 0 judges none. */

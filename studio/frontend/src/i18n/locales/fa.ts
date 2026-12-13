@@ -1070,7 +1070,7 @@ export const fa = {
   picker: {
     unifiedTightFit: "جای تنگ",
     unifiedTightFitHint:
-      "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این Mac کندتر اجرا شود.",
+      "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این رایانه کندتر اجرا شود.",
     residentToRun: "برای اجرا",
     residentToRunHint: "حافظه GPU که بررسی بارگذاری هنگام اجرا لازم دارد",
     onDevice: "روی دستگاه",

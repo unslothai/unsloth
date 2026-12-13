@@ -1075,7 +1075,7 @@ export const cs = {
   picker: {
     unifiedTightFit: "Těsně se vejde",
     unifiedTightFitHint:
-      "Na tomto Macu se model může načíst s kratším kontextem nebo běžet pomaleji.",
+      "Na tomto počítači se model může načíst s kratším kontextem nebo běžet pomaleji.",
     residentToRun: "ke spuštění",
     residentToRunHint: "Paměť GPU, kterou kontrola načtení vyžaduje za běhu",
     onDevice: "V zařízení",

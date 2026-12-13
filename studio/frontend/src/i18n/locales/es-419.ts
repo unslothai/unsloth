@@ -1081,7 +1081,7 @@ export const es419 = {
   picker: {
     unifiedTightFit: "Ajuste justo",
     unifiedTightFitHint:
-      "Puede cargarse con un contexto más corto o funcionar más lento en esta Mac.",
+      "Puede cargarse con un contexto más corto o funcionar más lento en esta computadora.",
     residentToRun: "para ejecutar",
     residentToRunHint:
       "Memoria de GPU que la comprobación de carga requiere durante la ejecución",

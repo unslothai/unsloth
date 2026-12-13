@@ -981,7 +981,7 @@ export const en = {
   },
   picker: {
     unifiedTightFit: "Tight fit",
-    unifiedTightFitHint: "May load with a shorter context or run slower on this Mac.",
+    unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
     residentToRun: "to run",
     residentToRunHint: "GPU memory the load check needs while running",
     onDevice: "On Device",

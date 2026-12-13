@@ -84,8 +84,9 @@ export interface GpuInfo {
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
-  /** Apple Silicon only: what llama.cpp (and MLX) admit right now, `min(working set, free) * 0.85`
-   *  (`_apple_metal_memory_budget_bytes`). Null on every other host and on older backends. */
+  /** Apple Silicon: what llama.cpp (and MLX) admit right now, `min(working set, free) * 0.85`
+   *  (`_apple_metal_memory_budget_bytes`). Other host-shared pools (AMD APU, iGPU, DGX Spark): the
+   *  pool less the OS reserve. Null on discrete GPUs and older Apple backends. */
   unifiedLoadBudgetGb?: number | null;
   /** `min(working set, free + AGX in use) * 0.85`: the budget once the loader has freed a resident model. */
   unifiedLoadCeilingGb?: number | null;
@@ -93,6 +94,9 @@ export interface GpuInfo {
 
 /** `_APPLE_UNIFIED_MEMORY_FRACTION` in llama_cpp.py and mlx_inference.py. */
 const APPLE_UNIFIED_MEMORY_FRACTION = 0.85;
+/** `_reserve_mib("unified_memory")` in diffusion_memory.py: the OS and CPU share the pool. */
+const SHARED_POOL_OS_RESERVE_FRACTION = 0.2;
+const SHARED_POOL_OS_RESERVE_MIN_GB = 2;
 
 function finitePositive(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0
@@ -139,6 +143,26 @@ function appleUnifiedLoadBudgetGb(
         APPLE_UNIFIED_MEMORY_FRACTION *
         4,
     ) / 4
+  );
+}
+
+/** Non-Apple pool the OS also lives in: `min(pool, free) - max(2 GiB, 20% of pool)`, floored like the
+ *  Apple budget. After an unload free memory is unknown, so the ceiling is the pool alone. */
+function sharedPoolLoadBudgetGb(
+  data: SystemInfoResponse | null,
+  poolGb: number,
+  afterUnload = false,
+): number {
+  const freeGb = afterUnload
+    ? null
+    : finiteNonNegative(data?.memory?.available_gb);
+  const reserveGb = Math.max(
+    SHARED_POOL_OS_RESERVE_MIN_GB,
+    poolGb * SHARED_POOL_OS_RESERVE_FRACTION,
+  );
+  return Math.max(
+    0,
+    Math.floor((Math.min(poolGb, freeGb ?? poolGb) - reserveGb) * 4) / 4,
   );
 }
 
@@ -215,6 +239,17 @@ function toGpuInfo(
   );
   const memoryTotals = gpuMemoryTotalsGb(runnable);
   const loadDevice = pickLoadDevice(runnable);
+  const appleHost =
+    data?.device_backend === "mlx" || gpuData.backend === "metal";
+  // A carve-out counts as dedicated, so only a pool that is all host RAM gets the OS reserve.
+  const sharedPool =
+    !appleHost && memoryTotals.shared > 0 && memoryTotals.dedicated === 0;
+  const loadBudgetGb = (afterUnload: boolean) =>
+    appleHost
+      ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
+      : sharedPool
+        ? sharedPoolLoadBudgetGb(data, memoryTotals.total, afterUnload)
+        : null;
   return {
     ...base,
     // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
@@ -243,17 +278,8 @@ function toGpuInfo(
       unifiedMemory: loadDevice?.unified_memory === true,
     }),
     deviceCount: runnable.length,
-    unifiedLoadBudgetGb: appleUnifiedLoadBudgetGb(
-      data,
-      gpuData.backend,
-      devices,
-    ),
-    unifiedLoadCeilingGb: appleUnifiedLoadBudgetGb(
-      data,
-      gpuData.backend,
-      devices,
-      true,
-    ),
+    unifiedLoadBudgetGb: loadBudgetGb(false),
+    unifiedLoadCeilingGb: loadBudgetGb(true),
   };
 }
 

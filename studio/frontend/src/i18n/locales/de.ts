@@ -978,7 +978,7 @@ export const de = {
   },
   picker: {
     unifiedTightFit: "Knapp",
-    unifiedTightFitHint: "Lädt auf diesem Mac eventuell nur mit kürzerem Kontext oder läuft langsamer.",
+    unifiedTightFitHint: "Lädt auf diesem Computer eventuell nur mit kürzerem Kontext oder läuft langsamer.",
     residentToRun: "zum Ausführen",
     residentToRunHint: "GPU-Speicher, den die Ladeprüfung während der Ausführung verlangt",
     onDevice: "Auf dem Gerät",

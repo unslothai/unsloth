@@ -1082,7 +1082,7 @@ export const pl = {
   picker: {
     unifiedTightFit: "Ciasne dopasowanie",
     unifiedTightFitHint:
-      "Może wczytać się z krótszym kontekstem lub działać wolniej na tym Macu.",
+      "Może wczytać się z krótszym kontekstem lub działać wolniej na tym komputerze.",
     residentToRun: "do uruchomienia",
     residentToRunHint:
       "Pamięć GPU wymagana przez kontrolę ładowania podczas działania",
