@@ -7261,6 +7261,7 @@ def release_for_decode(
         return None
     if short <= 0:
         return None
+    short = max(short, _rocm_decode_lend_floor(lend, torch))
     restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
     if restore is not None:
         # hand the released segments back so the decode's largest allocation can map them
@@ -7271,6 +7272,21 @@ def release_for_decode(
             except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
                 pass
     return restore
+
+
+ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
+
+
+def _rocm_decode_lend_floor(lend: Any, torch: Any) -> int:
+    """MiB a short ROCm decode streams at least: the whole lend. The free reading overstates what the decode can
+    allocate there (RX 9060 XT, Z-Image-Turbo 1024^2: 7.2 GiB free + cached against a 6.0 GiB learned decode peak
+    still ran out of memory, then the retry streamed the rest of the lend and succeeded). Off: the shortfall only."""
+    try:
+        if _env_off(ROCM_DECODE_FULL_LEND_ENV) or not is_rocm_torch(torch):
+            return 0
+        return max(0, int(lend[0]))
+    except Exception:  # noqa: BLE001 - unreadable keeps the shortfall
+        return 0
 
 
 def resident_group_mib(pipe: Any) -> int:
