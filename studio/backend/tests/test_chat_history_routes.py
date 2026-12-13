@@ -1768,15 +1768,13 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
 
 def test_project_color_patch_validation():
     # Valid hex accepted (case-insensitive); anything else is a 422 at the model layer.
-    assert chat_history.ChatProjectPatch(color="#e5484d").color == "#e5484d"
-    assert chat_history.ChatProjectPatch(color="#E5484D").color == "#E5484D"
-    assert chat_history.ChatProjectPatch(color=None).color is None
+    assert chat_history.ChatProjectPatch(color = "#e5484d").color == "#e5484d"
+    assert chat_history.ChatProjectPatch(color = "#E5484D").color == "#E5484D"
+    assert chat_history.ChatProjectPatch(color = None).color is None
     assert chat_history.ChatProjectPatch().color is None
     for bad in ("red", "#fff", "#12345g", "", "e5484d", "#e5484dff"):
         with pytest.raises(ValidationError):
-            chat_history.ChatProjectPatch(color=bad)
+            chat_history.ChatProjectPatch(color = bad)
     # Create/list model carries the field too, defaulting to no accent.
-    project = chat_history.ChatProject(
-        id="p1", name="P", createdAt=1, updatedAt=1
-    )
+    project = chat_history.ChatProject(id = "p1", name = "P", createdAt = 1, updatedAt = 1)
     assert project.color is None
