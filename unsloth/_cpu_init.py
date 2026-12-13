@@ -866,8 +866,8 @@ def _cpu_router_collate(collator, examples):
         if collator.padding_free:
             lengths = [sum(lengths)]
         width = batch["input_ids"].shape[1]
-        if min(lengths) < width:
-            batch["_unsloth_router_mask"] = torch.arange(width) < torch.tensor(lengths)[:, None]
+        # Every batch carries the key: Accelerate's dispatch_batches concatenates by the first batch's keys.
+        batch["_unsloth_router_mask"] = torch.arange(width) < torch.tensor(lengths)[:, None]
     return batch
 
 
@@ -925,9 +925,14 @@ def _install_cpu_context_parallel():
         manager = getattr(self, "_context_parallel_manager", None)
         ulysses = manager is not None and manager.backend == "ulysses"
         model = getattr(self, "model", None)
+        model_config = getattr(model, "config", None)
         aux = manager is None and (
             getattr(self, "aux_loss_enabled", False)
-            or getattr(getattr(model, "config", None), "output_router_logits", False)
+            or getattr(
+                getattr(model_config, "text_config", None) or model_config,
+                "output_router_logits",
+                False,
+            )
         )
         if ulysses or aux:
             collator = getattr(self, "data_collator", None)

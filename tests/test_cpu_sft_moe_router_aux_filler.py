@@ -54,6 +54,7 @@ def run(lengths, **kw):
     batch = next(iter(trainer.get_train_dataloader()))
     ids = batch["input_ids"]
     has_mask = "attention_mask" in batch
+    router_mask = "_unsloth_router_mask" in batch
     model.train()
     out = model(**batch, output_router_logits = True)
     real = ids.flatten() != PAD
@@ -61,7 +62,7 @@ def run(lengths, **kw):
     oracle = load_balancing_loss_func(tuple(r.detach().double().index_select(0, keep) for r in out.router_logits), E, K)
     grads = torch.autograd.grad(out.aux_loss, out.router_logits)
     filler = float(sum(gr[~real].abs().sum() for gr in grads))
-    return dict(filler_tokens = int((~real).sum()), attention_mask = has_mask,
+    return dict(filler_tokens = int((~real).sum()), attention_mask = has_mask, router_mask = router_mask,
                 err = abs(out.aux_loss.item() - oracle.item()), filler_grad = filler)
 
 res = dict(
@@ -103,6 +104,8 @@ def test_cpu_packed_moe_router_aux_ignores_filler():
     res = json.loads(line[7:])
     packed = [res[k] for k in ("bfd", "aligned") if not res[k]["attention_mask"]]
     for case in packed:
+        # Same keys with and without filler: Accelerate's dispatch_batches concatenates by the first batch's keys.
+        assert case["router_mask"], res
         assert case["err"] < 1e-5, res
         assert case["filler_grad"] == 0.0, res
     if not any(case["filler_tokens"] for case in packed):
@@ -110,3 +113,4 @@ def test_cpu_packed_moe_router_aux_ignores_filler():
             reason = "this TRL leaves no filler without an attention_mask in packed CPU batches"
         )
     assert res["nofill"]["filler_tokens"] == 0 and res["nofill"]["err"] < 1e-5, res
+    assert res["nofill"]["attention_mask"] or res["nofill"]["router_mask"], res
