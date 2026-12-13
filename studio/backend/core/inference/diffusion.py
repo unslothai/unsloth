@@ -4942,13 +4942,32 @@ def _rocm_hosted_int8_route_reason(
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
-        # Exit before the eager readiness (its kernel probe): AUTO/fp8 and no-hosted-file families must not probe.
-        if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+        auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
+        # Exit before the eager readiness (its kernel probe): fp8 and no-hosted-file families must not probe; AUTO
+        # only where it picks W8A8 itself (an rdna_auto_w8a8 row; the table lookup comes first).
+        if not auto and normalize_transformer_quant(transformer_quant) != TQ_INT8:
             return None
         if not rocm_image_hosted_int8_family_ok(fam):
             return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
+        if auto:
+            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, and only for the
+            # rows measured with that file on gfx1151 (the Qwen rows keep their own AUTO build).
+            from .diffusion_transformer_quant import RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+
+            if getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY:
+                return None
+            if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
+                SPEED_DEFAULT,
+                SPEED_MAX,
+            ):
+                return None
+            if rdna_auto_w8a8_reason(target, getattr(fam, "name", None)) is None:
+                return None
+            if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
+                return None
+            return rocm_image_hosted_int8_reason(fam, TQ_INT8, target)
         compiling = (
             speed_mode is None or normalize_speed_mode(speed_mode) in (SPEED_DEFAULT, SPEED_MAX)
         ) and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -9345,9 +9364,10 @@ class DiffusionBackend:
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
             logger.info(
-                "diffusion.denoiser_prequant: an explicit int8 pick on this ROCm GPU reads the hosted int8 "
+                "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
                 "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
-                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)"
+                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)",
+                "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
             )
             return TQ_INT8
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards

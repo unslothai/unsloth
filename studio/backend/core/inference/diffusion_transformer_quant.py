@@ -1745,6 +1745,8 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
+# AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein"})
 
 
 def _rdna_compile_tier_proven(target: Any) -> bool:
@@ -1764,6 +1766,11 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
     reason = _FAMILY_RDNA_AUTO_W8A8.get(str(family or "").strip().lower())
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
+        return None
+    if (
+        str(family or "").strip().lower() in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        and not _rdna_explicit_w8a8_arch_measured(target)
+    ):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
