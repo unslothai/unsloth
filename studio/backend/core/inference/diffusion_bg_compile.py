@@ -1222,6 +1222,20 @@ def _capture_armed(module: Any) -> bool:
     )
 
 
+# A render's process-wide stance seen across a background compile call: polled, then the call is redone.
+_STANCE_POLL_S = 0.05
+_STANCE_RETRIES = 3
+
+
+def _stance_mark() -> tuple:
+    """(process_stance entries so far, whether one is held now)."""
+    try:
+        from .diffusion_batch_race import stance_mark
+        return stance_mark()
+    except Exception:  # noqa: BLE001
+        return (0, False)
+
+
 # Every armed denoiser, image or video, so a process-wide set_stance can stay off while any of them compiles.
 _INSTANCES: "weakref.WeakSet[BackgroundCompile]" = weakref.WeakSet()
 
@@ -1771,11 +1785,24 @@ class BackgroundCompile:
                     if device is not None:
                         torch.cuda.set_device(device)
                     args, kwargs = _rebuild(spec, clones)
-                    mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
                     # Past the gate: a frame of this module on the stack refuses every freeze.
                     call = self._gate[1] if self._gate is not None else self.module
-                    with mode:
-                        call(*args, **kwargs)
+                    # Inline (no helper frame, which the freeze would refuse): a render's process-wide stance (an
+                    # eager batch, possibly another backend's) held across the call runs it eager and compiles
+                    # nothing, so wait it out and redo a call it overlapped.
+                    for _attempt in range(_STANCE_RETRIES):
+                        self._wait_out_stance()
+                        before = _stance_mark()
+                        mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                        with mode:
+                            call(*args, **kwargs)
+                        after = _stance_mark()
+                        if not after[1] and after[0] == before[0]:
+                            break
+                    else:
+                        raise RuntimeError(
+                            "a torch.compile stance overlapped every compile attempt"
+                        )
                     if torch.cuda.is_available():
                         from .diffusion_cuda_graph import synchronize_outside_capture
                         synchronize_outside_capture()
@@ -1823,6 +1850,21 @@ class BackgroundCompile:
             with self._cv:
                 self._disarm_freeze()
                 self._cv.notify_all()
+
+    def _wait_out_stance(self) -> None:
+        """Parked (a render's pause returns at once) while a stance or a pause is held."""
+        if not _stance_mark()[1]:
+            return
+        with self._cv:
+            self._parked = True
+            self._cv.notify_all()
+        try:
+            while _stance_mark()[1] or self._pause_depth:
+                if self._closed.wait(_STANCE_POLL_S):
+                    raise _Closed()
+        finally:
+            with self._cv:
+                self._parked = False
 
     def _offload(self) -> None:
         """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
