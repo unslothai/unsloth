@@ -5879,13 +5879,13 @@ def _rocm_fused_sdpa_works() -> "bool | None":
     against fp32 math. None when no answer (no GPU, timeout): only a run that reached the GPU and
     failed counts as False."""
     code = textwrap.dedent(
-        f"""
+        """
         import sys, torch
         import torch.nn.functional as F
         from torch.nn.attention import SDPBackend, sdpa_kernel
         if not torch.cuda.is_available():
             sys.exit(0)
-        print('{_FUSED_SDPA_PROBE_MARKER}start', flush=True)
+        print('__MARKER__start', flush=True)
         g = torch.Generator(device='cuda').manual_seed(0)
         base = [torch.randn(1, 4, 256, 64, device='cuda', generator=g) for _ in range(3)]
         dout = torch.randn(1, 4, 256, 64, device='cuda', generator=g)
@@ -5907,9 +5907,9 @@ def _rocm_fused_sdpa_works() -> "bool | None":
                     bad.append(b.name)
             except Exception:
                 bad.append(b.name)
-        print('{_FUSED_SDPA_PROBE_MARKER}' + ('ok' if not bad else 'fail:' + ','.join(bad)), flush=True)
+        print('__MARKER__' + ('ok' if not bad else 'fail:' + ','.join(bad)), flush=True)
         """
-    )
+    ).replace("__MARKER__", _FUSED_SDPA_PROBE_MARKER)
     try:
         out = subprocess.run(
             [sys.executable, "-c", code],

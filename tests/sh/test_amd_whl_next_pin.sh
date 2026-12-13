@@ -71,10 +71,12 @@ FN_STRIP=$(lift_fn _strip_index_url_credentials)
 SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} /^# A file outlives the command substitution/ {exit} p {print}' "$INSTALL_SH")
 [ -n "$SWITCH_BLOCK" ] || { echo "FAIL: UNSLOTH_ROCM_TORCH block not found in install.sh"; exit 1; }
 run_switch() {
+    # The probe callees are stubbed with _has_amd_rocm_gpu (test_amd_device_node_permissions checks they are named).
     # $1 UNSLOTH_ROCM_TORCH, $2 previous torch, $3 pre-pinned (true/false), $4 amd (0/1), $5 nvidia wins (0/1), $6 probed gfx
     UNSLOTH_ROCM_TORCH="$1" G="${6:-gfx1200}" bash -c "$CONSTS
         uname() { case \"\$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
         _has_amd_rocm_gpu() { [ \"$4\" = 1 ]; }
+        _ensure_rocm_probe_env() { :; }; _has_usable_nvidia_gpu() { return 1; }; _rocm_torch_explicitly_requested() { return 1; }
         _nvidia_gpu_wins_over_amd() { [ \"$5\" = 1 ]; }
         _maybe_bootstrap_rocm_wsl() { :; }
         $FN_STRIP
