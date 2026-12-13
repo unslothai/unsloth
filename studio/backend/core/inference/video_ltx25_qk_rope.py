@@ -401,36 +401,52 @@ def _triton_available() -> bool:
         return False
 
 
-def _probe(device: Any, C: int, heads: int, table_dtype: Any, has_w: bool) -> bool:
-    """One small launch vs a float64 oracle: the fused result is no further from it than the stock chain (+ slack)."""
+def _probe(
+    device: Any,
+    C: int,
+    heads: int,
+    table_dtype: Any,
+    has_w: bool,
+    shared: bool = True,
+) -> bool:
+    """One small launch vs a float64 oracle: the fused result is no further from it than the stock chain (+ slack).
+    ``shared`` = self-attention (K reuses Q's table); else the cross-attention build: own K table, unequal lengths."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(7)
     D = C // heads
     S = 64
-    q = (torch.randn(1, S, C, generator = g) * 2 + 0.3).to(torch.bfloat16).to(device)
-    k = (torch.randn(1, S, C, generator = g) * 2 - 0.2).to(torch.bfloat16).to(device)
-    w = (1 + 0.2 * torch.randn(C, generator = g)).to(torch.bfloat16).to(device) if has_w else None
-    ang = (torch.rand(1, S, heads, D // 2, generator = g, dtype = torch.float64) * 2 - 1) * 60
-    cos = ang.cos().to(table_dtype).to(device).swapaxes(1, 2)
-    sin = ang.sin().to(table_dtype).to(device).swapaxes(1, 2)
-    fq, fk = _launch(q, k, w, w, cos, sin, None, None, heads, 1e-6)
-    rq, rk = reference_qk_norm_rope(q, k, w, w, cos, sin, None, None, heads, 1e-6)
+    Sk = S if shared else 40
 
-    def oracle(x):
+    def table(n):
+        ang = (torch.rand(1, n, heads, D // 2, generator = g, dtype = torch.float64) * 2 - 1) * 60
+        return ang.cos().to(table_dtype).to(device).swapaxes(1, 2), ang.sin().to(table_dtype).to(
+            device
+        ).swapaxes(1, 2)
+
+    q = (torch.randn(1, S, C, generator = g) * 2 + 0.3).to(torch.bfloat16).to(device)
+    k = (torch.randn(1, Sk, C, generator = g) * 2 - 0.2).to(torch.bfloat16).to(device)
+    w = (1 + 0.2 * torch.randn(C, generator = g)).to(torch.bfloat16).to(device) if has_w else None
+    cos, sin = table(S)
+    k_cos, k_sin = (None, None) if shared else table(Sk)
+    fq, fk = _launch(q, k, w, w, cos, sin, k_cos, k_sin, heads, 1e-6)
+    rq, rk = reference_qk_norm_rope(q, k, w, w, cos, sin, k_cos, k_sin, heads, 1e-6)
+
+    def oracle(x, c, s):
         xd = x.double()
         n = xd * torch.rsqrt(xd.pow(2).mean(-1, keepdim = True) + 1e-6)
         if w is not None:
             n = n * w.double()
-        n = n.view(1, S, heads, D)
-        c = cos.double().transpose(1, 2)
-        s = sin.double().transpose(1, 2)
+        n = n.view(1, x.shape[1], heads, D)
+        c = c.double().transpose(1, 2)
+        s = s.double().transpose(1, 2)
         a, b = n[..., : D // 2], n[..., D // 2 :]
         return torch.cat([a * c - b * s, b * c + a * s], -1)
 
     ok = True
-    for f, r, x in ((fq, rq, q), (fk, rk, k)):
-        o = oracle(x)
+    tables = ((cos, sin), (cos, sin) if shared else (k_cos, k_sin))
+    for f, r, x, (c, s) in ((fq, rq, q, tables[0]), (fk, rk, k, tables[1])):
+        o = oracle(x, c, s)
         err_f = (f.double() - o).abs().max().item()
         err_r = (r.double() - o).abs().max().item()
         ok &= bool(torch.isfinite(f).all().item()) and err_f <= err_r * 1.5 + 1e-3
@@ -452,12 +468,19 @@ def _store() -> Any:
 _STORE = _store()
 
 
-def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
-    """Probe cached per (device, C, heads, table dtype, weight); None while capturing a CUDA graph before it ran."""
+def verdict(
+    q: Any,
+    heads: int,
+    table: Any,
+    has_w: bool,
+    shared: bool = True,
+) -> Optional[bool]:
+    """Probe cached per (device, C, heads, table dtype, weight, self / cross build); None while capturing a CUDA
+    graph before it ran. The self and cross builds are separate kernel specializations: each is probed itself."""
     import torch
 
     index = q.device.index if q.device.index is not None else torch.cuda.current_device()
-    key = (index, int(q.shape[-1]), int(heads), table.dtype, bool(has_w))
+    key = (index, int(q.shape[-1]), int(heads), table.dtype, bool(has_w), bool(shared))
     found = _VERDICTS.get(key)
     if found is not None:
         return found
@@ -467,12 +490,21 @@ def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
     with _LOCK:
         if key not in _VERDICTS:
             slot = f"{int(q.shape[-1])}:{int(heads)}:{str(table.dtype).replace('torch.', '')}:{int(bool(has_w))}"
+            if not shared:
+                slot += ":cross"
             passed = _STORE.get(index, slot)
             if not isinstance(passed, bool):
                 try:
                     with torch.cuda.device(q.device):
                         passed = bool(
-                            _probe(q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w))
+                            _probe(
+                                q.device,
+                                int(q.shape[-1]),
+                                int(heads),
+                                table.dtype,
+                                bool(has_w),
+                                bool(shared),
+                            )
                         )
                     _STORE.put(
                         index, slot, passed
@@ -496,7 +528,7 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
         q.is_cuda
         and not rocm_refused(torch)
         and _triton_available()
-        and verdict(q, heads, q_cos, wq is not None)
+        and verdict(q, heads, q_cos, wq is not None, k_cos is None)
     ):
         try:
             # Triton launches on the current device; under a layer split q may live on another card.

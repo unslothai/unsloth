@@ -428,3 +428,45 @@ def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
     assert ops == []
     assert torch.equal(got_q, ref_q) and torch.equal(got_k, ref_k)
     assert got_q.abs().max().item() == 0.0
+
+
+def test_the_cross_attention_build_is_probed_itself(monkeypatch):
+    """The self (K reuses Q's table) and cross (own K table, unequal lengths) kernels are different
+    specializations: a self probe must not authorize a broken cross build."""
+    import contextlib
+
+    monkeypatch.setattr(Q, "_VERDICTS", {})
+    monkeypatch.setattr(Q, "rocm_refused", lambda t: False)
+    monkeypatch.setattr(Q, "_triton_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    shared_seen = []
+
+    def launch(q, k, wq, wk, qc, qs, kc, ks, heads, eps, **kw):
+        shared_seen.append(kc is None)
+        rq, rk = Q.reference_qk_norm_rope(q, k, wq, wk, qc, qs, kc, ks, heads, eps)
+        if kc is not None:  # a cross build that miscompiled on this card
+            rq = torch.full_like(rq, float("nan"))
+        return rq.contiguous(), rk.contiguous()
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    heads, D, C = 4, 16, 64
+    g = torch.Generator().manual_seed(11)
+    q = torch.randn(1, 10, C, generator = g).to(torch.bfloat16)
+    k = torch.randn(1, 6, C, generator = g).to(torch.bfloat16)
+    w = (1 + 0.1 * torch.randn(C, generator = g)).to(torch.bfloat16)
+    qc, qs = _rope(10, heads, D // 2, 1)
+    kc, ks = _rope(6, heads, D // 2, 2)
+    fused = dict(Q.STATS)
+    out_self = Q.qk_norm_rope_impl(q, q, w, w, qc, qs, None, None, heads, 1e-6)
+    assert Q.STATS["fused"] == fused["fused"] + 1 and torch.isfinite(out_self[0]).all()
+    out_q, out_k = Q.qk_norm_rope_impl(q, k, w, w, qc, qs, kc, ks, heads, 1e-6)
+    ref_q, ref_k = Q.reference_qk_norm_rope(q, k, w, w, qc, qs, kc, ks, heads, 1e-6)
+    assert torch.equal(out_q, ref_q.contiguous()) and torch.equal(out_k, ref_k.contiguous())
+    assert shared_seen == [
+        True,
+        True,
+        False,
+    ]  # self probe, self launch, cross probe (no cross launch)
