@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS } from "@/components/assistant-ui/plus-menu-parts";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -404,7 +403,7 @@ export function PromptEnhanceSubmenu({
       ) : (
         trigger
       )}
-      <DropdownMenuSubContent
+      <PlusSubContent
         collisionPadding={16}
         className="unsloth-plus-menu w-[calc(296px*var(--ui-space-scale,1))]"
       >
@@ -588,7 +587,7 @@ export function PromptEnhanceSubmenu({
             </DropdownMenuItem>
           </>
         )}
-      </DropdownMenuSubContent>
+      </PlusSubContent>
     </DropdownMenuSub>
   );
 }

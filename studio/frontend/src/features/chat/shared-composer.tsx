@@ -42,7 +42,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
-  PlusComposerSettingsItem,
+  PlusSubContent,
   PlusMenuNoResults,
   PlusMenuQueryContext,
   PlusMenuSection,
@@ -2686,7 +2686,7 @@ export function SharedComposer({
           <HugeiconsIcon icon={BookmarkIcon} strokeWidth={2} />
           <PlusItemText label="Saved prompts" description={PLUS_ITEM_DESCRIPTIONS.savedPrompts} />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent
+        <PlusSubContent
           collisionPadding={16}
           className="unsloth-plus-menu w-[calc(208px*var(--ui-space-scale,1))]"
         >
@@ -2713,7 +2713,7 @@ export function SharedComposer({
           <DropdownMenuItem onSelect={() => setPromptStorageOpen(true)}>
             All saved prompts…
           </DropdownMenuItem>
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
     compareChat: (
@@ -2736,7 +2736,7 @@ export function SharedComposer({
             }
           />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent
+        <PlusSubContent
           collisionPadding={16}
           className="unsloth-plus-menu w-[calc(208px*var(--ui-space-scale,1))]"
         >
@@ -2759,7 +2759,7 @@ export function SharedComposer({
               });
             }}
           />
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
     projects: (
@@ -2768,7 +2768,7 @@ export function SharedComposer({
           <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
           <PlusItemText label="Projects" description={PLUS_ITEM_DESCRIPTIONS.projects} />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
+        <PlusSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
           <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
             New project
@@ -2789,7 +2789,7 @@ export function SharedComposer({
               No recent projects
             </DropdownMenuItem>
           )}
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
   };
@@ -2803,12 +2803,10 @@ export function SharedComposer({
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
   const toolPlusItems = sections.tools.filter(visible);
   const chatPlusItems = sections.chat.filter(visible);
-  const settingsShown = shows("composerSettings");
   const noResults =
     !!query &&
     toolPlusItems.length === 0 &&
     chatPlusItems.length === 0 &&
-    !settingsShown &&
     !["addFiles", "webSearch", "tools"].some(shows) &&
     !(activeModel?.hasAudioInput && shows("uploadAudio")) &&
     !(showImagePill && shows("images"));
@@ -2963,7 +2961,11 @@ export function SharedComposer({
                 sideOffset={placement?.sideOffset ?? 0}
                 alignOffset={placement?.alignOffset ?? 0}
                 avoidCollisions={!placement}
-                style={placement ? { width: placement.width } : undefined}
+                style={
+          placement
+            ? ({ width: placement.width, "--plus-radius": placement.radius } as CSSProperties)
+            : undefined
+        }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
                 ref={search.contentRef}
                 onKeyDown={search.onKeyDown}
@@ -3075,13 +3077,12 @@ export function SharedComposer({
                 {toolPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {query || (chatPlusItems.length === 0 && !settingsShown) ? null : (
+                {query || chatPlusItems.length === 0 ? null : (
                   <PlusMenuSection>Chat</PlusMenuSection>
                 )}
                 {chatPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {settingsShown ? <PlusComposerSettingsItem /> : null}
                 </PlusMenuQueryContext.Provider>
                 <PlusMenuFooter />
               </DropdownMenuContent>

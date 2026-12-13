@@ -184,7 +184,7 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
     assert.match(src, /usePlusMenuPlacement\(plusRef, /);
     // A flip would put the panel over the composer, so it never collides once placed.
     assert.match(src, /avoidCollisions=\{!placement\}/);
-    assert.match(src, /style=\{placement \? \{ width: placement\.width \} : undefined\}/);
+    assert.match(src, /\{ width: placement\.width, "--plus-radius": placement\.radius \}/);
     const add = src.indexOf("<PlusMenuSection>Add</PlusMenuSection>");
     const tools = src.indexOf("<PlusMenuSection>Tools</PlusMenuSection>");
     assert.ok(add > 0 && tools > add, `${file}: Add must lead, then Tools`);
@@ -211,7 +211,6 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
     assert.match(src, /const sections = sectionPlusItems\(pinnedPlusItems, overflowPlusItems\);/);
     assert.ok(!src.includes("plusMoreDescription"));
     assert.match(src, /<PlusMenuSection>Chat<\/PlusMenuSection>/);
-    assert.match(src, /<PlusComposerSettingsItem \/>/);
     assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
   }
 });
@@ -237,5 +236,12 @@ test("on rows say how to turn them off instead of showing a tick", () => {
   const css = readSrc("index.css");
   // Headings stick while their rows scroll; only the bottom fades, and only with more below.
   assert.match(css, /\.plus-menu-section \{\s*position: sticky;/);
-  assert.match(css, /\.composer-plus-menu\[data-slot\]\[data-more-below\] > \[data-slot="dropdown-menu-viewport"\] \{\s*mask-image: linear-gradient\(to bottom, #000/);
+  assert.match(css, /\.composer-plus-menu\[data-more-below\] \.plus-menu-dock::before \{/);
+  assert.match(css, /\.plus-menu-section\[data-stuck\]::after \{/);
+  // A small Customize button stays in the panel's bottom-right corner.
+  assert.match(css, /\.composer-plus-menu \.plus-menu-dock \{\s*position: sticky;\s*bottom: 0;/);
+  assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /className="plus-customize-btn"/);
+  // Submenus open at the chevron, and the panel takes the composer's corner.
+  assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /radius: getComputedStyle\(surface\)\.borderTopLeftRadius,/);
+  assert.match(css, /border-radius: var\(--plus-radius, /);
 });

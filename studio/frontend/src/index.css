@@ -4045,7 +4045,7 @@ html[data-chat-font] .aui-root {
 		--plus-s: var(--ui-space-scale, 1);
 	}
 	.unsloth-plus-menu.composer-plus-menu[data-slot] {
-		border-radius: calc(18px * var(--plus-s)) !important;
+		border-radius: var(--plus-radius, calc(18px * var(--plus-s))) !important;
 		padding: 0 calc(8px * var(--plus-s));
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
@@ -4100,6 +4100,29 @@ html[data-chat-font] .aui-root {
 		font-size: calc(13px * var(--plus-s, 1));
 		line-height: calc(18px * var(--plus-s, 1));
 		color: var(--muted-foreground);
+	}
+	/* Submenu rows end at their text: the chevron (and Enhance prompt's New tag) follow it, not the edge. */
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] .plus-item-text {
+		flex: 0 1 auto;
+	}
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > :is(svg:last-child, .ml-auto) {
+		margin-left: 0;
+	}
+	/* A stuck heading fades the rows scrolling under it. */
+	.composer-plus-menu {
+		--plus-bg: var(--popover);
+	}
+	.dark .composer-plus-menu {
+		--plus-bg: var(--card);
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-section[data-stuck]::after {
+		content: "";
+		position: absolute;
+		inset-inline: 0;
+		top: 100%;
+		height: calc(14px * var(--plus-s, 1));
+		background: linear-gradient(to bottom, var(--plus-bg), transparent);
+		pointer-events: none;
 	}
 	.plus-item-text {
 		display: flex;
@@ -5523,8 +5546,39 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background-color: inherit;
 	mask-image: none;
 }
-.unsloth-plus-menu.composer-plus-menu[data-slot][data-more-below] > [data-slot="dropdown-menu-viewport"] {
-	mask-image: linear-gradient(to bottom, #000 calc(100% - 56px * var(--ui-space-scale, 1)), transparent);
+/* Pinned to the panel's bottom edge with no height of its own: the more-below fade (an overlay, so
+   the corner button is not faded with the rows) and the Customize button. */
+.composer-plus-menu .plus-menu-dock {
+	position: sticky;
+	bottom: 0;
+	z-index: 2;
+	height: 0;
+}
+.composer-plus-menu[data-more-below] .plus-menu-dock::before {
+	content: "";
+	position: absolute;
+	inset-inline: calc(-8px * var(--ui-space-scale, 1));
+	bottom: 0;
+	height: calc(56px * var(--ui-space-scale, 1));
+	background: linear-gradient(to bottom, transparent, var(--plus-bg));
+	pointer-events: none;
+}
+.unsloth-plus-menu.composer-plus-menu .plus-menu-dock [data-slot="dropdown-menu-item"].plus-customize-btn {
+	position: absolute;
+	right: calc(4px * var(--ui-space-scale, 1));
+	bottom: calc(10px * var(--ui-space-scale, 1));
+	justify-content: center;
+	width: calc(28px * var(--ui-space-scale, 1));
+	min-height: calc(28px * var(--ui-space-scale, 1));
+	height: calc(28px * var(--ui-space-scale, 1));
+	padding: 0;
+	border-radius: 9999px;
+	color: var(--muted-foreground);
+	background-color: color-mix(in oklab, var(--foreground) 6%, var(--plus-bg));
+}
+.unsloth-plus-menu.composer-plus-menu .plus-menu-dock .plus-customize-btn > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
+	width: calc(16px * var(--ui-space-scale, 1)) !important;
+	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {

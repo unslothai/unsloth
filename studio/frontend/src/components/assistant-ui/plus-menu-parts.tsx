@@ -4,6 +4,7 @@
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
@@ -11,6 +12,7 @@ import { useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type ComponentProps,
   createContext,
   type KeyboardEvent,
   type ReactNode,
@@ -18,6 +20,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useCallback,
   useContext,
   useState,
 } from "react";
@@ -41,6 +44,31 @@ export function PlusItemText({
 
 export function PlusMenuSection({ children }: { children: ReactNode }) {
   return <DropdownMenuLabel className="plus-menu-section">{children}</DropdownMenuLabel>;
+}
+
+/** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
+ *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
+export function PlusSubContent({ style, ...props }: ComponentProps<typeof DropdownMenuSubContent>) {
+  const [offset, setOffset] = useState<number | null>(null);
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    if (!element?.id) return;
+    const trigger = document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(element.id)}"]`);
+    const chevron = trigger?.querySelector(":scope > svg:last-child");
+    const next =
+      trigger && chevron
+        ? Math.round(chevron.getBoundingClientRect().right - trigger.getBoundingClientRect().right + 6)
+        : 0;
+    setOffset((prev) => (prev === next ? prev : next));
+  }, []);
+  return (
+    <DropdownMenuSubContent
+      ref={ref}
+      sideOffset={offset ?? 0}
+      // Unseen for the one frame before the offset lands.
+      style={offset === null ? { ...style, opacity: 0 } : style}
+      {...props}
+    />
+  );
 }
 
 export function PlusMenuNoResults({ query }: { query: string }) {
@@ -101,7 +129,6 @@ const SEARCH_LABELS: Record<string, string> = {
   images: "Images",
   characters: "Chat with a character",
   permissions: "Tool permissions",
-  composerSettings: "Composer settings",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -125,7 +152,6 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   projects: "folder workspace",
   characters: "persona roleplay character",
   permissions: "sandbox approve access",
-  composerSettings: "settings preferences reorder customize menu",
 };
 
 /** Whether a row's label or keywords contain every typed word. Descriptions are left out: their
@@ -150,7 +176,7 @@ export function usePlusToggle(): (on: boolean) => boolean {
 
 const ITEM_SELECT = "menu.itemSelect";
 const FIRST_RESULT =
-  '[role="menuitem"]:not([data-disabled]):not(.plus-menu-footer-item)';
+  '[role="menuitem"]:not([data-disabled]):not(.plus-customize-btn)';
 
 /** Typing with the panel open searches it, the query showing in the composer as ChatGPT's does.
  *  Picking a result takes the query back out; closing without one leaves it there as typed. */
@@ -235,6 +261,14 @@ export function usePlusMenuSearch(
       const update = () => {
         const below = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 1;
         content.toggleAttribute("data-more-below", below);
+        // A heading is stuck once rows have scrolled under it; only then does it cast a fade.
+        const top = viewport.getBoundingClientRect().top;
+        for (const heading of viewport.querySelectorAll<HTMLElement>(".plus-menu-section")) {
+          heading.toggleAttribute(
+            "data-stuck",
+            viewport.scrollTop > 0 && heading.getBoundingClientRect().top <= top + 1,
+          );
+        }
       };
       update();
       viewport.addEventListener("scroll", update, { passive: true });
@@ -283,6 +317,8 @@ const PANEL_GAP = 5;
 
 export interface PlusMenuPlacement {
   width: number;
+  /** The composer's own corner, so the two read as one family. */
+  radius: string;
   sideOffset: number;
   alignOffset: number;
 }
@@ -297,6 +333,7 @@ function measurePlacement(
   const s = surface.getBoundingClientRect();
   return {
     width: Math.round(s.width),
+    radius: getComputedStyle(surface).borderTopLeftRadius,
     alignOffset: Math.round(s.left - a.left),
     sideOffset: Math.round(
       (side === "top" ? a.top - s.top : s.bottom - a.bottom) + PANEL_GAP,
@@ -319,6 +356,7 @@ export function usePlusMenuPlacement(
         prev &&
         next &&
         prev.width === next.width &&
+        prev.radius === next.radius &&
         prev.sideOffset === next.sideOffset &&
         prev.alignOffset === next.alignOffset
           ? prev
@@ -339,28 +377,30 @@ export function usePlusMenuPlacement(
 }
 
 /** Composer settings on the left, key hints on the right. */
-/** Composer settings as a row of the Chat section; More used to carry it. */
-export function PlusComposerSettingsItem() {
-  const t = useT();
-  return (
-    <DropdownMenuItem
-      onSelect={() =>
-        useSettingsDialogStore.getState().openDialog("chat", {
-          scrollTarget: "chat-menu",
-        })
-      }
-    >
-      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-      <PlusItemText label={t("composerSettings.settings")} description="Reorder this menu" />
-    </DropdownMenuItem>
-  );
-}
-
-/** ChatGPT's quiet hint line at the bottom of the panel. */
+/** ChatGPT's quiet hint line ending the list, then the dock pinned to the panel's bottom edge:
+ *  the more-below fade and a small Customize button in the corner. */
 export function PlusMenuFooter() {
+  const t = useT();
+  const label = t("composerSettings.settings");
   return (
-    <div className="plus-menu-footer" aria-hidden="true">
-      Type to search features
-    </div>
+    <>
+      <div className="plus-menu-footer" aria-hidden="true">
+        Type to search features
+      </div>
+      <div className="plus-menu-dock">
+        <DropdownMenuItem
+          className="plus-customize-btn"
+          aria-label={label}
+          title={label}
+          onSelect={() =>
+            useSettingsDialogStore.getState().openDialog("chat", {
+              scrollTarget: "chat-menu",
+            })
+          }
+        >
+          <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+        </DropdownMenuItem>
+      </div>
+    </>
   );
 }

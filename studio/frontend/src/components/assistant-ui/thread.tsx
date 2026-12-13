@@ -540,7 +540,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
-  PlusComposerSettingsItem,
+  PlusSubContent,
   PlusMenuNoResults,
   PlusMenuQueryContext,
   PlusMenuSection,
@@ -7618,7 +7618,7 @@ const ComposerToolsMenu: FC<{
           <HugeiconsIcon icon={BookmarkIcon} strokeWidth={2} />
           <PlusItemText label="Saved prompts" description={PLUS_ITEM_DESCRIPTIONS.savedPrompts} />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent
+        <PlusSubContent
           collisionPadding={16}
           className="unsloth-plus-menu w-[calc(208px*var(--ui-space-scale,1))]"
         >
@@ -7642,7 +7642,7 @@ const ComposerToolsMenu: FC<{
           <DropdownMenuItem onSelect={() => setPromptStorageOpen(true)}>
             All saved prompts…
           </DropdownMenuItem>
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
     compareChat: (
@@ -7666,7 +7666,7 @@ const ComposerToolsMenu: FC<{
             }
           />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent
+        <PlusSubContent
           collisionPadding={16}
           className="unsloth-plus-menu w-[calc(208px*var(--ui-space-scale,1))]"
         >
@@ -7697,7 +7697,7 @@ const ComposerToolsMenu: FC<{
               });
             }}
           />
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
     projects: (
@@ -7706,7 +7706,7 @@ const ComposerToolsMenu: FC<{
           <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
           <PlusItemText label="Projects" description={PLUS_ITEM_DESCRIPTIONS.projects} />
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
+        <PlusSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
           <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
             New project
@@ -7727,7 +7727,7 @@ const ComposerToolsMenu: FC<{
               No recent projects
             </DropdownMenuItem>
           )}
-        </DropdownMenuSubContent>
+        </PlusSubContent>
       </DropdownMenuSub>
     ),
     characters: (
@@ -7755,12 +7755,10 @@ const ComposerToolsMenu: FC<{
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id, itemLabel(id));
   const toolPlusItems = sections.tools.filter((id) => id !== "deepResearch" && visible(id));
   const chatPlusItems = sections.chat.filter(visible);
-  const settingsShown = shows("composerSettings");
   const noResults =
     !!query &&
     toolPlusItems.length === 0 &&
     chatPlusItems.length === 0 &&
-    !settingsShown &&
     !["addFiles", "library", "webSearch", "tools"].some((key) => shows(key)) &&
     !(deepResearchWithTools && shows("deepResearch")) &&
     !(imageToolShown && shows("images")) &&
@@ -7807,7 +7805,11 @@ const ComposerToolsMenu: FC<{
         alignOffset={placement?.alignOffset ?? 0}
         // Pinned over the composer like ChatGPT's: a flip would land it on the composer, so it scrolls instead.
         avoidCollisions={!placement}
-        style={placement ? { width: placement.width } : undefined}
+        style={
+          placement
+            ? ({ width: placement.width, "--plus-radius": placement.radius } as CSSProperties)
+            : undefined
+        }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
         onKeyDown={search.onKeyDown}
@@ -7930,13 +7932,12 @@ const ComposerToolsMenu: FC<{
         {toolPlusItems.map((id) => (
           <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
         ))}
-        {query || (chatPlusItems.length === 0 && !settingsShown) ? null : (
+        {query || chatPlusItems.length === 0 ? null : (
           <PlusMenuSection>Chat</PlusMenuSection>
         )}
         {chatPlusItems.map((id) => (
           <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
         ))}
-        {settingsShown ? <PlusComposerSettingsItem /> : null}
         </PlusMenuQueryContext.Provider>
         <PlusMenuFooter />
       </DropdownMenuContent>
