@@ -80,28 +80,56 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
         elif isinstance(record.get("$patch"), dict):
             patch = record["$patch"]
             ids = list(messages)
-            touched = [str(r) for r in patch.get("removeIds") or [] if str(r) in messages]
-            for removed in touched:
-                messages.pop(removed)
-            target = messages.get(str(patch.get("id")))
-            if (
-                target is not None
-                and "content" in patch
-                and patch["content"] != target.get("content")
-            ):
-                target["content"] = patch["content"]
-                touched.append(str(patch.get("id")))
-            if touched:
-                rewrite(set(ids[: min(ids.index(t) for t in touched)]))
-            if target is not None:
+            touched = []
+
+            def apply(update: dict) -> None:
+                target_id = str(update.get("id"))
+                target = messages.get(target_id)
+                if target is None:
+                    return
+                changed = False
+                if "content" in update and update["content"] != target.get("content"):
+                    target["content"] = update["content"]
+                    changed = True
                 results = {
                     str(c.get("id")): c.get("result")
-                    for c in patch.get("toolCalls") or []
-                    if isinstance(c, dict)
+                    for c in update.get("toolCalls") or []
+                    if isinstance(c, dict) and "result" in c
                 }
                 for call in target.get("toolCalls") or []:
-                    if isinstance(call, dict) and str(call.get("id")) in results:
-                        call["result"] = results[str(call.get("id"))]
+                    call_id = str(call.get("id")) if isinstance(call, dict) else ""
+                    if call_id in results and call.get("result") != results[call_id]:
+                        call["result"] = results[call_id]
+                        changed = True
+                if changed:
+                    touched.append(target_id)
+
+            if patch.get("id") is not None:
+                apply(patch)
+            updates = patch.get("updates")
+            for update in updates if isinstance(updates, list) else []:
+                if isinstance(update, dict) and update.get("id") is not None:
+                    apply(update)
+            removed = [str(r) for r in patch.get("removeIds") or [] if str(r) in messages]
+            touched.extend(removed)
+            for target_id in removed:
+                messages.pop(target_id)
+            if touched:
+                rewrite(set(ids[: min(ids.index(target_id) for target_id in touched)]))
+            if isinstance(patch.get("orderIds"), list):
+                order = [str(target_id) for target_id in patch["orderIds"]]
+                ordered = [
+                    (target_id, messages[target_id]) for target_id in order if target_id in messages
+                ]
+                ordered_ids = {target_id for target_id, _ in ordered}
+                prefix = [
+                    (target_id, message)
+                    for target_id, message in messages.items()
+                    if target_id not in ordered_ids
+                ]
+                if [target_id for target_id, _ in [*prefix, *ordered]] != list(messages):
+                    messages = dict([*prefix, *ordered])
+                    rewrite({target_id for target_id, _ in prefix})
         elif "sessionId" in record:
             meta.update(record)
         elif record.get("id") is not None:
