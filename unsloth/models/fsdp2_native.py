@@ -5332,7 +5332,6 @@ def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     saved = state.get("param_groups", [])
     if type(optimizer) in (torch.optim.Adam, torch.optim.AdamW):
-        # Only the writer (AdamW4bit, embedding_bits = 32) split the embeddings off.
         if not any(g.get("optim_bits") == 32 for g in saved):
             return state
     else:
@@ -5396,8 +5395,7 @@ def native_load_optimizer(
     trainer = None,
 ):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
-    directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice).
-    `trainer` lets a one-GPU (positional) file whose embedding groups differ be regrouped first."""
+    directory written by native_save_optimizer_sharded is read sharded instead."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
 
     state = path_or_state
@@ -5426,7 +5424,6 @@ def native_load_optimizer(
         ):
             remap = {"embedding_numels": _adamw_4bit().embedding_numels(trainer.model)}
         if remap is not None:
-            # embedding_bits changed to or from 32: map positions to live groups before naming them.
             state = _remap_embedding_bits(trainer, inner, state, **remap)
             positional_origins = inner.__dict__.pop("_unsloth_portable_groups", None)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
@@ -5518,7 +5515,6 @@ def native_load_optimizer(
     _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     if positional_origins is not None:
-        # The scheduler still holds one entry per saved group.
         inner.__dict__["_unsloth_embedding_origins"] = positional_origins
     return state
 
