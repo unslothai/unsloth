@@ -24,7 +24,6 @@ FIXTURE = Path(__file__).parent / "fixtures" / "fake_engine_server.py"
 
 @pytest.fixture(autouse = True)
 def _no_search_beyond_the_test_cache(monkeypatch):
-    # Catalog launches also search this machine's caches, where a real Qwen4 copy would be hashed.
     from core.inference import model_cache_search
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: None)
 

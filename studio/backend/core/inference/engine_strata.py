@@ -99,7 +99,6 @@ def qwen4_catalog_build(model, gguf_file):
 
 
 def is_qwen4_catalog_selection(model, variant) -> bool:
-    """A repo id and quant that Strata loads through its catalog, never from a local path."""
     return (
         isinstance(model, str)
         and model.lower() == QWEN4_REPO.lower()
@@ -216,7 +215,6 @@ def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancell
 
 
 def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
-    """Both shards at their pinned sizes, not an unfinished download. Hashes are checked on link."""
     from hub.utils.gguf_sources import cached_gguf_source_partial
 
     first = snapshot / gguf_file
@@ -232,7 +230,6 @@ def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
 
 
 def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | None:
-    """First complete copy in another cache or scan folder, within the search's time budget."""
     from core.inference.model_cache_search import find_in_hub_caches
     from hub.utils.gguf import iter_hf_cache_snapshots
 

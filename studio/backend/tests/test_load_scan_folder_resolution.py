@@ -277,7 +277,6 @@ def test_strata_loads_its_catalog_builds_by_repo_id(
 
 
 def test_strata_other_qwen4_quants_resolve_to_the_active_cache_copy(roots, monkeypatch):
-    # The picker sends every Qwen4 quant by repo id on Strata; only catalog builds stay remote.
     active, _scan = roots
     repo = "unsloth/Qwen4-35B-A3B-GGUF"
     snapshot = str(active / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc")
