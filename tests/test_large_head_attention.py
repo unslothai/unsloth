@@ -33,8 +33,10 @@ def _load():
 
 
 LH = _load()
-_SM80 = has_real_cuda() and torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8
-_ROCM = has_real_cuda() and torch.version.hip is not None and LH._rocm_arch_allowed(0)
+_SM80 = (
+    has_real_cuda() and not LH._is_rocm_torch(torch) and torch.cuda.get_device_capability()[0] >= 8
+)
+_ROCM = has_real_cuda() and LH._is_rocm_torch(torch) and LH._rocm_arch_allowed(0)
 _ENGAGES = _SM80 or _ROCM
 
 
@@ -1151,7 +1153,7 @@ def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
 # ROCm gfx11/gfx12 pass the major >= 9 check and have TensorDescriptor, so HIP is excluded explicitly.
 _TMA = (
     has_real_cuda()
-    and torch.version.hip is None
+    and not LH._is_rocm_torch(torch)
     and LH.TensorDescriptor is not None
     and torch.cuda.get_device_capability()[0] >= 9
 )
