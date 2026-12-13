@@ -241,6 +241,10 @@ def _library() -> Any:
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
         except Exception as exc:  # noqa: BLE001 - no compiler / no MPS: the torch loop
+            if _is_oom(exc):
+                # transient memory pressure: stay unresolved so a later call can still validate the kernel
+                _LIB[0] = None
+                raise
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None

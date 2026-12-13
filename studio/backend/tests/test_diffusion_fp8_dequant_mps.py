@@ -353,6 +353,28 @@ def test_traced_fake_or_mode_calls_never_launch(monkeypatch, how):
     assert lib.calls == 1
 
 
+@pytest.mark.parametrize("stage", ["compile", "self_check"])
+def test_oom_while_resolving_propagates_and_retries(monkeypatch, stage):
+    oom = getattr(torch, "OutOfMemoryError", RuntimeError)
+    lib = _Recorder()
+
+    def boom(*a, **k):
+        raise oom("MPS backend out of memory")
+
+    if stage == "compile":
+        monkeypatch.setattr(torch.mps, "compile_shader", boom, raising = False)
+    else:
+        monkeypatch.setattr(torch.mps, "compile_shader", lambda src: lib, raising = False)
+        monkeypatch.setattr(mk, "_self_check", boom)
+    with pytest.raises(oom):
+        mk._library()
+    assert mk.status()["compiled"] is None and mk.status()["reason"] is None
+    monkeypatch.setattr(torch.mps, "compile_shader", lambda src: lib, raising = False)
+    monkeypatch.setattr(mk, "_self_check", lambda: None)
+    assert mk._library() is lib  # memory back: the kernel resolves instead of staying off
+    assert mk.status()["compiled"] is True
+
+
 def test_no_compiler_declines(monkeypatch):
     monkeypatch.setattr(mk, "eligible", lambda *a: True)
     monkeypatch.delattr(torch.mps, "compile_shader", raising = False)
