@@ -548,6 +548,7 @@ def _saved_float32_bytes(fn):
 def test_int4_trainable_vocabulary_weight_recomputed_in_row_blocks(monkeypatch, memo_mode):
     # Full fine-tuning trains the lm_head: torchao's bf16 INT4 path saves float32 copies of the whole weight.
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", memo_mode)
+    monkeypatch.setenv("UNSLOTH_QAT_TRAINABLE_RECOMPUTE", "1")
     quantizer, rows = _int4_quantizer(monkeypatch)
     quantizer.__dict__["_unsloth_qat_weight_memo"] = memo._WeightMemo()
     torch.manual_seed(0)
@@ -571,3 +572,29 @@ def test_int4_trainable_vocabulary_weight_recomputed_in_row_blocks(monkeypatch, 
     assert torch.equal(grad, ref_grad)
     # One replay per block in backward (autograd visits them in reverse).
     assert sorted(rows[len(forward_rows) :]) == sorted(forward_rows)
+
+
+def test_int4_trainable_recompute_only_when_memory_is_short(monkeypatch):
+    # The replay costs a second fake quantization per step: by default only once the temporaries would not fit.
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    monkeypatch.delenv("UNSLOTH_QAT_TRAINABLE_RECOMPUTE", raising = False)
+    quantizer, rows = _int4_quantizer(monkeypatch)
+    w = torch.nn.Parameter(torch.randn(32768, 256, dtype = torch.bfloat16))
+    need = 2 * 4 * 4 * w.numel()
+    headroom = [need]
+    monkeypatch.setattr(memo, "_headroom", lambda device: headroom[0])
+    quantizer(w)
+    assert rows == [32768]
+    rows.clear()
+    headroom[0] = need - 1
+    quantizer(w)
+    assert len(rows) > 1 and sum(rows) == w.shape[0]
+    # Stays on for the rest of the run, also once the lower peak leaves room again.
+    rows.clear()
+    headroom[0] = 10 * need
+    quantizer(w)
+    assert len(rows) > 1
+    monkeypatch.setenv("UNSLOTH_QAT_TRAINABLE_RECOMPUTE", "0")
+    rows.clear()
+    quantizer(w)
+    assert rows == [32768]

@@ -435,6 +435,41 @@ def _memo_forward(quantizer, w, forward):
     return out
 
 
+_RECOMPUTE_ENV = "UNSLOTH_QAT_TRAINABLE_RECOMPUTE"
+_RECOMPUTED = "_unsloth_qat_trainable_recompute"
+
+
+def _headroom(device):
+    """Bytes this process can still allocate on device (host: available RAM), None if unknown."""
+    if device.type == "cpu":
+        try:
+            import psutil
+            return psutil.virtual_memory().available
+        except Exception:
+            return None
+    stats = _device_stats(device)
+    if stats is None:
+        return None
+    free, _, reserved, allocated, _ = stats
+    return free + reserved - allocated
+
+
+def _recompute_trainable(quantizer, w):
+    """Whether a trainable weight's fake quantization is recomputed per row block in backward.
+    auto (default): once the four float32 temporaries torchao saves for backward would not fit in twice
+    over, then for the rest of the run, since the replay costs a second fake quantization per step."""
+    mode = os.environ.get(_RECOMPUTE_ENV, "auto").strip().lower()
+    if mode in ("0", "false", "off"):
+        return False
+    if mode in ("1", "true", "on") or quantizer.__dict__.get(_RECOMPUTED, False):
+        return True
+    headroom = _headroom(w.device)
+    if headroom is None or headroom >= 2 * 4 * 4 * w.numel():
+        return False
+    quantizer.__dict__[_RECOMPUTED] = True
+    return True
+
+
 def _patch_quantizer_class(cls):
     """Class-level forward wrapper: one function for every instance, so a torch.compile trace sees the
     original forward (no per-instance guard or recompile) and eager calls of uncached instances pass through."""
@@ -469,6 +504,8 @@ def _patch_quantizer_class(cls):
         ):
             return forward(self, w)
         rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        if trainable and not _recompute_trainable(self, w):
+            return forward(self, w)
         if trainable:
             # Full fine-tuning: autograd would keep those float32 temporaries until backward. Recompute them
             # per row block instead; the gradient through scale, clamp and rounding is the same per row.
