@@ -677,8 +677,7 @@ def _key(kernel, device, args, constexprs):
         ],
     )
     if _HIP:
-        # HIP also specializes each tensor on storage under 2 GiB (32-bit buffer offsets): a binary built for a
-        # small weight must not serve a 2 GiB+ weight or moment, whose tail it could not address.
+        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail
         key += tuple(
             a.untyped_storage().size() < _INT32 for a in args if isinstance(a, torch.Tensor)
         )
