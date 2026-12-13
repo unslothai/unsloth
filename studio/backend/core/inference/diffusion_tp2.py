@@ -589,6 +589,9 @@ class HostSwap:
         self._read_done: list = [None, None]
         # the add that last read tmp[c], recorded on the stream that ran it (the caller's stream can change)
         self._add_done: list = [None, None]
+        from .host_pinning import host_pinning_allowed
+
+        self.pin = all(host_pinning_allowed(d) for d in self.devices)
 
     def _bufs(self, n: int, dtype: Any) -> tuple:
         import torch
@@ -600,7 +603,7 @@ class HostSwap:
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
             # publish only after all four allocate: a scratch OOM must not leave a host-only key (KeyError on retry)
-            host = [torch.empty(n, dtype = dtype, pin_memory = True) for _ in self.devices]
+            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]

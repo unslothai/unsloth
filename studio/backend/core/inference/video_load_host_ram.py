@@ -126,14 +126,14 @@ def pin_room_reserve_mib(
     return max(reserve, int(pin_reserve_mib))
 
 
-def _pin_gate_reserve_mib() -> Optional[int]:
+def _pin_gate_reserve_mib(device: Any = None) -> Optional[int]:
     """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on this device
     (integrated GPU), or unreadable."""
     try:
         from . import diffusion_memory as dm
         from .host_pinning import host_pinning_allowed
 
-        if dm._pin_mode() != "auto" or not host_pinning_allowed():
+        if dm._pin_mode() != "auto" or not host_pinning_allowed(device):
             return None
         total = dm._host_ram_capacity_mib()
         if total is None:
@@ -157,9 +157,13 @@ def _inductor_default_threads() -> Optional[int]:
         return None
 
 
-def cap_compile_workers(pipe: Any, logger: Any = None) -> Optional[int]:
+def cap_compile_workers(
+    pipe: Any,
+    logger: Any = None,
+    device: Any = None,
+) -> Optional[int]:
     """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
-    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). Never raises."""
+    set, or None when Inductor's count fits. Never raises."""
     global _capped_to, _original_threads
     try:
         if _env_off(COMPILE_POOL_HOST_RAM_ENV):
@@ -188,7 +192,7 @@ def cap_compile_workers(pipe: Any, logger: Any = None) -> Optional[int]:
             reserve = pin_room_reserve_mib(
                 available_mib = available,
                 largest_pending_mib = largest,
-                pin_reserve_mib = _pin_gate_reserve_mib(),
+                pin_reserve_mib = _pin_gate_reserve_mib(device),
                 host_reserve_mib = reserve,
             )
         cap = compile_workers_for_host(
