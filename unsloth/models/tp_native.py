@@ -4641,7 +4641,8 @@ def vocab_parallel_cross_entropy(
     recomputed in backward (one 1/tp chunk per rank); returns sum over valid tokens / n_items
     (mean if None), same on all tp ranks; hidden_states [..., hidden], labels [...]; shift=True
     shifts labels here. recompute=False keeps each chunk's local (1/tp) logits for backward instead of
-    replaying the projection: no second matmul, at the cost of holding the local logits."""
+    replaying the projection: no second matmul, at the cost of one fp32 local logit tile per chunk
+    (two with logit_softcapping, whose tanh saves its output)."""
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
