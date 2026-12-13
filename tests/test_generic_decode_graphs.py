@@ -517,8 +517,6 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
 
 
 def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
-    # An RL loop invalidates the state every step (adapters / weights change): a key whose capture raised
-    # (host copy inside the step) must not be captured again, and the rest of the call skips the key build.
     resets = []
     monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
     host.fail = True
@@ -536,10 +534,9 @@ def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatc
         assert torch.equal(eager, _generate(llama, ids, mask, True))
     s = GG.stats(llama)
     assert s["captures"] == 0 and len(resets) == 1 and len(s["capture_errors"]) == 1, (resets, s)
-    # One key build per graphed call (the step that finds the failed key), not one per decode step.
     assert len(keys) == 2, keys
     host.fail = False
-    # A fresh state (another model / process) still captures.
+    # _both drops the model's state, so the failed key is forgotten and captures again.
     assert _both(llama, ids, mask)["captures"] == 1
 
 

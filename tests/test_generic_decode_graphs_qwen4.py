@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decode CUDA graphs for Qwen4 (qwen4_moe): linear-attention layers that size 3 state slots and fill only
-some, plus full-attention StaticCompressedLayers holding the QSA indexer's compressed streams. Host
-stand-in backend; the real-CUDA variant is gpu-marked."""
-
 import contextlib
 import os
 import sys
@@ -30,7 +26,6 @@ def host(monkeypatch):
 
 
 def test_linear_reason_ignores_unused_state_slots(host):
-    # Qwen4 layout: 3 slots, slot 0 filled by prefill, slots 1-2 never used by this layer.
     conv, rec = torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4)
     layer = types.SimpleNamespace(
         conv_states = {0: conv, 1: None, 2: None},
@@ -40,13 +35,11 @@ def test_linear_reason_ignores_unused_state_slots(host):
         is_recurrent_states_initialized = {0: True, 1: False, 2: False},
     )
     assert GG._linear_reason(layer) is None
-    # A used conv slot that has not taken its prefill is still refused.
     layer.conv_states[1] = torch.zeros(1, 2, 3)
     layer.is_conv_states_initialized[1] = True
     assert GG._linear_reason(layer) == "uninitialized layer"
     layer.has_previous_state[1] = True
     assert GG._linear_reason(layer) is None
-    # Nothing used yet (before prefill).
     empty = types.SimpleNamespace(
         conv_states = {0: None},
         recurrent_states = {0: None},
@@ -138,7 +131,7 @@ def _ids(
 
 
 def _compressed(layer):
-    # Read here, not via the module helper, so the replay tests fail on behaviour where it is missing.
+    # Independent of GG._compressed_states, so the replay tests catch a helper that drops streams.
     out = []
     for name in ("compressed_states", "compression_tails"):
         streams = layer.__dict__.get(name) or {}
@@ -213,7 +206,6 @@ def test_qwen4_cache_reason(host, model):
     ids, mask = _ids(1)
     with torch.inference_mode():
         model(input_ids = ids, attention_mask = mask, past_key_values = cache, use_cache = True)
-    # Unused linear state slots stay False after prefill; the layer is still ready.
     assert any(
         not all(l.has_previous_state.values())
         for l in cache.layers
