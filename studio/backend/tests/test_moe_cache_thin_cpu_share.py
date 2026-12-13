@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thin expert cache behind a PCIe 4 x8 class link: Auto computes most misses on the CPU."""
-
 from __future__ import annotations
 
 import json
@@ -24,19 +22,14 @@ import core.inference.llama_cpp as lc  # noqa: E402
 @pytest.mark.parametrize(
     "share, link, threads, max_share, expected",
     [
-        # RTX 3070 8 GB, PCIe 4 x8, 7 decode threads: Qwen4-35B-A3B UD-Q4_K_XL (12-14%), Inkling-2-Mini (22-25%).
         (0.12, 15.75, 7, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, True),
         (0.23, 15.75, 7, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP, True),
         (0.10, 7.88, 6, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, True),
-        # Qwen4 above its weak-link bound (UD-IQ3_XXS 20-22% lost 12% d0; RTX 3080 Q4 21-22% unmeasured).
         (0.21, 15.75, 8, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
         (0.25, 15.75, 8, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP, False),
-        # No measured bound for this architecture.
         (0.10, 15.75, 8, None, False),
-        # A PCIe 4 x16 / PCIe 5 link uploads misses fast enough.
         (0.10, 31.5, 16, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
         (0.10, 63.0, 16, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
-        # Too few threads to take the misses.
         (0.10, 15.75, 4, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
         (None, 15.75, 8, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
         (0.10, None, 8, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE, False),
@@ -117,7 +110,6 @@ def test_kill_switch_uploads_every_miss(plans):
     argv = plans["off"]
     assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert _share(argv) is None
-    # Only the share flag moves.
     on = H.normalize(plans["q4"], None)
     i = on.index("--moe-cache-cpu-share")
     del on[i : i + 2]

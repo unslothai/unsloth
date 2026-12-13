@@ -9605,15 +9605,11 @@ _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 # Opt-in only (#22937): on PCIe 3 a full share cut decode 15-30%; CPU-computed misses are never cached.
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Auto's share for a thin cache behind a PCIe 4 x8 class link: only a small part of the routed experts fits the cache,
-# and uploading every miss bounds decode. RTX 3070 8 GB, PCIe 4 x8 (7.1 GB/s measured), 7 decode threads, 75% of the
-# misses on the CPU vs none: Qwen4-35B-A3B UD-Q4_K_XL (12-14% projected, 77.5% hits) decoded 1.34x d0 / 1.36x 16K /
-# 1.53x chat, Inkling-2-Mini UD-Q4_K_XL (22-25%, 79% hits) 1.73x / 1.81x / 1.71x, 8K prefill flat (A/A within 1%).
-# Shares 0.5 and 1 won less (1.19x / 1.03x d0). Qwen4 UD-IQ3_XXS on the same box (20-22%, 87.6% hits) lost 12% d0, so
-# the bound is the weak-link share (Qwen4 15%, the Inkling-2 loop 25%) and I-quant experts keep uploading every miss.
+# 0.75 measured on RTX 3070 / PCIe 4 x8: decode 1.3-1.8x vs no share; 0.5 and 1 won less.
 _MOE_CACHE_THIN_CPU_SHARE = "0.75"
 _MOE_CACHE_THIN_MAX_GBPS = 16.0
 _MOE_CACHE_THIN_MIN_DECODE_THREADS = 6
+# I-quants lost 12% decode with the share (Qwen4 UD-IQ3_XXS), so they keep uploading every miss.
 _MOE_CACHE_THIN_IQUANT_RE = re.compile(r"(?<![a-z0-9])iq[1-4]", re.IGNORECASE)
 
 
@@ -9623,7 +9619,6 @@ def _thin_cache_takes_cpu_share(
     decode_threads: Optional[int],
     max_share: Optional[float],
 ) -> bool:
-    """Whether Auto computes most cache misses on the CPU: a thin cache behind a link of PCIe 4 x8 or slower."""
     return (
         resident_share is not None
         and max_share is not None

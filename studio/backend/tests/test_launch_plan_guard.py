@@ -107,11 +107,7 @@ def test_every_cell_launches(plan):
 
 
 def test_no_default_moe_cache_cpu_share(plan):
-    """#22404 / #22522 put --moe-cache-cpu-share 1 on PCIe 3 links: decode fell to 0.40-0.70x. Opt-in only (#22968).
-
-    The one default: a 0.75 share for a thin cache on a CUDA Linux card of 10 GB or less behind a link of PCIe 4 x8 /
-    PCIe 3 x16 or slower (RTX 3070 8 GB, PCIe 4 x8: Qwen4 Q4 decode 1.34x, Inkling-2-Mini 1.73x).
-    """
+    """Opt-in (#22968) except the thin-link default; share 1 on PCIe 3 cut decode to 0.40-0.70x (#22404, #22522)."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if "--moe-cache-cpu-share" not in argv and "LLAMA_ARG_MOE_CACHE_CPU_SHARE" not in env:
