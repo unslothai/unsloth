@@ -1040,8 +1040,7 @@ def _bnb_import(inner, state_dict):
     saved_groups = state_dict["param_groups"]
     torch.optim.Optimizer.load_state_dict(inner, {"state": {}, "param_groups": saved_groups})
     if not getattr(inner, "initialized", True):
-        # _import_state allocates now, before the first step would resolve per-module overrides (the Trainer's
-        # 32-bit embedding state for 8-bit Adam): resolve them first or the embedding gets 8-bit state.
+        # Resolve per-module overrides before _import_state allocates, or the embedding gets 8-bit state.
         inner.check_overrides()
     slots = [
         (group, p, gindex, pindex)
@@ -1384,8 +1383,6 @@ def _remap_embedding_bits(trainer, inner, state_dict):
 
 
 def _adam_backend_switch(inner, state_dict):
-    """A positional optimizer.pt of torch Adam written for a bitsandbytes Adam, or the reverse (8-bit or 32-bit,
-    bitsandbytes' wrapped state included); AMSGrad and one-moment states are not converted."""
     state = state_dict["state"]
     if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
         return False
@@ -1456,8 +1453,6 @@ def install_portable_resume(trainer):
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
                 if _adam_backend_switch(inner, state_dict):
-                    # Same optim, other backend (adamw_8bit on CPU with UNSLOTH_CPU_8BIT_OPTIMIZER toggled): each
-                    # loader would take the other's keys as is and the first step raises KeyError.
                     return _load_named(
                         trainer.model,
                         inner,
