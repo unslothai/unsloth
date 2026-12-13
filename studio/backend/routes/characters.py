@@ -60,6 +60,15 @@ class CharacterVoice(BaseModel):
     pitch: Optional[float] = Field(default = None, ge = 0, le = 2)
 
 
+class CharacterModel(BaseModel):
+    """The model a character speaks with: a local model id or a connection model id, plus its quant."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    id: Annotated[str, Field(max_length = 1000), NotBlank]
+    variant: Optional[ShortText] = None
+
+
 class CharacterFields(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -82,6 +91,7 @@ class CharacterFields(BaseModel):
     depthPrompt: Optional[DepthPrompt] = None
     characterBook: Optional[dict[str, Any]] = None
     voice: Optional[CharacterVoice] = None
+    model: Optional[CharacterModel] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -91,7 +101,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook", "voice"]] = Field(default_factory = list)
+    clear: list[Literal["depthPrompt", "characterBook", "voice", "model"]] = Field(
+        default_factory = list
+    )
 
 
 class PersonaCreate(BaseModel):
@@ -170,7 +182,9 @@ def _without_card(character: dict) -> dict:
     out["cardSpec"] = (
         cards.card_data(character["card"])[1] if isinstance(character.get("card"), dict) else None
     )
-    out["voice"] = (character.get("extensions") or {}).get(cards.VOICE_EXTENSION)
+    extensions = character.get("extensions") or {}
+    out["voice"] = extensions.get(cards.VOICE_EXTENSION)
+    out["model"] = extensions.get(cards.MODEL_EXTENSION)
     if "card" in character:
         # Only on a single read: a group start resolves their macros on the client.
         out["groupOnlyGreetings"] = chats.group_only_greetings(character)
@@ -193,15 +207,22 @@ def _with_normalized_book(fields: dict) -> dict:
     return fields
 
 
-def _with_voice(fields: dict, extensions: dict) -> dict:
-    """Moves a set or cleared ``voice`` into the character's extensions."""
-    if "voice" not in fields:
+_LOCAL_FIELDS = {"voice": cards.VOICE_EXTENSION, "model": cards.MODEL_EXTENSION}
+
+
+def _with_local_extensions(fields: dict, extensions: dict) -> dict:
+    """Moves a set or cleared ``voice`` or ``model`` into the character's extensions."""
+    if not _LOCAL_FIELDS.keys() & fields.keys():
         return fields
     fields = dict(fields)
-    voice = fields.pop("voice")
-    merged = {k: v for k, v in extensions.items() if k != cards.VOICE_EXTENSION}
-    if voice:
-        merged[cards.VOICE_EXTENSION] = {k: v for k, v in voice.items() if v not in (None, "")}
+    merged = dict(extensions)
+    for name, key in _LOCAL_FIELDS.items():
+        if name not in fields:
+            continue
+        value = fields.pop(name)
+        merged.pop(key, None)
+        if value:
+            merged[key] = {k: v for k, v in value.items() if v not in (None, "")}
     fields["extensions"] = merged
     return fields
 
@@ -235,7 +256,9 @@ def list_characters():
 
 @router.post("", status_code = 201)
 def create_character(payload: CharacterCreate):
-    fields = _with_voice(_with_normalized_book(payload.model_dump(exclude_none = True)), {})
+    fields = _with_local_extensions(
+        _with_normalized_book(payload.model_dump(exclude_none = True)), {}
+    )
     try:
         return _without_card(db.create_character(fields))
     except db.CharacterLimitReached as exc:
@@ -282,8 +305,10 @@ def update_character(character_id: str, payload: CharacterUpdate):
     fields = payload.model_dump(exclude_none = True, exclude = {"clear"})
     for cleared in payload.clear:
         fields[cleared] = None
-    if "voice" in fields:
-        fields = _with_voice(fields, _character_or_404(character_id).get("extensions") or {})
+    if _LOCAL_FIELDS.keys() & fields.keys():
+        fields = _with_local_extensions(
+            fields, _character_or_404(character_id).get("extensions") or {}
+        )
     updated = db.update_character(character_id, _with_normalized_book(fields))
     if updated is None:
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)
@@ -303,7 +328,7 @@ async def replace_character(
     request: Request,
     filename: str = Query("", max_length = 255),
 ):
-    """Overwrites the definition from a card file; id, chats, favorite and voice stay."""
+    """Overwrites the definition from a card file; id, chats, favorite, voice and model stay."""
     current = await asyncio.to_thread(_character_or_404, character_id)
     data = await read_limited_body(request, cards.MAX_CARD_BYTES, _TOO_LARGE)
     try:
@@ -312,9 +337,13 @@ async def replace_character(
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     fields = cards.character_fields(parsed)
     fields.pop("favorite", None)
-    voice = (current.get("extensions") or {}).get(cards.VOICE_EXTENSION)
-    if voice:
-        fields["extensions"] = {**fields.get("extensions", {}), cards.VOICE_EXTENSION: voice}
+    kept = {
+        key: value
+        for key in cards.LOCAL_EXTENSIONS
+        if (value := (current.get("extensions") or {}).get(key))
+    }
+    if kept:
+        fields["extensions"] = {**fields.get("extensions", {}), **kept}
     updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
     if updated is not None and parsed.avatar:
         updated = await asyncio.to_thread(

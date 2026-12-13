@@ -153,6 +153,40 @@ function useFramePortraitClass(): string {
   return cn(FRAME_PORTRAIT, FRAME_SHAPE[style]);
 }
 
+/** The model a reply was stamped with when its group mixes models; muted when the chat's model stood in. */
+function SpeakerModelBadge() {
+  const t = useT();
+  const model = useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" ? (meta.model ?? "") : "";
+  });
+  const fallback = useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" && meta.modelFallback === true;
+  });
+  if (!model) return null;
+  return (
+    <span
+      data-testid="reply-model"
+      data-fallback={fallback || undefined}
+      title={fallback ? t("characters.speakerModel.fallbackTip") : model}
+      className={cn(
+        "min-w-0 max-w-[calc(16rem*var(--ui-space-scale,1))] truncate rounded-full bg-muted px-2 text-ui-12 leading-5 text-muted-foreground",
+        fallback && "border border-dashed border-muted-foreground/40 bg-transparent",
+      )}
+    >
+      {model}
+    </span>
+  );
+}
+
+function useHasSpeakerModel(): boolean {
+  return useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" && Boolean(meta.model);
+  });
+}
+
 /** Wraps a reply in a character chat: portrait and name above the text, prefix stripping below. */
 export function CharacterReplyFrame({ children }: { children: ReactNode }) {
   const t = useT();
@@ -161,6 +195,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
   const speaker = useReplySpeaker();
   const thread = useCharacterChat();
   const aui = useAui();
+  const hasSpeakerModel = useHasSpeakerModel();
   if (!speaker) return <>{children}</>;
   const character = speaker.character;
   return (
@@ -203,7 +238,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
             </span>
             {timestamps ? <MessageTime /> : null}
             {/* With "Response model" on, the model shows after the time; the floating badge would sit on the name. */}
-            <MessageResponseModelBadge className="min-w-0" />
+            {hasSpeakerModel ? <SpeakerModelBadge /> : <MessageResponseModelBadge className="min-w-0" />}
           </>
         }
       >

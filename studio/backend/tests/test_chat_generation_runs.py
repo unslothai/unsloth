@@ -1142,6 +1142,20 @@ def test_a_speaker_record_is_validated():
         **fields, assistantRoleplay = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira"}
     )
     assert model.assistantRoleplay.speakerId == "mira"
+    mixed = CreateChatGenerationRun(
+        **fields,
+        assistantRoleplay = {
+            "kind": "reply",
+            "speakerId": "mira",
+            "speakerName": "Mira",
+            "model": "Qwen3-0.6B-GGUF (Q4_K_M)",
+            "modelFallback": True,
+        },
+    )
+    assert mixed.assistantRoleplay.model_dump(exclude_none = True)["model"] == (
+        "Qwen3-0.6B-GGUF (Q4_K_M)"
+    )
+    assert mixed.assistantRoleplay.modelFallback is True
 
 
 def _speaker_client():

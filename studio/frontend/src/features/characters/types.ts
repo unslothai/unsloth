@@ -56,6 +56,14 @@ export interface CharacterVoice {
   pitch?: number;
 }
 
+/** The model a character speaks with in a chat: a local model kept loaded, or a connection's model. */
+export interface CharacterModel {
+  /** A local checkpoint id, or a connection model id (`buildExternalModelId`). */
+  id: string;
+  /** A local GGUF's quant; unset matches any loaded quant of the repo. */
+  variant?: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -78,6 +86,7 @@ export interface Character {
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
   voice?: CharacterVoice | null;
+  model?: CharacterModel | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;
@@ -156,7 +165,16 @@ export interface CharacterChatSummary {
 export type RoleplayMessageMeta =
   | { kind: "opening" }
   | { kind: "turn"; speakerId: string }
-  | { kind: "reply"; speakerId: string; speakerName: string; greeting?: number; plan?: string[] };
+  | {
+      kind: "reply";
+      speakerId: string;
+      speakerName: string;
+      greeting?: number;
+      plan?: string[];
+      /** The model that wrote it, stamped when the speaker has a model of its own. */
+      model?: string;
+      modelFallback?: boolean;
+    };
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
 

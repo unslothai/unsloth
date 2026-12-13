@@ -38,6 +38,7 @@ export function blankDraft(): CharacterDraft {
     depthPrompt: null,
     characterBook: null,
     voice: null,
+    model: null,
   };
 }
 
@@ -49,6 +50,7 @@ export function draftOf(character: Character): CharacterDraft {
     name, description, personality, scenario, firstMes, alternateGreetings: [...alternateGreetings], mesExample,
     systemPrompt, postHistoryInstructions, creatorNotes, creator, characterVersion, tags: [...tags], talkativeness,
     favorite, depthPrompt, characterBook, voice: character.voice ? { ...character.voice } : null,
+    model: character.model?.id ? { ...character.model } : null,
   };
 }
 
@@ -90,7 +92,7 @@ export function toSavePayload(draft: CharacterDraft): {
   fields: CharacterPatch & { name: string };
   clear: NonNullable<CharacterPatch["clear"]>;
 } {
-  const { depthPrompt, characterBook, voice, ...rest } = draft;
+  const { depthPrompt, characterBook, voice, model, ...rest } = draft;
   const keepNote = Boolean(depthPrompt?.prompt.trim());
   const keepBook = Boolean(characterBook?.entries.length);
   const keepVoice = hasVoice(voice);
@@ -102,11 +104,13 @@ export function toSavePayload(draft: CharacterDraft): {
       ...(keepNote ? { depthPrompt } : {}),
       ...(keepBook ? { characterBook } : {}),
       ...(keepVoice ? { voice } : {}),
+      ...(model?.id ? { model } : {}),
     },
     clear: [
       ...(keepNote ? [] : (["depthPrompt"] as const)),
       ...(keepBook ? [] : (["characterBook"] as const)),
       ...(keepVoice ? [] : (["voice"] as const)),
+      ...(model?.id ? [] : (["model"] as const)),
     ],
   };
 }

@@ -14,6 +14,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
+  AiBrain01Icon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
@@ -29,6 +30,7 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
+import { SpeakerModelEditor } from "../components/editor/speaker-model-editor";
 import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
@@ -139,6 +141,10 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               greeting={draft.firstMes}
               onChange={(voice) => set("voice", voice)}
             />
+          </EditorSection>
+
+          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} defaultOpen={Boolean(draft.model?.id)}>
+            <SpeakerModelEditor model={draft.model} onChange={(model) => set("model", model)} />
           </EditorSection>
 
           <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
