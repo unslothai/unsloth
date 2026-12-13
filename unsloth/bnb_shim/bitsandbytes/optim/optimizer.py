@@ -314,17 +314,16 @@ class _PendingClip:
         self.records = records  # [(param, grad, grad._version)] at clip time
 
     def take(self, optimizer):
-        """The scale to fold into this step, or None. Gradients replaced since the clip (zero_grad after a skipped
-        step) drop it, as their scaled values would have been dropped; gradients changed in place since, or a
-        different set of gradients, get the multiply now and step as before."""
+        """The scale to fold into this step, or None. Gradients replaced or changed in place since the clip (zero_grad
+        after a step GradScaler skipped, with or without set_to_none) drop it, as their multiplied values were dropped;
+        the same unchanged gradients but a different set with gradients get the multiply now and step as before."""
+        if any(p.grad is not g or g._version != v for p, g, v in self.records):
+            self.records = []
+            return None
         current = {
             id(p) for group in optimizer.param_groups for p in group["params"] if p.grad is not None
         }
-        if any(p.grad is not g for p, g, _ in self.records):
-            return None
-        if current != {id(p) for p, _, _ in self.records} or any(
-            g._version != v for _, g, v in self.records
-        ):
+        if current != {id(p) for p, _, _ in self.records}:
             self.apply()
             return None
         return self.scale
@@ -392,11 +391,18 @@ def _defer_target(trainer, params, total_norm):
     if not isinstance(optimizer, torch.optim.Optimizer) or not optimizer.__dict__.get(_STEPS):
         return None
     # the step must be the routed one (its own pre-step hooks may read the gradients)
+    # instance-level steps allowed: torch's LR scheduler counter and the optimizer's own bound step (accelerate's
+    # GradScaler path stores it back after each step); anything else may read the gradients first
     own = vars(optimizer).get("step")
     if own is not None and not (
-        getattr(own, "_wrapped_by_lr_sched", False)
-        and getattr(own, "__wrapped__", None) is not None
-        and _unwrapped(getattr(own, "__wrapped__", None))
+        (
+            getattr(own, "_wrapped_by_lr_sched", False)
+            and _unwrapped(getattr(own, "__wrapped__", None))
+        )
+        or (
+            getattr(own, "__self__", None) is optimizer
+            and _unwrapped(getattr(own, "__func__", None))
+        )
     ):
         return None
     if not _unwrapped(type(optimizer).step):

@@ -125,19 +125,28 @@ def test_replaced_or_changed_grads_fall_back():
         p.grad = g
     opt.step()
     scale = torch.tensor(0.25, device = "cuda")
-    # changed in place after the clip: multiplied now, not folded
     for p, g in zip(params, _grads(params, 1, False)):
         p.grad = g
+    before = [p.grad.clone() for p in params]
+    folded = S.CLIP_FOLDED[0]
+    # a different set of gradients than the clip saw: multiplied now, not folded
+    opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
+        scale, [(p, p.grad, p.grad._version) for p in params[1:]]
+    )
+    S.flush_pending_clip(opt)
+    assert S.CLIP_FOLDED[0] == folded
+    assert torch.equal(params[0].grad, before[0])
+    for p, b in zip(params[1:], before[1:]):
+        assert torch.equal(p.grad, b * 0.25)
+    # changed in place since the clip (zero_grad(set_to_none = False) after a skipped step): dropped
     before = [p.grad.clone() for p in params]
     opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
         scale, [(p, p.grad, p.grad._version) for p in params]
     )
     params[0].grad.add_(0)
-    folded = S.CLIP_FOLDED[0]
     S.flush_pending_clip(opt)
-    assert S.CLIP_FOLDED[0] == folded
     for p, b in zip(params, before):
-        assert torch.equal(p.grad, b * 0.25)
+        assert torch.equal(p.grad, b)
     # replaced (zero_grad after a skipped step): dropped
     opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
         scale, [(p, p.grad, p.grad._version) for p in params]
