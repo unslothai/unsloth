@@ -6024,6 +6024,69 @@ def _dcp_export(optimizer):
         optimizer._unsloth_dcp_export = False
 
 
+def _decode_dcp_adamw4bit(root, state):
+    entries = state.get("state", {})
+    if not any(
+        isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
+    ):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
+    from ..optimizers.cpu_offload_step import (
+        _is_q4_entry,
+        _is_q8_blockwise_entry,
+        _q8_blockwise_dense,
+        float_moments,
+    )
+
+    params = _model_tensors_by_fqn(root)
+    codebook = _table()
+    for group in state["param_groups"]:
+        eps = group["eps"]
+        for name in group["params"]:
+            entry, p = entries.get(name), params.get(name)
+            if p is None:
+                continue
+            if _is_q4_entry(entry) and entry["m_codes"].dim() == 2:
+                # Sharded save: each row span keeps its own column scales.
+                entry = AdamW4bit._import_packed(p, entry, eps, codebook)
+                if not _is_dtensor(p) and "m_codes" in entry:
+                    entry = float_moments(entry, p.shape, eps)
+            elif _is_q4_entry(entry):
+                entry = float_moments(entry, p.shape, eps)
+            elif _is_q8_blockwise_entry(entry):
+                # Replicated save: a sharded target reads these codes as DTensors; gather them first.
+                entry = {k: v.full_tensor() if _is_dtensor(v) else v for k, v in entry.items()}
+                entry = _q8_blockwise_dense(entry, p.shape)
+            else:
+                continue
+            if _is_dtensor(p):
+                if "exp_avg" in entry and tuple(entry["exp_avg"].shape) == tuple(p.shape):
+                    from torch.distributed.tensor._utils import (
+                        compute_local_shape_and_global_offset,
+                    )
+
+                    size, offset = compute_local_shape_and_global_offset(
+                        p.shape, p.device_mesh, p.placements
+                    )
+                    rows = tuple(slice(o, o + n) for o, n in zip(offset, size))
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        entry[key] = entry[key][rows]
+                entry = AdamW4bit._export_shard(p, entry, group, codebook)
+            entries[name] = entry
+
+
+def _fill_amsgrad_max(state):
+    """AdamW4bit saves no AMSGrad max, which torch indexes when amsgrad is on: seed it from exp_avg_sq."""
+    entries = state.get("state", {})
+    for group in state.get("param_groups", []):
+        if not group.get("amsgrad"):
+            continue
+        for name in group["params"]:
+            entry = entries.get(name)
+            if isinstance(entry, dict) and "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
+
+
 def _per_shard_load_targets(optimizer, state, directory):
     keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
     if not keys:
@@ -6119,6 +6182,9 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     from .fsdp2_bnb_optim import rename_optimizer_state_for
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+        _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
     set_optimizer_state_dict(
@@ -6250,6 +6316,17 @@ def _match_saved_optimizer_keys(
                 continue
             if like is not None and tuple(like.shape) == tuple(size):
                 entry[name] = torch.empty_like(like, dtype = dtype)
+            elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and len(size) == 2
+                and hasattr(like, "placements")
+                and size[0] == like.shape[0]
+                and all(p.is_replicate() or p.is_shard(0) for p in like.placements)
+            ):
+                from torch.distributed.tensor import empty as dtensor_empty
+                entry[name] = dtensor_empty(
+                    size, dtype = dtype, device_mesh = like.device_mesh, placements = like.placements
+                )
             else:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
     return unstepped
