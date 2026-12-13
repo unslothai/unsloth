@@ -712,8 +712,7 @@ def build_text_encoder(
     encoder.requires_grad_(False)
     encoder.eval()
     if kept_int8:
-        # float16 only (a no-op otherwise), as the hosted int8 loader does: the unscaled int8 dot product overflows
-        # 65504 before the row scale is applied, and the whole conditioning reads inf / NaN.
+        # float16 only, like the hosted loader: the unscaled int8 dot product overflows 65504 into NaN conditioning.
         from .video_minimax_h3_te import scale_int8_weights_first
         scale_int8_weights_first(encoder, dtype)
         # Already quantized: the runtime text-encoder cast must leave it alone and report it as int8.
