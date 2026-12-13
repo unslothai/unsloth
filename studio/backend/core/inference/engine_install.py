@@ -976,8 +976,12 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             return None
         elif gpu_id is None:
             # No KFD (Windows): the OS inventory, which cannot name a selected GPU's target.
-            from utils.hardware.hardware import get_physical_gpu_inventory
-            devices = get_physical_gpu_inventory(block = wait).get("devices") or []
+            from utils.hardware import hardware
+
+            devices = hardware.get_physical_gpu_inventory(block = wait).get("devices") or []
+            if hardware._physical_gpu_inventory_cache is None:
+                # The first read runs in the background; until it lands, nothing names the cards.
+                return "Checking for a supported AMD GPU."
             arches = dict(
                 enumerate(
                     d.get("gfx") or _gfx_from_gpu_name(d.get("name") or "")
