@@ -209,3 +209,43 @@ def test_recent_exits_prune_oldest_first(monkeypatch):
     inference._prune_pending(now)
     assert "old" not in inference._RECENT_EXITS
     assert list(inference._RECENT_EXITS)[-1] == "new"
+
+
+def test_busy_slot_check_is_scoped_to_the_routed_llama_server(client, monkeypatch):
+    from core.inference import model_slots
+
+    extra = model_slots.ExtraSlot(llama = object(), orchestrator = None, account = "")
+    probed = []
+
+    async def fake_busy(backend):
+        probed.append(backend)
+        return 1
+
+    monkeypatch.setattr(inference, "_llama_busy_slots", fake_busy)
+    token = inference.routed_slot.set(extra)
+    try:
+        _cancel_and_leave(client, "on-extra")
+    finally:
+        inference.routed_slot.reset(token)
+    # An unrelated live request on the primary server must not confirm the extra server is idle.
+    with inference._TrackedCancel(threading.Event(), "primary", model = "m", kind = "completions"):
+        assert _state(client, "on-extra")["state"] == "cancelling"
+    assert probed[0] is extra.llama
+
+
+def test_second_exit_keeps_the_routed_slot(client, monkeypatch):
+    from core.inference import model_slots
+
+    extra = model_slots.ExtraSlot(llama = object(), orchestrator = None, account = "")
+    token = inference.routed_slot.set(extra)
+    try:
+        tracker = inference._TrackedCancel(
+            threading.Event(), "twice", model = "m", kind = "completions"
+        )
+        tracker.__enter__()
+    finally:
+        inference.routed_slot.reset(token)
+    tracker.event.set()
+    tracker.__exit__(None, None, None)
+    tracker.__exit__(None, None, None)
+    assert inference._RECENT_EXITS["twice"][1] is extra

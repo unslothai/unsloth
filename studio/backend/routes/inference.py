@@ -5636,7 +5636,7 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
-# Keyed requests that left Studio -> (time, llama backend, cancelled); a cancelled one's slot frees up to seconds later.
+# Keyed requests that left Studio -> (time, routed model slot, cancelled); a cancelled one's slot frees up to seconds later.
 _RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
 _RECENT_EXIT_TTL_S = 30.0
 
@@ -5687,6 +5687,7 @@ class _TrackedCancel:
             else None
         )
         self._slot = None
+        self._routed = None
 
     @classmethod
     def for_payload(
@@ -5716,6 +5717,8 @@ class _TrackedCancel:
             for k in self.keys:
                 if k and _PENDING_CANCELS.pop(k, None) is not None:
                     should_cancel = True
+        # Captured here: some paths exit twice, and the first exit clears self._slot.
+        self._routed = routed_slot.get()
         if self._active is not None:
             self._active.__enter__()
             self._slot = routed_slot.get()
@@ -5729,11 +5732,7 @@ class _TrackedCancel:
     def __exit__(self, *exc):
         with _CANCEL_LOCK:
             if self.keys:
-                exited = (
-                    time.monotonic(),
-                    self._slot.llama if self._slot is not None else _llama_cpp_backend,
-                    self.event.is_set(),
-                )
+                exited = (time.monotonic(), self._routed, self.event.is_set())
                 for k in self.keys:
                     _RECENT_EXITS[k] = exited
                     _RECENT_EXITS.move_to_end(k)
@@ -25003,6 +25002,14 @@ async def _llama_busy_slots(llama_backend) -> Optional[int]:
         return None
 
 
+def _live_requests_on(slot) -> int:
+    """Each model decodes on its own llama-server, so count only requests routed to the same one."""
+    if slot is not None:
+        with model_slots.lock:
+            return len(slot.generations)
+    return active_generations.count(None, model_slots.all_generations(), include_external = False)
+
+
 async def _cancel_id_state(cancel_id: str) -> dict:
     key = _account_cancel_key(cancel_id)
     with _CANCEL_LOCK:
@@ -25018,8 +25025,9 @@ async def _cancel_id_state(cancel_id: str) -> dict:
         state = "stopped"
         if exited is not None and exited[2]:
             # Slots are unlabeled, so more busy slots than live Studio requests means a dropped one still decodes.
-            busy = await _llama_busy_slots(exited[1])
-            if busy is not None and busy > active_generations.count(include_external = False):
+            slot = exited[1]
+            busy = await _llama_busy_slots(slot.llama if slot is not None else _llama_cpp_backend)
+            if busy is not None and busy > _live_requests_on(slot):
                 state = "cancelling"
             else:
                 with _CANCEL_LOCK:
