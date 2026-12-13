@@ -68,9 +68,13 @@ def test_trim_after_pin_switches(monkeypatch):
 
     calls = []
     monkeypatch.setattr(dm, "_resolve_host_memory_reclaimer", lambda: lambda: calls.append(1))
+    # RssAnon is read from Linux procfs; fixed readings keep the logged reduction host independent
+    readings = iter([5_000, 1_000])
+    monkeypatch.setattr(dm, "_rss_anon_mib", lambda: next(readings, None))
     monkeypatch.delenv(dm.PIN_HEAP_TRIM_ENV, raising = False)
     log = _Log()
     assert dm.trim_host_heap_after_pin(7 << 30, "UMT5EncoderModel", log) is True
+    assert "returned 4000 MiB of heap" in log.infos[0]
     assert calls == [1] and "after pinning UMT5EncoderModel" in log.infos[0]
     # the denoiser's first onload opens step 0 (the CUDA-graph race window): never trimmed there
     for name in ("WanTransformer3DModel", "QwenImageTransformer2DModel", "UNet2DConditionModel"):
@@ -81,6 +85,20 @@ def test_trim_after_pin_switches(monkeypatch):
     monkeypatch.setenv(dm.PIN_HEAP_TRIM_ENV, "0")
     assert dm.trim_host_heap_after_pin(4 << 30, "x", log) is False
     assert calls == []
+
+
+def test_trim_after_pin_reclaims_without_procfs(monkeypatch):
+    """Before: the switch test indexed the measured-reduction log, which a host without /proc/self/status (macOS,
+    Windows) never writes, so it failed there although the trim itself ran."""
+    import core.inference.diffusion_memory as dm
+
+    calls = []
+    monkeypatch.setattr(dm, "_resolve_host_memory_reclaimer", lambda: lambda: calls.append(1))
+    monkeypatch.setattr(dm, "_rss_anon_mib", lambda: None)
+    monkeypatch.delenv(dm.PIN_HEAP_TRIM_ENV, raising = False)
+    log = _Log()
+    assert dm.trim_host_heap_after_pin(7 << 30, "UMT5EncoderModel", log) is True
+    assert calls == [1] and log.infos == []
 
 
 @pytest.mark.parametrize(
