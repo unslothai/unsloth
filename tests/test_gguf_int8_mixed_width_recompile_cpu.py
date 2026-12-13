@@ -11,9 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Mixed GGUF files (Q4_K_M) on the int8 LoRA path: layers of one class differ only in a packed row width the int8
-kernels never read, so they must not compile the block once per width."""
-
 import contextlib
 
 import pytest
@@ -78,7 +75,6 @@ def _frames(layers):
 
 
 def test_int8_layers_of_two_widths_compile_once():
-    # Q4_K_M: Q6_K on some down_proj, Q4_K elsewhere.
     layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K"), _Layer("Q4_K", "Q4_K")])
     gp._mark_int8_layer_dims(layers)
     assert all(gp.int8_layer_dynamic(layer) for layer in layers)
@@ -111,7 +107,6 @@ def test_one_width_and_partial_int8_are_left_alone():
 
 
 def test_layers_of_other_real_shapes_are_left_alone():
-    # One class whose layers differ in real dimensions too (not only in ggml type): today's static graphs stay.
     layers = nn.ModuleList([_Layer("Q4_K", "Q4_K"), _Layer("Q4_K", "Q6_K")])
     layers[1].mlp.down = _linear("Q6_K", 128, 512)
     layers[1].mlp.down.__dict__["_unsloth_gguf_int8_ok"] = True

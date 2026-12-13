@@ -1704,15 +1704,11 @@ def prepare_gguf_int8(model):
     return len(bases)
 
 
-# Set on a compiled decoder layer whose GGUF Linears all run int8: the tuple of those Linears.
 _INT8_LAYER_LINEARS = "_unsloth_gguf_int8_linears"
 
 
 def _mark_int8_layer_dims(model):
-    """Mixed files (Q4_K_M: Q6_K on some down_proj / v_proj) give one decoder class several packed row widths, and
-    Dynamo guards a parameter's shape, so each width compiles the block again although the int8 kernels never read
-    the blocks. In a class with more than one width, a layer whose GGUF Linears all run int8 marks the row width
-    dynamic; `_block_compile` relaxes the parameter guards only while they still run int8."""
+    """Mixed-width int8 layers of one class share a compiled block: the int8 kernels never read the packed blocks."""
     groups = {}
     for layer in model.modules():
         # Compiled decoder layers only; a shared-graph layer already runs with dynamic parameter shapes.
@@ -1726,8 +1722,7 @@ def _mark_int8_layer_dims(model):
             tuple(tuple(m._parameters["weight_packed"].shape) for m in linears)
             for _, linears in group
         }
-        # Only the ggml type may differ: layers of other real shapes (head dims, widths) keep their static graphs,
-        # which the relaxed parameter guards would otherwise turn dynamic.
+        # Only the ggml type may differ: other real shapes must keep static graphs (relaxed guards would make them dynamic).
         if len(widths) < 2 or len({tuple(m.shape for m in linears) for _, linears in group}) > 1:
             continue
         for layer, linears in group:
@@ -1744,7 +1739,6 @@ def _mark_int8_layer_dims(model):
 
 
 def int8_layer_dynamic(layer):
-    """True while every GGUF Linear `_mark_int8_layer_dims` recorded on `layer` still runs int8."""
     linears = layer.__dict__.get(_INT8_LAYER_LINEARS)
     return bool(linears) and all(_gguf_int8_wanted(m) for m in linears)
 
