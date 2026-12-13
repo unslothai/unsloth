@@ -121,18 +121,15 @@ def build_request(messages: list[dict], tz: str, max_chars: int) -> list[dict]:
 
 def apply(
     history: str, facts: list[str], first_ms: Optional[int], last_ms: Optional[int], tz: str
-) -> int:
-    """Write the results; returns how many facts were new."""
+) -> tuple[int, int]:
+    """Write the results; returns how many facts were new and how many did not fit."""
     span = _stamp(first_ms, tz)
     if last_ms and _stamp(last_ms, tz)[:10] != span[:10]:
         span += f" to {_stamp(last_ms, tz)}"
     if history:
         workspace.append_history(f"[{span}] {history}")
-    added = 0
-    for fact in facts:
-        ok, _ = workspace.remember(fact)
-        added += int(ok)
-    return added
+    results = [workspace.remember(fact) for fact in facts]
+    return results.count("added"), results.count("full")
 
 
 def recent_history(limit: int = 5, max_chars: int = 2000) -> str:

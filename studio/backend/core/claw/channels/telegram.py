@@ -177,12 +177,6 @@ class TelegramClient:
     def _redact(self, text: str) -> str:
         return redact_token(text, self._token)
 
-    async def __aenter__(self) -> "TelegramClient":
-        return self
-
-    async def __aexit__(self, *exc_info) -> None:
-        await self.close()
-
     async def close(self) -> None:
         await self._http.aclose()
 
@@ -291,7 +285,7 @@ class TelegramClient:
     ) -> list[dict]:
         params: dict[str, Any] = {
             "timeout": timeout,
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": ["message"],
         }
         if offset is not None:
             params["offset"] = offset

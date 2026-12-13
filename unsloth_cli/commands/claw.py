@@ -907,7 +907,7 @@ def _start_plain_studio(base: str) -> tuple:
     )
 
 
-def _attach_or_start(model: Optional[str], api_base_flag: Optional[str], cfg) -> tuple:
+def _attach_or_start(api_base_flag: Optional[str], cfg) -> tuple:
     """Return (base, server); server is a Popen only when this command started Studio."""
     from unsloth_cli.commands import start as start_mod
 
@@ -937,15 +937,6 @@ def _attach_or_start(model: Optional[str], api_base_flag: Optional[str], cfg) ->
     expected = start_mod._effective_base(expected)
     if api_base_flag:
         os.environ[cfg.API_BASE_ENV] = api_base_flag.strip().rstrip("/")
-    if model:
-        repo, variant = start_mod._split_repo_variant(model)
-        # Tools on: a Studio started with --disable-tools cannot run the claw.
-        return start_mod._start_studio_server(
-            expected,
-            repo,
-            start_mod.LoadOptions(gguf_variant = variant),
-            start_mod.ServerOptions(enable_tools = True),
-        )
     return _start_plain_studio(expected)
 
 
@@ -1019,12 +1010,15 @@ def _run_claw(
         config = _load_config_or_fail(cfg)
     if full_access:
         typer.secho(_FULL_ACCESS_BANNER, fg = typer.colors.RED, bold = True, err = True)
-    base, server = _attach_or_start(model or config.get("model"), telegram_api_base, cfg)
+    base, server = _attach_or_start(telegram_api_base, cfg)
     studio = _Studio(base)
     lease_id = str(uuid.uuid4())
     try:
-        if model and server is None:
-            _load_model(base, studio, model)
+        # A Studio this command started loads the claw's model now; a running one only for
+        # --model, so the claw does not swap the model of a Studio someone is using.
+        wanted = model or (config.get("model") if server is not None else None)
+        if wanted:
+            _load_model(base, studio, wanted)
         # A margin for the clock granularity between this process and the backend.
         since_ms = int(time.time() * 1000) - 2000
         try:

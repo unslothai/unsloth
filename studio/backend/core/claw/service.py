@@ -509,7 +509,7 @@ class ClawService:
                 await asyncio.to_thread(store.set_state, offset_key, offset)
 
     async def _handle_update(self, update: dict) -> None:
-        message = update.get("message") or update.get("edited_message")
+        message = update.get("message")
         if not isinstance(message, dict):
             return
         chat = message.get("chat") or {}
@@ -1165,7 +1165,7 @@ class ClawService:
         except TurnFailed as failure:
             history = f"[RAW] {len(fold)} messages could not be summarized ({failure.code})."
             facts = []
-        added = await asyncio.to_thread(
+        added, full = await asyncio.to_thread(
             memory.apply,
             history,
             facts,
@@ -1175,6 +1175,11 @@ class ClawService:
         )
         await asyncio.to_thread(store.set_state, BOUNDARY_PREFIX + thread_id, new_boundary)
         self.emit("status", f"Memory updated: 1 history entry, {added} new facts.")
+        if full:
+            await self.notify(
+                f"[claw] MEMORY.md is full: {full} new fact(s) were not saved. Prune it in "
+                f"{workspace.home() / workspace.MEMORY_FILE}."
+            )
         return True
 
     # --- jobs ------------------------------------------------------------------------------------

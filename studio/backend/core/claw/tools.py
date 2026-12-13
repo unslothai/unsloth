@@ -39,7 +39,6 @@ class ClawContext:
     wake: Optional[Callable[[], None]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
-    events: list[str] = field(default_factory = list)
 
 
 # Set by the claw around its own completion request only. Tasks and tool threads copy the context
@@ -362,10 +361,15 @@ def _remember(args: dict) -> str:
         return "Error: fact is required."
     if len(fact) > 500:
         return "Error: keep a memory under 500 characters; save one fact per call."
-    added, size = workspace.remember(fact)
-    if not added:
+    result = workspace.remember(fact)
+    if result == "known":
         return "Already in memory."
-    return f"Saved to memory ({size // 1024 or 1} KB used)."
+    if result == "full":
+        return (
+            f"Not saved: MEMORY.md is full ({workspace.MEMORY_CAP // 1024} KB). Tell the owner, "
+            "who can prune it; you cannot edit it."
+        )
+    return "Saved to memory."
 
 
 def _bool(value: Any) -> bool:

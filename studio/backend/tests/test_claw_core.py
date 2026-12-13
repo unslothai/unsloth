@@ -286,6 +286,23 @@ def test_remember_appends_under_inbox_and_dedupes(ws):
     assert inbox.count("Prefers English, no emoji.") == 1
 
 
+def test_a_fact_that_would_not_fit_in_the_prompt_is_refused(ws):
+    """Every chat prompt shows MEMORY.md up to its cap: a fact past it would be saved but never
+    seen, so it is refused and the model is told."""
+    workspace.seed_templates()
+    token = tools.activate(_context(ws))
+    try:
+        for n in range(200):
+            reply = tools.execute("remember", {"fact": f"Fact number {n} " + "x" * 60})
+            if not reply.startswith("Saved"):
+                break
+    finally:
+        tools.deactivate(token)
+    assert reply.startswith("Not saved: MEMORY.md is full")
+    shown = dict(workspace.persona_sections(include_memory = True))["MEMORY.md"]
+    assert f"Fact number {n - 1} " in shown and "truncated" not in shown
+
+
 def test_job_done_writes_state_once(ws):
     context = _context(ws, kind = "job", slug = "price-watch")
     token = tools.activate(context)

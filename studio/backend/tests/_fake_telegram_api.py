@@ -4,14 +4,13 @@
 """A local stand-in for the Telegram Bot API, for end-to-end tests of the claw's Telegram channel.
 
 It speaks the subset of the Bot API the channel uses (getMe, getUpdates long polling, sendMessage,
-sendPhoto, sendDocument, sendAnimation, sendVideo, sendChatAction, editMessageText,
-answerCallbackQuery, getFile and file downloads, setMyCommands, deleteWebhook) at
-`/bot<token>/<method>` and `/file/bot<token>/<path>`, plus a test control surface under `/_test/`:
+sendPhoto, sendDocument, sendAnimation, sendVideo, sendChatAction, getFile and file downloads,
+deleteWebhook) at `/bot<token>/<method>` and `/file/bot<token>/<path>`, plus a test control surface
+under `/_test/`:
 
 - POST /_test/text      {"text", "from_id"?, "chat_id"?, "reply_to"?}  -> queue an inbound message
 - POST /_test/document  {"path", "file_name"?, "caption"?, "mime_type"?} -> queue an inbound file
 - POST /_test/photo     {"path", "caption"?}                           -> queue an inbound photo
-- POST /_test/callback  {"data", "message_id"}                         -> queue a button press
 - GET  /_test/sent?after=<seq>                                         -> bot output since seq
 - GET  /_test/stats                                                    -> counters
 
@@ -148,25 +147,6 @@ class FakeTelegram:
             fields["caption"] = caption
         return self._push({"message": self._message(from_id, None, **fields)})
 
-    def inject_callback(
-        self,
-        data: str,
-        message_id: int,
-        from_id: int = OWNER_ID,
-    ) -> dict:
-        msg = self._message(BOT_ID, from_id, text = "(button)")
-        msg["message_id"] = message_id
-        return self._push(
-            {
-                "callback_query": {
-                    "id": f"cb{next(self._file_id)}",
-                    "from": {"id": from_id, "is_bot": False, "first_name": "Tester"},
-                    "message": msg,
-                    "data": data,
-                }
-            }
-        )
-
     def sent_after(self, seq: int) -> list[dict]:
         with self._lock:
             return [m for m in self.sent if m["seq"] > seq]
@@ -200,7 +180,6 @@ class FakeTelegram:
                 "text": params.get("text"),
                 "caption": params.get("caption"),
                 "parse_mode": params.get("parse_mode"),
-                "reply_markup": params.get("reply_markup"),
                 "files": files,
                 "time": time.time(),
             }
@@ -234,13 +213,7 @@ class FakeTelegram:
                     "username": "fake_claw_bot",
                 },
             }
-        if method in (
-            "deleteWebhook",
-            "setMyCommands",
-            "answerCallbackQuery",
-            "sendChatAction",
-            "setMessageReaction",
-        ):
+        if method in ("deleteWebhook", "sendChatAction"):
             if method == "sendChatAction":
                 self._record(method, params, {})
             return 200, {"ok": True, "result": True}
@@ -271,7 +244,7 @@ class FakeTelegram:
                     "file_path": f"docs/{fid}/{p.name}",
                 },
             }
-        if method in ("sendMessage", "editMessageText"):
+        if method == "sendMessage":
             text = params.get("text") or ""
             if not text.strip():
                 return 400, {
@@ -294,14 +267,7 @@ class FakeTelegram:
                         "description": f"Bad Request: can't parse entities: {err}",
                     }
             return 200, {"ok": True, "result": self._record(method, params, {})}
-        if method in (
-            "sendPhoto",
-            "sendDocument",
-            "sendAnimation",
-            "sendVideo",
-            "sendAudio",
-            "sendVoice",
-        ):
+        if method in ("sendPhoto", "sendDocument", "sendAnimation", "sendVideo"):
             if not files:
                 return 400, {
                     "ok": False,
@@ -436,12 +402,6 @@ class FakeTelegram:
                     u = fake.inject_photo(
                         params["path"],
                         params.get("caption", ""),
-                        int(params.get("from_id") or OWNER_ID),
-                    )
-                elif op == "callback":
-                    u = fake.inject_callback(
-                        params["data"],
-                        int(params["message_id"]),
                         int(params.get("from_id") or OWNER_ID),
                     )
                 elif op == "sent":

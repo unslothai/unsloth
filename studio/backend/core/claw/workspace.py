@@ -160,16 +160,21 @@ def _append_under(path: Path, heading: str, lines: list[str]) -> None:
     _write_private(path, text)
 
 
-def remember(fact: str, now: Optional[datetime] = None) -> tuple[bool, int]:
-    """Append a fact under MEMORY.md `## Inbox`; (added, file size). Exact duplicates are skipped."""
+def remember(fact: str, now: Optional[datetime] = None) -> str:
+    """Append a fact under MEMORY.md `## Inbox`: 'added', 'known' (already there) or 'full'.
+
+    Every chat prompt shows the whole file, up to MEMORY_CAP. A fact that would not fit is refused
+    rather than hidden past the cap, as Studio's own memory refuses when full."""
     fact = " ".join((fact or "").split())
     path = home() / MEMORY_FILE
     existing = path.read_text(encoding = "utf-8") if path.exists() else ""
     if fact and f"- {fact}" in existing:
-        return False, len(existing.encode("utf-8"))
-    stamp = (now or datetime.now()).strftime("%Y-%m-%d")
-    _append_under(path, "Inbox", [f"- {fact} ({stamp})"])
-    return True, path.stat().st_size
+        return "known"
+    line = f"- {fact} ({(now or datetime.now()).strftime('%Y-%m-%d')})"
+    if len(existing.encode("utf-8")) + len(line.encode("utf-8")) + 2 > MEMORY_CAP:
+        return "full"
+    _append_under(path, "Inbox", [line])
+    return "added"
 
 
 def append_history(entry: str) -> None:
