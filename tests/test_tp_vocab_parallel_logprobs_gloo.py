@@ -962,7 +962,7 @@ def test_dense_full_weight_gathers_rows_and_keeps_grads_bitwise(head):
 @pytest.mark.parametrize("head", ["frozen", "lora", "full"])
 def test_masked_scorer_projects_only_the_kept_rows(head):
     for rank, res in enumerate(_spawn("masked_rows", 2, head = head)):
-        # 6 of 12 prompt-mask rows are kept (one more masked by its invalid target); all 12 with compaction off.
+        # The invalid target at t[1, 5] drops out of each mask: prompt 7 -> 6, dense 12 -> 11.
         assert res[("1", "prompt")]["rows"] == 6, res[("1", "prompt")]["rows"]
         assert res[("0", "prompt")]["rows"] == 12
         assert res[("1", "dense")]["rows"] == 11 and res[("1", "empty")]["rows"] == 12

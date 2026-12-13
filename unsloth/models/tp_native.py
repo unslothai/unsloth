@@ -5150,7 +5150,7 @@ def vocab_parallel_masked_logprobs(
         and _vocab_ce_compact()
         and hidden.shape[:-1] == keep.shape
     ):
-        # tp ranks share the mask, so they drop the same rows; all-masked keeps every row for collectives and grads.
+        # TP ranks share the mask, so they drop the same rows; never compact to zero rows (collectives need them).
         flat = keep.reshape(-1)
         kept = int(flat.sum())
         if 0 < kept < flat.numel():
