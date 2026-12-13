@@ -44592,6 +44592,8 @@ class LlamaCppBackend:
         self._spec_draft_n_max = None
         self._speculative_type = None
         self._spec_fallback_reason = None
+        # load_model re-sets it after this call only when that plan dropped the drafter for the cache.
+        self._spec_mtp_dropped_for_cache = False
         # A drafter trained with the fine-tune and exported beside this GGUF (drafter.json).
         trained_steps = None
         if eagle3_draft_path is None or mtp_trained is None:
