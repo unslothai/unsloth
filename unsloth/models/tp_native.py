@@ -8440,19 +8440,15 @@ def _refuse_full_finetuning_fsdp2(model):
 
 
 def _tp_repeat_sampler_set_epoch(sampler, epoch):
-    """set_epoch for TRL's RepeatSampler: on resume the Trainer skips epochs, so a jump redraws their permutations."""
-    previous, state = getattr(sampler, "_unsloth_epoch_state", (0, None))
-    epoch = int(epoch)
-    if state is not None and epoch == previous:
-        sampler.generator.set_state(state)
-        return
-    if state is None and epoch == 0:
-        sampler._unsloth_epoch_state = (0, sampler.generator.get_state())
-        return
-    if state is None or epoch != previous + 1:
-        sampler.generator.manual_seed(sampler.seed)
-        for _ in range(epoch):
-            torch.randperm(sampler.num_samples, generator = sampler.generator)
+    """set_epoch for TRL's RepeatSampler: epoch e starts from the seed advanced by e permutations (TRL's own stream).
+
+    Computed from the last recorded epoch, never the live generator; an earlier epoch is ignored because Accelerate
+    < 1.15 rebuilds the skipped resume loader at iteration 0 and calls set_epoch(0) after the Trainer's set_epoch."""
+    previous, state = sampler._unsloth_epoch_state
+    epoch = max(int(epoch), previous)
+    sampler.generator.set_state(state)
+    for _ in range(epoch - previous):
+        torch.randperm(sampler.num_samples, generator = sampler.generator)
     sampler._unsloth_epoch_state = (epoch, sampler.generator.get_state())
 
 
@@ -8468,7 +8464,9 @@ def _tp_fix_train_sampler(sampler, args, dp_size, dp_rank):
         and getattr(sampler, "seed", None) is not None
         and isinstance(getattr(sampler, "generator", None), torch.Generator)
     ):
-        sampler.set_epoch = functools.partial(_tp_repeat_sampler_set_epoch, sampler)
+        sampler._unsloth_epoch_state = (0, torch.Generator().manual_seed(sampler.seed).get_state())
+        # Not a public set_epoch: accelerate would then skip the dataset's own; _tp_forward_set_epoch delivers it.
+        sampler._unsloth_tp_set_epoch = functools.partial(_tp_repeat_sampler_set_epoch, sampler)
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     if rebalance is not None and type(sampler) is rebalance:
@@ -8522,24 +8520,33 @@ def _tp_length_grouped_sampler_class(base):
 def _tp_forward_set_epoch(data_loader):
     """BatchSamplerShard has no set_epoch, so on resume the inner sampler would replay epoch 0: forward it."""
     shard = getattr(data_loader, "batch_sampler", None)
+    if shard is None or hasattr(shard, "set_epoch"):
+        return
     inner = getattr(shard, "batch_sampler", None)
-    if shard is None or inner is None or hasattr(shard, "set_epoch"):
+    if inner is None:
+        # dp 1: on resume a SkipBatchSampler wraps this BatchSampler, which hides the RepeatSampler from
+        # accelerate < 1.7 and leaves Transformers 5.x only the BatchSampler to call.
+        hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
+        if callable(hook):
+            shard.set_epoch = hook
         return
     from transformers import trainer_pt_utils
 
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
-    targets = [
-        x
-        for x in (inner, getattr(inner, "sampler", None))
-        if getattr(type(x), "_unsloth_tp_epoch_seeded", False)
-        or (rebalance is not None and type(x) is rebalance)
-    ]
+    targets = []
+    for x in (inner, getattr(inner, "sampler", None)):
+        if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
+            rebalance is not None and type(x) is rebalance
+        ):
+            targets.append(x.set_epoch)
+        elif callable(getattr(x, "_unsloth_tp_set_epoch", None)):
+            targets.append(x._unsloth_tp_set_epoch)
     if not targets:
         return
 
     def set_epoch(epoch):
         for target in targets:
-            target.set_epoch(epoch)
+            target(epoch)
 
     shard.set_epoch = set_epoch
 

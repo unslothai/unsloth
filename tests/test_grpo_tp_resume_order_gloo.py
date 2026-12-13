@@ -108,20 +108,78 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
     expected = [list(plain) for _ in range(4)]
     args = type("Args", (), {"seed": 321, "data_seed": None})()
     fixed = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
-    assert hasattr(fixed, "set_epoch")
     got = []
     for epoch in range(4):
-        fixed.set_epoch(epoch)
-        fixed.set_epoch(epoch)  # the Trainer and Accelerate both call it
+        fixed._unsloth_tp_set_epoch(epoch)
+        fixed._unsloth_tp_set_epoch(epoch)  # the Trainer and Accelerate both call it
         got.append(list(fixed))
     assert got == expected
     for epoch in range(1, 4):
         resumed = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
-        resumed.set_epoch(epoch)
+        resumed._unsloth_tp_set_epoch(epoch)
+        resumed._unsloth_tp_set_epoch(
+            0
+        )  # accelerate < 1.15: the rebuilt skip loader starts at iteration 0
         assert list(resumed) == expected[epoch], epoch
-    # dp x tp shares one global permutation (accelerate shards it), so it gets the same set_epoch.
-    assert hasattr(tpn._tp_fix_train_sampler(sampler(), args, 2, 0), "set_epoch")
+    # A late call for the running epoch must not shift the next one.
+    late = tpn._tp_fix_train_sampler(sampler(), args, 1, 0)
+    late._unsloth_tp_set_epoch(0)
+    list(late)
+    late._unsloth_tp_set_epoch(0)
+    late._unsloth_tp_set_epoch(1)
+    assert list(late) == expected[1]
+    for dp in (1, 2):
+        hooked = tpn._tp_fix_train_sampler(sampler(), args, dp, 0)
+        assert not hasattr(hooked, "set_epoch") and callable(hooked._unsloth_tp_set_epoch)
     unshuffled = trl_utils.RepeatSampler(
         list(range(8)), mini_repeat_count = 2, batch_size = 1, shuffle = False
     )
-    assert not hasattr(tpn._tp_fix_train_sampler(unshuffled, args, 1, 0), "set_epoch")
+    assert not hasattr(tpn._tp_fix_train_sampler(unshuffled, args, 1, 0), "_unsloth_tp_set_epoch")
+
+
+class _EpochAwareRows(list):
+    def set_epoch(self, epoch):
+        self.epochs.append(epoch)
+
+
+@pytest.mark.parametrize("dp", [1, 2], ids = ["tp", "dp_x_tp"])
+@pytest.mark.parametrize("order", ["transformers_4", "transformers_5"])
+def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
+    # Real accelerate loaders, both Trainer call orders: 4.x calls set_epoch before skip_first_batches, 5.x after
+    # it and then on the wrapped batch sampler.
+    trl_utils = pytest.importorskip("trl.trainer.utils")
+    data_loader = pytest.importorskip("accelerate.data_loader")
+    import torch
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_tp_native_oracle import tpn
+
+    args = type("Args", (), {"seed": 321, "data_seed": None})()
+    perms = []
+    plain = trl_utils.RepeatSampler(list(range(8)), mini_repeat_count = 1, shuffle = True, seed = 321)
+    for _ in range(2):
+        perms.append(list(plain))
+    for rank in range(dp):
+        rows = _EpochAwareRows(range(8))
+        rows.epochs = []
+        sampler = trl_utils.RepeatSampler(
+            rows, mini_repeat_count = 1, batch_size = dp, shuffle = True, seed = 321
+        )
+        sampler = tpn._tp_fix_train_sampler(sampler, args, dp, rank)
+        loader = torch.utils.data.DataLoader(rows, batch_size = 1, sampler = sampler)
+        loader = data_loader.prepare_data_loader(
+            loader, num_processes = dp, process_index = rank, put_on_device = False
+        )
+        tpn._tp_forward_set_epoch(loader)
+        if order == "transformers_4":
+            loader.set_epoch(1)
+            loader = data_loader.skip_first_batches(loader, 2)
+        else:
+            loader = data_loader.skip_first_batches(loader, 2)
+            loader.set_epoch(1)
+            wrapped = getattr(loader.batch_sampler, "batch_sampler", None)
+            if hasattr(wrapped, "set_epoch"):
+                wrapped.set_epoch(1)
+        got = [int(x) for batch in loader for x in batch]
+        assert got == perms[1][rank::dp][2:], (rank, got, perms)
+        assert 1 in rows.epochs, rows.epochs
