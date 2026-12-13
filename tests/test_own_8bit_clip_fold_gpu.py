@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""clip_grad_norm_'s in place multiply folded into the multi-tensor 8-bit AdamW launch (deferred clipping in the
+bitsandbytes stand-in): weights and every state tensor bit for bit against multiplying the gradients first, for
+float32 / float16 / bfloat16 weights, 8-bit and 32-bit state, clamped (1.0) and active coefficients, NaN / inf /
+subnormal gradients and non-finite norms; and through transformers' Trainer, deferred (engaged) vs
+UNSLOTH_DEFER_GRAD_CLIP=0, with gradient accumulation."""
+
+import os
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU"),
+    pytest.mark.skipif(torch.version.hip is not None, reason = "deferral is off on ROCm"),
+]
+
+
+def _shim():
+    import unsloth  # noqa: F401
+    from unsloth.optimizers.own_8bit import _stand_in
+    return _stand_in()
+
+
+def _dtypes():
+    bf16 = torch.cuda.get_device_capability()[0] >= 8
+    return [torch.float32, torch.float16] + ([torch.bfloat16] if bf16 else [])
+
+
+SHAPES = [(257,), (4097,), (33, 129), (65549,), (300, 1031)]
+
+
+def _build(dtype, seed):
+    import bitsandbytes as bnb
+
+    g = torch.Generator().manual_seed(seed)
+    params = [
+        torch.nn.Parameter((torch.randn(s, generator = g) * 0.02).to(dtype).cuda()) for s in SHAPES
+    ]
+    groups = [
+        {"params": params[:3], "weight_decay": 0.01},
+        {"params": params[3:], "weight_decay": 0.0, "lr": 3e-4},
+    ]
+    return params, bnb.optim.AdamW8bit(groups, lr = 1e-3, betas = (0.9, 0.95), eps = 1e-8)
+
+
+def _grads(params, step, special):
+    g = torch.Generator().manual_seed(1000 + step)
+    out = []
+    for i, p in enumerate(params):
+        x = torch.randn(p.shape, generator = g) * (10.0 ** (i - 2))
+        if special and i == 1:
+            x.view(-1)[:4] = torch.tensor([1e-39, -3e-41, 5e-45, 0.0])  # float32 subnormals
+        if special and i == 2 and step == 3:
+            x.view(-1)[7] = float("nan")
+            x.view(-1)[9] = float("inf")
+        out.append(x.to(p.dtype).cuda())
+    return out
+
+
+def _state(params, opt):
+    out = [p.detach().clone() for p in params]
+    for p in params:
+        for k, v in sorted(opt.state[p].items()):
+            if torch.is_tensor(v):
+                out.append(v.detach().clone())
+    return out
+
+
+def _run(
+    dtype,
+    defer,
+    coefs,
+    special,
+    scale_dtype = None,
+):
+    S = _shim()
+    params, opt = _build(dtype, 0)
+    folded = S.CLIP_FOLDED[0]
+    for step, coef in enumerate(coefs):
+        for p, g in zip(params, _grads(params, step, special)):
+            p.grad = g
+        grads = [p.grad for p in params]
+        if coef == "norm":
+            # torch's coefficient from the real total norm (gradient-dtype norms, as clip_grad_norm_)
+            norm = torch.nn.utils.get_total_norm(grads)
+            scale = torch.clamp(1.0 / (norm + 1e-6), max = 1.0)
+            if scale_dtype is not None:
+                scale = scale.to(scale_dtype)
+        else:
+            scale = torch.tensor(coef, dtype = scale_dtype or dtype, device = "cuda")
+        if defer and step > 0:
+            opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
+                scale, [(p, p.grad, p.grad._version) for p in params]
+            )
+        else:
+            torch._foreach_mul_(grads, scale)
+        opt.step()
+    torch.cuda.synchronize()
+    return _state(params, opt), S.CLIP_FOLDED[0] - folded
+
+
+@pytest.mark.parametrize("dtype", _dtypes(), ids = str)
+@pytest.mark.parametrize("special", [False, True], ids = ["plain", "special"])
+@pytest.mark.parametrize("scale_dtype", [None, torch.float32], ids = ["norm_dtype", "fp32_scale"])
+def test_folded_clip_bitwise_equal(dtype, special, scale_dtype):
+    # norm_dtype: the coefficient in the gradients' dtype, as clip_grad_norm_ computes it from their norms;
+    # fp32_scale: a float32 coefficient on lower precision gradients (mixed dtype parameters)
+    coefs = [1.0, 1.0, "norm", 0.3712345, "norm", 1.0, 0.0, float("nan"), 0.5]
+    ref, _ = _run(dtype, False, coefs, special, scale_dtype)
+    got, folded = _run(dtype, True, coefs, special, scale_dtype)
+    assert folded == len(coefs) - 1
+    for a, b in zip(ref, got):
+        assert a.dtype == b.dtype and a.shape == b.shape
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def test_replaced_or_changed_grads_fall_back():
+    S = _shim()
+    params, opt = _build(torch.float32, 0)
+    for p, g in zip(params, _grads(params, 0, False)):
+        p.grad = g
+    opt.step()
+    scale = torch.tensor(0.25, device = "cuda")
+    # changed in place after the clip: multiplied now, not folded
+    for p, g in zip(params, _grads(params, 1, False)):
+        p.grad = g
+    before = [p.grad.clone() for p in params]
+    opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
+        scale, [(p, p.grad, p.grad._version) for p in params]
+    )
+    params[0].grad.add_(0)
+    folded = S.CLIP_FOLDED[0]
+    S.flush_pending_clip(opt)
+    assert S.CLIP_FOLDED[0] == folded
+    for p, b in zip(params, before):
+        assert torch.equal(p.grad, b * 0.25)
+    # replaced (zero_grad after a skipped step): dropped
+    opt.__dict__[S._PENDING_CLIP] = S._PendingClip(
+        scale, [(p, p.grad, p.grad._version) for p in params]
+    )
+    for p in params:
+        p.grad = torch.ones_like(p)
+    opt.step()
+    assert S.CLIP_FOLDED[0] == folded
+
+
+def _train(tmp_path, defer, ga):
+    import unsloth  # noqa: F401
+    from datasets import Dataset
+    from transformers import Trainer, TrainingArguments
+
+    S = _shim()
+    os.environ["UNSLOTH_DEFER_GRAD_CLIP"] = "1" if defer else "0"
+    torch.manual_seed(0)
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = torch.nn.Embedding(512, 256)
+            self.l1 = torch.nn.Linear(256, 1024)
+            self.l2 = torch.nn.Linear(1024, 256)
+            self.norm = torch.nn.LayerNorm(256)
+            self.head = torch.nn.Linear(256, 512, bias = False)
+
+        def forward(
+            self,
+            input_ids,
+            labels = None,
+            **kw,
+        ):
+            h = self.norm(self.l2(torch.nn.functional.gelu(self.l1(self.emb(input_ids)))))
+            logits = self.head(h).float()
+            loss = torch.nn.functional.cross_entropy(logits.view(-1, 512), labels.view(-1))
+            return {"loss": loss, "logits": logits}
+
+    model = Tiny().cuda()
+    g = torch.Generator().manual_seed(0)
+    ids = torch.randint(0, 512, (64, 32), generator = g)
+    ds = Dataset.from_dict({"input_ids": ids.tolist(), "labels": ids.roll(1, 1).tolist()})
+    args = TrainingArguments(
+        output_dir = str(tmp_path / f"out_{defer}_{ga}"),
+        per_device_train_batch_size = 4,
+        gradient_accumulation_steps = ga,
+        max_steps = 6,
+        learning_rate = 1e-3,
+        optim = "adamw_8bit",
+        max_grad_norm = 0.05,
+        logging_steps = 1,
+        report_to = "none",
+        save_strategy = "no",
+        seed = 0,
+        dataloader_num_workers = 0,
+        remove_unused_columns = False,
+    )
+    deferred, folded = S.CLIP_DEFERRED[0], S.CLIP_FOLDED[0]
+    trainer = Trainer(model = model, args = args, train_dataset = ds)
+    trainer.train()
+    torch.cuda.synchronize()
+    out = [p.detach().clone() for p in model.parameters()]
+    opt = trainer.optimizer.optimizer
+    for p in model.parameters():
+        out += [v.detach().clone() for k, v in sorted(opt.state[p].items()) if torch.is_tensor(v)]
+    norms = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h]
+    return out, norms, S.CLIP_DEFERRED[0] - deferred, S.CLIP_FOLDED[0] - folded
+
+
+@pytest.mark.parametrize("ga", [1, 2])
+def test_trainer_deferred_clip_bitwise_equal(tmp_path, ga):
+    old = os.environ.get("UNSLOTH_DEFER_GRAD_CLIP")
+    try:
+        ref, ref_norms, d0, f0 = _train(tmp_path, False, ga)
+        got, norms, d1, f1 = _train(tmp_path, True, ga)
+    finally:
+        if old is None:
+            os.environ.pop("UNSLOTH_DEFER_GRAD_CLIP", None)
+        else:
+            os.environ["UNSLOTH_DEFER_GRAD_CLIP"] = old
+    assert (d0, f0) == (0, 0)
+    # the first step builds the plans unclipped-deferred; every later one folds the multiply in
+    assert d1 == f1 == 5, (d1, f1)
+    assert norms == ref_norms
+    for a, b in zip(ref, got):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))

@@ -282,11 +282,267 @@ def _multi_tensor_wanted():
 _PLANS = "_unsloth_multi_tensor_plans"
 _STEPS = "_unsloth_multi_tensor_steps"
 
+# Deferred gradient clipping. transformers' Trainer clips (clip_grad_norm_: total norm, then every gradient
+# multiplied in place by min(max_norm / (norm + 1e-6), 1)) right before optimizer.step(). When that step is this
+# multi-tensor launch and nothing reads the gradients in between, the multiply is folded into the launch: the kernel
+# reads the coefficient from the device and rounds g * coef to the gradient dtype as the in place multiply stores it,
+# so weights and state match bit for bit, minus one pass over every gradient. UNSLOTH_DEFER_GRAD_CLIP=0 turns it off.
+_PENDING_CLIP = "_unsloth_pending_clip"
+CLIP_DEFERRED = [0]  # clip_grad_norm_ multiplies deferred to a step
+CLIP_FOLDED = [0]  # deferred multiplies a launch folded in
+_CLIP_PATCHED = False
+
+
+def _defer_clip_wanted():
+    return os.environ.get("UNSLOTH_DEFER_GRAD_CLIP", "1") != "0" and not _is_rocm_torch(torch)
+
+
+def _scale_grads(grads, scale):
+    """torch.nn.utils.clip_grads_with_norm_'s multiply: per (device, dtype) group, in place."""
+    groups = {}
+    for g in grads:
+        groups.setdefault((g.device, g.dtype), []).append(g)
+    for (device, _), group in groups.items():
+        torch._foreach_mul_(group, scale.to(device))
+
+
+class _PendingClip:
+    __slots__ = ("scale", "records")
+
+    def __init__(self, scale, records):
+        self.scale = scale
+        self.records = records  # [(param, grad, grad._version)] at clip time
+
+    def take(self, optimizer):
+        """The scale to fold into this step, or None. Gradients replaced since the clip (zero_grad after a skipped
+        step) drop it, as their scaled values would have been dropped; gradients changed in place since, or a
+        different set of gradients, get the multiply now and step as before."""
+        current = {
+            id(p) for group in optimizer.param_groups for p in group["params"] if p.grad is not None
+        }
+        if any(p.grad is not g for p, g, _ in self.records):
+            return None
+        if current != {id(p) for p, _, _ in self.records} or any(
+            g._version != v for _, g, v in self.records
+        ):
+            self.apply()
+            return None
+        return self.scale
+
+    def apply(self):
+        """The in place multiply clip_grad_norm_ skipped (once)."""
+        records, self.records = self.records, []
+        if records:
+            _scale_grads([g for _, g, _ in records], self.scale)
+
+
+def _unwrapped(fn):
+    seen = 0
+    while fn is not None and seen < 8:
+        if fn is Optimizer8bit.step or getattr(fn, "_unsloth_own_8bit", False):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        seen += 1
+    return False
+
+
+def _trainer_in_stack(frame):
+    """transformers' Trainer whose training loop called this clip (None: some other caller, never deferred)."""
+    depth = 0
+    while frame is not None and depth < 12:
+        if frame.f_code.co_name in ("_clip_grad_norm", "_inner_training_loop"):
+            trainer = frame.f_locals.get("self")
+            if any(c.__name__ == "Trainer" for c in type(trainer).__mro__) and hasattr(
+                trainer, "callback_handler"
+            ):
+                return trainer
+        frame = frame.f_back
+        depth += 1
+    return None
+
+
+def _defer_target(trainer, params, total_norm):
+    """The optimizer the next optimizer.step() of `trainer` runs, when it is this multi-tensor launch and nothing
+    between the clip and its step reads or changes the gradients; else None."""
+    import sys
+
+    transformers = sys.modules.get("transformers")
+    callback = getattr(transformers, "TrainerCallback", None)
+    accelerator = getattr(trainer, "accelerator", None)
+    kind = getattr(getattr(accelerator, "distributed_type", None), "value", None)
+    # DDP all-reduces in backward, before the clip; FSDP / DeepSpeed / XLA scale their own (sharded) gradients
+    if callback is None or kind not in ("NO", "MULTI_GPU"):
+        return None
+    if getattr(trainer, "is_deepspeed_enabled", False) or getattr(
+        trainer, "is_fsdp_enabled", False
+    ):
+        return None
+    if getattr(accelerator, "_optimizers", None) is not None and len(accelerator._optimizers) != 1:
+        return None
+    # on_pre_optimizer_step runs between the clip and the step and may read the gradients
+    for cb in getattr(trainer.callback_handler, "callbacks", ()):
+        if type(cb).on_pre_optimizer_step is not callback.on_pre_optimizer_step:
+            return None
+    optimizer = getattr(trainer, "optimizer", None)
+    for _ in range(4):
+        inner = getattr(optimizer, "optimizer", None)
+        if inner is None or not isinstance(inner, torch.optim.Optimizer):
+            break
+        optimizer = inner
+    if not isinstance(optimizer, torch.optim.Optimizer) or not optimizer.__dict__.get(_STEPS):
+        return None
+    # the step must be the routed one (its own pre-step hooks may read the gradients)
+    own = vars(optimizer).get("step")
+    if own is not None and not (
+        getattr(own, "_wrapped_by_lr_sched", False)
+        and getattr(own, "__wrapped__", None) is not None
+        and _unwrapped(getattr(own, "__wrapped__", None))
+    ):
+        return None
+    if not _unwrapped(type(optimizer).step):
+        return None
+    import torch.optim.optimizer as optim_module
+
+    if getattr(optimizer, "_optimizer_step_pre_hooks", None) or getattr(
+        optim_module, "_global_optimizer_pre_hooks", None
+    ):
+        return None
+    if not (torch.is_tensor(total_norm) and total_norm.numel() == 1 and total_norm.is_cuda):
+        return None
+    records = []
+    for p in params:
+        g = p.grad
+        if g is None:
+            continue
+        if (
+            type(g) is not torch.Tensor
+            or g.device != total_norm.device
+            or g.dtype
+            not in (
+                torch.float32,
+                torch.float16,
+                torch.bfloat16,
+            )
+        ):
+            return None
+        records.append((p, g, g._version))
+    if not records:
+        return None
+    clipped = {id(p) for p, _, _ in records}
+    with_grads = {
+        id(p) for group in optimizer.param_groups for p in group["params"] if p.grad is not None
+    }
+    if clipped != with_grads or len(clipped) != len(records):
+        return None
+    return optimizer, records
+
+
+def _deferring_clip(original):
+    import functools
+    import sys
+
+    @functools.wraps(original)
+    def clip_grads_with_norm_(
+        parameters,
+        max_norm,
+        total_norm,
+        foreach = None,
+    ):
+        if not _defer_clip_wanted():
+            return original(parameters, max_norm, total_norm, foreach)
+        parameters = [parameters] if isinstance(parameters, torch.Tensor) else list(parameters)
+        trainer = _trainer_in_stack(sys._getframe(1))
+        target = None if trainer is None else _defer_target(trainer, parameters, total_norm)
+        if target is None:
+            return original(parameters, max_norm, total_norm, foreach)
+        optimizer, records = target
+        # a clip with no step since: replaced gradients drop it, the same ones get its multiply
+        flush_pending_clip(optimizer)
+        with torch.no_grad():
+            # torch's own coefficient, same ops and dtypes (checked against its source at install)
+            clip_coef = float(max_norm) / (total_norm + 1e-6)
+            clip_coef_clamped = torch.clamp(clip_coef, max = 1.0)
+        optimizer.__dict__[_PENDING_CLIP] = _PendingClip(clip_coef_clamped, records)
+        CLIP_DEFERRED[0] += 1
+        return None
+
+    clip_grads_with_norm_._unsloth_deferring_clip = True
+    return clip_grads_with_norm_
+
+
+def _install_clip_deferral():
+    """Route torch.nn.utils' clip_grads_with_norm_ (accelerate) and _clip_grads_with_norm_ (clip_grad_norm_) through
+    _deferring_clip. Once, after the first multi-tensor launch; skipped when torch's multiply is not the one the
+    kernel reproduces."""
+    global _CLIP_PATCHED
+    _CLIP_PATCHED = True
+    if not _defer_clip_wanted():
+        return
+    try:
+        import inspect
+
+        import torch.nn.utils as utils
+        import torch.nn.utils.clip_grad as clip_grad
+
+        original = getattr(clip_grad, "_clip_grads_with_norm_", None)
+        if original is None or getattr(original, "_unsloth_deferring_clip", False):
+            return
+        source = inspect.getsource(original)
+        if (
+            "clip_coef = max_norm / (total_norm + 1e-6)" not in source
+            or "torch.clamp(clip_coef, max=1.0)" not in source
+            or "_foreach_mul_(device_grads, clip_coef_clamped.to(device))" not in source
+        ):
+            return
+        patched = _deferring_clip(original)
+        for module, name in (
+            (clip_grad, "_clip_grads_with_norm_"),
+            (clip_grad, "clip_grads_with_norm_"),
+            (utils, "clip_grads_with_norm_"),
+        ):
+            if getattr(module, name, None) is original:
+                setattr(module, name, patched)
+    except Exception:
+        return
+
 
 def _multi_tensor_step(
     optimizer,
     base2 = None,
     base8 = None,
+):
+    """_multi_tensor_launch, folding in a clip_grad_norm_ scale deferred to this step (see _defer_clip). Whatever does
+    not take the launch gets its gradients scaled first, exactly as clip_grad_norm_ would have."""
+    pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
+    clip = None if pending is None else pending.take(optimizer)
+    if clip is None:
+        done = _multi_tensor_launch(optimizer, base2, base8)
+    else:
+        # False: nothing launched (the gradients get the multiply, then the per tensor route); True: every
+        # gradient was read scaled (a failed later launch scales the rest in _finish_rest)
+        done = _multi_tensor_launch(optimizer, base2, base8, clip)
+        if done:
+            CLIP_FOLDED[0] += 1
+        else:
+            pending.apply()
+    if done and not _CLIP_PATCHED:
+        _install_clip_deferral()
+    return done
+
+
+def flush_pending_clip(optimizer):
+    """Scale the gradients now by a clip_grad_norm_ scale deferred to `optimizer`'s step (a step route that does not
+    fold it in calls this first)."""
+    pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
+    if pending is not None and pending.take(optimizer) is not None:
+        pending.apply()
+
+
+def _multi_tensor_launch(
+    optimizer,
+    base2 = None,
+    base8 = None,
+    clip = None,
 ):
     """Every weight of the step in one launch per (weight dtype, state kind): bitsandbytes' update,
     bit for bit, without a launch per tensor. Returns False (nothing changed) when the optimizer or a
@@ -459,14 +715,16 @@ def _multi_tensor_step(
                 seeds = seeds if any(x >= 0 for x in seeds) else None
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
-            plan.launch(group_scalars, v_floor = key_of[id(plan)])
+            plan.launch(group_scalars, v_floor = key_of[id(plan)], clip_scale = clip)
             kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
             plans.clear()
             if not _triton_failed(error):
                 raise
-            return False if plan is launches[0][0] else _finish_rest(optimizer, launches, plan)
+            return (
+                False if plan is launches[0][0] else _finish_rest(optimizer, launches, plan, clip)
+            )
         for member in plan.members:
             member[1]["step"] += 1
             member[4] += 1
@@ -690,13 +948,29 @@ def _same_qmaps(members):
     return True
 
 
-def _finish_rest(optimizer, launches, failed):
-    """A later launch failed after earlier ones stepped their weights: step the rest per tensor."""
+def _finish_rest(
+    optimizer,
+    launches,
+    failed,
+    clip = None,
+):
+    """A later launch failed after earlier ones stepped their weights: step the rest per tensor (their gradients
+    scaled first by a deferred clip scale the earlier launches folded in)."""
     done = set()
     for plan, members in launches:
         if plan is failed:
             break
         done.update(id(p) for _, p, _ in members)
+    if clip is not None:
+        _scale_grads(
+            [
+                p.grad
+                for group in optimizer.param_groups
+                for p in group["params"]
+                if p.grad is not None and id(p) not in done
+            ],
+            clip,
+        )
     for gindex, group in enumerate(optimizer.param_groups):
         for pindex, p in enumerate(group["params"]):
             if p.grad is not None and id(p) not in done:
@@ -900,6 +1174,8 @@ class Optimizer8bit(torch.optim.Optimizer):
     def step(self, closure = None):
         loss = None
         if closure is not None:
+            # a deferred clip multiply belongs to the gradients before the closure's backward
+            flush_pending_clip(self)
             with torch.enable_grad():
                 loss = closure()
         if not self.initialized:
