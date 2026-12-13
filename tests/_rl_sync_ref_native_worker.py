@@ -183,7 +183,7 @@ result = dict(
     error = error,
     digest = digest,
 )
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 dist.barrier()
 dist.destroy_process_group()

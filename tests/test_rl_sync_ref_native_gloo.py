@@ -5,7 +5,6 @@
 import importlib.util
 import json
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -17,9 +16,8 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_rl_sync_ref_
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 def _zoo_has_cpu_backend():
@@ -90,7 +88,10 @@ def test_sync_ref_model_native_parallel_full_finetuning(tmp_path, mode, arch, tr
         timeout = 900,
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
-    results = [json.loads((tmp_path / f"result_{rank}.json").read_text()) for rank in range(2)]
+    results = [
+        json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
+        for rank in range(2)
+    ]
     result = results[0]
     if result["device_type"] != "cpu":
         pytest.skip(reason = f"needs the CPU backend; this host selected {result['device_type']}")
