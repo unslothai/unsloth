@@ -1048,9 +1048,7 @@ def _decode_h3_video_by_timestamp(
                 raise _H3MediaTimestampsUnavailable
             time_base = getattr(frame, "time_base", None)
             if candidate is not None:
-                # Matroska/WebM can store 1/24 s as 42 ms. Only allow half a tick
-                # when the output slot coincides with a nominal source frame.
-                # Keep genuinely fractional trims and off-grid VFR changes on PTS.
+                # Matroska/WebM store 1/24 s as 42 ms: half a tick of slack, only on nominal source frames.
                 tolerance = 0.0
                 if time_base and (correct_rounding or (whole_clip and source_fps == H3_FPS)):
                     slot = round((relative - start) * H3_FPS)
