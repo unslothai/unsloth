@@ -1809,8 +1809,9 @@ def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, mo
         lambda *, block = True: {"devices": [{"vendor": "amd", "gfx": "gfx90c"}]},
     )
     assert "found gfx90c" in engine_install.support_reason("strata")
-    # The inventory's order says nothing about which GPU a pick is.
-    assert engine_install.support_reason("strata", 0) is None
+    # With one AMD GPU the pick can only be that one.
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
 
 
 def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
@@ -1944,3 +1945,14 @@ def test_strata_asks_kfd_for_a_gpu_torch_could_not_name(strata_on_rocm, monkeypa
     assert "found gfx90c" in engine_install.support_reason("strata", 1)
     assert engine_install.support_reason("strata", 0) is None
     assert engine_install.support_reason("strata") is None
+
+
+def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, monkeypatch):
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: None)
+    devices = [{"vendor": "amd", "gfx": "gfx1034"}, {"vendor": "amd", "gfx": "gfx1100"}]
+    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: {"devices": devices})
+    # The inventory's order says nothing about which GPU a pick is.
+    assert engine_install.support_reason("strata", 0) is None
+
