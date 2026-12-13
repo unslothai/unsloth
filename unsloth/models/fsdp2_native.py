@@ -5290,6 +5290,44 @@ def _agree_on_optimizer_format(model, path, sharded):
         )
 
 
+def _match_saved_groups(
+    optimizer,
+    state,
+    root = None,
+    align_keys = False,
+):
+    """Saved lr / initial_lr in the live group's type (torchao refuses a float lr, torch's foreach AdamW a
+    tensor one); align_keys also drops keys the live group lacks (torch AdamW's maximize, foreach, ...) and
+    fills missing ones. DCP maps saved groups to live ones by parameter name, so the counts may differ."""
+    from .portable_resume import _saved_hyper
+
+    saved_groups = state.get("param_groups") or []
+    live_groups = optimizer.param_groups
+    if not live_groups:
+        return
+    group_of = {}
+    if root is not None:
+        index_of = {id(p): i for i, g in enumerate(live_groups) for p in g["params"]}
+        for fqn, tensor in _model_tensors_by_fqn(root).items():
+            if id(tensor) in index_of:
+                group_of.setdefault(fqn, live_groups[index_of[id(tensor)]])
+    for position, saved in enumerate(saved_groups):
+        if not isinstance(saved, dict):
+            continue
+        live = next((group_of[n] for n in saved.get("params") or [] if n in group_of), None)
+        if live is None:
+            live = live_groups[min(position, len(live_groups) - 1)]
+        if align_keys:
+            for key in [k for k in saved if k != "params" and k not in live]:
+                del saved[key]
+            for key, value in live.items():
+                if key != "params" and key not in saved:
+                    saved[key] = value
+        for key in ("lr", "initial_lr"):
+            if key in saved and key in live:
+                saved[key] = _saved_hyper(live[key], saved[key])
+
+
 def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     if not getattr(optimizer, "_embedding_numels", ()):
@@ -5381,6 +5419,10 @@ def native_load_optimizer(model, optimizer, path_or_state):
     packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+
+    # DCP matches flattened group keys before sharding: torchao lacks torch AdamW's maximize, foreach, ...
+    _match_saved_groups(inner, state, root, align_keys = _torchao_low_bit(inner))
     unstepped = _unstepped_optimizer_params(root, inner, state)
     # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
     full = _has_shardable_optimizer_state(state)
@@ -5431,7 +5473,6 @@ def native_load_optimizer(model, optimizer, path_or_state):
     for param in unstepped:
         inner.state.pop(param, None)
     _place_full_momentum(inner)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
         # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
@@ -6049,6 +6090,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
+        _tensor_saved_group_targets(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
     except Exception as exc:
         error = exc
@@ -6059,6 +6101,8 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         )
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
+    _match_saved_groups(optimizer, state)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
@@ -6100,6 +6144,23 @@ def _read_dcp_metadata(directory):
             "the checkpoint metadata, which older torch cannot read). Resume with torch 2.15 or newer, "
             "or save with UNSLOTH_FSDP2_DCP_OPTIM=0 (the full optimizer.pt, readable by any torch)."
         ) from exc
+
+
+def _tensor_saved_group_targets(state, directory):
+    """dcp.load refuses a tensor-saved lr (torchao) into a float target (torch AdamW): read it into a tensor."""
+    from torch.distributed.checkpoint.metadata import TensorStorageMetadata
+
+    metadata = _read_dcp_metadata(directory)
+    for index, group in enumerate(state.get("param_groups") or []):
+        for key in ("lr", "initial_lr"):
+            saved = metadata.get(f"param_groups.{index}.{key}")
+            if (
+                isinstance(group, dict)
+                and key in group
+                and isinstance(saved, TensorStorageMetadata)
+            ):
+                if not isinstance(group[key], torch.Tensor):
+                    group[key] = torch.zeros(saved.size, dtype = saved.properties.dtype)
 
 
 def _drop_unsaved_group_keys(state, directory):
