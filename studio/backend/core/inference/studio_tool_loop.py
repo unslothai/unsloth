@@ -422,7 +422,6 @@ class ToolLoopRun:
     promoted_image_parts: tuple = ()
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
-    # MCP tools the thread searched or ran earlier, callable though the held listing defers them.
     loaded_mcp_tools: tuple = ()
 
 
@@ -1676,7 +1675,6 @@ async def _stream_with_studio_tools(
 
         # External APIs cannot separate decoding schemas from the prompt's tools.
         active_tools = controller.active_tools(include_deferred = True)
-        # Schemas a deferred MCP search loaded are healable too.
         loaded = (
             [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
             if heal_names

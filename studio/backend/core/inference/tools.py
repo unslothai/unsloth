@@ -14967,8 +14967,6 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
 
 
 def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
-    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
-    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
     tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
     if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
         return ()

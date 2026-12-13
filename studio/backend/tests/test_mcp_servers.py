@@ -3503,7 +3503,6 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
     tools = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
     from core.inference.tools import _text_token_cost
 
-    # Half the window holds one schema, not two.
     cost = _text_token_cost(json.dumps(specs["query2"], separators = (",", ":")), 100_000)
     both = int(cost * 3)
     set_mcp_listing_context_tokens(both, "t1", messages)
@@ -3513,12 +3512,10 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
         assert len(mcp_restored_names(messages, tools, None)) == 2
     finally:
         set_mcp_listing_context_tokens(None)
-    # No thread leaves the match box empty; the searches still count.
     set_mcp_listing_context_tokens(both, None, messages)
     try:
         assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
         assert mcp_restored_names(messages, [], both) == ()
-        # A listed schema is not sent twice, so it leaves the room to the other.
         listed = [*tools, specs["query"]]
         assert mcp_restored_names(messages, listed, both) == (specs["query2"]["function"]["name"],)
     finally:
