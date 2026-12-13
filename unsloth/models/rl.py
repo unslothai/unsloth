@@ -4766,7 +4766,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
     if trainer_file in ("dpo_trainer", "kto_trainer"):
-        # TRL >= 0.29 (DPO) / 1.8 (KTO) key the precomputed reference cache with hash_module, which fails on DTensors.
+        # TRL's hash_module fails on DTensors.
         if callable(getattr(created_module, "hash_module", None)):
             created_module.hash_module = functools.partial(
                 _sharded_reference_hash, created_module.hash_module
