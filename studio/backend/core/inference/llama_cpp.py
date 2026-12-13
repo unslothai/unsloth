@@ -9914,6 +9914,64 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
+# Opt-in CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
+# #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
+# sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
+# MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
+# decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
+_GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
+_CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
+# #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
+# CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
+_MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
+_CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+
+
+def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
+    """Whether the last --moe-cache-mib in cmd is ``auto``."""
+    args = [str(a) for a in cmd]
+    value = None
+    for i, raw in enumerate(args):
+        name, eq, inline = raw.partition("=")
+        if name == "--moe-cache-mib":
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    return str(value or "").strip().lower() == "auto"
+
+
+def _cuda_pin_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    single_gpu: bool,
+    gemma4: bool,
+    qwen4: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
+    already set (inherited) is left alone, and for the Gemma pair so is its partner."""
+    if gpu_backend != "cuda" or not single_gpu:
+        return None
+    added: dict = {}
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
+        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+    ):
+        added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        qwen4
+        and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
+        and _CUDA_MOE_DOWN_OVERLAP_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    return {**env, **added} if added else None
+
+
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
 # n_min = n_max: require a full proposal before the server trims it to the remaining budget.
 _INKLING_CPU_NGRAM_N = 30
@@ -39086,6 +39144,8 @@ class LlamaCppBackend:
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
+                    # Unset when the throw came before the planner priced devices; the spawn reads it.
+                    _fit_devices = max(1, len(_detected_gpus or ()))
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
@@ -42506,6 +42566,28 @@ class LlamaCppBackend:
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        _pin_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_pin_env(
+                                run_cmd,
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1,
+                                gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
+                                qwen4 = self._is_qwen4_model(model_path),
+                            )
+                        )
+                        if _pin_env is not None:
+                            _attempt_env = _pin_env
+                            logger.info(
+                                "CUDA pins: %s.",
+                                ", ".join(
+                                    f"{k}=1"
+                                    for k in sorted(set(_pin_env) - set(env))
+                                    if k.startswith("GGML_CUDA_")
+                                ),
+                            )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
