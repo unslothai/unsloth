@@ -71,6 +71,12 @@ export interface AssistantSettings {
   /** How many recent messages the model sees. */
   contextMessages?: number;
   replyLanguage?: string;
+  mcpTools?: boolean;
+  /** Unset leaves thinking as the chat has it. */
+  thinking?: boolean;
+  thinkingEffort?: "low" | "medium" | "high";
+  /** A model id the chat suggests switching to; never loaded on its own. */
+  preferredModel?: string;
 }
 
 export interface Character {
@@ -186,6 +192,8 @@ export interface AssistantTemplate {
   summary: string;
   emoji: string;
   starters: string[];
+  instructions: string;
+  greeting: string;
 }
 
 /** A persona as a chat uses it: a stored persona, or the account's own name when there is none. */

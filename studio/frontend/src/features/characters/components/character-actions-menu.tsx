@@ -116,10 +116,13 @@ export function CharacterActionsMenu({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
+          {/* An assistant is a helper, not someone to speak as. */}
+          {character.assistant ? null : (
+            <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
             <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
             {t("characters.actions.useAsPersona")}
           </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setReplacing(true)}>
             <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
             {t("characters.actions.replace")}

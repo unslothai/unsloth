@@ -29,6 +29,8 @@ type PortraitProps = {
   dimmed?: boolean;
   /** An avatar on a transparent background shows whole, standing on the frame's bottom, with no tile behind it. */
   cutout?: boolean;
+  /** Raises an emoji above text laid over the frame's lower part (a library card's name). */
+  liftEmoji?: boolean;
 };
 
 /** A character's or persona's avatar, or a tinted monogram when there is none. */
@@ -42,6 +44,7 @@ export function Portrait({
   imageUrl,
   dimmed,
   cutout: allowCutout = false,
+  liftEmoji = false,
 }: PortraitProps) {
   const { id, name, hasAvatar, avatarRev } = subject;
   const loaded = useAvatarUrl(kind, id, avatarRev, hasAvatar && imageUrl === undefined);
@@ -70,8 +73,7 @@ export function Portrait({
         "flex size-full select-none items-center justify-center font-heading font-semibold leading-none text-white/95",
         // Sized by the frame (a container), so a monogram fills a 20px dot and a full card alike.
         variant === "card" ? "text-[30cqw]" : "text-[40cqw]",
-        // Above the card's name and summary, which cover its lower part.
-        emoji && variant === "card" && "pb-[32%]",
+        emoji && liftEmoji && "pb-[32%]",
       )}
     >
       {emoji ? <span className={cn("leading-none", variant === "card" ? "text-[0.85em]" : "text-[1.2em]")}>{emoji}</span> : initials(name)}

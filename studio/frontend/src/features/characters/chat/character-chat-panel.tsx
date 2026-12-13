@@ -394,17 +394,19 @@ function QuickEdit({ thread }: { thread: ThreadScene }) {
         ) : null}
         <SavedTextarea
           key={`${target.id}-description`}
-          label={t("characters.editor.description")}
+          label={target.assistant ? t("characters.assistants.instructions") : t("characters.editor.description")}
           value={target.description}
           rows={5}
           onSave={(value) => void save("description", value)}
         />
-        <SavedTextarea
-          key={`${target.id}-personality`}
-          label={t("characters.editor.personality")}
-          value={target.personality}
-          onSave={(value) => void save("personality", value)}
-        />
+        {target.assistant ? null : (
+          <SavedTextarea
+            key={`${target.id}-personality`}
+            label={t("characters.editor.personality")}
+            value={target.personality}
+            onSave={(value) => void save("personality", value)}
+          />
+        )}
       </div>
     </details>
   );

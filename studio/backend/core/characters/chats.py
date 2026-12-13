@@ -38,6 +38,12 @@ def assistant_chat_settings(assistant: dict) -> dict:
         settings["toolsEnabled"] = assistant["webSearch"]
     if "codeTools" in assistant:
         settings["codeToolsEnabled"] = assistant["codeTools"]
+    if "mcpTools" in assistant:
+        settings["mcpEnabledForChat"] = assistant["mcpTools"]
+    if "thinking" in assistant:
+        settings["reasoningEnabled"] = assistant["thinking"]
+    if assistant.get("thinking") is not False and "thinkingEffort" in assistant:
+        settings["reasoningEffort"] = assistant["thinkingEffort"]
     if assistant.get("knowledgeBaseId"):
         settings["ragEnabled"] = True
         settings["ragSource"] = {"type": "kb", "kbId": assistant["knowledgeBaseId"]}

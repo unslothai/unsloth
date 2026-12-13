@@ -853,6 +853,7 @@ def test_assistant_templates_list_and_add_copies(client):
     templates = client.get("/api/characters/assistant-templates").json()["templates"]
     assert [t["id"] for t in templates] == list(TEMPLATES)
     assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
+    assert all(t["instructions"] and t["greeting"] for t in templates)
     added = client.post("/api/characters/assistant-templates/budget-coach")
     assert added.status_code == 201, added.text
     character = added.json()
@@ -917,6 +918,10 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
         "knowledgeBaseId": "kb-1",
         "contextMessages": 12,
         "replyLanguage": "Spanish",
+        "mcpTools": True,
+        "thinking": True,
+        "thinkingEffort": "high",
+        "preferredModel": "unsloth/Qwen3-8B-GGUF",
     }
     advisor = client.post(
         "/api/characters", json = {"name": "Advisor", "description": "Money.", "assistant": defaults}
@@ -929,8 +934,10 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert settings["toolsEnabled"] is True and settings["codeToolsEnabled"] is False
     assert settings["ragEnabled"] is True
     assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
+    assert settings["mcpEnabledForChat"] is True
+    assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
     # Tools it does not set stay off, as in any character chat.
-    assert settings["webFetchToolsEnabled"] is False and settings["mcpEnabledForChat"] is False
+    assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
 
     other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
     group = client.post(
@@ -949,6 +956,22 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
 
     bad = client.patch(f"/api/characters/{advisor['id']}", json = {"assistant": {"temperature": 3}})
     assert bad.status_code == 422
+    bad = client.patch(
+        f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "max"}}
+    )
+    assert bad.status_code == 422
+    # Thinking turned off sends no effort with it.
+    quiet = client.post(
+        "/api/characters",
+        json = {
+            "name": "Quiet",
+            "description": "Short answers.",
+            "assistant": {"thinking": False, "thinkingEffort": "low"},
+        },
+    ).json()
+    quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
+    quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
+    assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
 
 
 def test_malformed_assistant_extension_reads_as_clean_settings(client):

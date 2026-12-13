@@ -50,6 +50,7 @@ MAX_ASSISTANT_STARTERS = 8
 MAX_STARTER_CHARS = 500
 MAX_EMOJI_CHARS = 16
 MAX_CONTEXT_MESSAGES = 200
+REASONING_EFFORTS = ("low", "medium", "high")
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {
@@ -388,10 +389,16 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         and 1 <= count <= MAX_CONTEXT_MESSAGES
     ):
         out["contextMessages"] = count
-    for key in ("webSearch", "codeTools"):
+    for key in ("webSearch", "codeTools", "mcpTools", "thinking"):
         if isinstance(value.get(key), bool):
             out[key] = value[key]
-    for key, limit in (("knowledgeBaseId", 256), ("replyLanguage", MAX_SHORT_CHARS)):
+    if value.get("thinkingEffort") in REASONING_EFFORTS:
+        out["thinkingEffort"] = value["thinkingEffort"]
+    for key, limit in (
+        ("knowledgeBaseId", 256),
+        ("replyLanguage", MAX_SHORT_CHARS),
+        ("preferredModel", 1000),
+    ):
         text = value.get(key)
         if isinstance(text, str) and text.strip():
             out[key] = text.strip()[:limit]

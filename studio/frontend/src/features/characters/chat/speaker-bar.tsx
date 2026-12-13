@@ -6,11 +6,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { COMPOSER_INPUT_SELECTOR } from "@/features/settings/hooks/use-shortcut";
+import { COMPOSER_INPUT_SELECTOR, triggerShortcut } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowDataTransferHorizontalIcon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { isPreferredModel, modelLabel } from "../assistant-model";
 import { PlayIcon } from "@/lib/play-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -56,18 +57,39 @@ export function CharacterSpeakerBar() {
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
   if (thread?.soloAssistant) {
-    const starters = thread.soloAssistant.assistant?.starters ?? [];
-    if (starters.length === 0) return null;
+    const settings = thread.soloAssistant.assistant;
+    const starters = settings?.starters ?? [];
+    const preferred = settings?.preferredModel;
+    const suggested = preferred && !isPreferredModel(preferred, checkpoint) ? preferred : null;
+    if (starters.length === 0 && !suggested) return null;
     return (
-      <AssistantStarters
-        starters={starters}
-        collapsed={started}
-        faded={hasDraft}
-        onPick={(text) => {
-          aui.composer().setText(text);
-          document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
-        }}
-      />
+      <div className="flex min-w-0 items-start gap-1.5">
+        <div className="min-w-0 flex-1">
+          {starters.length ? (
+            <AssistantStarters
+              starters={starters}
+              collapsed={started}
+              faded={hasDraft}
+              onPick={(text) => {
+                aui.composer().setText(text);
+                document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+              }}
+            />
+          ) : null}
+        </div>
+        {suggested ? (
+          <button
+            type="button"
+            onClick={() => triggerShortcut("openModelPicker")}
+            className={cn(CHIP, "mb-1.5 max-w-64 shrink-0 px-3 transition-opacity", hasDraft && "pointer-events-none opacity-0")}
+            title={t("characters.assistants.suggestModelHint", { model: suggested })}
+            data-testid="preferred-model"
+          >
+            <HugeiconsIcon icon={ArrowDataTransferHorizontalIcon} strokeWidth={1.8} className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("characters.assistants.suggestModel", { model: modelLabel(suggested) })}</span>
+          </button>
+        ) : null}
+      </div>
     );
   }
   if (!thread || !threadId || !suggestions) return null;

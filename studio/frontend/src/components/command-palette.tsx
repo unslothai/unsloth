@@ -50,11 +50,10 @@ import {
   ApiIcon,
   Clock01Icon,
   MaskTheater02Icon,
-  AiChat02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
-import { AiSpeechIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -364,7 +363,7 @@ function PaletteContent() {
             onSelect={runAndClose(() => void navigate({ to: "/assistants" }))}
             keywords={["assistants", "agents", "teacher", "advisor", "tutor", "coach", "templates"]}
           >
-            <HugeiconsIcon icon={AiChat02Icon} strokeWidth={1.75} />
+            <HugeiconsIcon icon={AssistantIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.assistants")}</span>
           </PaletteItem>
           <PaletteItem

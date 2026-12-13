@@ -15,14 +15,13 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
-  AiChat02Icon,
   ActivityIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
 import { Switch } from "@/components/ui/switch";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -52,7 +51,7 @@ const ITEM_META: Record<
   tasks: { icon: Clock01Icon, labelKey: "shell.navigation.tasks" },
   translate: { icon: AiTranslateIcon, labelKey: "shell.navigation.translate" },
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
-  assistants: { icon: AiChat02Icon, labelKey: "shell.navigation.assistants" },
+  assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
 };
 

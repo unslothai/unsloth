@@ -131,7 +131,9 @@ export function hasAssistantDefaults(assistant: AssistantSettings): boolean {
 /** Blank starters dropped and the rest trimmed, as the server would refuse a blank one. */
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
   const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
+  const { mcpTools, thinking, thinkingEffort } = assistant;
   const language = replyLanguage?.trim();
+  const model = assistant.preferredModel?.trim();
   return {
     emoji: assistant.emoji.trim(),
     starters: assistant.starters.map((s) => s.trim()).filter(Boolean).slice(0, MAX_ASSISTANT_STARTERS),
@@ -142,6 +144,10 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
     ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
     ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),
     ...(language ? { replyLanguage: language } : {}),
+    ...(mcpTools ? { mcpTools } : {}),
+    ...(thinking === undefined ? {} : { thinking }),
+    ...(thinking !== false && thinkingEffort ? { thinkingEffort } : {}),
+    ...(model ? { preferredModel: model } : {}),
   };
 }
 

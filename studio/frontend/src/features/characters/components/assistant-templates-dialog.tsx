@@ -9,9 +9,10 @@ import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useOpenCharacterChat } from "../actions";
 import { addAssistantTemplate, listAssistantTemplates } from "../api";
 import { useCharactersStore } from "../store";
@@ -29,6 +30,7 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
   // Template id to the character it was added as, so its button can open a chat instead.
   const [added, setAdded] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState<AssistantTemplate | null>(null);
   const { open: openChat, starting } = useOpenCharacterChat();
   const fades = useScrollFades();
 
@@ -43,6 +45,7 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
     if (!open) return;
     setQuery("");
     setCategory(null);
+    setPreviewing(null);
   }, [open]);
 
   const categories = useMemo(() => [...new Set((templates ?? []).map((tpl) => tpl.category).filter(Boolean))], [templates]);
@@ -71,9 +74,32 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
     }
   }
 
+  const action = (template: AssistantTemplate, className?: string) => {
+    const characterId = added[template.id];
+    return (
+      <Button
+        size="sm"
+        variant={characterId ? "primary" : "outline"}
+        className={cn("shrink-0 rounded-full", className)}
+        disabled={adding === template.id || (Boolean(characterId) && starting)}
+        onClick={() => {
+          if (!characterId) return void add(template);
+          onClose();
+          void openChat([characterId]);
+        }}
+      >
+        {characterId ? t("characters.chatAction") : t("characters.assistants.add")}
+      </Button>
+    );
+  };
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(760px,88dvh)] flex-col gap-4 sm:max-w-2xl" data-testid="assistant-templates">
+        {previewing ? (
+          <TemplatePreview template={previewing} onBack={() => setPreviewing(null)} action={action(previewing)} />
+        ) : (
+          <>
         <DialogHeader>
           <DialogTitle>{t("characters.assistants.templatesTitle")}</DialogTitle>
           <DialogDescription>{t("characters.assistants.templatesBody")}</DialogDescription>
@@ -121,39 +147,86 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
             <li className="py-6 text-center text-ui-14 text-muted-foreground sm:col-span-2">{t("characters.noMatches")}</li>
           ) : (
             shown.map((template) => {
-              const characterId = added[template.id];
               return (
-                <li key={template.id} className="flex items-start gap-3 rounded-2xl p-2.5 hover:bg-muted/70 dark:hover:bg-card" data-template={template.id}>
-                  <Portrait
-                    subject={{ id: null, name: template.name, hasAvatar: false, avatarRev: 0, assistant: template }}
-                    className="size-11 rounded-[14px] text-[1.15rem]"
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex items-baseline gap-2">
-                      <span className="truncate text-ui-15 font-semibold text-foreground">{template.name}</span>
-                      <span className="shrink-0 text-ui-12 text-muted-foreground">{template.category}</span>
-                    </span>
-                    <span className="line-clamp-2 text-ui-13 leading-snug text-muted-foreground">{template.summary}</span>
-                  </span>
-                  <Button
-                    size="sm"
-                    variant={characterId ? "primary" : "outline"}
-                    className="shrink-0 rounded-full"
-                    disabled={adding === template.id || (Boolean(characterId) && starting)}
-                    onClick={() => {
-                      if (!characterId) return void add(template);
-                      onClose();
-                      void openChat([characterId]);
-                    }}
+                <li key={template.id} className="flex items-start gap-1 rounded-2xl hover:bg-muted/70 dark:hover:bg-card" data-template={template.id}>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewing(template)}
+                    aria-label={t("characters.assistants.preview", { name: template.name })}
+                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-2xl p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    {characterId ? t("characters.chatAction") : t("characters.assistants.add")}
-                  </Button>
+                    <Portrait
+                      subject={{ id: null, name: template.name, hasAvatar: false, avatarRev: 0, assistant: template }}
+                      className="size-11 rounded-[14px] text-[1.15rem]"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="flex items-baseline gap-2">
+                        <span className="truncate text-ui-15 font-semibold text-foreground">{template.name}</span>
+                        <span className="shrink-0 text-ui-12 text-muted-foreground">{template.category}</span>
+                      </span>
+                      <span className="line-clamp-2 text-ui-13 leading-snug text-muted-foreground">{template.summary}</span>
+                    </span>
+                  </button>
+                  {action(template, "mr-2.5 mt-2.5")}
                 </li>
               );
             })
           )}
         </ul>
+          </>
+        )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function TemplatePreview({ template, onBack, action }: { template: AssistantTemplate; onBack: () => void; action: ReactNode }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-0 flex-col gap-4" data-testid="template-preview">
+      <div className="flex items-center gap-3">
+        <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-full" aria-label={t("characters.assistants.backToTemplates")} onClick={onBack}>
+          <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
+        </Button>
+        <Portrait
+          subject={{ id: null, name: template.name, hasAvatar: false, avatarRev: 0, assistant: template }}
+          className="size-12 shrink-0 rounded-[16px] text-[1.3rem]"
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <DialogTitle className="truncate">{template.name}</DialogTitle>
+          <span className="text-ui-13 text-muted-foreground">{template.category}</span>
+        </span>
+        {action}
+      </div>
+      <p className="text-ui-14 text-muted-foreground">{template.summary}</p>
+      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1">
+        <PreviewBlock label={t("characters.assistants.instructions")}>
+          <p className="whitespace-pre-wrap text-ui-13 leading-relaxed text-foreground">{template.instructions}</p>
+        </PreviewBlock>
+        <PreviewBlock label={t("characters.editor.greetings")}>
+          <p className="whitespace-pre-wrap text-ui-13 leading-relaxed text-foreground">{template.greeting}</p>
+        </PreviewBlock>
+        {template.starters.length ? (
+          <PreviewBlock label={t("characters.assistants.starters")}>
+            <ul className="flex flex-wrap gap-1.5">
+              {template.starters.map((starter) => (
+                <li key={starter} className="rounded-full bg-muted px-3 py-1 text-ui-12 text-foreground dark:bg-card">
+                  {starter}
+                </li>
+              ))}
+            </ul>
+          </PreviewBlock>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function PreviewBlock({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-1.5 rounded-2xl bg-muted/60 p-3.5 dark:bg-card">
+      <h3 className="text-ui-12 font-semibold uppercase tracking-[0.05em] text-muted-foreground">{label}</h3>
+      {children}
+    </section>
   );
 }

@@ -69,6 +69,7 @@ export function CharacterCard({
         <Portrait
           subject={seen ? character : { ...character, hasAvatar: false }}
           variant="card"
+          liftEmoji={true}
           className={cn(
             "w-full transition-[filter] duration-150 group-hover/char:brightness-[1.08]",
             square ? "aspect-square" : "aspect-[2/3]",

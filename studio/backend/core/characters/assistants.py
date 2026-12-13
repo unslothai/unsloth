@@ -70,6 +70,9 @@ def list_templates() -> list[dict]:
                 "name": fields["name"],
                 "category": fields["tags"][0] if fields["tags"] else "",
                 "summary": fields["creatorNotes"],
+                # The gallery previews these before a template is added.
+                "instructions": fields["description"],
+                "greeting": fields["firstMes"],
                 "emoji": assistant["emoji"],
                 "starters": assistant["starters"],
             }

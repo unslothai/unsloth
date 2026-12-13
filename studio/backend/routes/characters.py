@@ -78,6 +78,11 @@ class AssistantConfig(BaseModel):
     # How many recent messages the model sees; the rest of the chat stays on screen.
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
+    mcpTools: Optional[bool] = None
+    thinking: Optional[bool] = None
+    thinkingEffort: Optional[Literal["low", "medium", "high"]] = None
+    # Only suggested in the chat: loading a model on open would be slow and surprising.
+    preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
 
 
 class CharacterFields(BaseModel):

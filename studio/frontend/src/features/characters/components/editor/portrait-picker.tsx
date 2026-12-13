@@ -22,7 +22,7 @@ export function PortraitPicker({
 }: {
   original: Character | null;
   name: string;
-  /** An assistant's emoji, shown while there is no picture. */
+  /** An assistant's emoji, shown while there is no picture; set (even empty) for an assistant, whose frame is square. */
   emoji?: string;
   avatar: AvatarChoice;
   previewUrl: string | null;
@@ -53,7 +53,7 @@ export function PortraitPicker({
           subject={{ id: original?.id, name: name || "?", hasAvatar, avatarRev: original?.avatarRev ?? 0, assistant: { emoji } }}
           imageUrl={previewUrl ?? (avatar === "remove" ? null : undefined)}
           variant="card"
-          className="aspect-[2/3] w-full"
+          className={emoji === undefined ? "aspect-[2/3] w-full" : "aspect-square w-full"}
         />
         <button
           type="button"

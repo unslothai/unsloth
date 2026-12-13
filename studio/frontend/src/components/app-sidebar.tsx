@@ -147,11 +147,10 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
-  AiChat02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
 import {
   Tooltip,
   TooltipContent,
@@ -3808,7 +3807,7 @@ export function AppSidebar() {
       ),
     },
     assistants: {
-      icon: AiChat02Icon,
+      icon: AssistantIcon,
       label: t("shell.navigation.assistants"),
       badge: t("shell.navigation.newBadge"),
       active: pathname === "/assistants",

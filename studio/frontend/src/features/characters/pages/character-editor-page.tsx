@@ -32,6 +32,7 @@ import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
 import { AssistantDefaultsEditor } from "../components/editor/assistant-defaults-editor";
+import { AssistantDrafter } from "../components/editor/assistant-drafter";
 import { StartersEditor } from "../components/editor/starters-editor";
 import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasAssistantDefaults, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
@@ -157,6 +158,21 @@ export function CharacterEditorPage({
         </aside>
 
         <div className="flex min-w-0 flex-col gap-6">
+          {assistant && !original ? (
+            <AssistantDrafter
+              onDraft={(next) => {
+                if (next.name) set("name", next.name);
+                set("description", next.instructions);
+                if (next.summary) set("creatorNotes", next.summary);
+                if (next.greeting) set("firstMes", next.greeting);
+                set("assistant", {
+                  ...assistant,
+                  emoji: next.emoji || assistant.emoji,
+                  starters: next.starters.length ? next.starters : assistant.starters,
+                });
+              }}
+            />
+          ) : null}
           <EditorCard>
             <EditorField
               label={assistant ? t("characters.assistants.instructions") : t("characters.editor.description")}
@@ -171,7 +187,9 @@ export function CharacterEditorPage({
                 onChange={(event) => set("description", event.target.value)}
               />
             </EditorField>
-            <p className="text-ui-12 text-muted-foreground">{t("characters.editor.macrosHint")}</p>
+            <p className="text-ui-12 text-muted-foreground">
+              {assistant ? t("characters.assistants.macrosHint") : t("characters.editor.macrosHint")}
+            </p>
           </EditorCard>
 
           {assistant ? (

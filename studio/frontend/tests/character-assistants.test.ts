@@ -164,3 +164,44 @@ test("assistant defaults save only what is set", () => {
   });
   assert.deepEqual(cleaned, { emoji: "", starters: [], temperature: 0, codeTools: true, contextMessages: 200 });
 });
+
+test("a model's draft is read from its JSON reply, thinking and fences ignored", async () => {
+  const { parseAssistantDraft } = await import("../src/features/characters/draft-assistant.ts");
+  const reply =
+    '<think>planning</think>Here you go:\n```json\n{"name": "Chem Tutor", "emoji": "🧪", "summary": "Chemistry help.", ' +
+    '"instructions": "You are a chemistry tutor.", "greeting": "Hi {{user}}!", "starters": ["Balance H2 + O2", "", 5]}\n```';
+  assert.deepEqual(parseAssistantDraft(reply), {
+    name: "Chem Tutor",
+    emoji: "🧪",
+    summary: "Chemistry help.",
+    instructions: "You are a chemistry tutor.",
+    greeting: "Hi {{user}}!",
+    starters: ["Balance H2 + O2"],
+  });
+  assert.equal(parseAssistantDraft("Sorry, I can't do that."), null);
+  assert.equal(parseAssistantDraft('{"name": "No instructions"}'), null);
+  assert.equal(parseAssistantDraft("{not json}"), null);
+});
+
+test("the preferred model matches across quants and shows its short name", async () => {
+  const { isPreferredModel, modelLabel } = await import("../src/features/characters/assistant-model.ts");
+  assert.ok(isPreferredModel("unsloth/Qwen3-8B-GGUF", "unsloth/qwen3-8b-gguf:Q4_K_M"));
+  assert.ok(!isPreferredModel("unsloth/Qwen3-8B-GGUF", "unsloth/Qwen3-0.6B-GGUF"));
+  assert.ok(!isPreferredModel("unsloth/Qwen3-8B-GGUF", null));
+  assert.equal(modelLabel("unsloth/Qwen3-8B-GGUF:Q4_K_M"), "Qwen3-8B-GGUF");
+});
+
+test("thinking off drops the effort, and new defaults save only when set", () => {
+  assert.deepEqual(cleanAssistant({ emoji: "", starters: [], thinking: false, thinkingEffort: "high", mcpTools: true, preferredModel: " m " }), {
+    emoji: "",
+    starters: [],
+    mcpTools: true,
+    thinking: false,
+    preferredModel: "m",
+  });
+  assert.deepEqual(cleanAssistant({ emoji: "", starters: [], thinkingEffort: "low", mcpTools: false }), {
+    emoji: "",
+    starters: [],
+    thinkingEffort: "low",
+  });
+});

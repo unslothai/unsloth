@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { AssistantIcon } from "@/lib/hugeicons-derived";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -14,7 +15,6 @@ import { useT } from "@/i18n";
 import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
 import {
-  AiChat02Icon,
   DashboardSquare01Icon,
   MaskTheater02Icon,
   PlusSignIcon,
@@ -209,7 +209,9 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
+            {/* Settings > Characters tunes portraits, roleplay replies and groups, none of which an assistant uses. */}
+            {assistants ? null : (
+              <Button
               variant="ghost"
               size="icon-sm"
               className="rounded-full text-muted-foreground hover:text-foreground"
@@ -219,6 +221,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
+            )}
           </div>
         </div>
       ) : null}
@@ -335,7 +338,7 @@ function EmptyAssistants({ onBrowse, onCreate }: { onBrowse: () => void; onCreat
   return (
     <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
       <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
-        <HugeiconsIcon icon={AiChat02Icon} strokeWidth={1.5} className="size-8" />
+        <HugeiconsIcon icon={AssistantIcon} strokeWidth={1.5} className="size-8" />
       </span>
       <div className="flex flex-col gap-1.5">
         <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.assistants.emptyTitle")}</h2>
