@@ -5,25 +5,35 @@ import ast
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_offload_auto_trainer_replan import GIB, _load, _Model, _trainer  # noqa: E402
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _from_pretrained():
-    mod = ast.parse(
-        open(os.path.join(HERE, "unsloth", "models", "vision.py"), encoding = "utf-8").read()
-    )
-    for cls in (n for n in mod.body if isinstance(n, ast.ClassDef) and n.name == "FastBaseModel"):
+def _from_pretrained(file = "vision.py", owner = "FastBaseModel"):
+    mod = ast.parse(open(os.path.join(HERE, "unsloth", "models", file), encoding = "utf-8").read())
+    for cls in (n for n in mod.body if isinstance(n, ast.ClassDef) and n.name == owner):
         for fn in cls.body:
             if isinstance(fn, ast.FunctionDef) and fn.name == "from_pretrained":
                 return fn
-    raise AssertionError("FastBaseModel.from_pretrained not found")
+    raise AssertionError(f"{owner}.from_pretrained not found")
 
 
-def test_a_zero_layer_auto_load_arms_the_trainer_replan():
-    fn = _from_pretrained()
+@pytest.mark.parametrize(
+    "file, owner, distributed, swap_installer, checkpointing",
+    [
+        ("vision.py", "FastBaseModel", "not is_distributed()", "finish_block_swap_load", True),
+        # Dense FastLanguageModel loads: get_peft_model drops the mark when checkpointing is off.
+        ("llama.py", "FastLlamaModel", "not _is_distributed()", "attach_offload_layers", False),
+    ],
+)
+def test_a_zero_layer_auto_load_arms_the_trainer_replan(
+    file, owner, distributed, swap_installer, checkpointing
+):
+    fn = _from_pretrained(file, owner)
     marks = [
         n
         for n in ast.walk(fn)
@@ -40,16 +50,15 @@ def test_a_zero_layer_auto_load_arms_the_trainer_replan():
     for part in (
         "_offload_layers_auto",
         "_embedding_needed is not None",
-        "not is_distributed()",
+        distributed,
         "not _ddp_auto_swap",
         "getattr(model, '_unsloth_block_swap', None) is None",
-        "use_gradient_checkpointing",
-    ):
+    ) + (("use_gradient_checkpointing",) if checkpointing else ()):
         assert part in test, part
     finish = [
         n.lineno
         for n in ast.walk(fn)
-        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "finish_block_swap_load"
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == swap_installer
     ]
     assert finish and marks[0].lineno > max(finish)
 

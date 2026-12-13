@@ -33,6 +33,7 @@ export interface McpServerConfig {
   oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
+  probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }

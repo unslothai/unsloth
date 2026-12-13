@@ -42,9 +42,9 @@ def wrapped():
 @pytest.fixture
 def int8_gpu(monkeypatch):
     """An RTX 50 / RTX PRO 6000 class GPU and a 16-bit checkpoint wide enough for the int8 base."""
-    monkeypatch.setattr(oq, "_int8_auto_device_reason", lambda: None)
+    monkeypatch.setattr(oq, "_int8_auto_device_reason", lambda device = None: None)
     monkeypatch.setattr(oq, "_int8_auto_config_reason", lambda arguments, extra: None)
-    monkeypatch.setattr(oq, "_int8_auto_memory_reason", lambda arguments, extra: None)
+    monkeypatch.setattr(oq, "_int8_auto_memory_reason", lambda arguments, extra, device = None: None)
     monkeypatch.delenv(oq.AUTO_8BIT_ENV, raising = False)
     monkeypatch.setattr(oq, "_AUTO_NOTICE", [])
 
@@ -105,7 +105,9 @@ def test_explicit_bnb_survives_a_nested_load(int8_gpu):
 
 
 def test_true_stays_bitsandbytes_off_the_measured_gpus(wrapped, monkeypatch):
-    monkeypatch.setattr(oq, "_int8_auto_device_reason", lambda: "compute capability 9.0 is not one")
+    monkeypatch.setattr(
+        oq, "_int8_auto_device_reason", lambda device = None: "compute capability 9.0 is not one"
+    )
     assert wrapped("m", load_in_8bit = True, load_in_4bit = False) == (False, True, False, None)
 
 
@@ -435,7 +437,7 @@ def bnb_missing(monkeypatch):
     monkeypatch.setattr(
         oq, "_int8_auto_config_reason", lambda arguments, extra, check_hidden = True: None
     )
-    monkeypatch.setattr(oq, "_int8_auto_memory_reason", lambda arguments, extra: None)
+    monkeypatch.setattr(oq, "_int8_auto_memory_reason", lambda arguments, extra, device = None: None)
     monkeypatch.delenv(oq.AUTO_8BIT_ENV, raising = False)
     monkeypatch.setattr(oq, "_AUTO_NOTICE", [])
 
@@ -567,3 +569,65 @@ def test_int8_lora_gemm_ops_are_counted_as_low_precision():
     assert (
         "unsloth::int8_lora_quant_x" not in engage.LOWP_GEMM_CUSTOM_OPS
     )  # quantization, not a GEMM
+
+
+def test_auto_pick_reads_the_device_map_target_gpu(monkeypatch):
+    import unsloth.kernels.int8_lora as IL
+
+    GiB = 2**30
+    caps = {0: (12, 0), 1: (7, 0)}
+    free = {0: 32 * GiB, 1: 8 * GiB}
+
+    def index(device):
+        if device is None:
+            return 0
+        if isinstance(device, int):
+            return device
+        device = torch.device(device)
+        return 0 if device.index is None else device.index
+
+    seen = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: caps[index(device)]
+    )
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (free[index(device)], 48 * GiB)
+    )
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
+
+    def supported(device):
+        seen.append(index(device))
+        capability = caps[index(device)]
+        return (
+            None if capability >= (7, 5) else f"compute capability {capability[0]}.{capability[1]}"
+        )
+
+    monkeypatch.setattr(IL, "int8_lora_supported", supported)
+    monkeypatch.setattr(
+        oq, "_int8_auto_config_reason", lambda arguments, extra, check_hidden = True: None
+    )
+    monkeypatch.setattr(oq, "_checkpoint_16bit_bytes", lambda arguments, extra: 12 * GiB)
+    monkeypatch.delenv(oq.AUTO_8BIT_ENV, raising = False)
+    monkeypatch.setattr(oq, "_AUTO_NOTICE", [])
+    for device_map in ({"": 1}, "cuda:1", 1):
+        arguments = {
+            "model_name": "m",
+            "load_in_8bit": True,
+            "device_map": device_map,
+            "kwargs": {},
+        }
+        why = oq._int8_auto_reason(arguments, {})
+        assert why is not None and "7.0" in why, (device_map, why)
+    arguments = {"model_name": "m", "load_in_8bit": True, "device_map": "sequential", "kwargs": {}}
+    assert oq._int8_auto_reason(arguments, {}) is None
+    assert seen[-1] == 0
+    monkeypatch.setitem(caps, 1, (12, 0))
+    arguments = {"model_name": "m", "load_in_8bit": True, "device_map": {"": 1}, "kwargs": {}}
+    assert "does not fit" in oq._int8_auto_reason(arguments, {})
+    assert seen[-1] == 1

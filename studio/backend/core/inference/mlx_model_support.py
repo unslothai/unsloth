@@ -68,7 +68,9 @@ def _lm_builds(config: dict) -> bool:
 def install_mlx_model_aliases() -> None:
     try:
         from core.inference.mlx_qwen4_moe import patch_qwen4_moe
-        patch_qwen4_moe()
+
+        # Unfused: unsloth-zoo's Fast Verify, DFlash2 and MTP paths target mlx-vlm's qwen4_exp.
+        patch_qwen4_moe(fused_default = False)
     except Exception as exc:  # noqa: BLE001
         logger.debug("MLX model aliases not installed: %s", exc)
 

@@ -27,7 +27,10 @@ from pathlib import Path
 
 PRECISIONS = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
 from .engine_specs import INSTALLED_MARKER, SERVER_ENGINES, engine_names
-from .engine_strata import FULL_INSTALL_REQUIRED as STRATA_FULL_INSTALL_REQUIRED
+from .engine_strata import (
+    FULL_INSTALL_REQUIRED as STRATA_FULL_INSTALL_REQUIRED,
+    has_install_model_data,
+)
 
 ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", **engine_names()}
 PROFILES = {
@@ -1607,6 +1610,8 @@ def _activate_install(engine: str, root: Path, directory: str, info: dict) -> tu
 def _prune_native_installs(root: Path, keep: tuple[str, ...]) -> None:
     for old in root.glob("env-*"):
         if old.name not in keep and old.is_dir() and not old.is_symlink():
+            if root.name == "strata" and has_install_model_data(old):
+                continue
             shutil.rmtree(old, ignore_errors = True)
 
 

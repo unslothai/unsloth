@@ -19,6 +19,7 @@ import {
 import { usePlatformStore } from "@/config/env";
 import { CONTEXT_LENGTHS } from "@/config/training";
 import {
+  trainingTakesContextLength,
   useDrafterCapability,
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
@@ -66,6 +67,10 @@ export function ParamsSection({
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
+      showContextLength: trainingTakesContextLength(
+        state.modelType,
+        state.decisionLayout,
+      ),
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -378,7 +383,7 @@ export function ParamsSection({
             </div>
           </div>
 
-          {!store.isDecision && (
+          {store.showContextLength && (
             <div className="flex flex-col gap-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.params.contextLength")}

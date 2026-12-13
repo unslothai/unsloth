@@ -60,6 +60,21 @@ test("reads selected facts and chat attribution independently of prompt wording"
   assert.equal(urls[0].searchParams.get("context_length"), "3000");
 });
 
+test("a connection chat lets the backend size memory like the chat request", async () => {
+  const snapshot = { status: "enabled", omitted: 0, facts: [], saved_here: [] };
+  const { api, urls } = memoryApi(snapshot);
+  await api.loadChatContextMemory("chat", null, "load error", {
+    providerType: "openrouter",
+    providerId: "conn-1",
+    model: "vendor/new-model",
+  });
+  const params = urls[0].searchParams;
+  assert.equal(params.get("context_length"), null);
+  assert.equal(params.get("provider_type"), "openrouter");
+  assert.equal(params.get("provider_id"), "conn-1");
+  assert.equal(params.get("model"), "vendor/new-model");
+});
+
 test("distinguishes why a chat has no memory", async () => {
   for (const status of [
     "settings_disabled",
@@ -91,7 +106,7 @@ test("settings can read the original memory response", async () => {
 
 test("a standalone consumer renders its own categories and memory without a chat runtime", () => {
   const ui = { react: React, "react/jsx-runtime": jsxRuntime };
-  const { ContextSummary } = loadWithStubs<
+  const ContextSummaryModule = loadWithStubs<
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
@@ -103,12 +118,15 @@ test("a standalone consumer renders its own categories and memory without a chat
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
     "@/lib/copy-to-clipboard": {},
-    "lucide-react": {},
+    "@/lib/chevron-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   });
+  const { ContextSummary } = ContextSummaryModule;
   const { ContextMemorySection } = loadWithStubs<
     typeof import("../src/components/context-memory-section.tsx")
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
+    "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
     "@/components/ui/switch": {},
     "@/i18n": { useT: () => (key: string) => key },
   });

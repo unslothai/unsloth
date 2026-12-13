@@ -32,8 +32,8 @@ import {
   hfApiToken,
   looksLikeLocalPath,
   matchTokens,
+  modelSearchTerms,
   normalizeModelIdentity,
-  tokenizeQuery,
   useHfTokenStore,
   useHubInfiniteScroll,
   useHubInventory,
@@ -216,16 +216,15 @@ function filterTrainableLocalModels(
   models: readonly TrainModelDeviceItem[],
   query: string,
 ): TrainModelDeviceItem[] {
-  const tokens = tokenizeQuery(query);
+  const haystack = (model: TrainModelDeviceItem) =>
+    `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`;
+  const tokens = modelSearchTerms(query, (typed) =>
+    models.some((model) => matchTokens(haystack(model), typed)),
+  );
   if (tokens.length === 0) {
     return [...models];
   }
-  return models.filter((model) =>
-    matchTokens(
-      `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`,
-      tokens,
-    ),
-  );
+  return models.filter((model) => matchTokens(haystack(model), tokens));
 }
 
 function shouldShowFreeformModelOption({

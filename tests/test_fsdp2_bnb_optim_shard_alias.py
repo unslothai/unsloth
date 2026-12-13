@@ -12,12 +12,14 @@ from test_fsdp2_native_units import _load_native  # noqa: E402
 
 
 @pytest.fixture
-def one_rank():
+def one_rank(tmp_path):
     import torch.distributed as dist
 
     if dist.is_initialized():
         pytest.skip("a process group is already up")
-    dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
+    # FileStore, not HashStore: Windows torch builds ship no torch.distributed.HashStore.
+    store = dist.FileStore(str(tmp_path / "store"), 1)
+    dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
     try:
         yield
     finally:
@@ -28,7 +30,13 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     _load_native()
     from torch.distributed.device_mesh import init_device_mesh
-    from torch.distributed.tensor import Shard, distribute_tensor
+
+    try:
+        from torch.distributed.tensor import Shard, distribute_tensor
+    except ImportError:
+        pytest.skip(
+            reason = "torch < 2.5 has no public torch.distributed.tensor, so no DTensor shards to alias"
+        )
 
     from unsloth.models import fsdp2_bnb_optim
     from unsloth.models.fsdp2_bnb_optim import bnb_steps_cpu_tensors, localize_bnb_optimizer
@@ -76,3 +84,23 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
     assert len(fsdp2_bnb_optim._SHARD_ALIASES) == before + 1
     del tmp
     assert len(fsdp2_bnb_optim._SHARD_ALIASES) == before
+
+
+def test_shard_alias_compiles_without_a_graph_break():
+    _load_native()
+    from unsloth.models import fsdp2_bnb_optim
+
+    local = torch.zeros(8)
+    fsdp2_bnb_optim._shard_alias(local)  # warmed: a cache hit in eager
+    torch._dynamo.reset()
+
+    def update(x):
+        fsdp2_bnb_optim._shard_alias(x).add_(1)
+        return x * 2
+
+    step = torch.compile(update, fullgraph = True, dynamic = True, backend = "eager")
+    assert torch.equal(step(local), torch.full((8,), 2.0))
+    local.set_(local.detach().clone())  # rebound storage: the update must land in the new one
+    assert torch.equal(step(local), torch.full((8,), 4.0))
+    assert torch.equal(local, torch.full((8,), 2.0))
+    torch._dynamo.reset()

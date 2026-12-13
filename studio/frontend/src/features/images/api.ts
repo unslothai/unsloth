@@ -77,6 +77,8 @@ export interface DiffusionStatus {
   baked_loras?: string[] | null;
   // The {id, weight} pairs the load baked in (int8 / fp8 builds); absent on older backends.
   baked_lora_specs?: LoraSpecInput[] | null;
+  /** Tensor-parallel shards run adapters per request (no load-time bake). */
+  tp_lora?: boolean;
   // Whether the attached LoRA set is folded into the weights, and why not; null without LoRAs or on older backends.
   lora_fuse?: string | null;
   // Multi-card placement (component split, layer split, guidance replica) and why; null for a one-card load.

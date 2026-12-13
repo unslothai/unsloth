@@ -728,48 +728,65 @@ def _verify_completed_download(
     sys.exit(1)
 
 
-def _preflight_disk_space(repo_type: str, repo_id: str, expected_files: list) -> None:
+def _preflight_disk_space(
+    repo_type: str,
+    repo_id: str,
+    expected_files: list,
+    commit_hash: str | None = None,
+) -> None:
     """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
-    from hub.utils.download_registry import existing_blob_bytes
+    from hub.utils import download_reservations
     from hub.utils.hf_cache_state import hf_cache_root
     from utils.download_capacity import download_free_bytes
 
     try:
-        size_by_hash: dict[str, int] = {}
-        unhashed_bytes = 0
+        files = []
         for expected in expected_files:
             size = int(getattr(expected, "size", 0) or 0)
-            if size <= 0:
-                continue
-            blob_hash = getattr(expected, "sha256", None)
-            if blob_hash:
-                # Dedup by content hash: a blob listed under two filenames is written once, so count it once.
-                size_by_hash[blob_hash] = size
-            else:
-                unhashed_bytes += size
-        total_expected = sum(size_by_hash.values()) + unhashed_bytes
-        if total_expected <= 0:
-            return
-        already_have = existing_blob_bytes(
-            repo_type,
-            repo_id,
-            frozenset(size_by_hash),
-        )
-        remaining = max(0, total_expected - already_have)
-        if remaining <= 0:
+            if size > 0:
+                blob_hash = getattr(expected, "sha256", None)
+                files.append((blob_hash or None, getattr(expected, "path", None), size))
+        if not files:
             return
         root = hf_cache_root(create = True)
         if root is None:
             return
-        free = download_free_bytes(root)
+
+        def still_needed() -> int:
+            sizes, unhashed_bytes, have = download_reservations.pending_bytes(
+                repo_type, repo_id, commit_hash, files, root
+            )
+            return max(0, sum(sizes.values()) + unhashed_bytes - have)
+
+        if still_needed() <= 0:
+            return
     except Exception:
         return
 
-    if free < remaining:
+    def measure() -> tuple[int, int]:
+        return still_needed(), download_free_bytes(root)
+
+    try:
+        reserved, remaining, free = download_reservations.claim(
+            repo_type, repo_id, root, commit_hash, files, measure
+        )
+    except Exception:
+        reserved = 0
+        try:
+            remaining, free = measure()
+        except Exception:
+            return
+
+    if remaining > 0 and free - reserved < remaining:
+        others = (
+            f" after the {reserved / 1e9:.1f} GB that downloads already in progress still need"
+            if reserved
+            else ""
+        )
         print(
             f"Not enough disk space to download {repo_id}: need about "
             f"{remaining / 1e9:.1f} GB free in {root}, but only "
-            f"{free / 1e9:.1f} GB is available. Free up space and "
+            f"{max(0, free - reserved) / 1e9:.1f} GB is available{others}. Free up space and "
             "try again.",
             file = sys.stderr,
         )
@@ -1016,7 +1033,7 @@ def _download_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download)
+    _preflight_disk_space("model", repo_id, to_download, commit)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1197,7 +1214,7 @@ def _download_gguf_variant(
         if metadata_unavailable
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
-    _preflight_disk_space("model", repo_id, to_download)
+    _preflight_disk_space("model", repo_id, to_download, commit)
 
     def reclaim(state: _MainRefState) -> None:
         try:
@@ -1323,7 +1340,7 @@ def _download_scoped_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download)
+    _preflight_disk_space("model", repo_id, to_download, commit)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1403,7 +1420,7 @@ def _download_dataset(
             file = sys.stderr,
         )
     to_download = _reuse_unchanged_files("dataset", repo_id, commit_hash, expected_files, hf_token)
-    _preflight_disk_space("dataset", repo_id, to_download)
+    _preflight_disk_space("dataset", repo_id, to_download, commit_hash)
     download_kwargs = {
         "repo_id": repo_id,
         "token": _hf_token_arg(hf_token),

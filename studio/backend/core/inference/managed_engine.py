@@ -347,6 +347,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
+    server.check_config(metadata if isinstance(metadata, dict) else {})
     gguf_file = None
     if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
         gguf_file = _hub_gguf_filename(config, hf_token)
@@ -386,10 +387,18 @@ def validate_model(
     kv_cache_dtype = "auto",
     seed = None,
     gpu_memory_utilization = None,
+    mtp = "auto",
+    parallel_requests = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
     if engine in SERVER_ENGINES:
-        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        options = _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        if engine == "strata":
+            # Always sent: Strata keeps an earlier Off unless told auto.
+            options["mtp"] = mtp
+            if parallel_requests is not None:
+                options["parallel_requests"] = parallel_requests
+        return options
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
@@ -1237,9 +1246,8 @@ class ManagedEngine:
 
             paths = get_hf_cache_paths()
             hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
-            if paths.source != "default" or hub_cache != paths.hub_cache:
-                # Only weights and prepared files follow the selected Models location.
-                model_data_dir = hub_cache / STRATA_CACHE_DIR
+            # An engine repair rotates env-* directories. Weights must outlive that rotation.
+            model_data_dir = hub_cache / STRATA_CACHE_DIR
             gguf_file = (options or {}).get("gguf_file")
             build = qwen4_catalog_build(model, gguf_file)
             if not local and not build:

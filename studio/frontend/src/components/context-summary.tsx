@@ -1,10 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useT } from "@/i18n";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
-import { ChevronRightIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, Fragment, type ReactNode, type Ref, useState } from "react";
+
+/** A `<details>` summary: label, a right chevron beside it that turns down while open, and an optional value at the end. */
+export function DisclosureSummary({
+  className,
+  children,
+  value,
+}: {
+  className?: string;
+  children: ReactNode;
+  value?: ReactNode;
+}) {
+  return (
+    <summary
+      className={cn(
+        "group/disclosure flex cursor-pointer list-none items-center gap-1.5 rounded-sm text-foreground focus-visible:outline-ring [&::-webkit-details-marker]:hidden",
+        className,
+      )}
+    >
+      <span className="min-w-0 truncate">{children}</span>
+      <HugeiconsIcon
+        icon={ChevronRightStandardIcon}
+        strokeWidth={1.75}
+        className="size-3.5 shrink-0 text-muted-foreground transition-[transform,color] group-hover/disclosure:text-foreground [details[open]>summary>&]:rotate-90"
+      />
+      {value != null ? <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">{value}</span> : null}
+    </summary>
+  );
+}
 
 const compactTokens = new Intl.NumberFormat("en", {
   notation: "compact",
@@ -187,9 +216,7 @@ function Breakdown({
       </div>
       {data.inventories?.filter((group) => group.items.length > 0).map((group) => (
         <details key={group.key}>
-          <summary className="context-row-label cursor-pointer">
-            {group.label} ({group.items.length})
-          </summary>
+          <DisclosureSummary value={group.items.length}>{group.label}</DisclosureSummary>
           <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
             {group.items.map((item, index) => <li key={index} className="break-words">{item}</li>)}
           </ul>
@@ -207,9 +234,9 @@ function Breakdown({
       )}
       {technicalDetails && (
         <details className="border-t border-border/60 pt-2.5">
-          <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">
+          <DisclosureSummary className="text-ui-13 font-normal leading-5">
             {t("common.technicalDetails")}
-          </summary>
+          </DisclosureSummary>
           <div className="mt-2 grid gap-2">
             <p>{exactSummary}</p>
             <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
@@ -257,9 +284,11 @@ const Row: FC<{
               className="inline-flex items-center gap-1 outline-none focus-visible:underline"
             >
               {label}
-              <ChevronRightIcon
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                strokeWidth={1.75}
                 className={cn(
-                  "size-3 text-muted-foreground transition-transform",
+                  "size-3.5 text-muted-foreground transition-transform",
                   open && "rotate-90",
                 )}
               />

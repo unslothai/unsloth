@@ -92,8 +92,11 @@ AUTO_CUDA_ONLY = frozenset(
 # 6.7% faster; FLUX.3 Klein 2.3% slower and Z-Image-Turbo 1.8% faster stay off. gfx1151 Windows, against torch SDPA:
 # Qwen-Image-2.1-Turbo 3.8 to 4.9% faster; FLUX.3 Klein 1.8 to 3.1% (raced 1.9%), Z-Image-Turbo 1.6% (raced) and
 # Wan2.2-TI2V-5B 1.5% stay off. gfx1201 Linux (R9700), against AOTriton flash: Qwen-Image-2.1-Turbo 1024^2 attention
-# 2.77 vs 5.81 ms per call; Wan2.2-TI2V-5B's 6.9% gain is inside its 9.6% A/A noise, so it stays off.
+# 2.77 vs 5.81 ms per call; Wan2.2-TI2V-5B's 6.9% gain is inside its 9.6% A/A noise, so it stays off. gfx1200 /
+# gfx1100 Linux: only Qwen-Image-2.1 was measured (about 3x faster than AOTriton flash per call).
 ROCM_AUTO_DITS: dict = {
+    ("gfx1100", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
+    ("gfx1200", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
     ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
     ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(

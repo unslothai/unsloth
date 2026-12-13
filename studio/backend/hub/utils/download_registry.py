@@ -63,6 +63,17 @@ _HTTP_MAX_FILE_BYTES_FALLBACK = 50 * 1000 * 1000 * 1000
 
 _HTTP_SIZE_CEILING_MARKER = "too large to be downloaded using the regular download method"
 
+_DISK_FULL_MARKERS = (
+    "[Errno 28]",
+    "No space left on device",
+    "There is not enough space on the disk",
+)
+
+_DISK_FULL_MESSAGE = (
+    "Not enough disk space to finish this download: the disk filled up while it was "
+    "running. Free up space and try again."
+)
+
 _MODELSCOPE_XET_REASON = "ModelScope does not offer Xet, so downloads from it use HTTPS"
 
 
@@ -105,6 +116,8 @@ def humanize_worker_error(text: str, *, largest_file_bytes: Optional[int] = None
     missing = modelscope_missing(text)
     if missing:
         return missing
+    if text and any(marker in text for marker in _DISK_FULL_MARKERS):
+        return _DISK_FULL_MESSAGE
     if not text or _HTTP_SIZE_CEILING_MARKER not in text:
         return text
     reason = http_size_ceiling_reason(largest_file_bytes)
@@ -1093,6 +1106,7 @@ class DownloadMetadata:
     # GGUF variant jobs: the standalone Engram table fetched in place of the quant's own, so a
     # retry, a transport fallback and an adopting client fetch the same files.
     engram_precision: Optional[str] = None
+    claimed_at: float = 0.0
 
 
 @dataclass(frozen = True)
@@ -1548,6 +1562,7 @@ class DownloadRegistry:
                     engram_precision = (
                         (engram_precision or None) if engram_precision is not _UNSET else None
                     ),
+                    claimed_at = time.time(),
                 )
                 if cancel_marker_transport is not None:
                     self._cancel_marker_transports[key] = cancel_marker_transport

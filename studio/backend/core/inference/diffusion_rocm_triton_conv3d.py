@@ -242,6 +242,75 @@ def _free_bytes(torch: Any, device: Any) -> int:
     return int(free), int(total)
 
 
+def _hip_oom(exc: BaseException) -> bool:
+    """Transient HIP allocation refusal: no verdict, the shape stays retryable."""
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc).lower()
+    if any(
+        m in msg
+        for m in (
+            "illegal",
+            "code: 700",
+            "access fault",
+            "device-side assert",
+            "launch failure",
+        )
+    ):
+        return False
+    return (
+        "hiperroroutofmemory" in msg
+        or "hip error: out of memory" in msg
+        or ("triton error [hip]" in msg and "code: 2," in msg and "out of memory" in msg)
+    )
+
+
+def reset_unloaded_kernels(objs: Any) -> int:
+    """Clear cached Triton kernels that an OOM in module load left with a launcher but no module, so they reload."""
+    n = 0
+    for obj in objs:
+        for _ in range(4):
+            if obj is None or hasattr(obj, "device_caches"):
+                break
+            obj = getattr(obj, "fn", None)
+        caches = getattr(obj, "device_caches", None)
+        if not isinstance(caches, dict):
+            continue
+        for entry in list(caches.values()):
+            cache = entry[0] if isinstance(entry, tuple) and entry else None
+            if not isinstance(cache, dict):
+                continue
+            for k in list(cache.values()):
+                if (
+                    getattr(k, "_run", None) is not None
+                    and getattr(k, "module", 0) is None
+                    and getattr(k, "function", 0) is None
+                ):
+                    k._run = None
+                    n += 1
+    return n
+
+
+def _vendored_jit_objects() -> list:
+    prefix = __name__.rpartition(".")[0] + ".rocm_triton_conv3d"
+    out: list = []
+    for name, m in list(sys.modules.items()):
+        if m is not None and (name == prefix or name.startswith(prefix + ".")):
+            out.extend(vars(m).values())
+    return out
+
+
+def _consume_hip_error() -> None:
+    """Triton's HIP launcher leaves its runtime error pending: clear it, or the next launch raises it."""
+    from .host_pinning import consume_cuda_error
+
+    consume_cuda_error()
+    try:
+        reset_unloaded_kernels(_vendored_jit_objects())
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
     """One small conv per route against F.conv3d in fp32, once per (device, dtype); a miss keeps MIOpen."""
     key = ("selfcheck", str(device), str(dtype), bool(getattr(mod, "ALLOW_WINOGRAD", False)))
@@ -276,6 +345,9 @@ def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
         except torch.OutOfMemoryError:
             raise
         except Exception as exc:  # noqa: BLE001 - no Triton HIP backend, compile failure, ...
+            if _hip_oom(exc):
+                _consume_hip_error()
+                raise torch.OutOfMemoryError(str(exc)[:500]) from exc
             ok = False
             _STATE["selfcheck_error"] = repr(exc)[:300]
     _STATE[key] = ok
@@ -335,7 +407,16 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         if gated and not _selfcheck_ready(mod, input):
             COUNTS["fallback_cold"] += 1
             return original(input, weight, bias)
-        if not _selfcheck(torch, mod, input.device, input.dtype):
+        try:
+            checked = _selfcheck(torch, mod, input.device, input.dtype)
+        except torch.OutOfMemoryError as exc:
+            if not _hip_oom(exc.__cause__):
+                raise
+            checked = None
+        if checked is None:
+            COUNTS["fallback_memory"] += 1
+            return original(input, weight, bias)
+        if not checked:
             return original(input, weight, bias)
         stride, padding, dilation = (
             tuple(module.stride),
@@ -384,15 +465,21 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except Exception as exc:  # noqa: BLE001 - MIOpen for this shape from now on
             if _reraise(torch, exc):
                 raise
-            _FAILED.add(key)
-            COUNTS["fallback_error"] += 1
-            if logger is not None:
-                logger.warning(
-                    "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
-                    key[0],
-                    key[1],
-                    repr(exc)[:300],
-                )
+            y = None
+            if _hip_oom(exc):
+                _consume_hip_error()
+                COUNTS["fallback_memory"] += 1
+            else:
+                _FAILED.add(key)
+                COUNTS["fallback_error"] += 1
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
+                        key[0],
+                        key[1],
+                        repr(exc)[:300],
+                    )
+        if y is None:
             return original(input, weight, bias)
         COUNTS["routed"] += 1
         return y
@@ -465,13 +552,28 @@ def _gated() -> bool:
     return prebuild_enabled() and _manifest_path() is not None
 
 
+# 2: a HIP refusal leaves no verdict; older negative entries are dropped once and rechecked.
+MANIFEST_VERSION = 2
+
+
+def _migrate_manifest(data: dict) -> dict:
+    if data.get("v", 1) >= MANIFEST_VERSION:
+        return data
+    out = dict(data)
+    out["selfcheck"] = {k: v for k, v in (data.get("selfcheck") or {}).items() if v}
+    out["refused"] = {
+        k: r for k, r in (data.get("refused") or {}).items() if not _hip_oom(RuntimeError(str(r)))
+    }
+    return out
+
+
 def _read_manifest(path: str) -> dict:
     import json
     try:
         with open(path, "r", encoding = "utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return data
+            return _migrate_manifest(data)
     except Exception:  # noqa: BLE001 - absent, or mid-replace on Windows: next poll
         pass
     return {}
@@ -518,7 +620,7 @@ def _merge_manifest(
     bad = dict(data.get("refused") or {})
     bad.update(refused or {})
     tmp = f"{path}.{os.getpid()}.tmp"
-    out = {"keys": merged, "selfcheck": checks}
+    out = {"v": MANIFEST_VERSION, "keys": merged, "selfcheck": checks}
     if bad:
         out["refused"] = bad
     with open(tmp, "w", encoding = "utf-8") as f:
@@ -1189,13 +1291,15 @@ def _prebuild_child_run(job: dict) -> int:
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 del x, w, b
-            except torch.OutOfMemoryError:
-                torch.cuda.empty_cache()
-                report["oom"].append(spec["key"])
-                report["current"] = None
-                _write_child_report(rpath, report)
-                continue
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, torch.OutOfMemoryError) or _hip_oom(exc):
+                    if _hip_oom(exc):
+                        _consume_hip_error()
+                    torch.cuda.empty_cache()
+                    report["oom"].append(spec["key"])
+                    report["current"] = None
+                    _write_child_report(rpath, report)
+                    continue
                 if _is_gpu_fault(torch, exc) or not _context_ok(torch, dev):
                     # Refuse this variant; the rest go to a fresh child (later launches here would fail too).
                     reason = f"{type(exc).__name__}: {exc}"[:300]

@@ -27,6 +27,10 @@ _NF4_CODE = (
     0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
     0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
 )  # fmt: skip
+# byte -> (high nibble value, low nibble value), built once: a nested-tuple torch.tensor costs ~250 us per call.
+_NF4_PAIRS = torch.tensor(
+    [(_NF4_CODE[b >> 4], _NF4_CODE[b & 15]) for b in range(256)], dtype = torch.float32
+)
 _MIN_BYTES = 64 * 2**20
 _QUANT_CHUNK_ELEMENTS = 64 * 2**20
 
@@ -60,13 +64,12 @@ def quantize_rows_nf4(rows):
 
 def dequantize_rows_nf4(packed, absmax, dtype):
     """Inverse of quantize_rows_nf4 for any leading shape: [..., H // 2] uint8 -> [..., H] dtype."""
-    code = _code(packed.device)
-    hi = code[(packed >> 4).long()]
-    lo = code[(packed & 0x0F).long()]
+    # One gather per byte, no stack, scaled in place.
+    pairs = _NF4_PAIRS.to(packed.device)
     blocks = packed.shape[-1] * 2 // NF4_BLOCKSIZE
-    x = torch.stack((hi, lo), dim = -1).reshape(*packed.shape[:-1], blocks, NF4_BLOCKSIZE)
-    x = x * absmax.unsqueeze(-1)
-    return x.reshape(*packed.shape[:-1], packed.shape[-1] * 2).to(dtype)
+    x = pairs.index_select(0, packed.reshape(-1).int())
+    x = x.view(*packed.shape[:-1], blocks, NF4_BLOCKSIZE).mul_(absmax.unsqueeze(-1))
+    return x.view(*packed.shape[:-1], packed.shape[-1] * 2).to(dtype)
 
 
 # `weight` is a zero-stride stand-in: metadata reads are free, any value read dequantizes.

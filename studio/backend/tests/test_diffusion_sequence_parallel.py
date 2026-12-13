@@ -339,3 +339,107 @@ def test_two_different_cards_still_split_a_wan_call(monkeypatch, query):
     assert out == "split" and ran == [(router.primary, router.secondary)], router.stats[
         "sequence_split_skip"
     ]
+
+
+def _steps_at(
+    model,
+    height,
+    width,
+    steps = STEPS,
+    guided = False,
+):
+    g = torch.Generator().manual_seed(2)
+    latents = torch.randn(1, 4, FRAMES, height, width, generator = g)
+    emb = torch.randn(1, 7, 16, generator = g)
+    neg = torch.randn(1, 7, 16, generator = g)
+    for i in range(steps):
+        t = torch.full((1,), 900.0 - 100.0 * i)
+        with torch.no_grad():
+            out = model(
+                hidden_states = latents, timestep = t, encoder_hidden_states = emb, return_dict = False
+            )[0]
+            if guided:
+                unc = model(
+                    hidden_states = latents, timestep = t, encoder_hidden_states = neg, return_dict = False
+                )[0]
+                out = unc + 3.0 * (out - unc)
+        latents = latents - 0.1 * out
+    return latents
+
+
+def test_a_larger_render_after_the_copy_was_built_is_priced_again_and_runs_whole(monkeypatch):
+    """A replica built during a small render was admitted for that render's tokens only. A later render with 4x the
+    tokens must be priced against what the replica card has free now: with no room its steps run whole on the source
+    (the one-card bits, no out-of-memory split on the replica card), and the copy stays for the small renders."""
+    big_h, big_w = 2 * HEIGHT, 2 * WIDTH
+    ref_big = _steps_at(_model(), big_h, big_w)
+    ref_small = _steps_at(_model(), HEIGHT, WIDTH)
+    model = _model()
+    router, built = _router(model)
+    assert torch.equal(_steps_at(model, HEIGHT, WIDTH), ref_small)
+    assert len(built) == 1
+    splits = router.stats["sequence_splits"]
+    assert splits == STEPS - 1
+    # the replica card is nearly full now: a 4x larger call does not fit beside the copy
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (64, 15000))
+    assert torch.equal(_steps_at(model, big_h, big_w), ref_big)
+    assert router.stats["sequence_splits"] == splits, router.stats["sequence_split_skip"]
+    assert "built for %d tokens" % TOKENS in router.stats["sequence_split_skip"]
+    assert (
+        router.replica is built[0]
+        and router.sequence_split_off is None
+        and router.disabled_reason is None
+    )
+    # the small render still splits on the same copy, without reading the card again
+    monkeypatch.setattr(
+        router,
+        "_secondary_free_total_mib",
+        lambda: pytest.fail("priced a call the copy was built for"),
+    )
+    assert torch.equal(_steps_at(model, HEIGHT, WIDTH), ref_small)
+    assert router.stats["sequence_splits"] == splits + STEPS
+    assert len(built) == 1
+
+
+def test_a_larger_render_with_room_on_the_replica_card_still_splits(monkeypatch):
+    big_h, big_w = 2 * HEIGHT, 2 * WIDTH
+    ref_big = _steps_at(_model(), big_h, big_w)
+    model = _model()
+    router, built = _router(model)
+    _steps_at(model, HEIGHT, WIDTH)
+    splits = router.stats["sequence_splits"]
+    need = mg.replica_activation_mib(model, 4 * TOKENS) + max(
+        0, mg.replica_working_mib(model) - mg._REPLICA_BASE_RESERVE_MIB
+    )
+    room = need + mg._replica_reserve_mib(None, 15000)
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (room, 15000))
+    assert torch.equal(_steps_at(model, big_h, big_w), ref_big)
+    assert router.stats["sequence_splits"] == splits + STEPS
+    assert len(built) == 1
+
+
+def test_a_larger_guided_render_after_the_copy_was_built_runs_its_branches_on_the_source(
+    monkeypatch,
+):
+    big_h, big_w = 2 * HEIGHT, 2 * WIDTH
+    ref_big = _steps_at(_model(), big_h, big_w, guided = True)
+    ref_small = _steps_at(_model(), HEIGHT, WIDTH, guided = True)
+    model = _model()
+    router, built = _router(model)
+    assert torch.equal(_steps_at(model, HEIGHT, WIDTH, guided = True), ref_small)
+    router.end_render()
+    calls = router.stats["replica_calls"]
+    assert len(built) == 1 and calls > 0
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (64, 15000))
+    assert torch.equal(_steps_at(model, big_h, big_w, guided = True), ref_big)
+    router.end_render()
+    assert router.stats["replica_calls"] == calls
+    assert "built for %d tokens" % TOKENS in router.stats["branch_room_skip"]
+    assert router.replica is built[0] and router.disabled_reason is None
+    monkeypatch.setattr(
+        router,
+        "_secondary_free_total_mib",
+        lambda: pytest.fail("priced a call the copy was built for"),
+    )
+    assert torch.equal(_steps_at(model, HEIGHT, WIDTH, guided = True), ref_small)
+    assert router.stats["replica_calls"] > calls and len(built) == 1

@@ -3742,6 +3742,7 @@ class TestResponsesStreamHealing:
         call_idx = item_added[0][1]["output_index"]
         msg_idx = item_added[1][1]["output_index"]
         assert call_idx < msg_idx
+        assert item_added[0][1]["item"]["call_id"] != "call_0"
         text = "".join(
             payload["delta"] for name, payload in events if name == "response.output_text.delta"
         )
