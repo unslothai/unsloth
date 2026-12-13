@@ -36,6 +36,7 @@ import {
   sliderValue,
   sortConnectedRows,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const row = (over: Partial<PickerRow>): PickerRow => ({
@@ -198,9 +199,15 @@ test("thinking without effort levels is a switch, as Preserve thinking is", () =
     picker,
     /const showThinkingSwitch =\s*ownsReasoning && reasoning\.supportsReasoning && !showEffort;/,
   );
-  assert.match(picker, /<SwitchRow\s+label="Thinking"/);
-  assert.match(picker, /<SwitchRow\s+label="Preserve thinking"/);
-  assert.match(picker, /<EffortSlider\s+title="Effort"/);
+  assert.match(picker, /<SwitchRow\s+label=\{t\("composerModelPicker\.chip\.thinking"\)\}/);
+  assert.match(
+    picker,
+    /<SwitchRow\s+label=\{t\("composerModelPicker\.foot\.preserveThinking"\)\}/,
+  );
+  assert.match(picker, /<EffortSlider\s+title=\{t\("composerModelPicker\.foot\.effort"\)\}/);
+  assert.equal(enText("composerModelPicker.chip.thinking"), "Thinking");
+  assert.equal(enText("composerModelPicker.foot.preserveThinking"), "Preserve thinking");
+  assert.equal(enText("composerModelPicker.foot.effort"), "Effort");
   const slider = readSrc(
     "components/assistant-ui/composer-model-picker/effort-slider.tsx",
   );
@@ -226,7 +233,11 @@ test("a loaded row ejects from its menu and the collapsed view, never its dot", 
     /\.\.\.\(\(row\.loaded \|\|\s+\(chosenExternal && row\.id === checkpoint\)\) &&\s+canEject/,
   );
   assert.match(picker, /key: "eject"/);
-  assert.match(picker, /aria-label=\{`Eject \$\{chosenName\}`\}/);
+  assert.match(
+    picker,
+    /aria-label=\{t\("composerModelPicker\.eject\.named", \{ name: chosenName \}\)\}/,
+  );
+  assert.equal(enText("composerModelPicker.eject.named", { name: "X" }), "Eject X");
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /eject: handleEject,/);
 });
@@ -242,8 +253,9 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
   assert.match(picker, /if \(fresh\) \{\s+closeIfNoThinking\.current\(\);/);
   assert.match(
     picker,
-    /\{chosenName && !noThinking && !smallScreen \? \(\s+<Hint label="Collapse">/,
+    /\{chosenName && !noThinking && !smallScreen \? \(\s+<Hint label=\{t\("composerModelPicker\.sectionHeader\.collapse"\)\}>/,
   );
+  assert.equal(enText("composerModelPicker.sectionHeader.collapse"), "Collapse");
 });
 
 test("Run settings open inside the composer picker, not the header picker", () => {
@@ -294,11 +306,12 @@ test("exported GGUFs and Q4NX models converted on the Export page share an Expor
     readSrc("components/assistant-ui/composer-model-picker/npu-rows.ts"),
     /section: model\.local \? "exported" : "npu"/,
   );
-  assert.equal(SECTION_LABEL.exported, "Exported");
+  assert.equal(enText(SECTION_LABEL.exported), "Exported");
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /exported: "Go to exported models"/);
+  assert.match(picker, /exported: "composerModelPicker\.jump\.exported"/);
+  assert.equal(enText("composerModelPicker.jump.exported"), "Go to exported models");
   assert.match(picker, /exported: \(\s+<HugeiconsIcon\s+icon=\{FolderExportIcon\}/);
 });
 
@@ -580,7 +593,8 @@ test("the composer picker carries the header picker's remaining row actions", ()
   // Eject all, connected info and copy, the Hub hint and a removed connection's name.
   assert.match(picker, /source\?\.ejectAll\(\)/);
   assert.match(picker, /<ConnectedModelInfoDialog/);
-  assert.match(picker, /Copy model ID/);
+  assert.match(picker, /t\("composerModelPicker\.row\.copyModelId"\)/);
+  assert.equal(enText("composerModelPicker.row.copyModelId"), "Copy model ID");
   assert.match(picker, /<HubFailureHint/);
   assert.match(picker, /missingExternalModel\(/);
   // MLX repos list their variants and pick as checkpoints.
@@ -597,11 +611,20 @@ test("on-device row menus open with the model's details", () => {
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.match(picker, /<ModelFacts\s+facts=\{modelFacts\(/);
-  for (const label of ["Quant", "Disk space", "Parameters", "Supports"]) {
-    assert.match(picker, new RegExp(`\\["${label}"`));
+  for (const [key, label] of [
+    ["quant", "Quant"],
+    ["diskSpace", "Disk space"],
+    ["parameters", "Parameters"],
+    ["supports", "Supports"],
+  ]) {
+    assert.match(picker, new RegExp(`\\[translate\\("composerModelPicker\\.facts\\.${key}"\\)`));
+    assert.equal(enText(`composerModelPicker.facts.${key}`), label);
   }
   // The format rides on the quant ("UD-Q4_K_XL GGUF"); the section is not repeated.
-  assert.match(picker, /\["Quant", withFormat\(onDisk\[0\]\.quant\)\]/);
+  assert.match(
+    picker,
+    /\[translate\("composerModelPicker\.facts\.quant"\), withFormat\(onDisk\[0\]\.quant\)\]/,
+  );
   assert.doesNotMatch(picker, /\["From"/);
   const menu = readSrc(
     "features/model-picker/components/model-selector/model-row-menu.tsx",
@@ -832,9 +855,9 @@ test("each sort direction has words for its tooltip", async () => {
     "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
   );
   // The first direction of each key matches what its rows show before any flip.
-  assert.equal(DEVICE_SORT_ORDER.recent.desc, "Newest first");
-  assert.equal(DEVICE_SORT_ORDER.size.desc, "Largest first");
-  assert.equal(DEVICE_SORT_ORDER.name.asc, "A to Z");
+  assert.equal(enText(DEVICE_SORT_ORDER.recent.desc), "Newest first");
+  assert.equal(enText(DEVICE_SORT_ORDER.size.desc), "Largest first");
+  assert.equal(enText(DEVICE_SORT_ORDER.name.asc), "A to Z");
   assert.deepEqual(DEVICE_SORT_DESC, { recent: true, size: true, name: false });
 });
 
@@ -847,7 +870,8 @@ test("the composer's Run settings keep Always load and the save status in their 
     "features/model-picker/components/model-config-page.tsx",
   );
   assert.doesNotMatch(page, /alwaysLoad=\{/);
-  assert.match(page, /aria-label="Always load with these settings"/);
+  assert.match(page, /aria-label=\{t\("modelConfigPage\.alwaysLoad\.full"\)\}/);
+  assert.equal(enText("modelConfigPage.alwaysLoad.full"), "Always load with these settings");
   const css = readSrc("index.css");
   // The footer sits at the panel's foot when the settings are short.
   assert.match(
@@ -1136,10 +1160,15 @@ test("the Connected tab lists every connection's models, favorites then newest f
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /value: CONNECTED_TAB,\s+label: "Connected models"/);
+  assert.match(
+    picker,
+    /value: CONNECTED_TAB,\s+label: t\("composerModelPicker\.tabs\.connected"\)/,
+  );
+  assert.equal(enText("composerModelPicker.tabs.connected"), "Connected models");
   // Right after On Device, ahead of the maker tabs.
   assert.match(picker, /value: CONNECTED_TAB,[\s\S]{0,200}?\.\.\.makerTabs,/);
-  assert.match(picker, /Only show models that fit/);
+  assert.match(picker, /t\("composerModelPicker\.filter\.fitOnly"\)/);
+  assert.equal(enText("composerModelPicker.filter.fitOnly"), "Only show models that fit");
   // A maker gets a tab only with 3+ distinct models.
   assert.match(picker, /const MAKER_TAB_MIN_MODELS = 3;/);
   assert.match(
@@ -1326,7 +1355,7 @@ test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", asyn
     "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
   );
   assert.deepEqual(
-    DEFAULT_PROVIDERS.map((p) => [p.label, p.connect]),
+    DEFAULT_PROVIDERS.map((p) => [enText(p.labelKey), p.connect]),
     [
       ["Connect ChatGPT", "openai_codex"],
       ["Connect Anthropic", "anthropic"],
@@ -1343,13 +1372,15 @@ test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", asyn
   assert.doesNotMatch(picker, /SETUP_PREFIX/);
   assert.match(
     picker,
-    /label: "Add connection",\s*primary: true,\s*row: 0,\s*run: \(\) => connectFrom\(\)/,
+    /label: t\("composerModelPicker\.empty\.addConnection"\),\s*primary: true,\s*row: 0,\s*run: \(\) => connectFrom\(\)/,
   );
+  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add connection");
   // Beside it, for owners: the Agents settings that connect coding agents to a local model.
   assert.match(
     picker,
-    /\.\.\.\(isOwner\s*\? \[\s*\{\s*label: "Connect coding agent",/,
+    /\.\.\.\(isOwner\s*\? \[\s*\{\s*label: t\("composerModelPicker\.empty\.connectAgent"\),/,
   );
+  assert.equal(enText("composerModelPicker.empty.connectAgent"), "Connect coding agent");
   assert.match(picker, /openDialog\("agents"\)/);
   assert.match(
     picker,
@@ -1375,8 +1406,11 @@ test("an empty On Device tab links to the Model hub's Discover models", () => {
   );
   assert.match(
     picker,
-    /title: "No models on this device",\s*hint: "Download models from Model hub",\s*actions: \[\s*\{\s*label: "Discover models",\s*icon: \(\s*<HugeiconsIcon\s*icon=\{DashboardCircleIcon\}/,
+    /title: t\("composerModelPicker\.empty\.noDevice"\),\s*hint: t\("composerModelPicker\.empty\.noDeviceHint"\),\s*actions: \[\s*\{\s*label: t\("composerModelPicker\.tabs\.discover"\),\s*icon: \(\s*<HugeiconsIcon\s*icon=\{DashboardCircleIcon\}/,
   );
+  assert.equal(enText("composerModelPicker.empty.noDevice"), "No models on this device");
+  assert.equal(enText("composerModelPicker.empty.noDeviceHint"), "Download models from Model hub");
+  assert.equal(enText("composerModelPicker.tabs.discover"), "Discover models");
   assert.match(
     picker,
     /navigate\(\{ to: "\/hub", search: \{ tab: "discover" \} \}\)/,
@@ -1749,8 +1783,9 @@ test("run settings keep Back and the title pinned, as the Library header", () =>
   );
   assert.match(
     page,
-    /<>\s*<div\s+data-config-eyebrow=""[\s\S]*?Run settings\s*<\/div>\s*<div\s+data-config-header=""\s+data-config-header-row=""\s+className="mt-1\.5 flex items-center gap-2\.5 pb-5"\s*>/,
+    /<>\s*<div\s+data-config-eyebrow=""[\s\S]*?\{t\("runSettings\.title"\)\}\s*<\/div>\s*<div\s+data-config-header=""\s+data-config-header-row=""\s+className="mt-1\.5 flex items-center gap-2\.5 pb-5"\s*>/,
   );
+  assert.equal(enText("runSettings.title"), "Run settings");
   const css = readSrc("index.css");
   assert.match(
     css,
@@ -1880,7 +1915,7 @@ test("hiding the star on small screens never strands Favorite", () => {
   );
   const menus =
     picker.match(
-      /<ModelRowMenu\s+ariaLabel=\{`More options for \$\{row\.label\}`\}[\s\S]*?items=\{\[/g,
+      /<ModelRowMenu\s+ariaLabel=\{t\("composerModelPicker\.row\.moreOptions", \{ name: row\.label \}\)\}[\s\S]*?items=\{\[/g,
     ) ?? [];
   assert.equal(menus.length, 2);
   for (const menu of menus) {
@@ -2043,7 +2078,11 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /<EffortSlider\s+title="Effort"\s+hint=\{/);
+  assert.match(
+    picker,
+    /<EffortSlider\s+title=\{t\("composerModelPicker\.foot\.effort"\)\}\s+hint=\{\s*<>\s*\{t\("composerModelPicker\.chip\.selectEffort"\)\}/,
+  );
+  assert.equal(enText("composerModelPicker.chip.selectEffort"), "Select effort");
   const slider = readSrc(
     "components/assistant-ui/composer-model-picker/effort-slider.tsx",
   );

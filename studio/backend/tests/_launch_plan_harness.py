@@ -76,6 +76,13 @@ PROFILES = {
         "disable_vision": True,
         "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
     },
+    "txt32_mtp_cache_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
+    },
+    "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
 }
 
 
@@ -140,6 +147,9 @@ def cells(full = None):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -694,6 +704,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "load_mode" in prof:
+        req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):
         req_kw["disable_vision"] = True
     request = LoadRequest(**req_kw)
@@ -737,6 +749,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         env_removed = caught.get("env_removed"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
+        requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
+        spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
+        spec_mtp_dropped_for_cache = getattr(backend, "_spec_mtp_dropped_for_cache", None),
     )
 
 

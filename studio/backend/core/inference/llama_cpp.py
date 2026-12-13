@@ -9898,14 +9898,78 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
+_QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
 def _moe_short_cpu_env(
-    env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
+    env: Mapping[str, str],
+    switch_env: Optional[Mapping[str, str]] = None,
+    *,
+    thin: bool = False,
 ) -> Optional[dict]:
+    if thin and _moe_switch(_QWEN4_THIN_SHORT_CPU_ENV, switch_env) == "off":
+        return None
     if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
         return None
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
+
+
+# Opt-in CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
+# #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
+# sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
+# MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
+# decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
+_GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
+_CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
+# #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
+# CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
+_MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
+_CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+
+
+def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
+    """Whether the last --moe-cache-mib in cmd is ``auto``."""
+    args = [str(a) for a in cmd]
+    value = None
+    for i, raw in enumerate(args):
+        name, eq, inline = raw.partition("=")
+        if name == "--moe-cache-mib":
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    return str(value or "").strip().lower() == "auto"
+
+
+def _cuda_pin_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    single_gpu: bool,
+    gemma4: bool,
+    qwen4: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
+    already set (inherited) is left alone, and for the Gemma pair so is its partner."""
+    if gpu_backend != "cuda" or not single_gpu:
+        return None
+    added: dict = {}
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
+        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+    ):
+        added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        qwen4
+        and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
+        and _CUDA_MOE_DOWN_OVERLAP_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    return {**env, **added} if added else None
 
 
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
@@ -10093,6 +10157,28 @@ def _moe_resident_expert_share(
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
 _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
+# A spilled gemma-4 MoE whose Auto MTP sidecar alone puts the resident expert share under the cache floor
+# (_MOE_CACHE_MIN_RESIDENT_SHARE) drops the drafter so the expert cache runs. RTX 3080 10 GB, gemma-4-26B-A4B
+# UD-Q4_K_XL, 146K q8_0: MTP n2 and no cache 36.9 / 34.6 / 45.0 tok/s (d0 / 16K / chat), 709 tok/s 8K prefill;
+# no drafter with the cache 54.5 / 54.8 / 53.4, 1502 tok/s; MTP with the cache 41.9 / 38.9 / 41.9 (the drafter
+# costs ~1 GB of cache, 86% -> 74% hits). Set to 0 to keep the drafter.
+_GEMMA_SPILL_MTP_CACHE_ENV = "UNSLOTH_GEMMA_SPILL_MTP_CACHE"
+
+
+def _drafter_alone_blocks_cache(
+    share_with: Optional[float], share_without: Optional[float]
+) -> bool:
+    """Whether the drafter's own VRAM is what puts the resident expert share under the cache band."""
+    return (
+        share_with is not None
+        and share_without is not None
+        and share_with
+        < _MOE_CACHE_MIN_RESIDENT_SHARE
+        <= share_without
+        <= _MOE_CACHE_MAX_RESIDENT_SHARE
+    )
+
+
 # Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
 # Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
@@ -10139,6 +10225,8 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+# Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
+_DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -11707,6 +11795,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_reason: Optional[str] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
+        # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
+        self._spec_mtp_dropped_for_cache = False
 
         # Projector recovery at startup: cpu_offload keeps vision; others are a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
@@ -13408,6 +13498,7 @@ class LlamaCppBackend:
             # Auto's Hybrid Mamba partial-offload stand-down engaged nothing, so the types above
             # miss it; the depth priced the rollback copies, so changing it can re-enable MTP.
             or self._spec_fallback_reason in ("runtime_error", "mtp_partial_offload")
+            or getattr(self, "_spec_mtp_dropped_for_cache", False)
         )
         if draft_depth_matters:
             requested_draft_n_max = intent.spec_draft_n_max
@@ -31144,6 +31235,7 @@ class LlamaCppBackend:
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
             _weak_link_cpu_experts = False
+            _thin_cache_cpu_experts = False
             _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
@@ -31863,6 +31955,7 @@ class LlamaCppBackend:
                 # Clear the no-drafter verdict here too, as _build_speculative_flags does; a stale
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
+                self._spec_mtp_dropped_for_cache = False
                 self._spec_drafter_kind = None
                 # Discovery runs before the metadata read that says diffusion, so a
                 # transient sidecar failure can set this for a drafterless server.
@@ -32266,6 +32359,7 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
+                _gemma_mtp_dropped_for_cache = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -36809,6 +36903,65 @@ class LlamaCppBackend:
                             gpu_indices, _detected_gpus, _shared_gpu_ids
                         )
                     )
+                    # Before the micro-batch raise and the cache gate price it: see _GEMMA_SPILL_MTP_CACHE_ENV.
+                    if (
+                        _mtp_will_engage
+                        and _mtp_reserves_gpu
+                        and mtp_overhead_fn is not None
+                        and not _flat_mtp_engages
+                        and mtp_draft_path
+                        and _spec_canon_requested == "auto"
+                        and not explicit_ctx
+                        and not extra_args
+                        and self.n_moe_layers > 0
+                        and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
+                        and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                        and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                        # An mmap / mlock / dio load never gets the cache, so the drafter would buy nothing.
+                        and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
+                        # Nor a host whose RAM cannot hold the GGUF: the cache's pin is refused there.
+                        and (self._available_system_memory_mib() or 0) * 1024 * 1024 >= model_size
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and sys.platform.startswith("linux")
+                        and self._moe_cache_auto_eligible(
+                            caps = server_caps,
+                            gpu_memory_mode = gpu_memory_mode,
+                            use_fit = use_fit,
+                            experts_on_host = _moe_experts_on_host,
+                            discrete_gpu = _moe_spill_discrete_gpu,
+                            gpu_indices = gpu_indices,
+                            detected_gpus = _detected_gpus,
+                            is_vulkan_backend = is_vulkan_backend,
+                            tensor_parallel = tensor_parallel,
+                            extra_args = extra_args,
+                            env = os.environ,
+                        )
+                    ):
+                        _gm_with = _moe_resident_share_now()
+                        _gm_held = (mtp_overhead_fn, model_size_fit, _soft_overhead)
+                        _mtp_will_engage = False
+                        mtp_overhead_fn = None
+                        model_size_fit -= self._MTP_DRAFT_COMPUTE_BYTES
+                        _soft_overhead -= self._MTP_DRAFT_COMPUTE_BYTES
+                        _gm_without = _moe_resident_share_now()
+                        if _drafter_alone_blocks_cache(_gm_with, _gm_without):
+                            _gemma_mtp_dropped_for_cache = True
+                            _mtp_reserves_gpu = False
+                            _mtp_kv_unsized = False
+                            _mtp_gpu_bytes_remain = False
+                            logger.info(
+                                "Auto: the MTP drafter would keep the GPU's share of the routed experts at "
+                                "%.1f%%, under the %.0f%% the expert cache needs (%.1f%% without it), so it "
+                                "is dropped for --moe-cache-mib. Choose MTP in the Speculative Decoding "
+                                "dropdown to force it (%s=0 keeps it).",
+                                100 * _gm_with,
+                                100 * _MOE_CACHE_MIN_RESIDENT_SHARE,
+                                100 * _gm_without,
+                                _GEMMA_SPILL_MTP_CACHE_ENV,
+                            )
+                        else:
+                            _mtp_will_engage = True
+                            mtp_overhead_fn, model_size_fit, _soft_overhead = _gm_held
                     _spill_n_batch, _spill_n_ubatch = _moe_spill_batch_ubatch(
                         n_batch,
                         n_ubatch,
@@ -38991,6 +39144,8 @@ class LlamaCppBackend:
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
+                    # Unset when the throw came before the planner priced devices; the spawn reads it.
+                    _fit_devices = max(1, len(_detected_gpus or ()))
                     _metal_full_offload_pinned = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
@@ -40003,7 +40158,7 @@ class LlamaCppBackend:
                             _spec_placement_extras, env = _spec_placement_env
                         )
                     ),
-                    speculative_type = speculative_type,
+                    speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
                     model_identifier = model_identifier,
@@ -40056,6 +40211,15 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
+                elif _gemma_mtp_dropped_for_cache:
+                    # The "off" above is Auto's choice: keep the ask, or every Auto /load relaunches.
+                    self._requested_spec_mode = "auto"
+                    self._spec_fallback_reason = "drafter_moe_spill"
+                    self._spec_mtp_dropped_for_cache = True
+                    # The depth priced the drafter's reserve, so changing it must replan.
+                    self._spec_draft_n_max = (
+                        int(spec_draft_n_max) if spec_draft_n_max is not None else None
+                    )
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
                 if (
                     spec_draft_cache_type
@@ -40111,6 +40275,25 @@ class LlamaCppBackend:
                         n_batch, n_ubatch = _pre_raise[:2]
                         self._moe_spill_batch_tokens = None
                         self._moe_spill_batch_restore = None
+                if (
+                    _moe_switch(_DENSE_MTP_SMALL_UBATCH_ENV) != "off"
+                    and _dense_spill_kv_stepped
+                    and _placed_by_fitter
+                    and self._architecture == "qwen35"
+                    and _spec_canon_requested == "auto"
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                    and spec_draft_n_max is None
+                    and n_parallel == 1
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and not _user_named_batch
+                    and not extra_args
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    and server_caps.get("supports_spec_draft_n_ubatch")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", "128"])
                 # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
                 if (
                     self._speculative_type in ("draft-dspark", "draft-dflash")
@@ -40825,6 +41008,7 @@ class LlamaCppBackend:
                     )
                 ):
                     _moe_cache_candidate = False
+                    _thin_cache_cpu_experts = True
                     logger.info(
                         "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
                         "(set %s=0 to keep the expert cache).",
@@ -42358,7 +42542,7 @@ class LlamaCppBackend:
                         self._follow_swapped_cache_ram(run_cmd)
                         _attempt_env = env
                         if (
-                            _weak_link_cpu_experts
+                            (_weak_link_cpu_experts or _thin_cache_cpu_experts)
                             and not label
                             and not _spawn_attempt
                             and not extra_args
@@ -42375,10 +42559,35 @@ class LlamaCppBackend:
                             in (["--spec-type", "none"], ["--spec-type", "ngram-mod"])
                             and "--moe-cache-mib" not in run_cmd
                             and _argv_loads_pinned(run_cmd, env)
-                            and (_short_env := _moe_short_cpu_env(env)) is not None
+                            and (
+                                _short_env := _moe_short_cpu_env(env, thin = _thin_cache_cpu_experts)
+                            )
+                            is not None
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        _pin_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_pin_env(
+                                run_cmd,
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1,
+                                gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
+                                qwen4 = self._is_qwen4_model(model_path),
+                            )
+                        )
+                        if _pin_env is not None:
+                            _attempt_env = _pin_env
+                            logger.info(
+                                "CUDA pins: %s.",
+                                ", ".join(
+                                    f"{k}=1"
+                                    for k in sorted(set(_pin_env) - set(env))
+                                    if k.startswith("GGML_CUDA_")
+                                ),
+                            )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
@@ -44785,6 +44994,8 @@ class LlamaCppBackend:
         self._spec_draft_n_max = None
         self._speculative_type = None
         self._spec_fallback_reason = None
+        # load_model re-sets it after this call only when that plan dropped the drafter for the cache.
+        self._spec_mtp_dropped_for_cache = False
         # A drafter trained with the fine-tune and exported beside this GGUF (drafter.json).
         trained_steps = None
         if eagle3_draft_path is None or mtp_trained is None:

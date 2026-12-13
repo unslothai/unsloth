@@ -5290,6 +5290,100 @@ def _agree_on_optimizer_format(model, path, sharded):
         )
 
 
+def _match_saved_groups(
+    optimizer,
+    state,
+    root = None,
+    align_keys = False,
+):
+    """Saved lr / initial_lr in the live group's type (torchao refuses a float lr, torch's foreach AdamW a
+    tensor one); align_keys also drops keys the live group lacks (torch AdamW's maximize, foreach, ...) and
+    fills missing ones. DCP maps saved groups to live ones by parameter name, so the counts may differ."""
+    from .portable_resume import _saved_hyper
+
+    saved_groups = state.get("param_groups") or []
+    live_groups = optimizer.param_groups
+    if not live_groups:
+        return
+    group_of = {}
+    if root is not None:
+        index_of = {id(p): i for i, g in enumerate(live_groups) for p in g["params"]}
+        for fqn, tensor in _model_tensors_by_fqn(root).items():
+            if id(tensor) in index_of:
+                group_of.setdefault(fqn, live_groups[index_of[id(tensor)]])
+    for position, saved in enumerate(saved_groups):
+        if not isinstance(saved, dict):
+            continue
+        live = next((group_of[n] for n in saved.get("params") or [] if n in group_of), None)
+        if live is None:
+            live = live_groups[min(position, len(live_groups) - 1)]
+        if align_keys:
+            for key in [k for k in saved if k != "params" and k not in live]:
+                del saved[key]
+            for key, value in live.items():
+                if key != "params" and key not in saved:
+                    saved[key] = value
+        for key in ("lr", "initial_lr"):
+            if key in saved and key in live:
+                saved[key] = _saved_hyper(live[key], saved[key])
+
+
+def _embedding_load_state(root, optimizer, state):
+    optimizer.__dict__.pop("_unsloth_embedding_origins", None)
+    if not getattr(optimizer, "_embedding_numels", ()):
+        return state
+    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+
+    if not isinstance(optimizer, AdamW4bitFromTrainer):
+        return state
+    saved = state.get("param_groups", [])
+    live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
+    # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
+    same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
+    if same_split and len(saved) == len(optimizer.param_groups):
+        return state
+    from .portable_resume import _check_merged_groups
+
+    params = _model_tensors_by_fqn(root)
+    names, source, index_of = {}, {}, {}
+    for index, group in enumerate(saved):
+        options = {k: v for k, v in group.items() if k != "optim_bits"}
+        for name in group["params"]:
+            if name not in params:
+                return state
+            names[id(params[name])] = name
+            source[name] = options
+            index_of[name] = index
+    if not saved:
+        return state
+    groups, origin = [], []
+    for live in optimizer.param_groups:
+        if any(id(p) not in names for p in live["params"]):
+            return state
+        keys = [names[id(p)] for p in live["params"]]
+        # An empty group (the Trainer's no-decay group when only embeddings train) has no saved
+        # counterpart: follow saved group 0's schedule, keep its own weight decay.
+        index = index_of[keys[0]] if keys else 0
+        first = (
+            source[keys[0]] if keys else {k: v for k, v in saved[0].items() if k != "optim_bits"}
+        )
+        if any(source[k].get("initial_lr") != first.get("initial_lr") for k in keys):
+            raise RuntimeError(
+                "Unsloth: cannot merge embedding groups with different initial learning rates."
+            )
+        _check_merged_groups(keys, source, first)
+        group = dict(first, params = keys)
+        if not keys:
+            group["weight_decay"] = live.get("weight_decay", group.get("weight_decay"))
+        if "optim_bits" in live:
+            group["optim_bits"] = live["optim_bits"]
+        groups.append(group)
+        origin.append(index)
+    # Picked up by _record_saved_group_origins, which cannot place an empty group by name.
+    optimizer.__dict__["_unsloth_embedding_origins"] = (origin, len(saved))
+    return dict(state, param_groups = groups)
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5325,6 +5419,10 @@ def native_load_optimizer(model, optimizer, path_or_state):
     packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+
+    # DCP matches flattened group keys before sharding: torchao lacks torch AdamW's maximize, foreach, ...
+    _match_saved_groups(inner, state, root, align_keys = _torchao_low_bit(inner))
     unstepped = _unstepped_optimizer_params(root, inner, state)
     # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
     full = _has_shardable_optimizer_state(state)
@@ -5366,7 +5464,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         set_optimizer_state_dict(
             root,
             inner,
-            state,
+            _embedding_load_state(root, inner, state),
             options = StateDictOptions(full_state_dict = full),
         )
     finally:
@@ -5375,7 +5473,6 @@ def native_load_optimizer(model, optimizer, path_or_state):
     for param in unstepped:
         inner.state.pop(param, None)
     _place_full_momentum(inner)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
         # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
@@ -5396,6 +5493,10 @@ def native_load_optimizer(model, optimizer, path_or_state):
 def _record_saved_group_origins(root, optimizer, state):
     """Record each live group's saved group (by parameter name) for portable_resume.remap_scheduler_state."""
     optimizer.__dict__.pop("_unsloth_portable_groups", None)
+    preset = optimizer.__dict__.pop("_unsloth_embedding_origins", None)
+    if preset is not None:
+        optimizer.__dict__["_unsloth_portable_groups"] = preset
+        return preset[0]
     saved = state.get("param_groups") if isinstance(state, dict) else None
     if not isinstance(saved, list) or not saved:
         return None
@@ -5923,6 +6024,69 @@ def _dcp_export(optimizer):
         optimizer._unsloth_dcp_export = False
 
 
+def _decode_dcp_adamw4bit(root, state):
+    entries = state.get("state", {})
+    if not any(
+        isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
+    ):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
+    from ..optimizers.cpu_offload_step import (
+        _is_q4_entry,
+        _is_q8_blockwise_entry,
+        _q8_blockwise_dense,
+        float_moments,
+    )
+
+    params = _model_tensors_by_fqn(root)
+    codebook = _table()
+    for group in state["param_groups"]:
+        eps = group["eps"]
+        for name in group["params"]:
+            entry, p = entries.get(name), params.get(name)
+            if p is None:
+                continue
+            if _is_q4_entry(entry) and entry["m_codes"].dim() == 2:
+                # Sharded save: each row span keeps its own column scales.
+                entry = AdamW4bit._import_packed(p, entry, eps, codebook)
+                if not _is_dtensor(p) and "m_codes" in entry:
+                    entry = float_moments(entry, p.shape, eps)
+            elif _is_q4_entry(entry):
+                entry = float_moments(entry, p.shape, eps)
+            elif _is_q8_blockwise_entry(entry):
+                # Replicated save: a sharded target reads these codes as DTensors; gather them first.
+                entry = {k: v.full_tensor() if _is_dtensor(v) else v for k, v in entry.items()}
+                entry = _q8_blockwise_dense(entry, p.shape)
+            else:
+                continue
+            if _is_dtensor(p):
+                if "exp_avg" in entry and tuple(entry["exp_avg"].shape) == tuple(p.shape):
+                    from torch.distributed.tensor._utils import (
+                        compute_local_shape_and_global_offset,
+                    )
+
+                    size, offset = compute_local_shape_and_global_offset(
+                        p.shape, p.device_mesh, p.placements
+                    )
+                    rows = tuple(slice(o, o + n) for o, n in zip(offset, size))
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        entry[key] = entry[key][rows]
+                entry = AdamW4bit._export_shard(p, entry, group, codebook)
+            entries[name] = entry
+
+
+def _fill_amsgrad_max(state):
+    """AdamW4bit saves no AMSGrad max, which torch indexes when amsgrad is on: seed it from exp_avg_sq."""
+    entries = state.get("state", {})
+    for group in state.get("param_groups", []):
+        if not group.get("amsgrad"):
+            continue
+        for name in group["params"]:
+            entry = entries.get(name)
+            if isinstance(entry, dict) and "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
+
+
 def _per_shard_load_targets(optimizer, state, directory):
     keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
     if not keys:
@@ -5935,6 +6099,31 @@ def _per_shard_load_targets(optimizer, state, directory):
             dtype = getattr(getattr(md, "properties", None), "dtype", None)
             if torch.is_tensor(value) and size is not None and tuple(value.shape) != tuple(size):
                 entry[key] = torch.empty(tuple(size), dtype = dtype or value.dtype)
+
+
+def _dcp_embedding_group_targets(optimizer, state, directory):
+    """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
+    if not getattr(optimizer, "_embedding_numels", ()):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+
+    if not isinstance(optimizer, AdamW4bitFromTrainer):
+        return
+    saved = {}
+    for key, entry in _read_dcp_metadata(directory).items():
+        if not key.startswith("param_groups."):
+            continue
+        _, index, field = key.split(".", 2)
+        if not index.isdigit() or "." in field or hasattr(entry, "size"):
+            return
+        saved.setdefault(int(index), {})[field] = None
+    if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
+        return
+    live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
+    same_split = any("optim_bits" in g for g in saved.values()) == live_split
+    if not saved or (same_split and len(saved) == len(optimizer.param_groups)):
+        return
+    state["param_groups"] = [saved[i] for i in range(len(saved))]
 
 
 def native_load_optimizer_sharded(model, optimizer, directory):
@@ -5961,18 +6150,22 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
         _per_shard_load_targets(optimizer, state, directory)
+        _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
+        _tensor_saved_group_targets(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
     except Exception as exc:
         error = exc
-    # Vote before dcp.load (its planning is collective): a rank that failed would otherwise stall its peers.
+    # Vote before dcp.load (collective planning): a failed rank would otherwise stall its peers.
     if not _all_ranks_agree(error is None, group):
         _raise_agreed_failure(
             error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
         )
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
+    _match_saved_groups(optimizer, state)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
@@ -5989,8 +6182,14 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     from .fsdp2_bnb_optim import rename_optimizer_state_for
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+        _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
     rename_optimizer_state_for(optimizer, state)
-    set_optimizer_state_dict(root, optimizer, state, options = options)
+    # The saved groups stay in state for the scheduler remap.
+    set_optimizer_state_dict(
+        root, optimizer, _embedding_load_state(root, optimizer, state), options = options
+    )
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
@@ -6011,6 +6210,23 @@ def _read_dcp_metadata(directory):
             "the checkpoint metadata, which older torch cannot read). Resume with torch 2.15 or newer, "
             "or save with UNSLOTH_FSDP2_DCP_OPTIM=0 (the full optimizer.pt, readable by any torch)."
         ) from exc
+
+
+def _tensor_saved_group_targets(state, directory):
+    """dcp.load refuses a tensor-saved lr (torchao) into a float target (torch AdamW): read it into a tensor."""
+    from torch.distributed.checkpoint.metadata import TensorStorageMetadata
+
+    metadata = _read_dcp_metadata(directory)
+    for index, group in enumerate(state.get("param_groups") or []):
+        for key in ("lr", "initial_lr"):
+            saved = metadata.get(f"param_groups.{index}.{key}")
+            if (
+                isinstance(group, dict)
+                and key in group
+                and isinstance(saved, TensorStorageMetadata)
+            ):
+                if not isinstance(group[key], torch.Tensor):
+                    group[key] = torch.zeros(saved.size, dtype = saved.properties.dtype)
 
 
 def _drop_unsaved_group_keys(state, directory):
@@ -6100,6 +6316,17 @@ def _match_saved_optimizer_keys(
                 continue
             if like is not None and tuple(like.shape) == tuple(size):
                 entry[name] = torch.empty_like(like, dtype = dtype)
+            elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and len(size) == 2
+                and hasattr(like, "placements")
+                and size[0] == like.shape[0]
+                and all(p.is_replicate() or p.is_shard(0) for p in like.placements)
+            ):
+                from torch.distributed.tensor import empty as dtensor_empty
+                entry[name] = dtensor_empty(
+                    size, dtype = dtype, device_mesh = like.device_mesh, placements = like.placements
+                )
             else:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
     return unstepped

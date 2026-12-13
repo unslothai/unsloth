@@ -931,7 +931,8 @@ def gather_list_state(
     names = {id(m): n for n, m in model.named_modules()}
     receives = dst is None or dist.get_rank() == dst
     merged = {} if receives else None
-    for block, shard, lst in _containers(model):
+    live = _live_dtypes(model, group, adapter)
+    for (block, shard, lst), (actual, slots) in zip(_containers(model), live):
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
         named = list(template.named_parameters())
@@ -941,7 +942,7 @@ def gather_list_state(
                 for name, _, _ in _persistent_buffer_layout(template)
             ]
         entries = [
-            (j, suffix, meta)
+            (j, suffix, meta, slots.get((j, suffix), meta.dtype))
             for j in range(shard.per_rank)
             for suffix, meta in named
             if not adapter or meta.requires_grad or "lora_" in suffix
@@ -957,14 +958,17 @@ def gather_list_state(
                 "weights; save the adapter (the PEFT model's save_pretrained or trainer.save_model)."
             )
         device = next((p.device for p in lst.parameters()), None) or epn._group_device(group)
-        for dtype in sorted({m.dtype for _, _, m in entries}, key = str):
-            items = [x for x in entries if x[2].dtype == dtype]
+        for dtype in sorted({d for _, _, _, d in entries}, key = str):
+            items = [x for x in entries if x[3] == dtype]
             local = []
-            for j, suffix, meta in items:
+            for j, suffix, meta, _ in items:
                 e = shard.lo + j
                 if e < shard.hi:
                     local.append(
-                        _tensor(lst._modules[str(e)], suffix).detach().reshape(-1).to(device)
+                        _tensor(lst._modules[str(e)], suffix)
+                        .detach()
+                        .reshape(-1)
+                        .to(device = device, dtype = dtype)
                     )
                 else:
                     local.append(torch.zeros(meta.numel(), dtype = dtype, device = device))
@@ -982,15 +986,75 @@ def gather_list_state(
             parts = [part.view(dtype) for part in parts]
             for s, part in enumerate(parts):
                 offset = 0
-                for j, suffix, meta in items:
+                for j, suffix, meta, _ in items:
                     e, n = s * shard.per_rank + j, meta.numel()
                     if e < shard.experts:
-                        value = part[offset : offset + n].view(meta.shape)
+                        value = (
+                            part[offset : offset + n]
+                            .view(meta.shape)
+                            .to(actual.get((e, suffix), dtype))
+                        )
                         merged[f"{prefix}.{e}.{suffix}"] = (
                             value.cpu() if dst is not None else value.clone()
                         )
                     offset += n
     return merged
+
+
+_LOSSLESS_FLOATS = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
+def _live_dtypes(model, group, adapter):
+    """Per container: ({(global expert, name): dtype} of every expert, {(slot j, name): dtype} the slot is sent
+    as). The meta template keeps sharding-time dtypes, but an in place cast afterwards (the CPU trainer's float32
+    LoRA upcast, a resume's) changes the live ones, possibly for only some experts (frozen ones keep theirs). A
+    slot carries the promoted dtype of the experts at that position on every rank (a lossless upcast); each value
+    is cast back to its own expert's dtype on receipt. Collective."""
+    import torch.distributed as dist
+
+    containers = list(_containers(model))
+    local = []
+    for _, shard, lst in containers:
+        template = lst.__dict__["_template"]
+        # Only what the gather sends (gather_list_state's entries): an adapter save skips frozen base weights.
+        names = [
+            n
+            for n, meta in template.named_parameters()
+            if not adapter or meta.requires_grad or "lora_" in n
+        ]
+        if not adapter and getattr(
+            shard, "uniform_buffers", True
+        ):  # else not gathered (or refused below)
+            names += [n for n, _, _ in _persistent_buffer_layout(template)]
+        local.append(
+            {
+                (e, n): _tensor(lst._modules[str(e)], n).dtype
+                for e in range(shard.lo, shard.hi)
+                for n in names
+            }
+        )
+    views = [None] * dist.get_world_size(group)
+    dist.all_gather_object(views, local, group = group)
+    out = []
+    for i, (_, shard, _) in enumerate(containers):
+        actual = {}
+        for view in views:
+            actual.update(view[i])
+        slots = {}
+        for (e, n), dtype in actual.items():
+            key = (e % shard.per_rank, n)
+            if key in slots and slots[key] != dtype:
+                # Only a lossless upcast between float dtypes (no float8, no integers); every rank sees the same
+                # map, so all refuse together.
+                if not all(d in _LOSSLESS_FLOATS for d in (slots[key], dtype)):
+                    raise NotImplementedError(
+                        f"Unsloth: save_pretrained under expert parallel cannot gather the expert tensor {n} "
+                        f"stored as both {slots[key]} and {dtype} across experts; save the adapter instead."
+                    )
+                dtype = torch.promote_types(slots[key], dtype)
+            slots[key] = dtype
+        out.append((actual, slots))
+    return out
 
 
 def _persistent_buffer_layout(module):

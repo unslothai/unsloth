@@ -1161,7 +1161,7 @@ class AdamW4bit(torch.optim.Optimizer):
             if packed and _packed_shard_dim(p, raw) is not None:
                 raw = self._export_packed(p, raw)
             elif isinstance(p, DTensor):
-                raw = self._export_shard(p, raw, group)
+                raw = self._export_shard(p, raw, group, self._table)
                 if to_cpu:
                     from ..models.fsdp2_bnb_optim import _gather_to_cpu
                     raw = _gather_to_cpu(raw, writer_rank)
@@ -1169,11 +1169,12 @@ class AdamW4bit(torch.optim.Optimizer):
         state_dict["state"] = exported
         return state_dict
 
-    def _export_shard(self, p, raw, group):
+    @staticmethod
+    def _export_shard(p, raw, group, codebook):
         DTensor = _dtensor_class()
         local = p._local_tensor
         if "m_codes" in raw:
-            m, v = _dequantize_4bit(raw, local.numel(), self._table, group["eps"])
+            m, v = _dequantize_4bit(raw, local.numel(), codebook, group["eps"])
         elif "state1" in raw:
             m = _dequantize_8bit(raw["state1"], raw["absmax1"], raw["qmap1"].float())
             v = _dequantize_8bit(raw["state2"], raw["absmax2"], raw["qmap2"].float())
@@ -1227,7 +1228,8 @@ class AdamW4bit(torch.optim.Optimizer):
             out["v_col"] = sharded(raw["v_col"], width, shards, 1)
         return out
 
-    def _import_packed(self, p, st, eps):
+    @staticmethod
+    def _import_packed(p, st, eps, codebook):
         local = _local(p)
         width = p.shape[-1]
         rows = local.shape[0] if local.dim() == 2 else 0
@@ -1288,7 +1290,7 @@ class AdamW4bit(torch.optim.Optimizer):
             }
             if k is not None:
                 sub["v_col"] = table[k].reshape(-1).cpu()
-            dm, dv = _dequantize_4bit(sub, (b - a) * width, self._table, eps)
+            dm, dv = _dequantize_4bit(sub, (b - a) * width, codebook, eps)
             m[a:b], v[a:b] = dm.view(b - a, width), dv.view(b - a, width)
         if not whole_rows:
             m, v = m[:, c0 : c0 + cols_here].contiguous(), v[:, c0 : c0 + cols_here].contiguous()
@@ -1362,7 +1364,7 @@ class AdamW4bit(torch.optim.Optimizer):
             if isinstance(st, dict) and isinstance(st.get(_BNB_WRAPPED), dict):
                 st = {**{k: v for k, v in st.items() if k != _BNB_WRAPPED}, **st[_BNB_WRAPPED]}
             if key in slot_of and isinstance(st, dict) and _is_packed_dcp_entry(st):
-                st = self._import_packed(slot_of[key][0], st, saved_eps[key])
+                st = self._import_packed(slot_of[key][0], st, saved_eps[key], self._table)
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}

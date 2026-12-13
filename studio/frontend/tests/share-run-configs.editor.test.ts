@@ -15,6 +15,7 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { enText } from "./helpers/en-text.ts";
 import {
   type StubElement,
   loadWithStubs,
@@ -113,6 +114,7 @@ function load<T>(file: string, stubs: Record<string, unknown> = {}) {
     "./extra-args": sharedArgs,
     "./fields": fields,
     "./links": links,
+    "@/i18n": { useT: () => enText, translate: enText },
     ...stubs,
   };
   const module = loadWithStubs<T>(
