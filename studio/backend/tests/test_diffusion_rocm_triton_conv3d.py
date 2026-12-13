@@ -493,8 +493,8 @@ import contextlib, os, sys
 os.environ["TRITON_INTERPRET"] = "1"
 import torch, torch.nn.functional as F
 import importlib.util
-# Triton 3.9's interpreter splats a scalar comparison (`n < N`) as int64 and then rejects it as a load mask; the
-# compiled kernel is unaffected. The repo's shared probe-gated fix relabels the splat (a no-op on Triton <= 3.8).
+# The interpreter splats a scalar comparison (`n < N`) with its integer operand's dtype; Triton 3.9 then rejects it as
+# a load mask (3.8 tolerated it). Compiled kernels are unaffected. The shared probe-gated fix splats it as bool.
 _spec = importlib.util.spec_from_file_location("_triton_interpret_splat", sys.argv[2])
 _splat = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_splat)
