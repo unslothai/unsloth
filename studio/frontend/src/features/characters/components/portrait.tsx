@@ -77,7 +77,7 @@ export function Portrait({
         emoji && liftEmoji && "pb-[32%]",
       )}
     >
-      {emoji ? <span className={cn("leading-none", variant === "card" ? "text-[0.85em]" : "text-[1.2em]")}>{emoji}</span> : initials(name)}
+      {emoji ? <span className={cn("leading-none", variant === "card" ? "text-[0.55em]" : "text-[1.2em]")}>{emoji}</span> : initials(name)}
     </span>
   );
   const classes = cn(
