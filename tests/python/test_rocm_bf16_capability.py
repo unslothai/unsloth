@@ -379,3 +379,28 @@ def test_fp32_attention_downcast_keeps_fp16_on_a_gfx10_card(monkeypatch, index, 
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
     q = _FakeQKV(index, torch.float32)
     assert ad._downcast_fp32_qkv(q, q, q) == (getattr(torch, expected),) * 3
+
+
+@pytest.mark.parametrize(
+    "device_type, by_device, index, expected",
+    [
+        ("hip", None, 0, "bfloat16"),  # imported on the gfx10 card, then set_device to an RDNA4 one
+        ("hip", None, 2, "float16"),
+        ("cuda", {0: False, 1: True}, 1, "bfloat16"),  # imported on a Turing card, tensor on Ampere
+        ("cuda", {0: False, 1: True}, 0, "float16"),
+        ("cuda", None, 1, "float16"),  # identical cards: SUPPORTS_BFLOAT16 holds
+    ],
+)
+def test_fp32_attention_downcast_follows_the_tensors_card(
+    monkeypatch, device_type, by_device, index, expected
+):
+    """SUPPORTS_BFLOAT16 False at import must not force fp16 on a bf16 card picked later (#7922)."""
+    torch = pytest.importorskip("torch")
+    ad = pytest.importorskip("unsloth.utils.attention_dispatch")
+    monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", False)
+    monkeypatch.setattr(ad, "DEVICE_TYPE", device_type)
+    monkeypatch.setattr(ad, "_BF16_BY_DEVICE", by_device)
+    monkeypatch.setattr(ad, "_BF16_LACKING_DEVICES", frozenset({2}) if device_type == "hip" else frozenset())
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
+    q = _FakeQKV(index, torch.float32)
+    assert ad._downcast_fp32_qkv(q, q, q) == (getattr(torch, expected),) * 3
