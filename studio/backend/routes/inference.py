@@ -33654,7 +33654,11 @@ async def _proxy_to_external_provider(
                 await _stop_local_disconnect_cancel_watcher(disconnect_task)
 
                 with _CANCEL_LOCK:
+                    # Remote provider: no llama-server slot to wait on, so never re-checked.
+                    exited = (time.monotonic(), None, False)
                     for key in cancel_keys:
+                        _RECENT_EXITS[key] = exited
+                        _RECENT_EXITS.move_to_end(key)
                         bucket = _CANCEL_REGISTRY.get(key)
                         if bucket:
                             bucket.discard(cancel_event)

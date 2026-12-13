@@ -249,3 +249,20 @@ def test_second_exit_keeps_the_routed_slot(client, monkeypatch):
     tracker.__exit__(None, None, None)
     tracker.__exit__(None, None, None)
     assert inference._RECENT_EXITS["twice"][1] is extra
+
+
+def test_every_cancel_registry_unregistration_records_an_exit():
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(inference.__file__).read_text(encoding = "utf-8"))
+    sites = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        body = ast.unparse(node)
+        if "_CANCEL_REGISTRY.pop(" in body and node.name != "_cancel_id_state":
+            sites.append(node.name)
+            # A late cancel for a request that already left would read cancel_pending for the stash TTL.
+            assert "_RECENT_EXITS[" in body, node.name
+    assert len(sites) >= 2, sites
