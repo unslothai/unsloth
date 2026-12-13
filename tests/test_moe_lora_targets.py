@@ -764,8 +764,6 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     )
     matched = [name for name, _ in model.named_modules() if re.fullmatch(regex, name)]
     assert matched and not any(".mlp." in name for name in matched)
-    # Its gate/up/down leaves sit under the attention block only, so even read as text it no longer reaches the
-    # experts (it used to, and that is what get_peft_model used to hand to detection).
     assert get_moe_target_parameters(model, regex) is None
     for flags in (
         dict(finetune_mlp_modules = False, finetune_language_layers = True),
@@ -782,7 +780,6 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
 @pytest.mark.parametrize(
     "target_modules",
     [
-        # gate/up/down named only under the shared expert (Qwen2-MoE / Qwen3.5-MoE style shared_expert sibling).
         r".*\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.shared_expert\.(gate_proj|up_proj|down_proj))",
         r".*mlp\.shared_experts?\.(gate_proj|up_proj|down_proj)",
     ],
@@ -800,7 +797,6 @@ def test_regex_naming_both_shared_and_routed_experts_still_discovers_them():
 
 
 class _SiblingExpertLayer(torch.nn.Module):
-    # Gemma4 layout: routed experts are a sibling of the dense MLP, not nested under it.
     def __init__(self):
         super().__init__()
         self.mlp = torch.nn.Module()

@@ -16471,8 +16471,7 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
 
 @functools.lru_cache(maxsize = 64)
 def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
-    """Leaves the regex fullmatches on ANY expert path, as the expert leaf (fused or transformers 4.x
-    ``experts.<i>.``) or the MLP leaf it stands for; Gemma4 experts are a sibling of ``mlp``. None if it does not compile."""
+    """MLP leaves the regex fullmatches on any expert path (fused, per-expert, or Gemma4 sibling); None if it does not compile."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
