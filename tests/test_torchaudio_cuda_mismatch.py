@@ -76,7 +76,6 @@ def _stage(monkeypatch, fresh, error):
     monkeypatch.setitem(sys.modules, "torchaudio", None)
     sys.modules.pop("torchaudio")
     monkeypatch.setattr("builtins.__import__", fake_import)
-    # Versions that do not match, so the guard has to import to find out.
     monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", lambda: False)
 
 
