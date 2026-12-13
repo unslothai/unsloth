@@ -10248,7 +10248,7 @@ BACKGROUND_GGUF_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_GGUF_SLABS"
 
 
 def _background_gguf_arena(groups: list) -> Any:
-    """GGUF bytes in their own slabs; the plan still prices them per weight, as an upper bound."""
+    """The plan still prices GGUF bytes per weight, as an upper bound."""
     if _env_off(BACKGROUND_GGUF_SLABS_ENV):
         return None
     gguf = _gguf_parameter_class()

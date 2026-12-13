@@ -284,7 +284,7 @@ def test_windows_gguf_background_pins_pack_bytes_and_keep_quant_metadata(monkeyp
                 got.view(torch.uint8), ref.view(torch.uint8)
             )
             offsets.append(host.storage_offset())
-    assert any(o > 0 for o in offsets)  # packed views, not one allocation per weight
+    assert any(o > 0 for o in offsets)
 
 
 def test_windows_gguf_slabs_off_switch_restores_per_weight_pins(monkeypatch):
