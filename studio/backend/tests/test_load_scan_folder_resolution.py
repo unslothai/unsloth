@@ -288,3 +288,17 @@ def test_strata_other_qwen4_quants_resolve_to_the_active_cache_copy(roots, monke
     for engine, variant in (("strata", "UD-Q4_K_XL"), ("auto", "UD-IQ1_S")):
         request = _request(model_path = repo, gguf_variant = variant, engine = engine)
         assert inf._as_local_scan_folder_request(request, True) is request
+
+
+@pytest.mark.parametrize("folder", ["active", "scan"])
+def test_strata_qwen4_without_a_quant_keeps_the_repo_id_for_a_catalog_build(
+    roots, monkeypatch, folder
+):
+    active, scan = roots
+    root = active if folder == "active" else scan
+    snapshot = str(root / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc")
+    monkeypatch.setattr(
+        resolver, "resolve_local_gguf", lambda wanted, **kwargs: (snapshot, "UD-Q4_K_XL", "loader")
+    )
+    request = _request(model_path = "unsloth/Qwen4-35B-A3B-GGUF", engine = "strata")
+    assert inf._as_local_scan_folder_request(request, True) is request
