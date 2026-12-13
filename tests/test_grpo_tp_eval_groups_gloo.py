@@ -126,7 +126,6 @@ def test_eval_batch_restores_shrunk_request_and_refuses_partial_groups():
         _eval_case(1)
     with pytest.raises(ValueError, match = "multiple of 2"):
         _eval_case(3, requested = 2)
-    # No planned eval: training runs, but a later evaluate() is refused at the sampler.
     trainer = _eval_case(1, strategy = "no", eval_dataset = False)
     with pytest.raises(ValueError, match = "multiple of 2"):
         trainer._get_eval_sampler()
