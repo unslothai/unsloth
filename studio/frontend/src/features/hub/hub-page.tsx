@@ -28,7 +28,7 @@ import {
   type HubEngineVerdicts,
   engineAcceptsRepo,
   hubEngineOptions,
-} from "@/features/hub/lib/engine-filters";
+} from "./lib/engine-filters";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
@@ -1286,7 +1286,10 @@ export function ModelsPage() {
 
   const discoverRows = isDatasetMode ? datasetDiscoverRows : modelDiscoverRows;
 
-  const filteredDiscoverRows = useMemo(() => {
+  // Every non-engine filter first (#23358 review): verdicts must be built from
+  // rows BEFORE the engine facet hides any, or a rejection removes its own
+  // input and the list flickers between fetch cycles.
+  const preEngineDiscoverRows = useMemo(() => {
     if (isDatasetMode) return discoverRows;
     return discoverRows.filter(
       (row) =>
@@ -1312,14 +1315,11 @@ export function ModelsPage() {
         // Models on disk stay visible regardless of fit, matching the chat selector.
         (!fitOnDeviceOnly ||
           row.isAvailableOnDevice ||
-          rowFitsDevice(row.result)) &&
-        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id),
+          rowFitsDevice(row.result)),
     );
   }, [
     rowFitsDevice,
     discoverRows,
-    hubVerdicts,
-    discoverEngine,
     hiddenEmbeddingModelIds,
     isDatasetMode,
     hasQuery,
@@ -1331,6 +1331,14 @@ export function ModelsPage() {
     activeChannel,
     fitOnDeviceOnly,
   ]);
+
+  const filteredDiscoverRows = useMemo(
+    () =>
+      preEngineDiscoverRows.filter((row) =>
+        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id),
+      ),
+    [preEngineDiscoverRows, hubVerdicts, discoverEngine],
+  );
 
   // Engines + verdicts for the facet (#23159): list once on Discover; verdicts
   // refetch per page of rows. Failures leave rows unfiltered, never blanked.
@@ -1347,37 +1355,55 @@ export function ModelsPage() {
     };
   }, [isDiscoverTab, isDatasetMode]);
 
+  // Verdict inputs come from preEngineDiscoverRows (never the filtered list),
+  // in batches of at most 200 (the route cap), merged into — never replacing —
+  // what earlier pages already decided.
   const verdictRepoKey = useMemo(
     () =>
       discoverEngine === ANY_ENGINE
         ? ""
-        : filteredDiscoverRows
-            .map((row) => row.id)
-            .slice(0, 200)
-            .join("\u0000"),
-    [discoverEngine, filteredDiscoverRows],
+        : preEngineDiscoverRows.map((row) => row.id).join("\u0000"),
+    [discoverEngine, preEngineDiscoverRows],
   );
   useEffect(() => {
     if (!verdictRepoKey) {
-      setHubVerdicts(null);
+      // No facet selected: verdicts are irrelevant; engineAcceptsRepo ignores them.
       return;
     }
     let canceled = false;
-    const repos = verdictRepoKey
+    const byId = new Map(preEngineDiscoverRows.map((row) => [row.id, row]));
+    const pending = verdictRepoKey
       .split("\u0000")
-      .map((id) => ({
-        id,
-        isGguf: filteredDiscoverRows.find((row) => row.id === id)?.result.isGguf ?? false,
-        quantMethod:
-          filteredDiscoverRows.find((row) => row.id === id)?.result.quantMethod ?? null,
-      }));
-    void fetchHubEngineAccepts(repos)
-      .then((verdicts) => {
-        if (!canceled) setHubVerdicts(verdicts);
-      })
-      .catch(() => {
-        if (!canceled) setHubVerdicts(null);
-      });
+      .filter(Boolean)
+      .filter((id) => byId.has(id));
+    void (async () => {
+      for (let i = 0; i < pending.length; i += 200) {
+        if (canceled) return;
+        const batch = pending.slice(i, i + 200).map((id) => {
+          const row = byId.get(id);
+          return {
+            id,
+            isGguf: row?.result.isGguf ?? false,
+            quantMethod: row?.result.quantMethod ?? null,
+          };
+        });
+        try {
+          const verdicts = await fetchHubEngineAccepts(batch);
+          if (canceled) return;
+          setHubVerdicts((prev) => {
+            const next: HubEngineVerdicts = { ...(prev ?? {}) };
+            for (const [engine, rows] of Object.entries(verdicts)) {
+              next[engine] = { ...(next[engine] ?? {}), ...rows };
+            }
+            return next;
+          });
+        } catch {
+          // Fail open: rows stay unfiltered rather than blanked.
+          if (!canceled) setHubVerdicts((prev) => prev ?? null);
+          return;
+        }
+      }
+    })();
     return () => {
       canceled = true;
     };
