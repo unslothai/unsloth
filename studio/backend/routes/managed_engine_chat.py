@@ -26,6 +26,7 @@ from core.inference.managed_engine import (
 from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     native_tool_format_for_parser,
@@ -533,18 +534,18 @@ async def managed_tool_chat(
                         if isinstance(reasoning, str) and not message.get("reasoning_content"):
                             message["reasoning_content"] = reasoning
                     if isinstance(message, dict) and heal_allowed:
-                        if (
-                            heal_openai_message(
-                                message,
-                                heal_allowed,
-                                payload.tools,
-                                allow_incomplete = choice.get("finish_reason") != "length",
-                                native = heal_native,
-                                prefilled_thought_closers = thought_closers,
-                            )
-                            and choice.get("finish_reason") == "stop"
+                        if heal_openai_message(
+                            message,
+                            heal_allowed,
+                            payload.tools,
+                            allow_incomplete = choice.get("finish_reason") != "length",
+                            native = heal_native,
+                            prefilled_thought_closers = thought_closers,
                         ):
-                            choice["finish_reason"] = "tool_calls"
+                            for call in message["tool_calls"]:
+                                call["id"] = client_tool_call_id(call["id"])
+                            if choice.get("finish_reason") == "stop":
+                                choice["finish_reason"] = "tool_calls"
                     if isinstance(message, dict) and payload.parallel_tool_calls is False:
                         calls = message.get("tool_calls")
                         if isinstance(calls, list) and len(calls) > 1:
