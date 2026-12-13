@@ -91,7 +91,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -12206,7 +12206,9 @@ async def _reject_unservable_model(
     ):
         # The resolver and the Hub id check never see these ids; without this the route
         # answers a bare "load a model first".
+        await asyncio.to_thread(_refuse_audio_cpp_asr, requested_model)
         from core.inference.ensure_model import not_resident_with_switch_off
+
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
         raise not_resident_with_switch_off("audio", requested_model).http_exception(path)
 
@@ -12316,6 +12318,9 @@ async def _reject_unservable_model(
         gguf_hub_repo = await asyncio.to_thread(_resident_id_is_namespaced)
     if not (quantified or here or gguf_hub_repo):
         return
+    if downloaded:
+        # A spec-vouched ASR repo (Nemotron Transcribe) has an LLM header, so only this path sees it.
+        await asyncio.to_thread(_refuse_audio_cpp_asr, requested_model)
     if (
         switchable
         and fastapi_request is not None
@@ -12454,6 +12459,13 @@ def _names_audio_cpp_model(requested_model: Optional[str]) -> bool:
     return isinstance(requested_model, str) and looks_like_audio_cpp(requested_model)
 
 
+def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
+    from core.inference.audio_cpp_models import asr_refusal
+    message = asr_refusal(requested_model)
+    if message:
+        raise HTTPException(status_code = 400, detail = message)
+
+
 def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     """Answered from the HF cache alone: an umbrella folder id cannot be keyed by the local index, and a repo GGUF would otherwise reach llama-server."""
     from core.inference import audio_cpp_files
@@ -12465,6 +12477,7 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     base, _variant = split_variant_ref(requested_model)
     if parse_identifier(base) is None:
         return None
+    _refuse_audio_cpp_asr(requested_model)
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
@@ -19956,6 +19969,8 @@ _MANAGED_ENGINE_LAUNCH_DEFAULTS = {
     "engine_kv_cache_dtype": "auto",
     "engine_seed": None,
     "engine_gpu_memory_utilization": None,
+    "engine_mtp": "auto",
+    "engine_parallel_requests": None,
 }
 
 
@@ -21542,6 +21557,8 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
             kv_cache_dtype = getattr(request, "engine_kv_cache_dtype", "auto"),
             seed = getattr(request, "engine_seed", None),
             gpu_memory_utilization = getattr(request, "engine_gpu_memory_utilization", None),
+            mtp = getattr(request, "engine_mtp", "auto"),
+            parallel_requests = getattr(request, "engine_parallel_requests", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -25123,9 +25140,10 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 async def get_sampling_defaults(model: str, current_subject: str = Depends(get_current_subject)):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
 
-    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, then the
-    model's recommendation, then the schema default), so the API page's example request shows the
-    values a client would actually get. Off-loop: the first read of a model loads its YAML.
+    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, saved
+    sampling, the loaded model's Extra Arguments, its recommendation, then the schema default), so
+    the API page's example request shows the values a client would actually get.
+    Off-loop: the first read of a model loads its YAML.
     """
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
@@ -25155,8 +25173,22 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-            variant_kwargs = _loaded_variant_kwargs(llama_backend)
-    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+            variant_kwargs = {
+                **_loaded_variant_kwargs(llama_backend),
+                "extra_sampling": _loaded_extra_args_sampling(model_id),
+            }
+    effective = resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+    # An out-of-schema launch value (--top-k 200) would make the copied example a 400; omitted, the
+    # request still gets it from the default fill.
+    return {f: v for f, v in effective.items() if _fits_chat_request(f, v)}
+
+
+def _fits_chat_request(field: str, value) -> bool:
+    try:
+        ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], **{field: value})
+    except ValidationError:
+        return False
+    return True
 
 
 @studio_router.delete("/monitor")
@@ -35108,6 +35140,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         upstream.sampling_model or upstream.model,
         thinking = payload.enable_thinking if upstream.supports_reasoning else None,
+        use_extra_args = False,
     )
 
     wants_stream = bool(payload.stream)
@@ -35551,6 +35584,20 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_extra_args_sampling(model_id) -> dict:
+    """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
+    from utils.inference.inference_config import sampling_from_extra_args
+
+    backend = get_llama_cpp_backend()
+    if (
+        model_id
+        and getattr(backend, "is_loaded", False)
+        and getattr(backend, "model_identifier", None) == model_id
+    ):
+        return sampling_from_extra_args(getattr(backend, "extra_args", None))
+    return {}
+
+
 def _loaded_variant_kwargs(llama_backend) -> dict:
     """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
     variant = getattr(llama_backend, "hf_variant", None)
@@ -35571,15 +35618,27 @@ def _fill_recommended_sampling_openai(
     thinking = None,
     explicit = None,
     variant = None,
+    use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
+    extra_sampling = _loaded_extra_args_sampling(model_id) if use_extra_args else {}
+    effective = resolve_effective_sampling(
+        model_id, explicit, thinking = thinking, variant = variant, extra_sampling = extra_sampling
+    )
     for field, value in effective.items():
         setattr(payload, field, value)
+    # frequency_penalty is outside the shared resolution and always forwarded (default 0).
+    frequency = extra_sampling.get("frequency_penalty")
+    if (
+        hasattr(payload, "frequency_penalty")
+        and frequency is not None
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
+        payload.frequency_penalty = frequency
 
 
 # llama-server names it repeat_penalty; mirrors _build_passthrough_payload.
@@ -35595,7 +35654,13 @@ def _fill_recommended_sampling_completions(
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
+    effective = resolve_effective_sampling(
+        model_id,
+        explicit,
+        fill_defaults = False,
+        variant = variant,
+        extra_sampling = _loaded_extra_args_sampling(model_id),
+    )
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -36052,6 +36117,31 @@ async def openai_chat_completions(
     return response
 
 
+# Self-hosted servers may serve a smaller window than any catalogue lists.
+_MEMORY_SELF_HOSTED_PROVIDERS = _SERVED_WINDOW_PROVIDERS | {
+    "lemonade",
+    REMOTE_UNSLOTH_PROVIDER_TYPE,
+}
+
+
+def connection_memory_window(provider_type, provider_id, model) -> Optional[int]:
+    """Window memory is sized against on a connection chat sent without context_window."""
+    if not provider_type and provider_id:
+        config = providers_db.get_provider(provider_id)
+        provider_type = config["provider_type"] if config else None
+    if not provider_type or provider_type in _MEMORY_SELF_HOSTED_PROVIDERS:
+        return None
+    if model:
+        from routes.providers import cached_catalog_model_context
+        window = cached_catalog_model_context(provider_type, model)
+        if window:
+            return window
+    from core.chat_memory import MAX_BYTES
+
+    # 16 window tokens per memory byte: room for both full scopes plus their keys.
+    return 16 * 4 * MAX_BYTES
+
+
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -36133,7 +36223,16 @@ async def produce_openai_chat_completions(
                 detail = "Audio input is only supported on a local model with audio support.",
             )
         # A hosted request must not inherit an unrelated local model's window.
-        apply_to_request(payload, payload.context_window)
+        apply_to_request(
+            payload,
+            payload.context_window
+            or await asyncio.to_thread(
+                connection_memory_window,
+                payload.provider_type,
+                payload.provider_id,
+                payload.external_model or payload.model,
+            ),
+        )
         return await _proxy_to_external_provider(payload, request, current_subject)
 
     _mcp_image = await _request_mcp_image(payload, _ui_events)
@@ -50649,6 +50748,7 @@ async def anthropic_messages(
     from utils.inference.inference_config import resolve_effective_sampling
 
     _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
         {
@@ -50660,6 +50760,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        extra_sampling = _anthropic_extra_sampling,
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
@@ -50668,6 +50769,8 @@ async def anthropic_messages(
     min_p = _anthropic_sampling["min_p"]
     repetition_penalty = _anthropic_sampling["repetition_penalty"]
     presence_penalty = _anthropic_sampling["presence_penalty"]
+    # Anthropic has no frequency_penalty, and the generate paths would send their 0.0 default.
+    frequency_penalty = _anthropic_extra_sampling.get("frequency_penalty", 0.0)
     stop = _normalize_stop_sequences(payload.stop_sequences)
 
     # Unset or unrecognized tool_choice falls back to "auto" after translation to OpenAI format.
@@ -51156,6 +51259,7 @@ async def anthropic_messages(
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
                 max_tokens = payload.max_tokens,
                 stop = stop,
                 seed = payload.seed,
@@ -51233,6 +51337,7 @@ async def anthropic_messages(
             min_p = min_p,
             repetition_penalty = repetition_penalty,
             presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
             max_tokens = payload.max_tokens,
             stop = stop,
             seed = payload.seed,

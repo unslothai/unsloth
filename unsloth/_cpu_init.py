@@ -73,6 +73,11 @@ from .import_fixes import fix_peft_stale_torchao_import_error
 fix_peft_stale_torchao_import_error()
 del fix_peft_stale_torchao_import_error
 
+from .import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+fix_peft_torchao_missing_tensor_subclass()
+del fix_peft_torchao_missing_tensor_subclass
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -516,6 +521,11 @@ def check_dataset(*args, **kwargs):
 def to_sharegpt(*args, **kwargs):
     from .chat_templates import to_sharegpt as _to_sharegpt
     return _to_sharegpt(*args, **kwargs)
+
+
+def add_new_tokens(*args, **kwargs):
+    from unsloth_zoo.tokenizer_utils import add_new_tokens as _add_new_tokens
+    return _add_new_tokens(*args, **kwargs)
 
 
 def PatchDPOTrainer():
@@ -1054,6 +1064,7 @@ __all__ = [
     "train_on_responses_only",
     "check_dataset",
     "to_sharegpt",
+    "add_new_tokens",
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "UnslothTrainer",

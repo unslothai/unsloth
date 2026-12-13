@@ -8742,6 +8742,21 @@ def _tp_grpo_eval_batch(trainer, dp_size):
 
 
 def _tp_train_sampler(trainer, dp_size, dp_rank):
+    # Trainer can't see native TP/PP; the loader shards over data ranks only, so the step size must too.
+    total = getattr(trainer, "get_total_train_batch_size", None)
+    if getattr(total, "__module__", None) == "transformers.trainer":
+
+        @functools.wraps(total)
+        def total_batch_size(
+            args = None,
+            *_,
+            **__,
+        ):
+            args = trainer.args if args is None else args
+            replicas = 1 if trainer.accelerator.split_batches else dp_size
+            return trainer._train_batch_size * args.gradient_accumulation_steps * replicas
+
+        trainer.__dict__["get_total_train_batch_size"] = total_batch_size
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
         return
@@ -8799,6 +8814,22 @@ def tp_trainer_setup(
         trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = _tp_rollout_copies(data_size, data_rank)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
+        # Trainer's counter gathers over world, not dp (tp-fold): fix only the new increment, not restored counts.
+        track = getattr(trainer, "_track_num_input_tokens", None)
+        if getattr(track, "__module__", None) == "transformers.trainer" and "gather" in getattr(
+            getattr(track, "__code__", None), "co_names", ()
+        ):
+            tp = tp_mesh.size()
+
+            @functools.wraps(track)
+            def track_tokens(*args, **kwargs):
+                before = trainer.state.num_input_tokens_seen
+                result = track(*args, **kwargs)
+                added = trainer.state.num_input_tokens_seen - before
+                trainer.state.num_input_tokens_seen = before + added // tp
+                return result
+
+            trainer.__dict__["_track_num_input_tokens"] = track_tokens
     _tp_train_sampler(trainer, data_size, data_rank)
     _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
