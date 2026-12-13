@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// Joiners and combining marks outside the class: inside it they read as joined to their neighbours.
+const SPEECH_STRIP_RE =
+  /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}]|[\u{FE00}-\u{FE0F}]|\u{20E3}|\u{200D}/gu;
+
+export function stripForSpeech(text: string): string {
+  return text
+    .replace(SPEECH_STRIP_RE, "")
+    // A numeric minus is not a dash.
+    .replace(/−(?=\d)/g, "-")
+    .replace(/[^\S\n]*[—–―‒−][^\S\n]*/g, " ")
+    .replace(/[^\S\n]*…[^\S\n]*/g, " ")
+    .replace(/\.{2,}/g, " ")
+    .replace(/[‐‑]/g, "-")
+    .replace(/[*_`~^|#<>\\{}[\]]/g, " ")
+    .replace(/[‘’‚‛]/g, "'")
+    .replace(/[“”„‟]/g, '"')
+    // Horizontal only: newlines are sentence boundaries for splitIntoSentences.
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
 // A trailing period on these ends an abbreviation, not a sentence ("Dr.").
 const SPEECH_ABBREVIATIONS = new Set([
   "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "eg",
@@ -59,4 +81,12 @@ export function splitIntoSentences(text: string): string[] {
   }
   if (lead) out.push(lead);
   return out;
+}
+
+/** Settled sentences of a streaming reply; the last part stays partial ("Dr." vs "Dr. Smith") until endStream. */
+export function splitStreaming(text: string): { complete: string[]; partial: string } {
+  const parts = splitIntoSentences(text);
+  const tail = parts[parts.length - 1] ?? "";
+  const settled = Math.max(0, parts.length - (tail.length >= 2 ? 1 : 2));
+  return { complete: parts.slice(0, settled), partial: parts.slice(settled).join(" ") };
 }
