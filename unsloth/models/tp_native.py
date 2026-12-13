@@ -8504,14 +8504,13 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     TRL sizes generation_batch_size with every process, so its prompt block (generation_batch_size /
     num_generations) counts each tp rank as a separate data rank. The tp ranks read the same rows, and each
     loads and generates only per_device_train_batch_size * steps_per_generation of them: a block tp times too
-    large repeats one part and never reaches the rest (tp 2 saw half the prompts of an epoch). Only the stock
-    sampler on a single data replica with local generation is resized here."""
+    large repeats one part and never reaches the rest (tp 2 saw half the prompts of an epoch, with or without
+    dp). Only the stock sampler with local generation is resized here; context parallel keeps TRL's block."""
     args = trainer.args
     num_generations = getattr(args, "num_generations", None)
     steps = getattr(args, "steps_per_generation", None)
     if (
-        dp_size != 1
-        or type(sampler).__name__ != "RepeatSampler"
+        type(sampler).__name__ != "RepeatSampler"
         or not type(sampler).__module__.startswith("trl.")
         or not num_generations
         or not steps
@@ -8519,6 +8518,7 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
         or getattr(trainer, "rollout_func", None) is not None
         or getattr(sampler, "mini_repeat_count", None) != num_generations
         or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
+        or _env_data_layout() is not None
     ):
         return sampler
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -8530,7 +8530,8 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
             f"num_generations ({num_generations}). Raise gradient_accumulation_steps / steps_per_generation or "
             "per_device_train_batch_size."
         )
-    sampler.batch_size = rows // num_generations
+    # Each dp replica takes its own rows-sized batch of one block (accelerate shards batches over dp).
+    sampler.batch_size = rows * dp_size // num_generations
     return sampler
 
 

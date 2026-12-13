@@ -56,6 +56,7 @@ if rank == 0:
         bos_token = "<s>",
         eos_token = "</s>",
         unk_token = "<unk>",
+        model_input_names = ["input_ids", "attention_mask"],
     ).save_pretrained(fixture)
 dist.barrier()
 model, tok = FastLanguageModel.from_pretrained(
