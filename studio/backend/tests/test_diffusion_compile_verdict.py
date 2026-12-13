@@ -436,3 +436,42 @@ def test_a_reset_onto_a_new_weight_layout_measures_again(stub, monkeypatch):
     module.paths.clear()
     _render(handle, 9)
     assert "compiled" in module.paths
+
+
+def test_the_kill_switch_also_stops_a_learned_eager_verdict_on_bypasses(stub, monkeypatch):
+    """Real bug: turning the verdict off left step-cache bypasses on the learned eager route."""
+    module, handle = _load(stub, 294.0, 337.0)
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
+    monkeypatch.setenv(cv.ENV, "0")
+    module.paths.clear()
+    module._unsloth_step_cache = object()
+    _render(handle, 3)
+    assert module.paths == ["compiled"] * 3
+
+
+def test_a_cold_bypass_takes_the_persisted_verdict(persisted):
+    """Real bug: a step-cache bypass before the first recorded call ignored the eager verdict a past load stored."""
+    stub = sys.modules["torch"]
+    _, handle = _load(stub, 294.0, 337.0)
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    cv._TABLES.clear()
+    module, handle = _load(stub, 294.0, 337.0)
+    module._unsloth_step_cache = object()
+    _render(handle, 3)
+    assert module.paths == ["eager"] * 3
+    assert handle.stats["compile_eager"] == 3
+    del module._unsloth_step_cache
+    module.paths.clear()
+    _render(handle, 3)
+    assert module.paths == ["eager"] * 3 and handle.stats["captures"] == 0
+
+
+def test_a_cold_bypass_without_a_stored_verdict_stays_compiled(persisted):
+    stub = sys.modules["torch"]
+    module, handle = _load(stub, 294.0, 337.0)
+    module._unsloth_step_cache = object()
+    _render(handle, 3)
+    assert module.paths == ["compiled"] * 3 and handle.stats["compile_eager"] == 0

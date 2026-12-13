@@ -2482,11 +2482,18 @@ class GraphedForward:
         return self.orig(*args, **kwargs)
 
     def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
+        if _bg_eager_forced() or not self._verdict_applies():
+            return False
         table = self.__dict__.get("_cverdict")
-        if not table or _bg_eager_forced():
+        if not table and not _cverdict.cache_enabled():
             return False
         try:
-            state = table.get(graph_key((args, kwargs)))
+            key = graph_key((args, kwargs))
+            state = None if table is None else table.get(key)
+            if state is None and _cverdict.cache_enabled():
+                # A bypass before this shape's first recorded call: a verdict stored by an earlier load still applies.
+                state = self._verdict_state(args, kwargs)
+                table = self.__dict__.get("_cverdict") or {}
             if state is not None and (
                 state["verdict"] is not None or state["eager_seen"] or state["eager"]
             ):
