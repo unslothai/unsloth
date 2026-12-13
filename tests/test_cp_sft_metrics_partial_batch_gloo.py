@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SFT token counts and accuracy on a partial final batch under pure context parallelism, two gloo ranks.
-
-TRL gathers per-rank scalars (correct tokens, valid tokens, token counts) with
-accelerator.gather_for_metrics. On a partial final batch accelerate trims the gathered vector to the
-number of real rows. Under context parallelism each entry is one sequence shard of the same rows, so a
-one-row tail kept only rank 0's shard: one-row eval accuracy read 0% where the whole sequence gives 50%.
-"""
+"""SFT token counts and accuracy on a partial final batch under pure context parallelism, two gloo ranks."""
 
 from __future__ import annotations
 
@@ -65,7 +59,6 @@ def _worker(rank, port, out_dir, rows):
         loader = accelerator.prepare(
             torch.utils.data.DataLoader(torch.arange(rows), batch_size = 2, shuffle = False)
         )
-        # Rank r's shard holds r + 1 scorable tokens; a row tensor stays row-trimmed.
         local = torch.tensor(float(rank + 1))
         plain, wrapped, row_counts = [], [], []
         for batch in loader:

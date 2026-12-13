@@ -1502,12 +1502,8 @@ def _cp_gather_for_metrics(accelerator, size: int):
 
 
 def _gather_cp_shard_scalars(accelerator, size: int) -> None:
-    """Keep every shard's scalar in accelerator.gather_for_metrics under pure context parallelism.
-
-    TRL's SFT metrics gather per-rank scalars (token counts, correct tokens). On a partial final batch
-    accelerate trims the gathered vector to the number of real rows, but under CP each entry is one
-    sequence shard of the same rows, so a one-row tail kept rank 0's shard only. Pure CP has no
-    duplicated data replicas, so every entry is real. Mixed data parallel groups are left alone."""
+    # Per-rank scalars are sequence shards of the same rows, so partial-batch row trimming drops shards.
+    # Only pure CP: with DP replicas the last one may hold duplicated rows.
     if getattr(accelerator, "num_processes", None) != size or getattr(
         accelerator, "_unsloth_cp_shard_scalars", False
     ):
