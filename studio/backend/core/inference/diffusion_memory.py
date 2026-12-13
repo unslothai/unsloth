@@ -10244,13 +10244,11 @@ def _deferred_pin_mib(module: Any) -> int:
         return _module_host_mib(module)
 
 
-# "0": native Windows background GGUF pins go back to one torch pin per weight, each rounded up to a power of two.
 BACKGROUND_GGUF_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_GGUF_SLABS"
 
 
 def _background_gguf_arena(groups: list) -> Any:
-    """GGUF bytes in their own slabs, apart from the plain ones. The plan keeps pricing them per weight (an upper
-    bound), so this only packs when it reserves less than the per-weight pins would."""
+    """GGUF bytes in their own slabs; the plan still prices them per weight, as an upper bound."""
     if _env_off(BACKGROUND_GGUF_SLABS_ENV):
         return None
     gguf = _gguf_parameter_class()
@@ -10285,7 +10283,7 @@ def _background_pin_one(src: Any, arena: Any, gguf_arena: Any) -> Any:
         return arena.pin_plain(src)
     if gguf_arena is None or type(src) is not _gguf_parameter_class():
         return src.pin_memory()
-    # As in _registered_pin, view the packed bytes as the original quant, without dequantizing.
+    # As in _registered_pin: wrap the packed bytes in the original quant, never dequantized.
     pinned = gguf_arena.pin_plain(src.as_tensor())
     return type(src)(pinned, requires_grad = False, quant_type = src.quant_type)
 

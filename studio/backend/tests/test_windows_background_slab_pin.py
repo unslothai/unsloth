@@ -214,7 +214,6 @@ def test_the_video_pin_plan_reads_the_slab_price_on_windows(monkeypatch):
 
 
 def _gguf_groups(n = 6):
-    """Wan-like GGUF blocks: a Q4_K and a Q8_0 projection of random bytes plus a plain bf16 norm per group."""
     q = pytest.importorskip("gguf").GGMLQuantizationType
     cls = pytest.importorskip("diffusers.quantizers.gguf.utils").GGUFParameter
     g = torch.Generator().manual_seed(0)
@@ -264,7 +263,6 @@ def test_windows_gguf_background_pins_pack_bytes_and_keep_quant_metadata(monkeyp
     assert worker.pinned == payload + 6 * 3072 * 2
     per_weight = sum(_pow2(w.nbytes) for w in weights)
     assert worker.gguf_arena.reserved_bytes < per_weight
-    # The bf16 norms pack into the plain slabs: no per-tensor torch pin at all.
     assert pins.per_tensor_calls == 0
     offsets = []
     for group in groups:
@@ -279,7 +277,6 @@ def test_windows_gguf_background_pins_pack_bytes_and_keep_quant_metadata(monkeyp
             )
             assert host.dtype == torch.uint8 and not host.requires_grad
             assert torch.equal(host.as_tensor(), raw)
-            # The module weight now reads the slab view, and dequant reads exactly the original blocks.
             assert w.data_ptr() == host.data_ptr()
             ref = dequantize_gguf_tensor(cls(raw.clone(), requires_grad = False, quant_type = quant))
             got = dequantize_gguf_tensor(w)
@@ -315,7 +312,7 @@ def test_windows_gguf_slabs_need_a_saving(monkeypatch):
     monkeypatch.setattr(mem.sys, "platform", "win32")
     monkeypatch.delenv(mem.BACKGROUND_GGUF_SLABS_ENV, raising = False)
     one = types.SimpleNamespace(cpu_param_dict = {weights[0]: weights[0].data})
-    assert mem._background_gguf_arena([one]) is None  # a single weight: nothing to pack
+    assert mem._background_gguf_arena([one]) is None
     assert mem._background_gguf_arena(groups) is not None
     groups[0].cpu_param_dict[weights[1]].quant_type = None
-    assert mem._background_gguf_arena(groups) is None  # unknown quant: keep the stock pin
+    assert mem._background_gguf_arena(groups) is None
