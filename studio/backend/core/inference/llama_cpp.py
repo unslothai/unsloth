@@ -1756,7 +1756,6 @@ def _user_text(message: dict) -> str:
 
 def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict], bool]:
     # A turn sent with a recall block in front is a copy, so identity alone would count it evicted.
-    # Each copy stands for one occurrence, newest first: a repeated "continue" is not all kept.
     from core.inference.tools import _RECALL_BLOCK
 
     opener, closer = _RECALL_BLOCK.split("{text}")
@@ -2473,13 +2472,11 @@ def _archive_and_recall(
                         False,
                     )
                 elif force_recall:
-                    # Every kept block stays while a full lookup still fits beside them; once one
-                    # does not, start over once rather than break at the previous turn every turn.
+                    # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
                     if not earlier or _recall_top_k(left) >= _recall_top_k(budget):
                         found = lookup(left if earlier else budget)
                     if earlier and (found is None or found[3]):
-                        # Kept passages never cost the newest question evidence its own lookup fits.
                         fresh = lookup(budget)
                         if fresh is not None and (
                             found is None or fresh[1].get("sources", 0) > found[1].get("sources", 0)
