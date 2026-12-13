@@ -4169,7 +4169,7 @@ html[data-chat-font] .aui-root {
 		display: inline-flex;
 		flex-shrink: 0;
 		align-items: center;
-		height: calc(14px * var(--plus-s));
+		height: calc(14.5px * var(--plus-s));
 		padding-inline: calc(7.5px * var(--plus-s));
 		border-radius: 9999px;
 		font-family: inherit;
