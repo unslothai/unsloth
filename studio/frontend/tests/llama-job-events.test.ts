@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  resetLlamaJobStartedSignalForTests,
   signalLlamaJobStarted,
   signalRunningLlamaJob,
   subscribeToLlamaJobStarted,
@@ -68,4 +69,30 @@ test("job starts notify this window and other-tab storage listeners", (t) => {
   unsubscribe();
   signalLlamaJobStarted(null);
   assert.equal(notifications, 3);
+});
+
+test("the same running job is signalled once per window (#23318)", (t) => {
+  const target = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { setItem() {} },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "localStorage");
+    resetLlamaJobStartedSignalForTests();
+  });
+  resetLlamaJobStartedSignalForTests();
+  let notifications = 0;
+  const unsubscribe = subscribeToLlamaJobStarted(() => {
+    notifications += 1;
+  });
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:00:00Z" });
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:00:00Z" });
+  signalLlamaJobStarted("2026-08-11T12:00:00Z");
+  assert.equal(notifications, 1);
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:05:00Z" });
+  assert.equal(notifications, 2);
+  unsubscribe();
 });

@@ -4,7 +4,15 @@
 const LLAMA_JOB_STARTED_STORAGE_KEY = "unsloth_llama_job_started_at";
 const LLAMA_JOB_STARTED_EVENT = "unsloth:llama-job-started";
 
+let lastSignalledStartedAt: string | null | undefined;
+
+export function resetLlamaJobStartedSignalForTests(): void {
+  lastSignalledStartedAt = undefined;
+}
+
 export function signalLlamaJobStarted(startedAt: string | null): void {
+  if (startedAt !== null && startedAt === lastSignalledStartedAt) return;
+  lastSignalledStartedAt = startedAt;
   try {
     localStorage.setItem(
       LLAMA_JOB_STARTED_STORAGE_KEY,
