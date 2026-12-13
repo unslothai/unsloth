@@ -3218,6 +3218,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "float32 = dtype == torch.float32\n"
             # Set only when the caller passed dtype = torch.float32 themselves: a request, not a side effect of upcasting, and immune to a second load.
             "user_float32 = bool(getattr(model, '_unsloth_user_float32', False))\n"
+            # config.dtype stays bfloat16 for a float32 load of a bf16 checkpoint; the embeddings say it computes in float32 (no fp16 autocast).
+            "if user_float32 and not float32:\n"
+            "    _unsloth_embed = model.get_input_embeddings() if hasattr(model, 'get_input_embeddings') else None\n"
+            "    if getattr(getattr(_unsloth_embed, 'weight', None), 'dtype', None) == torch.float32:\n"
+            "        float32, float16, bfloat16 = True, False, False\n"
             "if full_finetuning:\n"
             "    if bfloat16 and use_fp16: use_fp16 = False\n"
             "    if float16 and use_bf16: use_bf16 = False\n"
