@@ -287,6 +287,14 @@ def _flat_colour(path: Path) -> Optional[str]:
     return None
 
 
+def _size_error(raw: Any, size: int) -> Optional[str]:
+    if size == 0:
+        return f"Error: {raw} is empty."
+    if size > MAX_SEND_BYTES:
+        return f"Error: {raw} is {size // (1024 * 1024)} MB; Telegram accepts at most 50 MB. Compress or split it."
+    return None
+
+
 def _send_file(context: ClawContext, args: dict) -> str:
     raw = _first(args, "path", "file", "filename", "file_path", "media", "image")
     if isinstance(raw, list):
@@ -300,15 +308,18 @@ def _send_file(context: ClawContext, args: dict) -> str:
     path, error = _resolve(context, str(raw))
     if path is None:
         return error
+    size_error = _size_error(raw, path.stat().st_size)
+    if size_error:
+        return size_error  # before copying anything
     try:
         path = _stage(context, path)
     except (FileNotFoundError, OSError):
         return f"Error: {raw} could not be read as a regular file inside the workspace."
     size = path.stat().st_size
-    if size == 0:
-        return f"Error: {raw} is empty."
-    if size > MAX_SEND_BYTES:
-        return f"Error: {raw} is {size // (1024 * 1024)} MB; Telegram accepts at most 50 MB. Compress or split it."
+    size_error = _size_error(raw, size)
+    if size_error:
+        path.unlink(missing_ok = True)  # it changed after the first check
+        return size_error
     if path.suffix.lower() in PHOTO_EXTS and str(raw) not in context.refused_images:
         colour = _flat_colour(path)
         if colour:

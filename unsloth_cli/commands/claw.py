@@ -1051,7 +1051,8 @@ def _run_claw(
             start_mod._shutdown_auto_served()
         raise
     bot = started.get("bot_username") or (config.get("telegram") or {}).get("bot_username") or ""
-    access = "full access" if full_access else "sandboxed tools"
+    # The backend's answer: claw.json can grant full access without the flag.
+    access = "full access" if started.get("full_access", full_access) else "sandboxed tools"
     typer.echo(
         f"Claw running as @{bot} in Unsloth Studio at {base} ({access}). Press Ctrl+C to stop."
     )

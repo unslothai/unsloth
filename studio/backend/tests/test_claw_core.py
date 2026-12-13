@@ -64,7 +64,7 @@ def test_inbound_dedupes_redelivered_updates():
     assert [row["text"] for row in store.queued_inbound(7, 1)] == ["hi"]
     store.mark_inbound([first["id"]], "running")
     assert store.queued_inbound(7, 1) == []
-    assert store.requeue_running_inbound() == 1
+    assert store.requeue_interrupted() == (1, 0)
     assert len(store.queued_inbound(7, 1)) == 1
 
 
@@ -75,9 +75,8 @@ def test_inbound_is_scoped_to_the_pairing():
     assert [row["text"] for row in store.queued_inbound(7, 1)] == ["mine"]
     for row in (mine, other_chat, other_bot):
         store.mark_inbound([row["id"]], "failed", "turn-1")
-    assert store.requeue_failed(7, 2) == 1
+    assert store.requeue_failed(7, 2) == (1, 0)
     assert [row["text"] for row in store.queued_inbound(7, 2)] == ["other chat"]
-    assert store.queued_inbound(7, 2)[0]["turnId"] is None  # answered anew, not from the old turn
     assert store.queued_inbound(7, 1) == [] and store.queued_inbound(8, 1) == []
 
 
@@ -142,16 +141,71 @@ def test_job_tool_errors_are_actionable():
         jobs.normalize_deliver("sometimes")
 
 
-def test_due_jobs_skip_a_job_already_running():
+def _entry(text = "x"):
+    return {
+        "id": str(uuid.uuid4()),
+        "bot_id": 7,
+        "chat_id": 1,
+        "source": "test",
+        "payload": {"chunks": [text]},
+    }
+
+
+def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
     job = store.create_job(
         "a", "A", {"kind": "interval", "minutes": 30}, "UTC", "always", store.now_ms() - 1
     )
-    assert [j["slug"] for j in store.due_jobs(store.now_ms())] == ["a"]
-    run = store.create_run(job["id"], "schedule", None, "running")
-    assert store.due_jobs(store.now_ms()) == []
+    assert store.claim_due_runs(store.now_ms(), lambda j: store.now_ms() + 1_800_000) == 1
+    (run,) = store.queued_runs()
+    assert run["jobId"] == job["id"] and run["source"] == "schedule"
+    assert store.get_job("a")["nextRunAt"] > store.now_ms()
+    # Not due again while that run is queued or running, even if the clock says so.
+    store.update_job(job["id"], nextRunAt = store.now_ms() - 1)
+    assert store.claim_due_runs(store.now_ms(), lambda j: None) == 0
+    store.start_run(run["id"], None)
+    assert store.claim_due_runs(store.now_ms(), lambda j: None) == 0
     store.finish_run(run["id"], "succeeded", outcome = "nothing")
-    assert [j["slug"] for j in store.due_jobs(store.now_ms())] == ["a"]
-    assert store.last_run(job["id"])["outcome"] == "nothing"
+    assert store.claim_due_runs(store.now_ms(), lambda j: None) == 1
+    assert store.get_job("a")["nextRunAt"] is None
+
+
+def test_an_interrupted_one_off_job_runs_after_a_restart():
+    job = store.create_job("remind", "Remind", {"kind": "once", "at": "x"}, "UTC", "always", 1)
+    store.claim_due_runs(store.now_ms(), lambda j: None)  # a one-off: no next run
+    (run,) = store.queued_runs()
+    store.start_run(run["id"], None)
+    assert store.queued_runs() == []
+    assert store.requeue_interrupted() == (0, 1)
+    assert [r["id"] for r in store.queued_runs()] == [run["id"]]
+    assert store.get_job_by_id(job["id"])["nextRunAt"] is None
+
+
+def test_answer_and_delivery_are_recorded_together():
+    row = store.add_inbound("tg:7:1", 7, 1, 1, "hi", [], None, 1000)
+    store.mark_inbound([row["id"]], "running", "t")
+    store.record_answer([row["id"]], _entry("hello"))
+    (pending,) = store.pending_outbox()
+    assert pending["inboundIds"] == [row["id"]] and pending["payload"]["chunks"] == ["hello"]
+    store.release_turn([row["id"]], "failed")  # a late failure cannot undo an answer
+    assert store.requeue_interrupted() == (0, 0)
+    store.settle_outbox(pending["id"], sent = True)
+    assert store.outbox_count() == 0
+    with store.connect() as conn:
+        assert conn.execute("SELECT status FROM claw_inbound").fetchone()[0] == "done"
+
+
+def test_repeat_check_counts_sent_and_queued_messages_but_not_refused_ones():
+    job = store.create_job("j", "J", {"kind": "interval", "minutes": 30}, "UTC", "always", None)
+    first = store.request_run(job["id"])
+    store.finish_run(first["id"], "succeeded", message = "finding one", deliver = _entry())
+    assert store.last_delivered_message(job["id"]) == "finding one"  # queued counts
+    store.settle_outbox(store.pending_outbox()[0]["id"], sent = False)  # refused
+    assert store.last_delivered_message(job["id"]) is None
+    second = store.request_run(job["id"])
+    store.finish_run(second["id"], "succeeded", message = "finding two", deliver = _entry())
+    store.settle_outbox(store.pending_outbox()[0]["id"], sent = True)
+    assert store.last_delivered_message(job["id"]) == "finding two"
+    assert store.last_run(job["id"])["delivered"] is True
 
 
 def test_claw_tools_offered_only_inside_a_claw_request(ws):
@@ -586,3 +640,17 @@ def test_workspace_read_checks_the_opened_file_without_nofollow(ws, tmp_path, mo
     with pytest.raises(OSError):
         workspace.read_file("pics/photo.png", 1 << 20)
     assert workspace.read_file("pics/mine.png", 1 << 20) == b"mine"
+
+
+def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
+    job = store.create_job("h", "H", {"kind": "interval", "minutes": 60}, "UTC", "on_finding", None)
+    first = store.request_run(job["id"])
+    store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = _entry())
+    store.settle_outbox(store.pending_outbox()[0]["id"], sent = True)
+    for _ in range(store.RUN_HISTORY_LIMIT + 5):
+        run = store.request_run(job["id"])
+        store.finish_run(
+            run["id"], "succeeded", outcome = "finding-repeat", message = "price above 100"
+        )
+    assert len(store.list_runs(job["id"], 1000)) == store.RUN_HISTORY_LIMIT + 1
+    assert store.last_delivered_message(job["id"]) == "price above 100"

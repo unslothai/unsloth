@@ -662,14 +662,19 @@ async def test_context_command_counts_like_the_ui_and_falls_back(claw, monkeypat
     )
     assert "send_file" in claw_tool_names
 
-    async def busy_count(self, body, context):
-        return 503, {"detail": "busy"}
+    async def refused_count(self, body, context):
+        # What Studio's count route raises for a conversation with images in it.
+        return 503, "Cannot count tokens for messages containing images."
 
-    monkeypatch.setattr(claw_service.ClawService, "_count_tokens", busy_count)
+    monkeypatch.setattr(claw_service.ClawService, "_count_tokens", refused_count)
     seq = len(fake.sent)
     fake.inject_text("/context")
     out = await _sent(fake, seq)
     assert out[0]["text"].startswith("Context after the last reply:")
+    assert (
+        "Studio could not count it now: Cannot count tokens for messages containing images"
+        in out[0]["text"]
+    )
 
 
 @pytest.mark.asyncio
@@ -702,8 +707,8 @@ async def test_undelivered_reply_is_kept_and_resent_without_rerunning(claw, monk
     fake.inject_text("question")
 
     outbox = await _wait_queued(service)
-    assert [e["chunks"] for e in outbox] == [["the answer"]]
-    assert await _wait_status(["undelivered"]) == ["undelivered"]
+    assert [row["payload"]["chunks"] for row in outbox] == [["the answer"]]
+    assert await _wait_status(["answered"]) == ["answered"]
     fake.fail_next["sendMessage"] = 0
     seq = len(fake.sent)
     fake.inject_text("/retry")
@@ -713,7 +718,7 @@ async def test_undelivered_reply_is_kept_and_resent_without_rerunning(claw, monk
         t.startswith("Resent 1 undelivered message") for t in texts
     )
     assert len(script.calls) == 1  # delivered from the saved reply, not generated again
-    assert store.get_state(claw_service.OUTBOX_KEY) == []
+    assert store.outbox_count() == 0
     with store.connect() as conn:
         assert [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")] == ["done"]
 
@@ -764,11 +769,11 @@ async def _wait_queued(service, timeout: float = 30.0) -> list[dict]:
     """Until a send attempt has given up and left the message in the outbox."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        outbox = store.get_state(claw_service.OUTBOX_KEY) or []
+        outbox = store.pending_outbox()
         if outbox and service.last_error and not service._outbox_lock.locked():
             return outbox
         await asyncio.sleep(0.05)
-    return store.get_state(claw_service.OUTBOX_KEY) or []
+    return store.pending_outbox()
 
 
 async def _wait_status(want: list[str], timeout: float = 20.0) -> list[str]:
@@ -806,7 +811,7 @@ async def test_failed_second_chunk_does_not_repeat_the_first(claw, monkeypatch):
 
     monkeypatch.setattr(service.client, "send_html_chunk", flaky)
     fake.inject_text("a long answer please")
-    entry = (await _wait_queued(service))[0]
+    entry = (await _wait_queued(service))[0]["payload"]
     assert entry["chunks_sent"] == 1 and len(entry["chunks"]) >= 2
     outcomes = await service.flush_outbox()
     assert list(outcomes.values()) == ["sent"]
@@ -838,8 +843,7 @@ async def test_refused_delivery_is_recorded_as_failed(claw, monkeypatch):
     assert out[-1]["text"].startswith("[claw] Telegram refused part of a reply")
     assert "/retry" in out[-1]["text"]
     assert await _wait_status(["failed"]) == ["failed"]
-    assert store.get_state(claw_service.OUTBOX_KEY) == []
-    assert await service.deliver("a notice", [], "test") is False
+    assert store.outbox_count() == 0
 
 
 @pytest.mark.asyncio
@@ -855,7 +859,7 @@ async def test_queued_reply_is_not_sent_after_re_pairing(claw, monkeypatch):
     outcomes = await service.flush_outbox()
     assert list(outcomes.values()) == ["dropped"]
     assert "for the first owner" not in _texts(fake.sent)
-    assert store.get_state(claw_service.OUTBOX_KEY) == []
+    assert store.outbox_count() == 0
     assert await _wait_status(["failed"]) == ["failed"]
 
 
@@ -882,31 +886,6 @@ async def test_reply_interrupted_during_sending_goes_out_after_restart(claw, mon
     await _sent(fake, 0, timeout = 40, predicate = lambda out: "the answer" in _texts(out))
     assert _texts(fake.sent).count("the answer") == 1
     assert len(script.calls) == 1
-    assert await _wait_status(["done"]) == ["done"]
-
-
-@pytest.mark.asyncio
-async def test_reply_saved_before_a_stop_is_sent_after_restart(claw, monkeypatch):
-    """Stopped between saving the reply and queueing it: the saved reply goes out, the model
-    does not run again, and the owner never sees "Nothing to answer"."""
-    service, script, fake = claw
-    script.reply = lambda messages, context, thread: "the saved answer"
-    reached = asyncio.Event()
-    real_enqueue = claw_service.ClawService.enqueue
-
-    async def hang(self, *args, **kwargs):
-        reached.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(claw_service.ClawService, "enqueue", hang)
-    fake.inject_text("question")
-    await asyncio.wait_for(reached.wait(), 20)
-    await service.stop()
-    monkeypatch.setattr(claw_service.ClawService, "enqueue", real_enqueue)
-    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
-    await _sent(fake, 0, timeout = 20, predicate = lambda out: "the saved answer" in _texts(out))
-    assert len(script.calls) == 1
-    assert not any("Nothing to answer" in t for t in _texts(fake.sent))
     assert await _wait_status(["done"]) == ["done"]
 
 
@@ -995,7 +974,12 @@ async def test_restart_answers_a_question_queued_behind_a_waiting_reply(claw, mo
 
 
 @pytest.mark.asyncio
-async def test_reply_saved_before_a_stop_keeps_its_file(claw, monkeypatch):
+async def test_reply_saved_but_not_queued_before_a_stop_is_answered_once(claw, monkeypatch):
+    """Stopped after the reply was saved in Studio but before it was queued: the next start
+    answers again (the new reply becomes a sibling of the old), sends it once with its file,
+    and never says "Nothing to answer"."""
+    import threading as _threading
+
     service, script, fake = claw
 
     def reply(messages, context, thread):
@@ -1004,25 +988,135 @@ async def test_reply_saved_before_a_stop_keeps_its_file(claw, monkeypatch):
         return "here is the plot"
 
     script.reply = reply
-    reached = asyncio.Event()
-    real_enqueue = claw_service.ClawService.enqueue
+    reached, release = _threading.Event(), _threading.Event()
+    real_record = store.record_answer
 
-    async def hang(self, *args, **kwargs):
+    def stuck(ids, entry):
         reached.set()
-        await asyncio.Event().wait()
+        release.wait(30)  # the process "dies" here: nothing is recorded
 
-    monkeypatch.setattr(claw_service.ClawService, "enqueue", hang)
+    monkeypatch.setattr(store, "record_answer", stuck)
     fake.inject_text("plot it")
-    await asyncio.wait_for(reached.wait(), 20)
+    deadline = time.time() + 20
+    while not reached.is_set() and time.time() < deadline:
+        await asyncio.sleep(0.05)
     await service.stop()
-    monkeypatch.setattr(claw_service.ClawService, "enqueue", real_enqueue)
+    release.set()
+    monkeypatch.setattr(store, "record_answer", real_record)
     await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
     out = await _sent(
         fake, 0, timeout = 20, predicate = lambda o: any(m["method"] == "sendDocument" for m in o)
     )
-    assert "here is the plot" in _texts(out)
+    assert _texts(out).count("here is the plot") == 1
     assert [m["method"] for m in out].count("sendDocument") == 1
-    assert len(script.calls) == 1
+    assert not any("Nothing to answer" in t for t in _texts(fake.sent))
+    assert len(script.calls) == 2
+    assert await _wait_status(["done"]) == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_refused_answer_generates_a_new_one(claw, monkeypatch):
+    from core.claw.channels.telegram import TelegramError
+
+    service, script, fake = claw
+    answers = iter(["first answer", "second answer"])
+    script.reply = lambda messages, context, thread: next(answers)
+    real = service.client.send_html_chunk
+
+    async def refuse(
+        chat_id,
+        chunk,
+        *,
+        reply_to = None,
+    ):
+        raise TelegramError("sendMessage", 403, "Forbidden: bot was blocked by the user")
+
+    monkeypatch.setattr(service.client, "send_html_chunk", refuse)
+    fake.inject_text("question")
+    assert await _wait_status(["failed"]) == ["failed"]
+    monkeypatch.setattr(service.client, "send_html_chunk", real)
+    fake.inject_text("/retry")
+    out = await _sent(fake, 0, timeout = 20, predicate = lambda o: "second answer" in _texts(o))
+    assert "second answer" in _texts(out)
+    assert not any("Nothing to answer" in t for t in _texts(fake.sent))
+    assert len(script.calls) == 2
+    assert await _wait_status(["done"]) == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_one_off_job_interrupted_by_a_restart_still_runs(claw):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "stretch",
+            "schedule": "every 1h",
+            "goal": "remind me to stretch",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+    job = store.get_job("stretch")
+    store.update_job(job["id"], schedule = {"kind": "once", "at": 0}, nextRunAt = store.now_ms() - 1)
+
+    def reply(messages, context, thread):
+        tools.execute("job_done", {"notify": True, "message": "Time to stretch."})
+        return "done"
+
+    script.reply = reply
+    script.delay = 30  # the first attempt is still running when the claw stops
+    service._jobs_wake.set()
+    deadline = time.time() + 20
+    while time.time() < deadline and not script.calls:
+        await asyncio.sleep(0.05)
+    assert script.calls and store.get_job("stretch")["nextRunAt"] is None
+    await service.stop()
+    script.delay = 0
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    out = await _sent(
+        fake, 0, timeout = 30, predicate = lambda o: any("stretch" in t for t in _texts(o))
+    )
+    assert any("Time to stretch." in t for t in _texts(out))
+    deadline = time.time() + 10  # recorded right after Telegram accepts the message
+    while time.time() < deadline and not store.last_run(job["id"])["delivered"]:
+        await asyncio.sleep(0.05)
+    assert store.last_run(job["id"])["delivered"] is True
+
+
+@pytest.mark.asyncio
+async def test_job_message_sent_after_an_outage_is_marked_delivered(claw, monkeypatch):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "OUTBOX_RETRY_S", 1e9)  # only the test resends
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "digest",
+            "schedule": "daily 09:00",
+            "goal": "x",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+
+    def reply(messages, context, thread):
+        tools.execute("job_done", {"notify": True, "message": "Here is the news."})
+        return "done"
+
+    script.reply = reply
+    fake.fail_next["sendMessage"] = 20
+    jobs.manage({"action": "run", "name": "digest"}, "UTC")
+    service._jobs_wake.set()
+    await _wait_queued(service)
+    job_id = store.get_job("digest")["id"]
+    assert store.last_run(job_id)["delivered"] is False
+    fake.fail_next["sendMessage"] = 0
+    await service.flush_outbox()
+    assert any("Here is the news." in t for t in _texts(fake.sent))
+    assert store.last_run(job_id)["delivered"] is True
 
 
 @pytest.mark.asyncio
@@ -1055,7 +1149,7 @@ async def test_failed_caption_overflow_does_not_upload_the_file_again(claw, monk
 
     monkeypatch.setattr(service.client, "send_html_chunk", flaky)
     fake.inject_text("send the notes")
-    entry = (await _wait_queued(service))[0]
+    entry = (await _wait_queued(service))[0]["payload"]
     assert entry["files"][0]["sent"] and entry["files"][0]["overflow"]
     assert list((await service.flush_outbox()).values()) == ["sent"]
     assert [m["method"] for m in fake.sent].count("sendDocument") == 1
@@ -1099,7 +1193,7 @@ async def test_refused_job_message_does_not_silence_the_next_finding(claw, monke
     monkeypatch.setattr(service.client, "send_html_chunk", refuse)
     fake.inject_text("/run arxiv")
     await _sent(fake, 0, timeout = 20, predicate = lambda o: any("refused" in t for t in _texts(o)))
-    assert store.get_job("arxiv")["lastDelivered"] is None
+    assert store.last_delivered_message(store.get_job("arxiv")["id"]) is None
     monkeypatch.setattr(service.client, "send_html_chunk", real)
     seq = len(fake.sent)
     fake.inject_text("/run arxiv")
@@ -1107,3 +1201,64 @@ async def test_refused_job_message_does_not_silence_the_next_finding(claw, monke
         fake, seq, timeout = 20, predicate = lambda o: any("attention kernel" in t for t in _texts(o))
     )
     assert any("attention kernel" in t for t in _texts(out))
+
+
+@pytest.mark.asyncio
+async def test_retry_does_not_answer_an_older_failure_out_of_order(claw, monkeypatch):
+    """A's answer is refused, B is answered, then /retry: B is not answered again, and A is
+    reported as superseded instead of being marked done."""
+    from core.claw.channels.telegram import TelegramError
+
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
+    real = service.client.send_html_chunk
+
+    async def refuse(
+        chat_id,
+        chunk,
+        *,
+        reply_to = None,
+    ):
+        raise TelegramError("sendMessage", 403, "Forbidden: bot was blocked by the user")
+
+    monkeypatch.setattr(service.client, "send_html_chunk", refuse)
+    fake.inject_text("question A")
+    assert await _wait_status(["failed"]) == ["failed"]
+    monkeypatch.setattr(service.client, "send_html_chunk", real)
+    fake.inject_text("question B")
+    await _sent(fake, 0, timeout = 20, predicate = lambda o: "answer to B" in _texts(o))
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        replies = [e for e in service.recent_events() if e["type"] == "reply"]
+        if len(replies) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert [e["delivered"] for e in replies] == [False, True]
+    seq = len(fake.sent)
+    fake.inject_text("/retry")
+    out = await _sent(fake, seq)
+    assert "followed by newer ones" in out[0]["text"]
+    await asyncio.sleep(0.5)
+    assert len(script.calls) == 2
+    with store.connect() as conn:
+        rows = conn.execute("SELECT text, status FROM claw_inbound ORDER BY created_at").fetchall()
+    assert [(r["text"], r["status"]) for r in rows] == [
+        ("question A", "skipped"),
+        ("question B", "done"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_background_work(claw):
+    service, script, fake = claw
+    started = asyncio.Event()
+
+    async def hangs():
+        started.set()
+        await asyncio.Event().wait()
+
+    service._spawn(hangs(), "claw-test")
+    await started.wait()
+    (task,) = [t for t in service._background if t.get_name() == "claw-test"]
+    await service.stop()
+    assert task.cancelled()

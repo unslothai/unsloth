@@ -561,6 +561,17 @@ def test_run_ends_when_a_ping_reports_the_claw_stopped(home, studio):
     assert len(studio.posted("/api/claw/stop")) == 1
 
 
+def test_banner_shows_the_access_the_backend_chose(home, studio):
+    """claw.json can grant full access without --full-access; the banner says what is in effect."""
+    _write_paired_config()
+    studio.start_body = {"running": True, "bot_username": "fake_claw_bot", "full_access": True}
+    studio.streams = [[{"type": "ping", "running": False}]]
+    result = CliRunner().invoke(app, ["claw"])
+    assert "(full access)" in result.output
+    assert "sandboxed tools" not in result.output
+    assert studio.posted("/api/claw/start")[-1]["body"]["full_access"] is False
+
+
 def test_run_reports_another_claw_with_409(home, studio):
     _write_paired_config()
     studio.unauthorized_once = set()
