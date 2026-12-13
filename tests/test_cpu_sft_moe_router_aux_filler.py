@@ -103,7 +103,9 @@ def test_cpu_packed_moe_router_aux_ignores_filler():
     res = json.loads(line[7:])
     packed = [res[k] for k in ("bfd", "aligned") if not res[k]["attention_mask"]]
     if not packed:
-        pytest.skip("this TRL keeps an attention_mask on packed CPU batches")
+        pytest.skip(
+            reason = "TRL < 1.19 keeps an attention_mask on packed CPU batches, so no filler reaches the router loss"
+        )
     for case in packed:
         assert case["filler_tokens"] > 0, res
         assert case["err"] < 1e-5, res
