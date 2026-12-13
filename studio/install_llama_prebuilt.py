@@ -11093,7 +11093,7 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
     targets = _kfd_rocm_gfx_targets()
     if not targets:
         return host
-    # KFD lists physical GPUs, unfiltered: keep an arch only when no mask or override can move it.
+    # Every GPU this process can open, before masks and overrides: keep an arch only when neither can move it.
     masked = any(
         os.environ.get(_v) is not None
         for _v in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
