@@ -1821,7 +1821,7 @@ def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_
     assert engine_install.support_reason("strata") is None
 
 
-@pytest.mark.parametrize("value", ["11", "gfx1100", "99.0.0"])
+@pytest.mark.parametrize("value", ["11", "gfx1100", "99.0.0", "9.256.0", "9.0.256"])
 def test_strata_uses_the_kfd_target_when_rocr_rejects_the_override(
     strata_on_rocm, monkeypatch, value
 ):

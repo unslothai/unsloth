@@ -924,7 +924,10 @@ def _hsa_override_unmappable() -> bool:
     if any(key.startswith("HSA_OVERRIDE_GFX_VERSION_") for key in os.environ):
         return True
     value = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").lstrip()
-    return bool(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value)) and int(value.split(".")[0]) <= 63
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+        return False
+    major, minor, step = (int(part) for part in value.split("."))
+    return major <= 63 and minor <= 255 and step <= 255
 
 
 def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
