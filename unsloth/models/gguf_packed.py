@@ -3987,6 +3987,21 @@ def _weight_scale_targets(quantizer):
     return targets, converters
 
 
+def _keep_registered_attention(model, before):
+    # transformers caches a hub attention name before its import fails; restore the pre-load impl if unregistered.
+    after = getattr(getattr(model, "config", None), "_attn_implementation", None)
+    if (
+        not isinstance(before, str)
+        or not isinstance(after, str)
+        or after in (before, "eager", "sdpa")
+    ):
+        return
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    if after not in ALL_ATTENTION_FUNCTIONS:
+        model.set_attn_implementation(before)
+
+
 def _apply_weight_scales(quantizer, model):
     """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
     scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
@@ -5356,7 +5371,9 @@ def _gguf_packed_patches():
             if hooks is not None and hooks[3] is not None:
                 hooks[3](model)
             _apply_weight_scales(self, model)
+            attention = getattr(getattr(model, "config", None), "_attn_implementation", None)
             model = saved_after(self, model, **kwargs)
+            _keep_registered_attention(model, attention)
             convert_gguf_packed_model(model, self.dtype)
             _record_gguf_base(
                 model,
