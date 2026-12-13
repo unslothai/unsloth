@@ -14974,9 +14974,13 @@ def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
         return ()
     box = _MCP_LISTING_MATCHES.get() or {}
     # Unlike mcp_match_exchange, history counts without a thread or a match box.
-    order = list(
-        dict.fromkeys([*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))])
-    )
+    order = [
+        name
+        for name in dict.fromkeys(
+            [*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))]
+        )
+        if name not in tool_names
+    ]
     if not isinstance(ctx, int) or ctx <= 0:
         return tuple(order)
     specs = mcp_tool_specs(order)

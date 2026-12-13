@@ -3518,5 +3518,8 @@ def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
     try:
         assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
         assert mcp_restored_names(messages, [], both) == ()
+        # A listed schema is not sent twice, so it leaves the room to the other.
+        listed = [*tools, specs["query"]]
+        assert mcp_restored_names(messages, listed, both) == (specs["query2"]["function"]["name"],)
     finally:
         set_mcp_listing_context_tokens(None)
