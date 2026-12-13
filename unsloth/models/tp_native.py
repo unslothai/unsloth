@@ -8556,6 +8556,64 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     return sampler
 
 
+def _tp_grpo_eval_batch(trainer, dp_size):
+    """TRL checks GRPO / RLOO eval batches against the world size, but tp peers read the same rows: each rank's
+    eval batch must hold whole groups, else a group pairs completions with their own tp copies (zero GRPO
+    std, RLOO's leave-one-out baseline fails)."""
+    args = trainer.args
+    if (
+        getattr(trainer, "_get_eval_sampler", None) is None
+        or not any(
+            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
+        )
+        or getattr(trainer, "use_vllm", False)
+        or getattr(trainer, "rollout_func", None) is not None
+        or _env_data_layout() is not None
+    ):
+        return
+    generations = getattr(args, "num_generations_eval", None) or getattr(
+        args, "num_generations", None
+    )
+    if not generations:
+        return
+    # split_batches deals each eval batch over the dp replicas.
+    split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
+    group = generations * dp_size if split else generations
+    if args.per_device_eval_batch_size % group == 0:
+        return
+    # The generated trainer shrinks a requested eval batch of 8 to the train batch, counting tp ranks as data
+    # ranks: keep the smallest whole-group batch that still fits the request.
+    requested = trainer.__dict__.get("_unsloth_eval_batch_before_shrink")
+    whole = -(-args.per_device_eval_batch_size // group) * group
+    if requested and whole <= requested:
+        args.per_device_eval_batch_size = whole
+        return
+    message = (
+        f"Unsloth: tensor parallel ranks share their completions, so per_device_eval_batch_size "
+        f"({args.per_device_eval_batch_size}) must be a multiple of {group} (num_generations_eval or "
+        f"num_generations{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
+    )
+    strategy = getattr(args, "eval_strategy", "no")
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and getattr(strategy, "value", strategy) != "no"
+    ):
+        raise ValueError(message)
+    get_sampler = trainer._get_eval_sampler
+
+    @functools.wraps(get_sampler)
+    def _get_eval_sampler(*args_, **kwargs):
+        sampler = get_sampler(*args_, **kwargs)
+        if args.per_device_eval_batch_size % group and any(
+            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
+            for c in type(sampler).__mro__
+        ):
+            raise ValueError(message)
+        return sampler
+
+    trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
+
+
 def _tp_train_sampler(trainer, dp_size, dp_rank):
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
@@ -8613,6 +8671,7 @@ def tp_trainer_setup(
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
     _tp_train_sampler(trainer, data_size, data_rank)
+    _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
         True  # the generated TRL trainers skip for_inference()
     )
