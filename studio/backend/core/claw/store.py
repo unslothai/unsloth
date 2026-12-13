@@ -168,6 +168,7 @@ def add_inbound(
     files: list[dict],
     reply_to: Optional[dict],
     sent_at: int,
+    thread_id: Optional[str] = None,
 ) -> Optional[dict]:
     """Queue one owner message; None when this update was already queued (Telegram redelivery)."""
     inbound_id = str(uuid.uuid4())
@@ -175,8 +176,8 @@ def add_inbound(
         try:
             conn.execute(
                 "INSERT INTO claw_inbound (id, update_key, bot_id, chat_id, message_id, text,"
-                " files_json, reply_to_json, sent_at, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " files_json, reply_to_json, sent_at, created_at, thread_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     inbound_id,
                     update_key,
@@ -188,6 +189,7 @@ def add_inbound(
                     json.dumps(reply_to) if reply_to else None,
                     sent_at,
                     now_ms(),
+                    thread_id,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -214,16 +216,16 @@ def requeue_failed(
     limit: int = 5,
 ) -> tuple[int, int]:
     """/retry: failed messages at the end of the current conversation go back to the queue. One
-    saved in an earlier conversation, or that newer messages followed, is not answered out of
+    from an earlier conversation, or that newer messages followed, is not answered out of
     order: it is marked skipped and counted, so the owner can send it again.
     Returns (requeued, skipped)."""
     with connect("BEGIN IMMEDIATE") as conn:
         failed = conn.execute(
-            "SELECT id, (user_message_id IS NULL OR thread_id = ?) AND NOT EXISTS (SELECT 1"
+            "SELECT id, COALESCE(thread_id, ?) = ? AND NOT EXISTS (SELECT 1"
             " FROM claw_inbound n WHERE n.bot_id IS f.bot_id AND n.chat_id = f.chat_id AND"
             " n.created_at > f.created_at AND n.status != 'failed') AS at_end FROM claw_inbound f"
             " WHERE status = 'failed' AND bot_id IS ? AND chat_id = ? ORDER BY created_at DESC",
-            (thread_id, bot_id, chat_id),
+            (thread_id, thread_id, bot_id, chat_id),
         ).fetchall()
         retry = [row["id"] for row in failed if row["at_end"]][:limit]
         skip = [row["id"] for row in failed if row["id"] not in retry]
@@ -260,19 +262,11 @@ def release_turn(ids: list[str], status: str) -> None:
         )
 
 
-def skip_inbound(ids: list[str]) -> None:
-    with connect() as conn:
-        conn.executemany(
-            "UPDATE claw_inbound SET status = 'skipped' WHERE id = ?", [(i,) for i in ids]
-        )
-
-
-def set_inbound_message(inbound_id: str, user_message_id: str, thread_id: str) -> None:
-    """Where the message was saved: /retry only answers messages of the current conversation."""
+def set_inbound_message(inbound_id: str, user_message_id: str) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE claw_inbound SET user_message_id = ?, thread_id = ? WHERE id = ?",
-            (user_message_id, thread_id, inbound_id),
+            "UPDATE claw_inbound SET user_message_id = ? WHERE id = ?",
+            (user_message_id, inbound_id),
         )
 
 

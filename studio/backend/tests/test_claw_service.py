@@ -1431,10 +1431,45 @@ async def test_a_cancelled_start_keeps_the_lock_until_preparation_ends(claw, mon
     await other.stop()
 
 
+def _thread_texts(thread_id: str) -> list[tuple[str, str]]:
+    from storage import studio_db
+    return [
+        (m["role"], " ".join(p.get("text", "") for p in m["content"] if p.get("type") == "text"))
+        for m in studio_db.list_chat_messages(thread_id)
+    ]
+
+
 @pytest.mark.asyncio
-async def test_restart_does_not_settle_a_message_of_an_earlier_conversation(claw):
-    """A runs, /new, B queued, restart: B is answered in the new conversation and A is skipped
-    with a notice, not marked done by B's answer."""
+async def test_follow_up_sent_before_new_stays_in_its_conversation(claw):
+    """A is being answered; the owner sends B, then /new, then C. B belongs to A's conversation
+    and is answered there; C starts the new one on its own."""
+    service, script, fake = claw
+    script.delay = 1.0
+    script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
+    old_thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    fake.inject_text("question A")
+    deadline = time.time() + 10
+    while time.time() < deadline and not service._turn_active:
+        await asyncio.sleep(0.05)
+    fake.inject_text("follow-up B")
+    fake.inject_text("/new")
+    fake.inject_text("question C")
+    await _sent(fake, 0, timeout = 30, predicate = lambda o: "answer to C" in _texts(o))
+    new_thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    assert new_thread != old_thread
+    old = [text for role, text in _thread_texts(old_thread)]
+    new = [text for role, text in _thread_texts(new_thread)]
+    assert any("follow-up B" in t for t in old) and "answer to B" in old
+    assert not any("follow-up B" in t for t in new)
+    assert any("question C" in t for t in new) and "answer to C" in new
+    c_call = script.calls[-1]["messages"]
+    assert not any("follow-up B" in str(m.get("content")) for m in c_call)
+
+
+@pytest.mark.asyncio
+async def test_restart_answers_a_message_in_the_conversation_it_belongs_to(claw):
+    """A runs, /new, B queued, restart: A is answered in its own conversation and B in the new
+    one; neither is settled by the other's reply."""
     service, script, fake = claw
     script.delay = 30  # A is still running when the claw stops
     script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
@@ -1454,18 +1489,12 @@ async def test_restart_does_not_settle_a_message_of_an_earlier_conversation(claw
     await service.stop()
     script.delay = 0
     await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
-    out = await _sent(fake, 0, timeout = 20, predicate = lambda o: "answer to B" in _texts(o))
-    assert any("from before /new were interrupted" in t for t in _texts(out))
-    with store.connect() as conn:
-        rows = conn.execute("SELECT text, status FROM claw_inbound ORDER BY created_at").fetchall()
-    deadline = time.time() + 10
-    while time.time() < deadline and [r["status"] for r in rows] != ["skipped", "done"]:
-        await asyncio.sleep(0.05)
-        with store.connect() as conn:
-            rows = conn.execute(
-                "SELECT text, status FROM claw_inbound ORDER BY created_at"
-            ).fetchall()
-    assert [(r["text"], r["status"]) for r in rows] == [
-        ("question A", "skipped"),
-        ("question B", "done"),
-    ]
+    out = await _sent(
+        fake,
+        0,
+        timeout = 20,
+        predicate = lambda o: "answer to A" in _texts(o) and "answer to B" in _texts(o),
+    )
+    texts = _texts(out)
+    assert texts.index("answer to A") < texts.index("answer to B")
+    assert await _wait_status(["done", "done"]) == ["done", "done"]

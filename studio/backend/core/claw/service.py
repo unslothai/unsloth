@@ -260,7 +260,8 @@ class ClawService:
             from filelock import FileLock, Timeout
 
             claw_config.claw_home().mkdir(parents = True, exist_ok = True)
-            home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"))
+            # Not thread-local: an abandoned start is released by its preparation thread.
+            home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"), thread_local = False)
             try:
                 home_lock.acquire(timeout = 0)
             except Timeout:
@@ -270,22 +271,31 @@ class ClawService:
                     "Another Unsloth Studio process is running the claw for this Studio home."
                 ) from None
             self._home_lock = home_lock
-            preparing = asyncio.ensure_future(asyncio.to_thread(self._prepare))
-            try:
-                await asyncio.shield(preparing)
-            except BaseException:
-                # A failed start leaves nothing held: the next start must be able to try again.
-                # A cancelled one leaves the worker thread running, and that thread requeues
-                # work, so the lock is released only once it has finished.
-                if preparing.done():
-                    home_lock.release()
-                else:
+            # Preparation requeues work, and its thread runs on even if this start is cancelled or
+            # the event loop shuts down. Whichever ends last, the thread or an abandoned start,
+            # releases the lock, so nobody else starts the claw while that thread can still write.
+            handoff = threading.Lock()
+            state = {"done": False, "abandoned": False}
 
-                    def release(done: asyncio.Future) -> None:
-                        done.cancelled() or done.exception()  # retrieved, so never logged
+            def prepare() -> None:
+                try:
+                    self._prepare()
+                finally:
+                    with handoff:
+                        state["done"] = True
+                        release = state["abandoned"]
+                    if release:
                         home_lock.release()
 
-                    preparing.add_done_callback(release)
+            try:
+                await asyncio.to_thread(prepare)
+            except BaseException:
+                # A failed start leaves nothing held: the next start must be able to try again.
+                with handoff:
+                    state["abandoned"] = True
+                    release = state["done"]
+                if release:
+                    home_lock.release()
                 self._home_lock = None
                 await client.close()
                 self.client = None
@@ -632,6 +642,9 @@ class ClawService:
             files,
             reply_to,
             sent_ms,
+            # The conversation is fixed on arrival, in the order the owner sent messages and
+            # /new: a follow-up sent before /new belongs to the conversation it followed.
+            await asyncio.to_thread(self._ensure_thread),
         )
         if inbound is None:
             return
@@ -718,10 +731,9 @@ class ClawService:
         store.set_state(THREAD_OWNER_KEY, self.owner_user)
         return thread_id
 
-    def _save_user_message(self, inbound: dict) -> None:
+    def _save_user_message(self, inbound: dict, thread_id: str) -> None:
         from storage import studio_db
 
-        thread_id = self._ensure_thread()
         previous = store.get_state(LAST_INBOUND_KEY)
         prefix = prompt.time_prefix(inbound["sentAt"], self.timezone, previous)
         store.set_state(LAST_INBOUND_KEY, inbound["sentAt"])
@@ -754,7 +766,7 @@ class ClawService:
             ],
             return_rows = False,
         )
-        store.set_inbound_message(inbound["id"], message_id, thread_id)
+        store.set_inbound_message(inbound["id"], message_id)
 
     @staticmethod
     def _branch_leaf(thread_id: str, role: Optional[str] = None) -> Optional[str]:
@@ -1042,33 +1054,29 @@ class ClawService:
         return int(value) if value else None
 
     async def _chat_turn(self, queued: list[dict]) -> None:
-        # A turn answers the current conversation only. A message saved in an earlier one (its
-        # turn was running at /new, then a restart requeued it) is not answered out of place.
+        # One turn answers one conversation: the oldest queued message's, with the messages that
+        # follow it in that conversation. Later ones (after a /new) get the next turn.
         current = await asyncio.to_thread(self._ensure_thread)
-        earlier = [i["id"] for i in queued if i.get("userMessageId") and i["threadId"] != current]
-        if earlier:
-            await asyncio.to_thread(store.skip_inbound, earlier)
-            await self.notify(
-                f"[claw] {len(earlier)} message(s) from before /new were interrupted by a restart "
-                "and were not answered: send them again if they still need an answer."
-            )
-            queued = [item for item in queued if item["id"] not in earlier]
-            if not queued:
-                return
+        thread_id = queued[0].get("threadId") or current
+        batch = []
+        for item in queued:
+            if (item.get("threadId") or current) != thread_id:
+                break
+            batch.append(item)
+        queued = batch
         ids = [item["id"] for item in queued]
         turn_id = str(uuid.uuid4())
         await asyncio.to_thread(store.mark_inbound, ids, "running", turn_id)
         # Saved here, not on arrival: a message that lands mid-turn must follow that turn's reply.
         for item in queued:
             if not item.get("userMessageId"):
-                await asyncio.to_thread(self._save_user_message, item)
+                await asyncio.to_thread(self._save_user_message, item, thread_id)
         self._stop_requested = False
         self._turn_active = True
         self._turn_started = time.monotonic()
         self._turn_acked = False
         typing = asyncio.create_task(self._typing())
         progress = asyncio.create_task(self._progress_notices(self._turn_started))
-        thread_id = await asyncio.to_thread(self._ensure_thread)
         context = self._context("chat")
         try:
             attempt = 0
