@@ -377,6 +377,7 @@ def PatchRL(FastLanguageModel):
 
     @contextmanager
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
+        was_training = getattr(model, "training", None)
         # Snapshot before the TRL unwrap CM turns checkpointing off; keep the mode, not a bool, to restore it
         use_gradient_checkpointing = next(
             (
@@ -431,6 +432,10 @@ def PatchRL(FastLanguageModel):
                     model,
                     use_gradient_checkpointing = use_gradient_checkpointing,
                 )
+                # for_training() also set train mode: hand an evaluating caller back eval mode, as TRL's RLOO
+                # picks its training rollout buffer from model.training (evaluation batches would enter it).
+                if was_training is False:
+                    model.eval()
 
     from transformers import Trainer
     from transformers.trainer_pt_utils import nested_detach
