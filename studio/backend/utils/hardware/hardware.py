@@ -3933,6 +3933,7 @@ def _rocm_windows_engine_counter_ps(instances: str) -> str:
 
 _PDH_FMT_DOUBLE_NOCAP100 = 0x00000200 | 0x00008000
 _PDH_MORE_DATA = 0x800007D2
+_PDH_NO_DATA = 0x800007D5
 # A rate over a few milliseconds is noise; inside this the last collect answers.
 _ROCM_WIN_PDH_MIN_INTERVAL_S = 1.0
 _rocm_win_pdh_lock = threading.Lock()
@@ -3988,12 +3989,19 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
     status = pdh.PdhGetFormattedCounterArrayW(
         counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), None
     )
-    if status != _PDH_MORE_DATA:
+    # An empty sample keeps the query live. Formatting errors must reach the
+    # adapter's cleanup path so the NPU can fall back to Get-Counter.
+    if status == _PDH_NO_DATA or (status == 0 and count.value == 0):
         return []
+    if status != _PDH_MORE_DATA:
+        raise OSError("PdhGetFormattedCounterArrayW sizing failed")
     buf = ctypes.create_string_buffer(size.value)
-    if pdh.PdhGetFormattedCounterArrayW(
+    status = pdh.PdhGetFormattedCounterArrayW(
         counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), buf
-    ):
+    )
+    if status == _PDH_NO_DATA:
+        return []
+    if status:
         raise OSError("PdhGetFormattedCounterArrayW failed")
     items = ctypes.cast(buf, ctypes.POINTER(_Item))
     # CStatus 0 / 1: valid / new data; anything else is no reading for that instance.
