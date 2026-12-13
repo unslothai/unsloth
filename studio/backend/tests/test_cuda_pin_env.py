@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in CUDA pin switches: Gemma-4 split-D attention, Qwen4 down-bank overlap, Gemma-4 MoE-cache DMA."""
+"""Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
+down-bank DMA overlap for the Gemma-4 MoE cache."""
 
 from __future__ import annotations
 
