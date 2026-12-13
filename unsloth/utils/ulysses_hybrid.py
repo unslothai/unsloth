@@ -1092,8 +1092,7 @@ def _caller_padding_rows(
         return out.masked_fill(~real[:, :, None, None], 0)
     if window is not None:
         return out
-    # Independent row slices each scatter into a full batch gradient. Split once
-    # for repeated uses, but avoid joining unused Q/K/V rows for a single correction.
+    # Split Q/K/V only when several rows reuse them; one correction would join unused rows in backward.
     output_rows = out.unbind(0)
     split_qkv = sum(0 < n < total for n in lengths) > 1
     if split_qkv:

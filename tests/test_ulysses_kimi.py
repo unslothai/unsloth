@@ -1150,7 +1150,6 @@ def _graph_nodes(tensor):
 
 
 def _reference_padding_rows(out, query, key, value, lengths, attention_fn):
-    # The per-row indexing form: same attention calls and row order, one batch slice per use.
     total, rows = out.shape[1], []
     for row, length in enumerate(lengths):
         if length <= 0 or length >= total:
@@ -1172,8 +1171,7 @@ def _reference_padding_rows(out, query, key, value, lengths, attention_fn):
 @pytest.mark.parametrize("lengths", [(16, 11, 7, 3), (16, 9), (5,), (16, 16, 4), (0, 16, 10)])
 @pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
 def test_sdpa_caller_padding_rows_share_batch_splits(lengths, dtype):
-    # Padding rows of several examples: one unbind / split of the batch, not a full-batch scatter per
-    # row in backward; values and every gradient bitwise equal to the per-row indexing form.
+    # No per-row SelectBackward0 in backward: each would scatter a full-batch grad.
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
     def attention(module, q, k, v, mask, **kwargs):
