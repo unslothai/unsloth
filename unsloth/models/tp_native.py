@@ -8498,6 +8498,42 @@ def _tp_forward_set_epoch(data_loader):
     shard.set_epoch = set_epoch
 
 
+def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
+    """TRL's GRPO RepeatSampler sized for one shared tensor parallel batch.
+
+    TRL sizes generation_batch_size with every process, so its prompt block (generation_batch_size /
+    num_generations) counts each tp rank as a separate data rank. The tp ranks read the same rows, and each
+    loads and generates only per_device_train_batch_size * steps_per_generation of them: a block tp times too
+    large repeats one part and never reaches the rest (tp 2 saw half the prompts of an epoch). Only the stock
+    sampler on a single data replica with local generation is resized here."""
+    args = trainer.args
+    num_generations = getattr(args, "num_generations", None)
+    steps = getattr(args, "steps_per_generation", None)
+    if (
+        dp_size != 1
+        or type(sampler).__name__ != "RepeatSampler"
+        or not type(sampler).__module__.startswith("trl.")
+        or not num_generations
+        or not steps
+        or getattr(trainer, "use_vllm", False)
+        or getattr(trainer, "rollout_func", None) is not None
+        or getattr(sampler, "mini_repeat_count", None) != num_generations
+        or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
+    ):
+        return sampler
+    rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
+    if rows % num_generations:
+        # The group mean would pair a completion with its own tp copy (zero advantage, no update).
+        raise ValueError(
+            f"Unsloth: tensor parallel ranks share their completions, so the local GRPO generation batch "
+            f"(per_device_train_batch_size * steps_per_generation = {rows}) must be a multiple of "
+            f"num_generations ({num_generations}). Raise gradient_accumulation_steps / steps_per_generation or "
+            "per_device_train_batch_size."
+        )
+    sampler.batch_size = rows // num_generations
+    return sampler
+
+
 def _tp_train_sampler(trainer, dp_size, dp_rank):
     get_sampler = getattr(trainer, "_get_train_sampler", None)
     if get_sampler is None:
@@ -8505,7 +8541,8 @@ def _tp_train_sampler(trainer, dp_size, dp_rank):
 
     @functools.wraps(get_sampler)
     def _get_train_sampler(*args, **kwargs):
-        return _tp_fix_train_sampler(get_sampler(*args, **kwargs), trainer.args, dp_size, dp_rank)
+        sampler = _tp_grpo_repeat_sampler(trainer, get_sampler(*args, **kwargs), dp_size)
+        return _tp_fix_train_sampler(sampler, trainer.args, dp_size, dp_rank)
 
     trainer.__dict__["_get_train_sampler"] = _get_train_sampler
 
