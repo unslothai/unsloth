@@ -78,6 +78,8 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon } from "@/lib/folder-icons";
+import { ProjectColorPicker } from "./components/project-color-picker";
+import { normalizeProjectColor } from "./utils/project-colors";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { ArrowDownIcon } from "lucide-react";
@@ -263,6 +265,7 @@ export function ProjectsPage({
     | null
   >(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
+  const [folderColorDraft, setFolderColorDraft] = useState<string | null>(null);
   const folderImeRef = useRef(newInputImeState());
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -273,6 +276,7 @@ export function ProjectsPage({
   const renameProjectFolder = useProjectFoldersStore((s) => s.renameFolder);
   const deleteProjectFolder = useProjectFoldersStore((s) => s.deleteFolder);
   const setChatProjectFolder = useProjectFoldersStore((s) => s.setChatFolder);
+  const setFolderColor = useProjectFoldersStore((s) => s.setFolderColor);
   const [deletingChat, setDeletingChat] = useState<SidebarItem | null>(null);
   const [deleteFilesOnDelete, setDeleteFilesOnDelete] = useState(false);
 
@@ -568,6 +572,7 @@ export function ProjectsPage({
 
   function startFolderRename(folder: ProjectFolder) {
     setFolderNameDraft(folder.name);
+    setFolderColorDraft(normalizeProjectColor(folder.color));
     setFolderDialog({ kind: "rename", folderId: folder.id });
   }
 
@@ -577,6 +582,7 @@ export function ProjectsPage({
     chatId?: string,
   ) {
     setFolderNameDraft(t("projectsPage.newFolder"));
+    setFolderColorDraft(null);
     setFolderDialog({ kind: "create", projectId, parentId, chatId });
   }
 
@@ -589,11 +595,15 @@ export function ProjectsPage({
     }
     if (dialog.kind === "rename") {
       renameProjectFolder(dialog.folderId, name);
+      setFolderColor(dialog.folderId, folderColorDraft);
       return;
     }
     const id = createProjectFolder(dialog.projectId, dialog.parentId, name);
     if (!id) {
       return;
+    }
+    if (folderColorDraft) {
+      setFolderColor(id, folderColorDraft);
     }
     const parentId = dialog.parentId;
     if (parentId !== null) {
@@ -627,11 +637,20 @@ export function ProjectsPage({
               !open && "-rotate-90",
             )}
           />
-          <HugeiconsIcon
-            icon={Folder02Icon}
-            strokeWidth={1.75}
-            className="size-4 shrink-0"
-          />
+          <span
+            className="flex shrink-0"
+            style={
+              folder.color
+                ? { color: normalizeProjectColor(folder.color) ?? undefined }
+                : undefined
+            }
+          >
+            <HugeiconsIcon
+              icon={Folder02Icon}
+              strokeWidth={1.75}
+              className="size-4 shrink-0"
+            />
+          </span>
           <span className="min-w-0 truncate">{folder.name}</span>
         </button>
         <div className="relative flex w-8 shrink-0 items-center justify-end">
@@ -958,7 +977,14 @@ export function ProjectsPage({
                   onClick={() => openProject(project.id)}
                   className="flex min-w-0 cursor-pointer items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
-                  <span className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/70 transition-colors group-hover/project-row:bg-primary/10 group-hover/project-row:text-primary">
+                  <span
+                    className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/70 transition-colors group-hover/project-row:bg-primary/10 group-hover/project-row:text-primary"
+                    style={
+                      project.color
+                        ? { color: normalizeProjectColor(project.color) ?? undefined }
+                        : undefined
+                    }
+                  >
                     <HugeiconsIcon
                       icon={chatsOpen ? Folder02Icon : ProjectIcon}
                       strokeWidth={1.75}
@@ -1411,6 +1437,17 @@ export function ProjectsPage({
             aria-label={t("projectsPage.folderName")}
             className="focus-visible:border-input focus-visible:ring-0"
           />
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              {t("projectsPage.folderColor")}
+            </span>
+            <ProjectColorPicker
+              value={folderColorDraft}
+              onChange={setFolderColorDraft}
+              label={t("projectsPage.folderColor")}
+              noneLabel={t("projectsPage.folderColorNone")}
+            />
+          </div>
           <DialogFooter className="flex-wrap gap-2 sm:justify-end">
             <Button
               type="button"

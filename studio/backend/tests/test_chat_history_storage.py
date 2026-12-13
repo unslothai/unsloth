@@ -2286,3 +2286,26 @@ def test_concurrent_chat_settings_patch_seeds_defaults_without_overwriting_anoth
         assert settings == {"systemPrompt": "new prompt", "temperature": 0.7, "topP": 0.9}
     finally:
         connection.close()
+
+
+def test_chat_project_color_round_trips_and_clears(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    project = _project()
+    project["color"] = "#E5484D"
+    saved = studio_db.upsert_chat_project(project)
+    assert saved["color"] == "#E5484D"
+    assert studio_db.get_chat_project(project["id"])["color"] == "#E5484D"
+
+    # PATCH semantics: set, then explicit null clears, absent leaves unchanged.
+    updated = studio_db.update_chat_project(project["id"], {"color": "#0090ff"})
+    assert updated["color"] == "#0090ff"
+    unchanged = studio_db.update_chat_project(project["id"], {"instructions": "Be brief."})
+    assert unchanged["color"] == "#0090ff"
+    cleared = studio_db.update_chat_project(project["id"], {"color": None})
+    assert cleared["color"] is None
+
+
+def test_chat_project_color_defaults_to_none(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    saved = studio_db.upsert_chat_project(_project())
+    assert saved["color"] is None

@@ -533,6 +533,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_identity TEXT")
     if "working_folder_stable_identity" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_stable_identity TEXT")
+    # Optional accent colour (validated #rrggbb) shown on the project row; null is neutral.
+    if "color" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN color TEXT")
     # Off by default: a chosen folder runs its tools on the host unless the owner opts back into the OS sandbox.
     if "sandbox_working_folder" not in chat_project_cols:
         conn.execute(
@@ -2504,6 +2507,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "workingFolder": data.get("working_folder") or None,
         "workingFolderIdentity": identity or None,
         "workingFolderStableIdentity": stable_identity if anchor == identity else None,
+        "color": data.get("color") or None,
         "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
@@ -3836,15 +3840,16 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at, color)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
                 root_path = COALESCE(chat_projects.root_path, excluded.root_path),
                 archived = excluded.archived,
                 created_at = excluded.created_at,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                color = excluded.color
             """,
             (
                 project["id"],
@@ -3855,6 +3860,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                project.get("color") or None,
             ),
         )
         if working_folder is not None:
@@ -3876,6 +3882,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
+        "color": ("color", patch.get("color") or None),
         "archived": ("archived", 1 if patch.get("archived") else 0),
         "sandboxWorkingFolder": (
             "sandbox_working_folder",

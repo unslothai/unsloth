@@ -31,12 +31,15 @@ import { EXPIRY_GRACE_MS } from "@/features/rag/components/staged-source";
 import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
+import { ProjectColorPicker } from "./project-color-picker";
+import { normalizeProjectColor } from "../utils/project-colors";
 
 import {
   getChatProject,
   notifyChatProjectsUpdated,
   setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
+  updateChatProject,
 } from "../api/chat-api";
 import { createChatProject } from "../hooks/use-chat-projects";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -70,6 +73,7 @@ export function NewProjectDialog({
 }) {
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const [color, setColor] = useState<string | null>(null);
   const [staged, setStaged] = useState<StagedSource[]>([]);
   const [folders, setFolders] = useState<StagedFolder[]>([]);
   const [busy, setBusy] = useState(false);
@@ -132,6 +136,7 @@ export function NewProjectDialog({
 
   function reset() {
     setName("");
+    setColor(null);
     setStaged([]);
     setFolders([]);
     setStagingDrop(false);
@@ -184,6 +189,10 @@ export function NewProjectDialog({
       } else if (!token && project.workingFolder) {
         project = await setChatProjectWorkingFolder(project.id, null);
         appliedLease.current = null;
+        setCreatedProject(project);
+      }
+      if (color && normalizeProjectColor(project.color) !== color) {
+        project = await updateChatProject(project.id, { color });
         setCreatedProject(project);
       }
       if (serverFolder) {
@@ -284,6 +293,16 @@ export function NewProjectDialog({
             placeholder="Project name"
             aria-label="Project name"
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-ui-15 font-medium text-foreground">Colour</span>
+          <ProjectColorPicker
+            value={color}
+            onChange={setColor}
+            label="Project colour"
+            noneLabel="No colour"
+            disabled={busy}
           />
         </div>
         <WorkingFolderPicker

@@ -19,6 +19,8 @@ export type ChatView =
 export interface ProjectRecord {
   id: string;
   name: string;
+  /** Optional #rrggbb accent; unset renders the neutral project row. */
+  color?: string | null;
   instructions?: string;
   mcpServerIds?: string[] | null;
   rootPath?: string | null;
