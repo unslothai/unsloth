@@ -736,6 +736,41 @@ def test_the_requested_rate_is_read_from_the_extras_and_the_environment():
     assert requested_video_fps(["--video-fps"], env = {}) is None
 
 
+def test_preprocessing_sees_the_studio_default_rate():
+    from core.inference.llama_cpp import requested_video_fps
+
+    # Nothing set anywhere: preprocessing encodes for the rate the server samples.
+    assert requested_video_fps(None, env = {}, include_default = True) == 1
+    # The env override reaches preprocessing, not just the launch flags (#22621 review).
+    assert (
+        requested_video_fps(None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}, include_default = True)
+        == 8
+    )
+    # An inherited llama.cpp rate still beats the Studio override.
+    env = {"LLAMA_ARG_VIDEO_FPS": "2", "UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}
+    assert requested_video_fps(None, env = env, include_default = True) == 2
+    # A hand-typed rate still beats both.
+    assert requested_video_fps(["--video-fps", "12"], env = env, include_default = True) == 12
+    # An explicit-but-invalid user rate is not silently replaced by the default.
+    assert requested_video_fps(["--video-fps", "abc"], env = {}, include_default = True) is None
+    assert requested_video_fps(["--video-fps", "0"], env = {}, include_default = True) is None
+    # An unusable override falls back to the safe default, clamped like the flags.
+    assert (
+        requested_video_fps(
+            None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "abc"}, include_default = True
+        )
+        == 1
+    )
+    assert (
+        requested_video_fps(
+            None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "120"}, include_default = True
+        )
+        == 60
+    )
+    # Without include_default the old behavior is unchanged.
+    assert requested_video_fps(None, env = {"UNSLOTH_STUDIO_LLAMA_VIDEO_FPS": "8"}) is None
+
+
 def test_a_higher_requested_rate_raises_the_encode_ceiling():
     chain = llama_video_input._filter_chain(MAX_FRAME_PIXELS, 30.0, 5.0, True, 8.0)
     assert "fps=8" in chain

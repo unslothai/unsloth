@@ -8086,9 +8086,19 @@ def _video_ffmpeg_dir_flags(
 
 
 def requested_video_fps(
-    extra_args: Optional[Sequence[str]] = None, env: Optional[Mapping[str, str]] = None
+    extra_args: Optional[Sequence[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    include_default: bool = False,
 ) -> Optional[float]:
-    """Argv beats LLAMA_ARG_VIDEO_FPS and the last occurrence wins; underscore spellings such as --video_fps count too; preprocessing must see the rate."""
+    """Argv beats LLAMA_ARG_VIDEO_FPS and the last occurrence wins; underscore spellings such as --video_fps count too; preprocessing must see the rate.
+
+    With include_default, a rate set nowhere falls back to Studio's own default
+    (_default_video_fps, env-overridable): preprocessing must encode at the rate
+    the server will sample, or motion detail the override paid for is discarded
+    before llama-server ever sees it. An explicit-but-invalid user rate still
+    resolves to None, never silently to the default.
+    """
     args = [str(a) for a in (extra_args or ())]
     raw = None
     for i in range(len(args) - 1, -1, -1):
@@ -8103,6 +8113,8 @@ def requested_video_fps(
     if raw is None:
         source = os.environ if env is None else env
         raw = source.get(_VIDEO_FPS_ENV_VAR)
+        if raw is None and include_default:
+            return float(_default_video_fps(source))
     try:
         rate = float(raw)
     except (TypeError, ValueError):
