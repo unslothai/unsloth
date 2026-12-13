@@ -15,6 +15,7 @@ import secrets
 import struct
 import sys
 import threading
+from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -318,24 +319,29 @@ class _Stripper(HTMLParser):
         if text.strip():
             self.out.append(_HtmlPre(text) if self._pre else text)
 
-    def _in_mathml(self) -> bool:
+    def _mathml_start(self) -> int | None:
         math = self._tag_positions.get("math")
-        if not math or (
-            self._html_annotation_positions and self._html_annotation_positions[-1] > math[-1]
-        ):
-            return False
-        return all(
-            not self._tag_positions.get(point) or self._tag_positions[point][-1] < math[-1]
-            for point in _MATH_HTML_POINTS
+        if not math:
+            return None
+        boundary = max(
+            (
+                positions[-1]
+                for point in _MATH_HTML_POINTS
+                if (positions := self._tag_positions.get(point))
+            ),
+            default = -1,
         )
+        if self._html_annotation_positions:
+            boundary = max(boundary, self._html_annotation_positions[-1])
+        return math[bisect_right(math, boundary)] if math[-1] > boundary else None
 
     def _track_mathml(self, tag: str, attrs, index: int) -> None:
-        if tag == "semantics" and self._in_mathml():
+        if tag == "semantics" and self._mathml_start() is not None:
             self._semantics_started[index] = False
         elif (
             tag == "annotation-xml"
             and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
-            and self._in_mathml()
+            and self._mathml_start() is not None
         ):
             self._html_annotation_positions.append(index)
 
@@ -372,18 +378,18 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
-        alternate = False
-        if self._semantics_started:
+        if self._tag_positions.get("math") and not self._skip:
             from ..inference._html_to_md import _FOREIGN_HTML_BREAKOUT_START_TAGS
-
-            # an HTML tag here closes the open MathML elements, as _html_to_md's foreign-content recovery does
             if (
                 tag in _FOREIGN_HTML_BREAKOUT_START_TAGS
                 or (tag == "font" and any(n in ("color", "face", "size") for n, _ in attrs))
-            ) and self._in_mathml():
-                math = self._tag_positions["math"][-1]
-                for index in [i for i in self._semantics_started if i > math]:
-                    del self._semantics_started[index]
+            ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT):
+                start = self._mathml_start()
+                if start is not None:
+                    # leaving foreign content closes all MathML up to the HTML integration point
+                    self._pop_tags(start)
+        alternate = False
+        if self._semantics_started:
             parent = len(self._open_tags) - 1
             if parent in self._semantics_started:
                 alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]

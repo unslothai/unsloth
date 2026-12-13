@@ -1537,6 +1537,43 @@ def test_html_keeps_visible_annotations(tmp_path, body, expected):
 
 
 @pytest.mark.parametrize(
+    "body, expected",
+    [
+        (
+            "<math><b>A</b><semantics><mi>B</mi><annotation>C</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><b>A</b></semantics><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><mrow><math><b>A</b><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></math></mrow></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><mtext><math><b>A</b><semantics><mi>B</mi><annotation>C</annotation>"
+            "</semantics></mtext><annotation>Copy</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><semantics><mi>A</mi><annotation><b>B</b>C</annotation></semantics></math>",
+            "ABC",
+        ),
+        (
+            "<math><b>A</b><math><semantics><mi>B</mi><annotation>Copy</annotation>"
+            "</semantics></math>",
+            "AB",
+        ),
+    ],
+)
+def test_html_mathml_breakouts_end_the_foreign_scope(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
     "encoding, expected",
     [
         ("TEXT/HTML", "Read this x"),
