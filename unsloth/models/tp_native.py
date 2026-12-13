@@ -8499,13 +8499,19 @@ def _tp_forward_set_epoch(data_loader):
 
 
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
-    """Resize TRL's GRPO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
+    """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args
     num_generations = getattr(args, "num_generations", None)
     steps = getattr(args, "steps_per_generation", None)
+    # Group-advantage trainers only (Unsloth's generated subclasses included): SDFT shares the sampler, not the group mean.
     if (
-        type(sampler).__name__ != "RepeatSampler"
-        or not type(sampler).__module__.startswith("trl.")
+        not any(
+            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
+            for c in type(sampler).__mro__
+        )
+        or not any(
+            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
+        )
         or not num_generations
         or not steps
         or getattr(trainer, "use_vllm", False)
@@ -8516,16 +8522,18 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     ):
         return sampler
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
-    if rows % num_generations:
-        # The group mean would pair a completion with its own tp copy (zero advantage, no update).
+    # split_batches deals each batch over the dp replicas instead of one whole batch per replica.
+    split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
+    local = rows // dp_size if split else rows
+    if local % num_generations or (split and rows % dp_size):
+        # The group mean would pair a completion with its own tp copy or another prompt's rows.
         raise ValueError(
-            f"Unsloth: tensor parallel ranks share their completions, so the local GRPO generation batch "
-            f"(per_device_train_batch_size * steps_per_generation = {rows}) must be a multiple of "
-            f"num_generations ({num_generations}). Raise gradient_accumulation_steps / steps_per_generation or "
-            "per_device_train_batch_size."
+            f"Unsloth: tensor parallel ranks share their completions, so each rank's local generation batch "
+            f"(per_device_train_batch_size * steps_per_generation{' / dp' if split else ''} = {rows}"
+            f"{f' / {dp_size}' if split else ''}) must be a multiple of num_generations ({num_generations}). Raise "
+            "gradient_accumulation_steps / steps_per_generation or per_device_train_batch_size."
         )
-    # Each dp replica takes its own rows-sized batch of one block (accelerate shards batches over dp).
-    sampler.batch_size = rows * dp_size // num_generations
+    sampler.batch_size = local * dp_size // num_generations
     return sampler
 
 

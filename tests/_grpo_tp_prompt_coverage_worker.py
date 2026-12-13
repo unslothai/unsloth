@@ -6,6 +6,7 @@ import os
 import sys
 
 out = sys.argv[1]
+split = len(sys.argv) > 3 and sys.argv[3] == "split"
 os.environ["UNSLOTH_TP_SIZE"] = "2"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
@@ -71,7 +72,8 @@ model = FastLanguageModel.get_peft_model(
 N = 8
 data = Dataset.from_list([{"prompt": f"w{100 + k} w{200 + k}", "pid": k} for k in range(N)])
 result = {}
-for bs, ga in ((1, 2), (1, 1)):
+# split_batches deals one batch over the dp replicas, so each needs twice the rows for a whole group.
+for name, bs, ga in (("aligned", 2 if split else 1, 2), ("misaligned", 2 if split else 1, 1)):
     seen = []
 
     def reward(prompts, completions, completion_ids, pid, **kwargs):
@@ -79,7 +81,8 @@ for bs, ga in ((1, 2), (1, 1)):
         return [float(sum(c)) for c in completion_ids]
 
     args = GRPOConfig(
-        output_dir = os.path.join(out, f"o{bs}{ga}"),
+        output_dir = os.path.join(out, name),
+        accelerator_config = {"split_batches": split},
         max_prompt_length = 16,
         max_completion_length = 4,
         use_cpu = True,
@@ -105,7 +108,7 @@ for bs, ga in ((1, 2), (1, 1)):
     except ValueError as e:
         error = str(e)
     grads = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h]
-    result[f"{bs}x{ga}"] = dict(seen = seen, error = error, grad_norms = grads)
+    result[name] = dict(seen = seen, error = error, grad_norms = grads)
 with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
     json.dump(result, f)
 dist.destroy_process_group()

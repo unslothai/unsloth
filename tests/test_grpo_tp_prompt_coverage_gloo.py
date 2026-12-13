@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -23,8 +24,12 @@ def _free_port():
         return s.getsockname()[1]
 
 
-@pytest.mark.parametrize("nproc", [2, 4], ids = ["tp2", "dp2_tp2"])
-def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc):
+@pytest.mark.parametrize(
+    "nproc, mode",
+    [(2, "whole"), (4, "whole"), (4, "split")],
+    ids = ["tp2", "dp2_tp2", "dp2_tp2_split"],
+)
+def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc, mode):
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
     env = dict(
@@ -58,6 +63,7 @@ def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc):
             WORKER,
             str(tmp_path),
             ROOT,
+            mode,
         ],
         env = env,
         cwd = str(tmp_path),
@@ -73,16 +79,68 @@ def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc):
             results[2 * dp] == results[2 * dp + 1]
         ), "tp ranks disagree on the prompts they scored"
     replicas = results[::2]
-    aligned = [res["1x2"] for res in replicas]
+    aligned = [res["aligned"] for res in replicas]
     for res in aligned:
         assert res["error"] is None, res["error"]
         assert all(len(group) == 2 and group[0] == group[1] for group in res["seen"]), res["seen"]
-        assert all(g > 0 for g in res["grad_norms"]), res["grad_norms"]
+        assert res["grad_norms"] and all(g > 0 for g in res["grad_norms"]), res["grad_norms"]
     scored = sorted(group[0] for res in aligned for group in res["seen"])
     assert scored == list(range(8)), [res["seen"] for res in aligned]
     for res in replicas:
-        misaligned = res["1x1"]
+        misaligned = res["misaligned"]
         assert misaligned["seen"] == [], misaligned
         assert (
             misaligned["error"] is not None and "multiple of num_generations" in misaligned["error"]
         ), misaligned
+
+
+def _fake_sampler_case(
+    trainer_name,
+    sampler_cls,
+    split = False,
+    dp = 1,
+    bs = 1,
+    steps = 2,
+):
+    from unsloth.models import tp_native
+
+    args = types.SimpleNamespace(
+        num_generations = 2,
+        steps_per_generation = steps,
+        per_device_train_batch_size = bs,
+        generation_batch_size = bs * steps * 2 * dp,
+    )
+    trainer = type(trainer_name, (), {})()
+    trainer.args = args
+    trainer.accelerator = types.SimpleNamespace(split_batches = split)
+    sampler = sampler_cls()
+    sampler.mini_repeat_count = 2
+    sampler.batch_size = args.generation_batch_size // 2
+    return tp_native._tp_grpo_repeat_sampler(trainer, sampler, dp)
+
+
+def _trl_repeat_sampler():
+    utils = pytest.importorskip(
+        "trl.trainer.utils", reason = "the resize targets TRL's RepeatSampler"
+    )
+    return type("RepeatSampler", (), {"__module__": utils.__name__})
+
+
+def test_resize_follows_subclassed_repeat_sampler_and_split_batches():
+    base = _trl_repeat_sampler()
+    # Unsloth's No-Positive-Resampling sampler subclasses the TRL one.
+    npr = type("_UnslothNPRSampler", (base,), {})
+    assert _fake_sampler_case("UnslothGRPOTrainer", npr).batch_size == 1
+    assert _fake_sampler_case("UnslothRLOOTrainer", base, dp = 2).batch_size == 2
+    # split_batches: one batch of 4 rows dealt over 2 replicas, 2 prompts per block.
+    assert _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 2).batch_size == 2
+    with pytest.raises(ValueError, match = "multiple of num_generations"):
+        _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 1)
+
+
+def test_resize_leaves_non_group_trainers_alone():
+    base = _trl_repeat_sampler()
+    # SDFT shares the sampler but has no group mean: no resize, no refusal.
+    assert _fake_sampler_case("UnslothSDFTTrainer", base, steps = 1).batch_size == 1
+    with pytest.raises(ValueError, match = "multiple of num_generations"):
+        _fake_sampler_case("UnslothGRPOTrainer", base, steps = 1)
