@@ -6,6 +6,7 @@ its owner's chats and projects, merged in under fresh ids so a re-import only ad
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -79,11 +80,23 @@ def _db(home: Path) -> Path:
     return db
 
 
+_HEX6 = re.compile(r"\A#[0-9a-fA-F]{6}\Z")
+
+
+def _source_color(value: object) -> Optional[str]:
+    """A stored accent is user data from another install: only a plain #rrggbb survives."""
+    return value.lower() if isinstance(value, str) and _HEX6.match(value) else None
+
+
 def list_projects(home: Path) -> list[SourceProject]:
     db = _db(home)
     with read_only_db(db) as conn:
         if not _TABLES <= table_names(conn):
             return []
+        # Older source installs have no color column; read it only where it exists.
+        has_color = "color" in {
+            row["name"] for row in conn.execute("PRAGMA table_info(chat_projects)")
+        }
         projects = {
             row["id"]: SourceProject(
                 row["id"],
@@ -91,8 +104,13 @@ def list_projects(home: Path) -> list[SourceProject]:
                 [],
                 instructions = row["instructions"] or "",
                 archived = bool(row["archived"]),
+                color = _source_color(row["color"]) if has_color else None,
             )
-            for row in conn.execute("SELECT id, name, instructions, archived FROM chat_projects")
+            for row in conn.execute(
+                "SELECT id, name, instructions, archived"
+                + (", color" if has_color else "")
+                + " FROM chat_projects"
+            )
         }
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):

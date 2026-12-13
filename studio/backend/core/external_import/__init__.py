@@ -48,6 +48,8 @@ class SourceProject:
     sessions: list[Path]
     instructions: str = ""
     archived: bool = False
+    # Validated #rrggbb accent from the source install, when it carries one; None = no opinion.
+    color: Optional[str] = None
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
     # The name an earlier build gave this project; a project still carrying it is renamed.
@@ -599,6 +601,13 @@ def _import_project(
                 "archived": bool(existing.get("archived")) if existing else project.archived,
                 "createdAt": existing.get("createdAt") or now_ms,
                 "updatedAt": existing.get("updatedAt") or now_ms,
+                # A source accent only fills a project that has none yet, so a
+                # re-import never overwrites the user's own choice in this install.
+                **(
+                    {"color": project.color}
+                    if project.color is not None and not existing.get("color")
+                    else {}
+                ),
             }
         )
     before = (summary.new_chats, summary.messages)

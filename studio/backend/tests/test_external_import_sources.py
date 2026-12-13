@@ -312,6 +312,30 @@ def test_unsloth_merges_another_installs_chats_and_projects_by_path(tmp_path, ot
     assert run_import(unsloth.SOURCE, home = other / "studio.db").new_chats == 0
 
 
+def test_unsloth_import_carries_the_source_project_color(other, monkeypatch):
+    # A colored project in the source install keeps its accent on first import.
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.update_chat_project("p1", {"color": "#E5484D"})
+    run_import(unsloth.SOURCE, home = other)
+    project = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert project["color"] == "#e5484d"
+    # A re-import never overwrites the accent chosen in this install.
+    studio_db.update_chat_project(project["id"], {"color": "#0090ff"})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_project(project["id"])["color"] == "#0090ff"
+
+
+def test_unsloth_import_drops_a_malformed_source_project_color(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        with sqlite3.connect(other / "studio.db") as conn:
+            conn.execute("UPDATE chat_projects SET color = 'red; DROP TABLE x' WHERE id = 'p1'")
+    run_import(unsloth.SOURCE, home = other)
+    project = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert project["color"] is None
+
+
 def test_unsloth_reimport_finds_new_turns_after_a_source_deletion(other, monkeypatch):
     run_import(unsloth.SOURCE, home = other)
     thread_id = _thread(unsloth.SOURCE, "t1")["id"]
