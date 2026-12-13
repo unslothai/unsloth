@@ -941,8 +941,11 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             arches = dict(enumerate(d.get("gfx") for d in devices if d.get("vendor") == "amd"))
     if gpu_id is not None:
         selected = [arches[gpu_id]] if arches.get(gpu_id) else []
+    elif not all(arches.values()):
+        # A GPU with no known target may be one the engine supports.
+        return None
     else:
-        selected = [target for target in arches.values() if target]
+        selected = list(arches.values())
     if not selected or any(target in server.rocm_gfx for target in selected):
         return None
     return (

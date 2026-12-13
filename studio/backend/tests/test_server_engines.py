@@ -1804,3 +1804,18 @@ def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, mo
     assert "found gfx90c" in engine_install.support_reason("strata")
     # The inventory's order says nothing about which GPU a pick is.
     assert engine_install.support_reason("strata", 0) is None
+
+
+def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+    # Windows leaves gfx blank for some cards (an RX 5700 XT on tester); it may be a supported one.
+    monkeypatch.setattr(
+        hardware,
+        "get_physical_gpu_inventory",
+        lambda *, block = True: {
+            "devices": [{"vendor": "amd", "gfx": "gfx1034"}, {"vendor": "amd", "gfx": None}]
+        },
+    )
+    assert engine_install.support_reason("strata") is None
