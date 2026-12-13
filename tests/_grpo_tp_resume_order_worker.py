@@ -98,6 +98,8 @@ trainer = GRPOTrainer(
     model = model, reward_funcs = reward, processing_class = tok, args = args, train_dataset = data
 )
 trainer.train(resume_from_checkpoint = resume)
-with open(os.path.join(out, f"{'resumed' if resume else 'full'}_{rank}.json"), "w") as f:
+with open(
+    os.path.join(out, f"{'resumed' if resume else 'full'}_{rank}.json"), "w", encoding = "utf-8"
+) as f:
     json.dump({"seen": seen, "step": trainer.state.global_step}, f)
 dist.destroy_process_group()

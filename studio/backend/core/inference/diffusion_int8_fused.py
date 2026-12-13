@@ -854,7 +854,7 @@ def h3_fp16_quantizer(x: Any, weight: Any, stock: Any) -> Any:
     if (
         x.dtype != torch.float16
         or not x.is_cuda
-        or torch.version.hip is not None
+        or is_rocm_torch(torch)
         or x.ndim != 2
         or x.shape[1] not in _H3_WIDTHS
         or x.shape[0] < 1024
