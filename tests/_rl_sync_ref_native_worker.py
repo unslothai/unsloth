@@ -91,7 +91,7 @@ common = dict(
     ref_model_sync_steps = 1,
     ref_model_mixup_alpha = alpha,
 )
-if trainer_kind == "dpo":
+if trainer_kind in ("dpo", "dpo_compile"):
     from trl import DPOConfig, DPOTrainer
     rows = [
         {"prompt": f"w{5 + k} w{20 + k}", "chosen": " w8 w30 w41", "rejected": " w13 w44 w52"}
@@ -100,7 +100,12 @@ if trainer_kind == "dpo":
     trainer = DPOTrainer(
         model = model,
         processing_class = tok,
-        args = DPOConfig(max_length = 64, dataset_num_proc = 1, **common),
+        args = DPOConfig(
+            max_length = 64,
+            dataset_num_proc = 1,
+            torch_compile = trainer_kind == "dpo_compile",
+            **common,
+        ),
         train_dataset = Dataset.from_list(rows),
     )
 else:
@@ -124,6 +129,9 @@ else:
     )
 
 ref_model = trainer.ref_model
+compiled = hasattr(ref_model, "_orig_mod")
+while hasattr(ref_model, "_orig_mod"):
+    ref_model = ref_model._orig_mod
 policy = dict(model.named_parameters())
 reference = dict(ref_model.named_parameters())
 layouts = _param_layouts(model)
@@ -174,6 +182,7 @@ except Exception as e:
 digest = float(sum(v.double().sum() for v in reference.values()))
 result = dict(
     device_type = unsloth.DEVICE_TYPE,
+    compiled = compiled,
     sharded = sharded,
     packed = packed,
     params = len(reference),

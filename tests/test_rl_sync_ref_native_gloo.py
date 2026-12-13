@@ -28,13 +28,28 @@ def _zoo_has_cpu_backend():
     return any((Path(p) / "cpu" / "loader.py").is_file() for p in locations)
 
 
+def _torch_at_least(major, minor):
+    try:
+        import torch
+    except ImportError:
+        return False
+    return tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) >= (major, minor)
+
+
+_CPU_FSDP2 = pytest.mark.skipif(
+    not _torch_at_least(2, 7),
+    reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
+)
+
+
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.parametrize(
     "mode, arch, trainer",
     [
         ("tp", "Phi3", "dpo"),
         ("tp", "Qwen3", "grpo"),
-        ("fsdp2", "Qwen3Tied", "dpo"),
+        ("tp", "Qwen3", "dpo_compile"),  # torch_compile: accelerate keeps `_orig_mod.` wrappers
+        pytest.param("fsdp2", "Qwen3Tied", "dpo", marks = _CPU_FSDP2),
     ],
 )
 def test_sync_ref_model_native_parallel_full_finetuning(tmp_path, mode, arch, trainer):
@@ -98,6 +113,8 @@ def test_sync_ref_model_native_parallel_full_finetuning(tmp_path, mode, arch, tr
     for r in results:
         assert r["error"] is None, r["error"]
         assert r["sharded"] > 0 and r["initial"], r
+        if trainer == "dpo_compile":
+            assert r["compiled"], r
         if arch == "Phi3":
             assert r["packed"] > 0 and r["naive"] > 0, r
         assert [c["step"] for c in r["checks"]] == [1, 2], r["checks"]
