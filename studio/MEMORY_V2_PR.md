@@ -26,10 +26,10 @@ new service, a mandatory LLM or a cloud call.
 
 ### 3. Architecture
 
-- Structured `memory_records` in the same account `studio.db`, schema version 3.
+- Structured `memory_records` in the same account `studio.db`, schema version 4.
 - FTS5 external-content index with triggers; BM25 retrieval.
-- Optional reciprocal-rank fusion with the existing RAG embedder, only when it
-  is already loaded locally. Remote embedders are not used for memory.
+- Optional reciprocal-rank fusion with the existing RAG embedder, only with the
+  resident local SentenceTransformers model. Remote embedders are not used for memory.
 - Pinned-first, byte-budgeted context assembly inside the existing
   `<remembered_facts>` wrapper.
 - Tombstones (hash only), conflicts, summaries, profiles, bindings, bounded
@@ -48,10 +48,14 @@ scope/all. Disabled and temporary chats behave as before.
 
 ADD, UPDATE, MERGE, SUPERSEDE, ARCHIVE, FORGET, NO_ACTION. Pinned or
 user-edited facts are never overwritten silently; the proposal becomes a
-reviewable conflict. Dreaming is optional, off by default, checkpoints per
-conversation, commits one conversation at a time, runs per account under a
-lock, and makes no model call. It handles expiry, dedupe, same-key
-supersession and summary refresh.
+reviewable conflict. Automatic capture and dreaming are separate opt-ins.
+SQLite queues eligible saved user turns transactionally and correlates them
+with chat requests. Workers resume per account, targeting eight chats, 80
+turns and 250 ms per tick. The deadline is cooperative. Up to ten turns commit
+together per chat with checkpoints and acknowledgements. Failures retry.
+Dreaming archives due records and consolidates exact automatic duplicates in
+dirty scopes. Manual consolidation never extracts chat history. Neither
+background task makes a model call.
 
 Signed-in Qwen4 testing found a second capture path could save a whole
 compound even after individual tool writes. An unanchored “remember” match
@@ -80,9 +84,10 @@ An explicit new request restored only the editor preference.
 
 - **Account** is the authentication boundary; **profile** is an organizational
   namespace inside it, not a second login.
-- Id-based routes verify record ownership; list/conflict/clear are scoped to the
-  active profile; `can_write=0` bindings are enforced server-side with 403.
-- Forget/clear purge related conflicts, proposals and summaries, write hash-only
+- Manager requests carry the displayed account, profile, binding version and
+  applicable project and revision. Routes enforce ownership and
+  return 403 for writes through read-only bindings.
+- Forget/clear purge related conflicts, proposals and generated summaries, write hash-only
   tombstones and remove matching default-profile legacy entries.
 - After deletion, automatic writes require current user sources in the
   affected account, profile and personal or project scope. SQLite checks
@@ -105,67 +110,86 @@ An explicit new request restored only the editor preference.
 
 ### 7. Migration and compatibility
 
-`ensure_schema()` imports legacy rows once. Schema v3 adds a source epoch
-table, two triggers and an index without backfilling chat history. Missing
-stamps count as zero. Pruned message IDs retain a zero marker to prevent
-replay on resync. Older version-aware builds refuse v3. Legacy-only builds
-can read the mirror but lack replay protection. No external migration step.
+V4 upgrades V1–V3 in a savepoint and preserves source epochs. It adds a
+durable queue, dirty scopes, expiry and foreign-key indexes, consent triggers
+and the incumbent revision for conflicts. Empty personal project IDs become
+NULL. Existing chats lack reliable capture consent and are never backfilled.
+Older version-aware builds refuse V4.
 
 ### 8. Local inference
 
-Lexical memory needs no model and no VRAM. Semantic fusion is opt-in and only
-uses an embedder that is already loaded. No mandatory network access, no model
-download, no paid dependency. `_connection_memory_window` in
-`routes/inference.py` is adapted from an earlier revision of upstream PR #22712
-so memory context respects the connection budget; prefer that PR's version if
-it lands first.
+Lexical retrieval needs no model. Semantic reranking accepts finite, nonzero
+NumPy vectors from the resident local SentenceTransformers model only. It
+checks identity and dimensions. No load or remote fallback occurs.
+Upstream #22712 supplies connection budgeting including the self-hosted
+Lemonade and Remote Unsloth paths.
 
 ### 9. Performance
 
-Earlier local benchmark before the replay correction, 4096-byte budget, p95:
+Synthetic SQLite maintenance through drain, one warmup and three timed copies per case. Rows use 1,000 records unless labeled. The full methodology and workload definitions are in [MEMORY_V2.md](MEMORY_V2.md#performance).
 
-| Records | Retrieval | Context |
-|---:|---:|---:|
-| 100 | 1.23 ms | 3.65 ms |
-| 500 | 1.96 ms | 9.01 ms |
-| 1,000 | 2.38 ms | 10.85 ms |
-| 5,000 | 2.71 ms | 11.82 ms |
-| 10,000 | 6.24 ms | 23.77 ms |
+| Median wall time (ms) | Published | Corrected | WP5 |
+|---|---:|---:|---:|
+| 32 turns at 1,000 records | 304.06 | 315.35 | 302.08 |
+| 32 turns at 50,000 records | 690.95 | 701.42 | 325.35 |
+| Warm idle | 5.09 | 2.08 | 2.95 |
+| One new chat | 138.66 | 214.65 | 230.00 |
+| Two chats, eight turns | 159.08 | 311.36 | 264.27 |
+| 100 expired, no chat | 125.79 | 135.63 | 222.60 |
+| Concurrent chat write | 110.48 | 1500.74 | 1437.37 |
 
-DB 0.18-6.68 MB; controlled top-5 probe 0.96-1.00. This is a synthetic ranking
-probe, not a LongMemEval claim. No measured claim is made about end-to-end
-inference time.
+A separate warm WAL test alternated corrected and WP5 code on restored 1,000-record fixtures. With one warmup and six measurements per state, median 32-turn time fell from 102.20 to 55.90 ms (45.3% lower). Eight turns fell from 31.14 to 24.74 ms. One new conversation rose from 13.76 to 21.68 ms. These are noisy desktop measurements.
 
-### 10. Deterministic tests
+The 100-expiration idle case left due facts active on the published branch. V4 archived all 100. Concurrent measurements include retry delay. No additional inference was required.
 
-Before publication, on a merge of this branch into upstream `main` at
-`b920e06356`: 124 focused backend tests and 25 account tests passed, and scoped
-Ruff was clean. Databases created by the branch's earlier schema v1 and v2 code
-upgraded to v3 with stored rows unchanged, repeat initialization a no-op, no
-history backfill, no replay of pre-upgrade turns, and explicit relearning
-working. The signed-in browser and frontend runs below were not repeated.
+### 10. Verification
 
-On the replay correction, 123 focused backend tests passed across memory,
-scheduled context and chat forks. The account selection passed 25 tests.
-Commands and signed-in results are in `studio/MEMORY_V2.md`.
+The bounded backend run passed 277 tests, skipped two optional `usearch`
+cases and failed four scheduled-budget fixtures (1,707 deselected).
+Those fixtures used “Hi” to request all stored facts. They now use an explicit
+recall question for the budget comparison. Small talk has a separate suppression
+assertion. All six affected cases passed on rerun. The legacy fallback honors
+the configured byte cap. Scheduled requests respect the smallest applicable
+window. Lemonade and Remote Unsloth use upstream's self-hosted budget path.
 
-Earlier evidence follows. These runs overlap and predate the replay fix.
+An earlier 710-case run timed out after 578 results. A focused comparison
+reproduced three failures on both trees. Two symlink tests lacked Windows
+privilege 1314. The owner-read probe compared a Windows backslash path
+against a forward-slash exclusion for the auth database. Normalizing only
+the path in a separate synthetic probe passed login and legacy row checks.
+The fourth failure exposed two missing foreign-key indexes, now covered by
+the passing index test. Of the remaining 132 cases, 118 passed directly and
+14 lacked an async runner. All 14 passed with AnyIO's asyncio backend.
 
-- `pytest tests/test_memory_v2.py tests/test_learned_memory.py -q` -> **91
-  passed**.
-- Memory multi-account subset -> **27 passed** after adding
-  `tests/multi_account/factories_memory.py`.
-- Independent review on the original V2 commit ran all 1,382 account cases.
-  After rerunning four setup-blocked cases, 1,379 passed. The three remaining
-  failures involved Windows symlinks, the legacy auth byte comparison and a
-  pre-memory warm-path expectation. All six object-route batches passed.
-- Follow-up verification -> **107 passed** for memory lifecycle, scheduled
-  memory and direct inference passthrough, including the new regressions.
-- `npm run typecheck`, `npm run build`, memory frontend tests -> pass.
-- Full frontend suite: 18,837/18,850, 11 skipped, 2 failures caused by missing
-  files in this sparse worktree (`.github/workflows/model-catalog-network-check.yml`,
-  `unsloth_cli/_inference.py`), unrelated to memory.
-- `ruff check` and `git diff --check` clean.
+The seven review fixes are covered by `test_memory_v2_gates.py` and
+`frontend/tests/memory-manager.test.ts`.
+
+| Finding | Verified behavior |
+|---|---|
+| M01 | Resident local model is pinned. Connection settings and a mid-encode switch cannot redirect memory text. |
+| M02 | The displayed account, thread binding, profile, project and revisions travel with manager actions. Stale and read-only writes are rejected. |
+| M03 | Save and execution both require consent. A revocation invalidates already selected evidence. |
+| M04 | Fresh-process startup resumes enabled accounts. Repeated startup keeps a single worker. |
+| M05 | Project-only clauses without a live project never fall back to personal storage. |
+| M06 | Generic, ranked, pinned, core and legacy reads exclude expired, future and ended facts. |
+| M07 | NumPy vectors persist and change cosine ranking. Wrong identities and stale writes are rejected. |
+
+A signed-in headless Edge probe used a synthetic account and the TypeScript
+manager client against authenticated Studio endpoints. A stale account returned
+409. Two summary writes preserved nanosecond versions. Capture stayed off
+with dreaming enabled. Clearing bound profile A preserved active profile B.
+This exercised API behavior through a test page. Historical full UI and Qwen4
+evidence is separate.
+
+Synthetic databases from V1 `8108a10323`, V2 `2c46aa6c28` and V3 `2cd7c1c8f8`
+passed V4 integrity, foreign-key, retention, admission and repeat-init checks.
+An injected upgrade error rolled back before retry. NumPy testing used
+deterministic vectors and network sentinels. No live embedding model was loaded.
+
+The targeted frontend suite passed 40 tests. Typechecking, scoped ESLint
+and Biome checks, the production build, Python lint and the pinned repository
+formatter passed. A separate process restart and two-connection busy retry
+also passed.
 
 ### 11. Live-model evidence
 
@@ -196,19 +220,15 @@ mobile. All content synthetic.
   only.
 - In-process daemon worker; no OS supervision.
 - No forensic erasure guarantee (WAL/backups).
-- Lemonade and Remote Unsloth connections without a catalogued window are sized
-  like hosted ones, so a large saved memory can take too much of a small served
-  window.
+- Semantic memory falls back to lexical ranking without a compatible resident model.
+
 - Selected facts travel with prompts sent to the configured inference provider.
   Quoting and delimiters reduce prompt-injection risk. Model compliance varies.
 
-### 14. Overlapping upstream work
+### 14. Upstream integration
 
-- #16906 (bounded memory) is merged and preserved.
-- #22697 merged upstream with explicit project memory scope guidance. Preserve
-  that guidance when integrating `offer()`.
-- #22712 (open) edits the connection memory budget; see section 8.
-- No dependency on #22530 or #22531. This branch applies alone.
+The branch includes #16906, project scope guidance from #22697 and the
+connection memory budget from #22712.
 
 ### 15. AI assistance
 
@@ -221,12 +241,12 @@ deterministic tests and the isolation checks are the authoritative evidence.
 
 ```powershell
 cd studio/backend
-python -m pytest tests/test_memory_v2.py tests/test_learned_memory.py -q
+python -m pytest tests/test_memory_v2.py tests/test_memory_v2_gates.py tests/test_learned_memory.py -q
 python -m pytest tests/multi_account -q -k "memory or completeness"
-python tests/bench_memory_v2.py 1000
+python tests/bench_memory_dreaming.py --label review --work ./synthetic --out review.json --sizes 1000
 
 cd ../frontend
 npm run typecheck
-npm test -- memory
+node --experimental-strip-types --test tests/memory-manager.test.ts tests/context-memory.test.ts tests/learned-memory-draft.test.ts
 npm run build
 ```
