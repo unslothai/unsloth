@@ -311,8 +311,6 @@ async def managed_tool_chat(
         )
     if tools_on or mcp_on:
         from core.inference.tools import set_mcp_listing_context_tokens
-
-        # Size the MCP listing to the engine's window, as GGUF does, so a large catalog is searched, not sent whole.
         set_mcp_listing_context_tokens(
             backend._managed_engine.context,
             payload.thread_id,
