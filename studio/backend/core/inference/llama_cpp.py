@@ -9931,6 +9931,11 @@ _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
 # unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
 _GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
 _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
+# unslothai/llama.cpp#662: the scheduler places its device copy of the shared flash-attention mask with the
+# split inputs (single CUDA GPU + CPU, Gemma-4 global attention, Q8_0 KV, ubatch 896, 128K-256K cells; it gates
+# itself). Spilled Gemma-4 26B-A4B UD-Q4_K_XL + MTP, RTX 5070 / 3060: MoE cache +118 MiB, decode +1.8% / +2.5%.
+_GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
+_SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -9959,15 +9964,24 @@ def _cuda_pin_env(
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}
-    if (
+    gemma_q8_mtp = (
         gemma4
-        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
-        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
         and _extra_args_requests_mtp(cmd, env)
         and _extra_args_n_parallel(cmd, env) == 1
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+    )
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
+        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
     ):
         added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_EARLY_FA_MASK_ENV, switch_env) != "off"
+        and _SCHED_EARLY_FA_MASK_ENV not in env
+    ):
+        added[_SCHED_EARLY_FA_MASK_ENV] = "1"
     if (
         qwen4
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
@@ -42669,7 +42683,13 @@ class LlamaCppBackend:
                                 ", ".join(
                                     f"{k}=1"
                                     for k in sorted(set(_pin_env) - set(env))
-                                    if k.startswith(("GGML_CUDA_", _MOE_CACHE_GEMMA_DMA_ENV))
+                                    if k.startswith(
+                                        (
+                                            "GGML_CUDA_",
+                                            _MOE_CACHE_GEMMA_DMA_ENV,
+                                            _SCHED_EARLY_FA_MASK_ENV,
+                                        )
+                                    )
                                 ),
                             )
                         logger.info(
