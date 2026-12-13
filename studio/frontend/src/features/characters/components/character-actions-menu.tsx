@@ -115,17 +115,19 @@ export function CharacterActionsMenu({
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          <DropdownMenuSeparator />
           {character.assistant ? null : (
-            <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
-            <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
-            {t("characters.actions.useAsPersona")}
-          </DropdownMenuItem>
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
+                <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
+                {t("characters.actions.useAsPersona")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setReplacing(true)}>
+                <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
+                {t("characters.actions.replace")}
+              </DropdownMenuItem>
+            </>
           )}
-          <DropdownMenuItem onSelect={() => setReplacing(true)}>
-            <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
-            {t("characters.actions.replace")}
-          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
             <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
