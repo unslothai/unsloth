@@ -231,3 +231,27 @@ def test_rocm_takes_bf16_only(rocm, monkeypatch, dtype, ok):
     x, (s0, s1, *_r), idx, _out = R._probe("cpu", dtype, 64, 5, rows = 9)
     monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
     assert R._eligible(x, idx, s1, s0) is ok
+
+
+def test_layouts_and_autograd_the_raw_kernels_cannot_honour_keep_the_stock_ops(monkeypatch):
+    """The kernels read ``idx[row]`` at ``idx_ptr + row``, use one row stride for every table and record no
+    autograd graph: a strided index view, tables with different row strides and grad-enabled inputs decline."""
+    x, (s0, s1, s2, *_r), idx, out = R._probe("cpu", torch.bfloat16, 64, 5, rows = 9)
+    monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(R, "verdict", lambda t: {"exact": True, "use": True})
+    assert R._use(x, idx, s1, s0)
+    wide = torch.stack([idx, torch.zeros_like(idx)], dim = 1)[:, 0]  # the same values, stride 2
+    assert torch.equal(wide, idx) and wide.stride(0) == 2
+    assert not R._use(x, wide, s1, s0)
+    other = torch.cat([s0, s0], dim = 1)[:, : s0.shape[1]]  # same values, a different row stride
+    assert other.stride(0) != s1.stride(0)
+    assert not R._use(x, idx, s1, other)
+    xg = x.clone().requires_grad_(True)
+    assert not R._use(xg, idx, s1, s0)
+    with torch.no_grad():
+        assert R._use(xg, idx, s1, s0)
+    launched = []
+    monkeypatch.setattr(R, "_launch_gated", lambda *a: launched.append(1))
+    og = out.clone().requires_grad_(True)
+    y = R.gated_residual(x, s2, og, idx)
+    assert launched == [] and y.requires_grad
