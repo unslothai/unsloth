@@ -55,7 +55,8 @@ __all__ = [
 
 _ATTR = "_unsloth_generic_decode_graphs"
 # Host length counters of static cache layers (4.57 sliding: cumulative_length; 5.x: cumulative_length_int).
-_COUNTERS = ("cumulative_length", "cumulative_length_int")
+# cumulative_length_linear: linear-attention layers (5.27+), a device counter Qwen4 reads as get_seq_length().
+_COUNTERS = ("cumulative_length", "cumulative_length_int", "cumulative_length_linear")
 _MAX_ARG_BYTES = 16 * 1024 * 1024
 _CONSTANTS = (bool, int, float, str, torch.dtype, torch.device)
 _MAX_KEYS = 4096

@@ -25,40 +25,6 @@ def host(monkeypatch):
     return backend
 
 
-def test_linear_reason_ignores_unused_state_slots(host):
-    conv, rec = torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4)
-    layer = types.SimpleNamespace(
-        conv_states = {0: conv, 1: None, 2: None},
-        recurrent_states = {0: rec, 1: None, 2: None},
-        has_previous_state = {0: True, 1: False, 2: False},
-        is_conv_states_initialized = {0: True, 1: False, 2: False},
-        is_recurrent_states_initialized = {0: True, 1: False, 2: False},
-    )
-    assert GG._linear_reason(layer) is None
-    layer.conv_states[1] = torch.zeros(1, 2, 3)
-    layer.is_conv_states_initialized[1] = True
-    assert GG._linear_reason(layer) == "uninitialized layer"
-    layer.has_previous_state[1] = True
-    assert GG._linear_reason(layer) is None
-    empty = types.SimpleNamespace(
-        conv_states = {0: None},
-        recurrent_states = {0: None},
-        has_previous_state = {0: False},
-        is_conv_states_initialized = {0: False},
-        is_recurrent_states_initialized = {0: False},
-    )
-    assert GG._linear_reason(empty) == "uninitialized layer"
-
-
-def test_compressed_states_listed():
-    a, b = torch.zeros(1, 4, 8), torch.zeros(1, 4, 8)
-    layer = types.SimpleNamespace(
-        compressed_states = {"indexer": a}, compression_tails = {"indexer": b}
-    )
-    assert GG._compressed_states(layer) == [a, b]
-    assert GG._compressed_states(types.SimpleNamespace()) == []
-
-
 qwen4 = pytest.importorskip("transformers.models.qwen4_moe")
 from transformers import cache_utils  # noqa: E402
 
@@ -142,6 +108,8 @@ def _compressed(layer):
 def _states(cache):
     out = []
     for layer in cache.layers:
+        # The per-layer length too: Qwen4's get_seq_length() reads layer 0, a linear layer's device counter.
+        out.append(torch.as_tensor(layer.get_seq_length()).clone().cpu())
         if type(layer) is cache_utils.LinearAttentionLayer:
             out.extend(GG._linear_states(layer))
         out.extend(_compressed(layer))

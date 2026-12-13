@@ -1119,3 +1119,37 @@ def test_replayable_allows_only_restartable_stopping_criteria():
     assert GG.replayable({"stopping_criteria": [recorder]})
     assert not GG.replayable({"stopping_criteria": [recorder, object()]})
     assert not GG.replayable({"stopping_criteria": [object()]})
+
+
+def test_linear_reason_ignores_unused_state_slots(host):
+    conv, rec = torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4)
+    layer = types.SimpleNamespace(
+        conv_states = {0: conv, 1: None, 2: None},
+        recurrent_states = {0: rec, 1: None, 2: None},
+        has_previous_state = {0: True, 1: False, 2: False},
+        is_conv_states_initialized = {0: True, 1: False, 2: False},
+        is_recurrent_states_initialized = {0: True, 1: False, 2: False},
+    )
+    assert GG._linear_reason(layer) is None
+    layer.conv_states[1] = torch.zeros(1, 2, 3)
+    layer.is_conv_states_initialized[1] = True
+    assert GG._linear_reason(layer) == "uninitialized layer"
+    layer.has_previous_state[1] = True
+    assert GG._linear_reason(layer) is None
+    empty = types.SimpleNamespace(
+        conv_states = {0: None},
+        recurrent_states = {0: None},
+        has_previous_state = {0: False},
+        is_conv_states_initialized = {0: False},
+        is_recurrent_states_initialized = {0: False},
+    )
+    assert GG._linear_reason(empty) == "uninitialized layer"
+
+
+def test_compressed_states_listed():
+    a, b = torch.zeros(1, 4, 8), torch.zeros(1, 4, 8)
+    layer = types.SimpleNamespace(
+        compressed_states = {"indexer": a}, compression_tails = {"indexer": b}
+    )
+    assert GG._compressed_states(layer) == [a, b]
+    assert GG._compressed_states(types.SimpleNamespace()) == []
