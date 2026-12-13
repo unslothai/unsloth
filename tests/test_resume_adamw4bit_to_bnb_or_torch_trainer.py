@@ -59,6 +59,7 @@ print("RESULT " + json.dumps({
     "steps": trainer.state.global_step,
     "optimizer": type(inner).__module__.split(".")[0] + "." + type(inner).__name__,
     "groups": [len(g["params"]) for g in inner.param_groups],
+    "fused": [bool(g.get("fused")) for g in inner.param_groups],
     "decay": [g["weight_decay"] for g in inner.param_groups],
     "lrs": [h["learning_rate"] for h in trainer.state.log_history if "learning_rate" in h],
     "kinds": kinds,
@@ -123,7 +124,7 @@ def _run(
 
 
 @pytest.mark.parametrize("bits", ["default", "32"])
-@pytest.mark.parametrize("optim", ["adamw_8bit", "adamw_torch"])
+@pytest.mark.parametrize("optim", ["adamw_8bit", "adamw_torch", "adamw_torch_fused"])
 def test_trainer_resume_adamw4bit_into_bnb_or_torch(tmp_path, bits, optim):
     if optim == "adamw_8bit" and not _bnb_cpu_8bit():
         pytest.skip(
@@ -138,6 +139,8 @@ def test_trainer_resume_adamw4bit_into_bnb_or_torch(tmp_path, bits, optim):
     assert got["steps"] == 4 and got["finite"], got
     want = "bitsandbytes.AdamW" if optim == "adamw_8bit" else "torch.AdamW"
     assert got["optimizer"] == want, got
+    if optim == "adamw_torch_fused":
+        assert got["fused"] == [True, True], got
     assert len(got["groups"]) == 2 and got["decay"] == [0.01, 0.0], got
     assert got["lrs"] == saved["lrs"][len(saved["lrs"]) - len(got["lrs"]) :], (saved, got)
     assert "4" not in got["kinds"], got

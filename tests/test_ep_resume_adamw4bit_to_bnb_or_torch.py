@@ -178,3 +178,66 @@ def test_ep_adamw4bit_rank_state_resumes_into_torch_adamw_across_groups(bits):
     ref_opt.step()
     for n, p in model.named_parameters():
         assert torch.equal(p.detach(), refs[n].detach()), n
+
+
+def _source_unpacked(bits):
+    # min_4bit_numel above every weight: AdamW4bit's layout without one packed slot
+    from unsloth.optimizers.adamw_4bit import AdamW4bitFromTrainer, embedding_numels
+
+    model = _Model()
+    opt = AdamW4bitFromTrainer(
+        _groups(model),
+        lr = 1e-3,
+        eps = EPS,
+        embedding_bits = bits,
+        embedding_numels = embedding_numels(model),
+        min_4bit_numel = 1 << 20,
+    )
+    g = torch.Generator().manual_seed(1)
+    for p in model.parameters():
+        p.grad = torch.randn(p.shape, generator = g)
+    opt.step()
+    return model, opt
+
+
+@pytest.mark.parametrize("kind", ["bnb", "torch"])
+@pytest.mark.parametrize("bits", [8, 32])
+def test_ep_adamw4bit_without_packed_slots_resumes(kind, bits):
+    if kind == "bnb" and not _bnb_cpu_optim():
+        pytest.skip(reason = "bitsandbytes without CPU optimizers")
+    src_model, src_opt = _source_unpacked(bits)
+    saved = src_opt.state_dict()
+    assert not any("m_codes" in s for s in saved["state"].values())
+    written = {n: _decoded(src_opt, p) for n, p in src_model.named_parameters()}
+
+    model, opt = _receiver(kind)
+    epn._load_rank_optimizer(model, opt, ".", {"optimizer": saved}, trainer = _Trainer(model))
+    _check_groups(model, opt)
+    for n, p in model.named_parameters():
+        st = opt.state[p]
+        if kind == "torch":
+            m, v = written[n]
+            assert torch.equal(st["exp_avg"], m) and torch.equal(st["exp_avg_sq"], v), n
+        else:
+            assert "state1" in st and "state2" in st, n
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+
+
+@pytest.mark.parametrize("bits", [8, 32])
+def test_ep_adamw4bit_resume_keeps_torch_amsgrad(bits):
+    src_model, src_opt = _source(bits)
+    saved = src_opt.state_dict()
+    written = {n: _decoded(src_opt, p) for n, p in src_model.named_parameters()}
+
+    model = _Model()
+    opt = torch.optim.AdamW(_groups(model), lr = 1e-3, eps = EPS, amsgrad = True, foreach = False)
+    epn._load_rank_optimizer(model, opt, ".", {"optimizer": saved}, trainer = _Trainer(model))
+    _check_groups(model, opt)
+    assert all(g["amsgrad"] is True and g["foreach"] is False for g in opt.param_groups)
+    for n, p in model.named_parameters():
+        assert torch.equal(opt.state[p]["max_exp_avg_sq"], written[n][1]), n
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert all(torch.isfinite(p).all() for p in model.parameters())

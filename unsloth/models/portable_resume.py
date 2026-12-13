@@ -1497,11 +1497,22 @@ def _remap_embedding_bits(
     return dict(state_dict, param_groups = groups)
 
 
+def _written_by_adamw_4bit(saved):
+    # Any one marks AdamW4bit, even with no packed slot (small / unstepped weights stay dense):
+    # packed codes, blockwise 8-bit beside dense moments, or only some groups at optim_bits 32.
+    from ..optimizers.cpu_offload_step import _is_q8_blockwise_entry
+
+    entries = [v for v in (saved.get("state") or {}).values() if isinstance(v, dict) and v]
+    if any("m_codes" in v and "v_codes" in v for v in entries):
+        return True
+    if any(_is_q8_blockwise_entry(v) for v in entries) and any("exp_avg" in v for v in entries):
+        return True
+    bits = [g.get("optim_bits") == 32 for g in saved.get("param_groups") or []]
+    return any(bits) and not all(bits)
+
+
 def _prepare_packed_adam(trainer, inner, saved):
-    if saved.get("dtensor") or not any(
-        isinstance(v, dict) and "m_codes" in v and "v_codes" in v
-        for v in (saved.get("state") or {}).values()
-    ):
+    if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
         return saved
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
     if not torch_adam and not _is_bnb_adam(inner):
@@ -1511,11 +1522,30 @@ def _prepare_packed_adam(trainer, inner, saved):
         saved = _remap_embedding_bits(
             trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
         )
-    if torch_adam:
-        return saved  # the torch load path already decodes packed slots
     from ..optimizers.cpu_offload_step import float_moments_of
 
-    return dict(saved, state = float_moments_of(inner, saved, dense_8bit = True))
+    state = float_moments_of(inner, saved, dense_8bit = True)
+    if not torch_adam:
+        return dict(saved, state = state)  # the torch -> bitsandbytes importer requantizes
+    from .fsdp2_bnb_optim import _align_param_group_keys
+
+    # torch load copies saved groups over live ones: keep this run's amsgrad / fused / foreach.
+    groups = [dict(g) for g in saved["param_groups"]]
+    _align_param_group_keys(inner, {"param_groups": groups})
+    if len(groups) == len(inner.param_groups):
+        for group, live in zip(groups, inner.param_groups):
+            for key in ("amsgrad", "fused", "foreach", "maximize", "capturable", "differentiable"):
+                if key in live:
+                    group[key] = live[key]
+    for group in groups:
+        if group.get("amsgrad"):
+            # A non-empty entry skips torch's state init: seed the running max from the decoded second moment.
+            for i in group["params"]:
+                entry = state.get(i)
+                if isinstance(entry, dict) and "exp_avg_sq" in entry:
+                    state[i] = dict(entry)
+                    state[i].setdefault("max_exp_avg_sq", entry["exp_avg_sq"].clone())
+    return dict(saved, state = state, param_groups = groups)
 
 
 def _adam_backend_switch(inner, state_dict):
