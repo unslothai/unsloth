@@ -658,7 +658,6 @@ def stop_lan_access(app) -> dict:
         raise RuntimeError("launch_managed")
     with _management_lock:
         _stop_address_poller_locked()
-        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
         if stop_lan_listener():
             clear_lan_listener_error()
         return lan_access_status(app)
@@ -684,20 +683,19 @@ def restart_lan_access(app, prefer_port: int | None = None) -> dict:
         status = lan_access_status(app)
         if status["managed_by"] == "launch":
             raise RuntimeError("launch_managed")
-        # can_stop ignores blocks, so check first rather than stop and then refuse to start
+        # can_stop ignores blocks; check them before stopping, not after
         if status["block_reason"] is not None:
             raise RuntimeError(status["block_reason"])
         if status["can_stop"]:
             if not stop_lan_listener():
                 raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
             clear_lan_listener_error()
-        # the shutdown hook closes the listener without this lock, and must not be undone
         if is_process_shutting_down():
             raise RuntimeError("server_shutting_down")
         return start_lan_access(app, prefer_port)
 
 
-# Binds each detected address, not 0.0.0.0 (collides with loopback); new addresses need a restart.
+# Binds each detected address, not 0.0.0.0 (collides with loopback).
 _ADDRESS_REFRESH_INTERVAL = 5.0
 _address_poller_stop: threading.Event | None = None
 _address_poller_app = None

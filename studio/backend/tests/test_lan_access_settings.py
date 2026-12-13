@@ -1869,7 +1869,6 @@ def test_run_py_wires_the_listener_into_the_server_lifecycle():
 
 @pytest.fixture
 def fake_listener(monkeypatch):
-    """A listener on 10.0.0.7:8888 whose start binds every detected address on its first port."""
     state = {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None}
     detected = ["10.0.0.7"]
     events = []
@@ -1938,7 +1937,6 @@ def test_automatic_refresh_rebinds_only_for_a_new_address_and_keeps_the_port(fak
     fake_listener.detected.append("100.64.1.8")
     assert lan_settings.refresh_automatic_lan_access(_app()) is True
     stop, (kind, port, fallback) = fake_listener.events
-    # the first port that binds anything wins, so starting from 8888 could drop the Wi-Fi URL on 8889
     assert kind == "start" and port == 8889 and 8888 in fallback
     assert fake_listener.state["addresses"] == ["10.0.0.7", "100.64.1.8"]
 
@@ -1977,7 +1975,6 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
     try:
         assert lan_settings.refresh_automatic_lan_access(_app()) is True
         assert lan_settings.refresh_automatic_lan_access(_app()) is False
-        # retried once it vanishes and comes back
         fake_listener.detected.remove("100.64.1.8")
         assert lan_settings.refresh_automatic_lan_access(_app()) is False
         fake_listener.detected.append("100.64.1.8")

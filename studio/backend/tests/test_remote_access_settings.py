@@ -569,7 +569,6 @@ def test_handoff_publishes_the_new_url_and_closes_the_old_connector_after_the_gr
     _online(old)
 
     def start(*_a, **_k):
-        # the serving connector must still be up, or the Restart response has no way back
         assert not old.stopped.is_set() and cloudflare_tunnel._active_tunnel is None
         _online(new)
         return new.url
@@ -577,7 +576,6 @@ def test_handoff_publishes_the_new_url_and_closes_the_old_connector_after_the_gr
     monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
     url = cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h")
     assert url == "http://new" and not old.stopped.is_set()
-    # a second Restart from the old tab would outlive the connector carrying it
     monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: pytest.fail())
     assert (
         cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None

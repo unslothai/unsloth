@@ -663,7 +663,6 @@ _tunnel_runtime_callback: Optional[Callable[[bool], None]] = None
 _tunnel_runtime_lock = threading.Lock()
 _tunnel_runtime_count = 0
 _tunnels_pending_stop = set()
-# Old connectors a Restart set aside; a Stop claims and stops them.
 _detached_tunnels: list = []
 _TUNNEL_OWNERS = frozenset({"launch", "settings", "colab"})
 
@@ -1023,7 +1022,6 @@ def _take_detached_locked() -> tuple:
 def handoff_studio_tunnel(
     port: int, *, admission: Tuple[int, int], origin_host: str
 ) -> Optional[str]:
-    """Replace the online tunnel; the old one serves for a grace, or comes back if the new one fails."""
     global _active_tunnel
 
     with _active_lock:
@@ -1072,7 +1070,6 @@ def _restore_detached_tunnel(tunnel) -> None:
             return
         _detached_tunnels.remove(tunnel)
         url = getattr(tunnel, "url", None)
-        # online with the old URL: the start refused before touching the state
         untouched = _tunnel_state == "online" and _tunnel_url == url
         if (
             _accepting_starts

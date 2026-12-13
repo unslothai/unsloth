@@ -478,7 +478,6 @@ export function LanAccessSection() {
               <HugeiconsIcon
                 icon={ChevronRightStandardIcon}
                 strokeWidth={2}
-                // Trims the glyph's ~5px side bearing.
                 className="-mx-1 size-3.5"
               />
             )}
