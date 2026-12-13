@@ -10473,38 +10473,33 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _torchaudio_build_matches_torch():
+    """torch and torchaudio report the same version, local tag included (2.14.1+cu126), so torchaudio's CUDA check cannot fail."""
+    try:
+        torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
+            "torch"
+        )
+        return str(torch_version) == importlib_version("torchaudio")
+    except Exception:
+        return False
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    `torchaudio._extension.utils._check_cuda_version` compares the CUDA
-    version torchaudio was BUILT against with torch's, and raises on any
-    difference:
+    torchaudio's `_check_cuda_version` raises at import when it was built against another CUDA than torch,
+    failing every import that merely reaches it (a text-only Kaggle GRPO notebook died on it). Its CUDA ops
+    really are unusable then, so the package is made absent rather than the check patched out.
 
-        RuntimeError: Detected that PyTorch and TorchAudio were compiled with
-        different CUDA versions.
-
-    That check runs at extension init, so it takes down the whole import --
-    including for callers that only ever wanted CPU-side audio I/O, and
-    including callers that never asked for torchaudio at all and merely
-    imported something that does. Measured on a Kaggle 2xT4 session running
-    `Kaggle-Muse_Glimmer_(30B)-GRPO`, a text model: it died at cell 4 on this,
-    having never reached anything to do with audio.
-
-    Same shape as `disable_torchcodec_if_broken` and for the same reason: the
-    package is present, `find_spec` says so, and the failure is at native
-    init rather than at resolution, so downstream `except ImportError`
-    handlers never get their chance. Seating the sentinel gives them one.
-
-    What this deliberately does NOT do is patch out `_check_cuda_version`.
-    The check is right -- torchaudio's CUDA ops really are unusable against a
-    different runtime -- and silencing it in place would leave those ops
-    reachable and wrong. Making the package absent is the honest version of
-    the same repair, and it is loud: the warning names both versions and the
-    wheel that would fix it.
+    A matched pair is not imported: loading libtorchaudio on every `import unsloth` is what Windows Smart App
+    Control blocks with a modal dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchaudio") is None:
+            return
+        if _torchaudio_build_matches_torch():
             return
         import torchaudio  # noqa: F401
     except ImportError:

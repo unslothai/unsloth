@@ -76,6 +76,8 @@ def _stage(monkeypatch, fresh, error):
     monkeypatch.setitem(sys.modules, "torchaudio", None)
     sys.modules.pop("torchaudio")
     monkeypatch.setattr("builtins.__import__", fake_import)
+    # Versions that do not match, so the guard has to import to find out.
+    monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", lambda: False)
 
 
 MISMATCH = RuntimeError(
@@ -118,6 +120,56 @@ def test_a_healthy_torchaudio_is_left_alone(monkeypatch, fresh):
     _stage(monkeypatch, fresh, None)
     fresh.disable_torchaudio_if_cuda_mismatched()
     assert sys.modules.get("torchaudio") is not None
+
+
+def _versions(monkeypatch, fresh, torch_version, audio_version):
+    def version(name):
+        found = {"torch": torch_version, "torchaudio": audio_version}.get(name)
+        if found is None:
+            raise fresh.PackageNotFoundError(name)
+        return found
+
+    monkeypatch.setattr(fresh, "importlib_version", version)
+    monkeypatch.setitem(sys.modules, "torch", type(sys)("torch"))
+    sys.modules["torch"].__version__ = torch_version
+
+
+@pytest.mark.parametrize(
+    "torch_version, audio_version, matches",
+    [
+        ("2.14.1+cu126", "2.14.1+cu126", True),
+        ("2.14.1+cu128", "2.14.1+cu126", False),
+        ("2.14.1", "2.14.1+cu126", False),
+        ("2.14.1+cu126", "2.14.0+cu126", False),
+        ("2.15.0.dev20261201+cu128", "2.15.0.dev20261130+cu128", False),
+        ("2.14.1+cu126", None, False),
+    ],
+)
+def test_only_an_identical_version_pair_counts_as_matched(
+    monkeypatch, fresh, torch_version, audio_version, matches
+):
+    _versions(monkeypatch, fresh, torch_version, audio_version)
+    assert fresh._torchaudio_build_matches_torch() is matches
+
+
+def test_a_matched_pair_is_never_loaded(monkeypatch, fresh):
+    """Loading libtorchaudio is what Windows Smart App Control blocks with a dialog (#22805)."""
+    real_check = fresh._torchaudio_build_matches_torch
+    _stage(monkeypatch, fresh, AssertionError("torchaudio was imported"))
+    _versions(monkeypatch, fresh, "2.14.1+cu126", "2.14.1+cu126")
+    monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", real_check)
+    fresh.disable_torchaudio_if_cuda_mismatched()
+    assert "torchaudio" not in sys.modules
+
+
+def test_a_mismatched_pair_still_runs_the_import_check(monkeypatch, fresh):
+    real_check = fresh._torchaudio_build_matches_torch
+    _stage(monkeypatch, fresh, MISMATCH)
+    _versions(monkeypatch, fresh, "2.14.1+cu128", "2.14.1+cu126")
+    monkeypatch.setattr(fresh, "_torchaudio_build_matches_torch", real_check)
+    with pytest.warns(UserWarning, match = "torchaudio cannot initialise"):
+        fresh.disable_torchaudio_if_cuda_mismatched()
+    assert sys.modules.get("torchaudio", "missing") is None
 
 
 def test_an_absent_torchaudio_is_not_invented(monkeypatch, fresh):
