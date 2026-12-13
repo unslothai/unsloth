@@ -279,3 +279,44 @@ def test_chunked_processor_stays_routable():
     pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
     from core.inference import diffusion_int8_attention_dispatch as D
     assert D._calls_dispatch(chunks._processor_class()())
+
+
+def test_processor_keeps_chunks_after_a_failed_int8_launch(monkeypatch):
+    torch = pytest.importorskip("torch")
+    module = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    from core.inference import diffusion_int8_attention as I8
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    native = []
+
+    def record(q, k, v, **kw):
+        native.append(q.shape[1])
+        return q.new_zeros((*q.shape[:-1], v.shape[-1]))
+
+    def launch_fails(*a, **k):
+        raise RuntimeError("injected launch failure")
+
+    monkeypatch.delenv(chunks.INT8_FULL_QUERY_ENV, raising = False)
+    monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(D, "_STATE", {**D._STATE, "original": record})
+    monkeypatch.setattr(I8, "_call_route", lambda q, k, v: (None, 0, "triton", {}))
+    monkeypatch.setattr(I8, "_verified_at", lambda *a: True)
+    monkeypatch.setattr(I8, "_fallback_card", lambda *a: False)
+    monkeypatch.setattr(I8, "_uses_long", lambda *a: False)
+    monkeypatch.setattr(I8, "_vblk_applies", lambda *a: False)
+    monkeypatch.setattr(I8, "_run", launch_fails)
+    monkeypatch.setattr(I8, "native_attention", lambda q, k, v, scale = None: record(q, k, v))
+    monkeypatch.setattr(I8, "_BROKEN", set())
+    monkeypatch.setattr(module, "dispatch_attention_fn", D.routed_dispatch_attention_fn)
+    monkeypatch.setattr(chunks, "_can_chunk", lambda *a: True)
+    attn = module.QwenImage21Attention(dim = 16, heads = 2, dim_head = 8)
+    patched = chunks._processor_class()()
+    patched._attention_backend = D.Int8Route(
+        None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024}
+    )
+    D._DECISIONS.clear()
+    with torch.inference_mode():
+        patched(attn, torch.randn(1, 1100, 16))
+    D._DECISIONS.clear()
+    # the failed kernel's fallback is the processor's own 512-row chunks, not SDPA on the whole query
+    assert native == [512, 512, 76]
