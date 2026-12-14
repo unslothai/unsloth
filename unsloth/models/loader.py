@@ -716,7 +716,32 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _output_vocab_rows(output):
+    """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
+    if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
+        output, "_parameters", {}
+    ):
+        out_features = getattr(output, "out_features", None)
+        if isinstance(out_features, int):
+            return out_features
+    return output.weight.shape[0]
+
+
 def _resize_vocab(model, new_size):
+    try:
+        getter = getattr(model, "get_output_embeddings", None)
+        output = getter() if callable(getter) else None
+    except Exception:
+        output = None
+    if (
+        output is not None
+        and getattr(output, "_unsloth_packed_lm_head", False)
+        and new_size != getattr(output, "out_features", None)
+    ):
+        # Densify once: resize_token_embeddings reads `.weight` repeatedly.
+        densify = getattr(output, "unsloth_densify", None)
+        if callable(densify):
+            densify(reason = "resizing the vocabulary needs a dense lm_head")
     model.resize_token_embeddings(new_size)
     # resize_token_embeddings rebuilds the embedding and drops _hf_hook, so this is the last module swap of all, after every repair above.
     try:
@@ -737,15 +762,17 @@ def _resize_vocab(model, new_size):
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    if rows is None:
+        return False
     try:
         current = model.get_input_embeddings().weight.shape[0]
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
-            current = min(current, output.weight.shape[0])
+            current = min(current, _output_vocab_rows(output))
     except Exception:
         return False
-    if rows is None or rows <= current:
+    if rows <= current:
         return False
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
