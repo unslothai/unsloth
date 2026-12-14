@@ -16245,6 +16245,13 @@ class VideoBackend:
                 from .video_minimax_h3_rowmod import install as install_h3_row_mod
                 if install_h3_row_mod(getattr(pipe, denoiser_component, None), logger = logger):
                     speed_optims += ("h3_row_mod",)
+            # Uncompiled FP8 Linears: 1-launch bit-exact per-row Triton quant + direct _scaled_mm, as H3-Image does.
+            if effective_speed != SPEED_OFF and "compiled" not in speed_optims:
+                from . import diffusion_fp8_row_quant as fp8_row_quant
+                if fp8_row_quant.install(
+                    getattr(pipe, denoiser_component, None), device = device, logger = logger
+                ):
+                    speed_optims += ("fp8_row_quant",)
         except Exception as exc:  # noqa: BLE001 -- optimisation only, never fail a load
             logger.warning("video.h3_speed_optims failed, continuing unoptimised: %s", exc)
         # Must precede the first forward and any graph capture.
