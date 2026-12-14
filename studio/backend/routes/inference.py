@@ -50921,6 +50921,7 @@ async def anthropic_messages(
         requested_studio_tools
         and not _has_client_tool
         and payload.enable_tools is not False
+        and anthropic_tool_choice_to_openai(payload.tool_choice) != "none"
         and get_tool_policy() is False
     ):
         raise HTTPException(

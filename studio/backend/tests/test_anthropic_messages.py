@@ -4770,6 +4770,17 @@ class TestAnthropicMessagesToolRouting:
         _drive(anthropic_messages(payload, request = None, current_subject = "t"))
         assert backend.calls[0][0] == "plain"
 
+    def test_disable_tools_policy_keeps_tool_choice_none_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            tool_choice = {"type": "none"},
+            tools = [{"type": "web_search_20250305", "name": "web_search"}],
+        )
+
+        _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert backend.calls[0][0] == "plain"
+
     @pytest.mark.parametrize(
         "tool_type", ["web_search_20250305", "web_search_20260209", "web_search_20260318"]
     )
