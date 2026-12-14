@@ -119,11 +119,10 @@ export function resolveUiProviderTypeFromConfig(
   if (configProviderType === "gemini" && isVertexBaseUrl(configBaseUrl)) {
     return "vertex";
   }
-  if (
-    configProviderType === LEGACY_CUSTOM_PROVIDER_TYPE &&
-    (configDisplayName ?? "").trim().toLowerCase() === "sglang"
-  ) {
-    return "sglang";
+  if (configProviderType === LEGACY_CUSTOM_PROVIDER_TYPE) {
+    const name = (configDisplayName ?? "").trim().toLowerCase();
+    if (name === "sglang") return "sglang";
+    if (name === "rapid-mlx") return "rapid_mlx";
   }
   if (configProviderType !== CUSTOM_BACKEND_PROVIDER_TYPE) {
     return configProviderType;

@@ -14,6 +14,12 @@ test("the local tools note no longer names Docs", () => {
   assert.match(dialog, /Search, Tools and MCP run on this machine/);
 });
 
+test("Rapid-MLX gets a local model listing hint and accepts a URL without /v1", () => {
+  const dialog = read("features/chat/chat-providers-dialog.tsx");
+  assert.match(dialog, /rapid_mlx: \{\s*title: "No Rapid-MLX models found\."/);
+  assert.match(dialog, /function shouldAppendOpenAiVersionPath[^}]+providerType === "rapid_mlx"/);
+});
+
 test("a new vLLM or SGLang connection points at Unsloth's own engine", () => {
   const dialog = read("features/chat/chat-providers-dialog.tsx");
   assert.match(

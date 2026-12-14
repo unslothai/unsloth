@@ -323,6 +323,11 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure the SGLang server is running, then reload — or enter model IDs manually below.",
     },
+    rapid_mlx: {
+      title: "No Rapid-MLX models found.",
+      description:
+        "Ensure the Rapid-MLX server is running, then reload — or enter model IDs manually below.",
+    },
     vllm: {
       title: "No vLLM models found.",
       description:
@@ -354,6 +359,7 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
     providerType === "sglang" ||
+    providerType === "rapid_mlx" ||
     providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
   );
