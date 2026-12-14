@@ -195,7 +195,8 @@ def is_unfinished_hf_local_dir(path: str) -> bool:
         root = Path(path)
         # An unreadable subfolder may hold a finished file: keep the folder local then.
         for current, dirs, files in os.walk(root, onerror = _raise_oserror):
-            if files:
+            # os.walk does not follow a linked subfolder, so it may hold the finished model.
+            if files or any(os.path.islink(os.path.join(current, d)) for d in dirs):
                 return False
             if Path(current) == root:
                 # hf keeps its .incomplete parts and metadata here, never the model itself.

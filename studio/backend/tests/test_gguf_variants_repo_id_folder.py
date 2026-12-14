@@ -153,3 +153,18 @@ def test_an_unreadable_subfolder_keeps_the_folder_local(tmp_path, monkeypatch):
         assert is_unfinished_hf_local_dir(REPO) is False
     finally:
         locked.chmod(0o700)
+
+
+def test_a_linked_subfolder_keeps_the_folder_local(tmp_path, monkeypatch):
+    from utils.paths import is_unfinished_hf_local_dir
+
+    monkeypatch.chdir(tmp_path)
+    folder = _cancelled_local_dir_download(tmp_path)
+    checkpoint = tmp_path / "elsewhere" / "checkpoint"
+    checkpoint.mkdir(parents = True)
+    (checkpoint / "model.safetensors").write_bytes(b"x")
+    try:
+        (folder / "checkpoint").symlink_to(checkpoint, target_is_directory = True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert is_unfinished_hf_local_dir(REPO) is False
