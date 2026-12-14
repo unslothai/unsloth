@@ -8415,6 +8415,7 @@ def _frame_index_video(
     width = 256,
     height = 64,
     bar = 4,
+    container = "mp4",
 ):
     """Frame index is a bar position, since grey levels collide under limited-range YUV."""
     av = pytest.importorskip("av")
@@ -8422,7 +8423,7 @@ def _frame_index_video(
     import io
 
     buf = io.BytesIO()
-    with av.open(buf, mode = "w", format = "mp4") as out:
+    with av.open(buf, mode = "w", format = container) as out:
         video = out.add_stream("libx264", rate = fps)
         video.width, video.height = width, height
         video.pix_fmt = "yuv420p"
@@ -8447,6 +8448,57 @@ def _decoded_frame_index(image, width = 256):
     lit = np.flatnonzero(columns > columns.max() / 2)
     assert lit.size, "no bar found in the decoded frame"
     return int(round(lit[0] * width / plane.shape[1]))
+
+
+@pytest.mark.parametrize("start", [0.0, 0.5])
+def test_h3_reference_video_trim_matches_whole_clip_on_a_millisecond_clock(start, monkeypatch):
+    import base64
+
+    import numpy as np
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = base64.b64decode(_offset_audio_reference_video_data_url().split(",", 1)[1])
+    whole, audio, sr = decode_h3_reference_video(blob)
+    frames, trimmed, rate = decode_h3_reference_video(
+        blob, trim_start_seconds = start, trim_end_seconds = start + 2
+    )
+    offset = round(start * 24)
+    assert [_decoded_frame_index(frame, width = 128) for frame in frames] == list(
+        range(offset, offset + 48)
+    )
+    assert [frame.tobytes() for frame in frames] == [
+        frame.tobytes() for frame in whole[offset : offset + 48]
+    ]
+    assert sr == rate
+    np.testing.assert_array_equal(trimmed, audio[round(start * sr) : round((start + 2) * sr)])
+
+
+@pytest.mark.parametrize("start", [None, 0.5, 0.51])
+def test_h3_reference_video_matching_30_and_24_fps_boundaries(start, monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = _frame_index_video(seconds = 4, fps = 30, container = "matroska")
+    bounds = {} if start is None else dict(trim_start_seconds = start, trim_end_seconds = start + 2)
+    frames, _, _ = decode_h3_reference_video(blob, **bounds)
+    count = 96 if start is None else 48
+    expected = [int(((start or 0) + i / 24) * 30 + 1e-6) for i in range(count)]
+    assert [_decoded_frame_index(frame) for frame in frames] == expected
+
+
+def test_h3_reference_video_trim_just_before_a_frame_keeps_the_previous_picture(monkeypatch):
+    import base64
+
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = base64.b64decode(_offset_audio_reference_video_data_url().split(",", 1)[1])
+    # A blanket half-tick tolerance would pick frame 12 at 0.500 s too soon.
+    frames, _, _ = decode_h3_reference_video(
+        blob, trim_start_seconds = 0.4999, trim_end_seconds = 2.4999
+    )
+    assert _decoded_frame_index(frames[0], width = 128) == 11
 
 
 def test_h3_reference_video_ordinal_fallback_selects_the_same_frames_as_timestamps():

@@ -9928,6 +9928,12 @@ _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
 _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+# unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
+_GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
+_MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
+# unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
+_GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
+_SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -9956,15 +9962,24 @@ def _cuda_pin_env(
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}
-    if (
+    gemma_q8_mtp = (
         gemma4
-        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
-        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
         and _extra_args_requests_mtp(cmd, env)
         and _extra_args_n_parallel(cmd, env) == 1
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+    )
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_Q8_SPLIT_D_ENV, switch_env) != "off"
+        and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
     ):
         added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_EARLY_FA_MASK_ENV, switch_env) != "off"
+        and _SCHED_EARLY_FA_MASK_ENV not in env
+    ):
+        added[_SCHED_EARLY_FA_MASK_ENV] = "1"
     if (
         qwen4
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
@@ -9972,7 +9987,80 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_DOWN_DMA_ENV, switch_env) != "off"
+        and _MOE_CACHE_GEMMA_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
     return {**env, **added} if added else None
+
+
+# Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
+# beta/gate and #665 HC post-norm; #663 GDN pending rows for MTP2 (read by libllama's graph and the backend).
+# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201). Kill switch: UNSLOTH_QWEN4_VK_FUSIONS=0.
+_QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
+_VK_QWEN4_FUSION_ENVS = (
+    "GGML_VK_HC_DOWN_SILU",
+    "GGML_VK_QK_RMS_PAIR",
+    "GGML_VK_GDN_BETA_GATE",
+    "GGML_VK_HC_POST_NORM",
+)
+_VK_GDN_PENDING_ENV = "GGML_VK_GDN_PENDING"
+
+
+def _vk_pin_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    lib_dir: Path,
+    devices: Sequence[dict],
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
+    inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
+    build whose libraries lack any of the switches gets none of them."""
+    name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
+    if (
+        _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
+        or len(devices) != 1
+        or devices[0].get("index") != 0
+        or not devices[0].get("type_known")
+        or devices[0].get("is_igpu") is not False
+        or "R9700" not in name
+        or "RADV GFX1201" not in name
+        or _extra_args_main_device(cmd) != "Vulkan0"
+        or _extra_args_n_parallel(cmd, env) != 1
+        or any(
+            flag in cmd
+            for flag in ("--kv-unified", "--moe-cache-mib", "--cache-type-k", "--cache-type-v")
+        )
+        # Server options inherited outside argv can change KV, placement or speculation.
+        or any(k.startswith("LLAMA_ARG_") for k in env)
+        or "GGML_BACKEND_PATH" in env
+        or any(k.startswith("GGML_VK_") and k != "GGML_VK_VISIBLE_DEVICES" for k in env)
+    ):
+        return None
+    kinds = _accumulated_spec_types(cmd, env)
+    keys = _VK_QWEN4_FUSION_ENVS
+    if kinds in ({"draft-mtp"}, {"mtp"}):
+        if _extra_args_spec_draft_n_max(cmd) != 2:
+            return None
+        keys += (_VK_GDN_PENDING_ENV,)
+    elif kinds and kinds != {"none"}:
+        return None
+    # Every switch must be in the selected build's own libraries: an older prebuilt stays unchanged.
+    # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
+    checks = [(("libggml-vulkan.so",), key) for key in keys]
+    if _VK_GDN_PENDING_ENV in keys:
+        checks.append((_LLAMA_LIB_GLOBS[:1], _VK_GDN_PENDING_ENV))
+    if not all(
+        _lib_dir_matches(lib_dir, globs, re.compile(re.escape(key.encode()) + b"\0"))
+        for globs, key in checks
+    ):
+        return None
+    return {**env, **dict.fromkeys(keys, "1")}
 
 
 _INKLING_CPU_NGRAM_ENV = "UNSLOTH_INKLING_CPU_NGRAM"
@@ -42659,7 +42747,49 @@ class LlamaCppBackend:
                                 ", ".join(
                                     f"{k}=1"
                                     for k in sorted(set(_pin_env) - set(env))
-                                    if k.startswith("GGML_CUDA_")
+                                    if k.startswith(
+                                        (
+                                            "GGML_CUDA_",
+                                            _MOE_CACHE_GEMMA_DMA_ENV,
+                                            _SCHED_EARLY_FA_MASK_ENV,
+                                        )
+                                    )
+                                ),
+                            )
+                        _vk_env = (
+                            _vk_pin_env(
+                                run_cmd,
+                                _attempt_env,
+                                lib_dir = _llama_lib_dir(binary),
+                                devices = self._run_vulkan_probe(binary),
+                            )
+                            if (
+                                sys.platform.startswith("linux")
+                                and not _spawn_cpu_only
+                                and not label
+                                and not _spawn_attempt
+                                and not extra_args
+                                and not _user_named_batch
+                                and full_offload_tuning_active
+                                and _fit_devices == 1
+                                and len(_detected_gpus or ()) == 1
+                                and self._architecture == "qwen4exp"
+                                and self._n_experts == 256
+                                and self._expert_used_count == 8
+                                and "qwen4-35b-a3b-ud-q4_k_xl"
+                                in os.path.basename(model_path or "").lower()
+                                and self._is_vulkan_backend(binary)
+                            )
+                            else None
+                        )
+                        if _vk_env is not None:
+                            _attempt_env = _vk_env
+                            logger.info(
+                                "Vulkan pins: %s.",
+                                ", ".join(
+                                    f"{k}=1"
+                                    for k in sorted(set(_vk_env) - set(env))
+                                    if k.startswith("GGML_VK_")
                                 ),
                             )
                         logger.info(
