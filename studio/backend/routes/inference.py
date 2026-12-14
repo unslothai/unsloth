@@ -50917,7 +50917,12 @@ async def anthropic_messages(
     from state.tool_policy import get_tool_policy, tools_off_message
 
     # A plain reply would pose as the tool's output (the agent shows it as search results).
-    if requested_studio_tools and not _has_client_tool and get_tool_policy() is False:
+    if (
+        requested_studio_tools
+        and not _has_client_tool
+        and payload.enable_tools is not False
+        and get_tool_policy() is False
+    ):
         raise HTTPException(
             status_code = 400,
             detail = anthropic_error_body(
