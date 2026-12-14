@@ -680,3 +680,60 @@ def test_gate_does_not_preload_torch_on_a_cuda_or_cpu_build(monkeypatch):
 
 def test_gate_survives_the_torch_preload_raising(monkeypatch):
     assert _gate_imports(monkeypatch, rocm = True, torch_raises = True) == ["torch", "triton"]
+
+
+def test_stray_vcinstalldir_without_vctoolsversion_is_cleared_and_user_site_tcc_found(
+    tmp_path, monkeypatch
+):
+    import sysconfig
+
+    monkeypatch.delenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("INCLUDE", raising = False)
+    monkeypatch.delenv("VCToolsVersion", raising = False)
+    monkeypatch.setenv("VCINSTALLDIR", r"C:\stale\VC\\")
+
+    # Reproduce triton-windows < #64: find_msvc_winsdk raises TypeError when VCINSTALLDIR is set without VCToolsVersion.
+    wu = types.ModuleType("triton.windows_utils")
+
+    def _find_msvc_winsdk():
+        if os.environ.get("VCINSTALLDIR") and not os.environ.get("VCToolsVersion"):
+            raise TypeError("expected str, bytes or os.PathLike object, not NoneType")
+        return ([], [], [])
+
+    wu.find_msvc_winsdk = _find_msvc_winsdk
+    monkeypatch.setitem(sys.modules, "triton.windows_utils", wu)
+    monkeypatch.setattr(_msvc_env, "_needs_msvc_headers", lambda: True)
+    monkeypatch.setattr(_msvc_env, "_compiles_a_trivial_translation_unit", lambda cc, d: None)
+
+    # Default: stray VCINSTALLDIR is cleared so discovery runs and returns [] instead of failing open as None.
+    assert _msvc_env._triton_include_dirs() == []
+    assert "VCINSTALLDIR" not in os.environ
+    assert _msvc_env._crt_headers_reachable() is False
+
+    # Kill switch preserves old behavior.
+    monkeypatch.setenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, "0")
+    monkeypatch.setenv("VCINSTALLDIR", r"C:\stale\VC\\")
+    assert _msvc_env._triton_include_dirs() is None
+    assert "VCINSTALLDIR" in os.environ
+
+    # User-site tcc.exe next to triton.runtime.build.__file__ is found even when platlib has none.
+    monkeypatch.delenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV)
+    user_runtime = tmp_path / "user_site" / "triton" / "runtime"
+    (user_runtime / "tcc").mkdir(parents = True)
+    tcc_file = user_runtime / "tcc" / "tcc.exe"
+    tcc_file.write_bytes(b"")
+    fake_build = types.ModuleType("triton.runtime.build")
+    fake_build.__file__ = str(user_runtime / "build.py")
+    fake_runtime = types.ModuleType("triton.runtime")
+    fake_runtime.build = fake_build
+    fake_triton = types.ModuleType("triton")
+    fake_triton.runtime = fake_runtime
+    monkeypatch.setitem(sys.modules, "triton", fake_triton)
+    monkeypatch.setitem(sys.modules, "triton.runtime", fake_runtime)
+    monkeypatch.setitem(sys.modules, "triton.runtime.build", fake_build)
+    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path / "empty_platlib"))
+
+    assert _msvc_env._bundled_tcc() == str(tcc_file)
+    monkeypatch.setenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, "0")
+    assert _msvc_env._bundled_tcc() is None

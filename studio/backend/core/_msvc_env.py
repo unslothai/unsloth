@@ -11,6 +11,18 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# ``0``: keep stock Windows Triton discovery without sanitizing stray VCINSTALLDIR or probing build-adjacent tcc.exe.
+TRITON_TOOLCHAIN_FIX_ENV = "UNSLOTH_WINDOWS_TRITON_TOOLCHAIN_FIX"
+
+
+def _toolchain_fix_enabled() -> bool:
+    return (os.environ.get(TRITON_TOOLCHAIN_FIX_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
 
 def _headers_complete(dirs) -> bool:
     """`stdlib.h` alone is a standalone SDK: its ucrt pulls in `vcruntime.h` from the VC toolset,
@@ -32,11 +44,38 @@ def _triton_include_dirs() -> list | None:
     would otherwise read as "no headers" and disable torch.compile on a machine with Visual Studio."""
     try:
         from triton.windows_utils import find_msvc_winsdk  # noqa: PLC0415
-        _, inc_dirs, _ = find_msvc_winsdk()
     except Exception:  # noqa: BLE001
         logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
         return None
-    return list(inc_dirs)
+    try:
+        _, inc_dirs, _ = find_msvc_winsdk()
+        return list(inc_dirs)
+    except TypeError:
+        # triton-windows < #64 raises TypeError when VCINSTALLDIR is set without VCToolsVersion.
+        if (
+            _toolchain_fix_enabled()
+            and os.environ.get("VCINSTALLDIR")
+            and not os.environ.get("VCToolsVersion")
+        ):
+            stale = os.environ.pop("VCINSTALLDIR", None)
+            logger.warning(
+                "Cleared stray VCINSTALLDIR (%s) without VCToolsVersion so Triton MSVC/WinSDK discovery can run",
+                stale,
+            )
+            try:
+                _, inc_dirs, _ = find_msvc_winsdk()
+                return list(inc_dirs)
+            except Exception:  # noqa: BLE001
+                logger.debug(
+                    "Triton's MSVC/WinSDK discovery failed after clearing VCINSTALLDIR",
+                    exc_info = True,
+                )
+                return None
+        logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
+        return None
+    except Exception:  # noqa: BLE001
+        logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
+        return None
 
 
 def _triton_finds_crt_headers() -> bool | None:
@@ -145,7 +184,19 @@ def _compiles_a_trivial_translation_unit(cc: str, inc_dirs) -> bool | None:
 
 
 def _bundled_tcc() -> str | None:
+    if _toolchain_fix_enabled():
+        # Prefer the tcc.exe bundled beside triton.runtime.build (handles user-site / editable installs).
+        try:
+            from triton.runtime import build  # noqa: PLC0415
+            build_file = getattr(build, "__file__", None)
+            if build_file:
+                candidate = os.path.join(os.path.dirname(build_file), "tcc", "tcc.exe")
+                if os.path.isfile(candidate):
+                    return candidate
+        except Exception:  # noqa: BLE001
+            pass
     import sysconfig  # noqa: PLC0415
+
     path = os.path.join(sysconfig.get_path("platlib"), "triton", "runtime", "tcc", "tcc.exe")
     return path if os.path.isfile(path) else None
 
