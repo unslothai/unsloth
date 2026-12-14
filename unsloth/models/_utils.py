@@ -6914,6 +6914,9 @@ def _unsloth_fp16_amp_init_scale(trainer):
         return None
     if getattr(scaler, "_scale", None) is not None or not getattr(scaler, "_enabled", True):
         return None
+    # Resumed run: _load_scaler already restored the checkpoint's scale, which may itself be 2**16.
+    if int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0) > 0:
+        return None
     if float(getattr(scaler, "_init_scale", 0.0)) != _TORCH_DEFAULT_INIT_SCALE:
         return None
     try:

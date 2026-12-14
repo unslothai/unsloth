@@ -126,6 +126,24 @@ def test_explicit_user_settings_respected():
     assert sc.get_scale() == 2.0**16
 
 
+def test_resumed_checkpoint_scale_kept():
+    ns = _load()
+    saved = _scaler()
+    saved.scale(torch.ones(()))
+    sc = _scaler()
+    sc.load_state_dict(saved.state_dict())
+    tr = _trainer(sc)
+    tr.state = types.SimpleNamespace(global_step = 500)
+    assert ns[_NAME](tr) is None
+    sc.scale(torch.ones(()))
+    assert sc.get_scale() == 2.0**16
+    # A fresh run at step 0 still starts lower.
+    sc = _scaler()
+    tr = _trainer(sc)
+    tr.state = types.SimpleNamespace(global_step = 0)
+    assert ns[_NAME](tr) == ns["_FP16_AMP_DEFAULT_INIT_SCALE"]
+
+
 def test_deepspeed_fsdp_and_subclasses_untouched():
     ns = _load()
     for dist in (DistributedType.DEEPSPEED, DistributedType.FSDP):
