@@ -45,7 +45,9 @@ export function useCharacterReplyText(text: string): string {
   const trimIncomplete = useCharacterPreferences((s) => s.trimIncomplete);
   const collapseBlankLines = useCharacterPreferences((s) => s.collapseBlankLines);
   const finished = useAuiState(({ message }) => message.status?.type !== "running");
+  const thread = useCharacterChat();
   if (!speakerName || !isTextPart(aui)) return text;
+  if (thread?.soloAssistant) return stripSpeakerPrefix(text, speakerName);
   const shown = tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName));
   // A reply still streaming is never trimmed: its last sentence is not done yet.
   return cleanReplyText(shown, { collapseBlankLines, trimIncomplete: trimIncomplete && finished });
@@ -175,6 +177,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
               name: speaker.name,
               hasAvatar: Boolean(character?.hasAvatar),
               avatarRev: character?.avatarRev ?? 0,
+              assistant: character?.assistant,
             }}
             label={character && thread ? t("characters.chat.showOnStage", { name: speaker.name }) : speaker.name}
             className={portraitClass}

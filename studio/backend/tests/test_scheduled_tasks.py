@@ -2582,6 +2582,15 @@ def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
             {"enable_thinking": True, "reasoning_effort": "max"},
         ),
         ({"supports_reasoning": False}, "highest", {}),
+        (
+            {
+                "reasoning_style": "reasoning_effort",
+                "reasoning_effort_levels": ["low", "medium", "high"],
+            },
+            "xhigh",
+            {"reasoning_effort": "high"},
+        ),
+        ({}, "max", {"enable_thinking": True}),
     ],
 )
 def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):
@@ -2605,7 +2614,7 @@ def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
     assert scheduler_module._reasoning_fields("xhigh", True) == {"reasoning_effort": "xhigh"}
     assert scheduler_module._reasoning_fields(
         "medium", False, reasoning_flags(reasoning_style = "reasoning_effort")
-    ) == {"enable_thinking": True, "reasoning_effort": "medium"}
+    ) == {"reasoning_effort": "medium"}
 
 
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
