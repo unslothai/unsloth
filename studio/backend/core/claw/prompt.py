@@ -181,7 +181,11 @@ def _call_arguments(part: dict) -> str:
     return json.dumps(args if isinstance(args, dict) else {}, ensure_ascii = False)
 
 
-def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
+def _assistant_messages(
+    content: Any,
+    counter: list[int],
+    metadata: Optional[dict] = None,
+) -> list[dict]:
     """A saved assistant message as OpenAI messages: each tool round as an assistant message with
     tool_calls followed by its tool results, then the final text. Nothing is clipped here: Studio
     fits the request to the served window with its own token budgets and compaction.
@@ -189,11 +193,18 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
     Replaying what tools really ran keeps a local model calling tools; text-only history teaches it
     to answer "done" without them.
     """
+    from core.scheduled_tasks.scheduler import _REPLAY_LEDGERS
+
     out: list[dict] = []
     pending_text: list[str] = []
     reasoning: list[str] = []
     calls: list[dict] = []
     results: list[dict] = []
+    # A round's native reasoning items (OpenAI Responses, Codex), saved under its first call.
+    ledgers = {
+        key: ((metadata or {}).get(name) or {}).get("byToolCall") or {}
+        for key, name in _REPLAY_LEDGERS.items()
+    }
 
     def message(**fields) -> dict:
         # As Chat replays it; Studio forwards it only to backends that want it back.
@@ -205,7 +216,18 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
     def flush_round() -> None:
         nonlocal calls, results
         if calls:
-            out.append(message(content = strip_tool_notes("\n".join(pending_text)), tool_calls = calls))
+            fields: dict = {
+                "content": strip_tool_notes("\n".join(pending_text)),
+                "tool_calls": calls,
+            }
+            extra = {
+                key: items
+                for key, by_call in ledgers.items()
+                if (items := next((by_call[c["id"]] for c in calls if c["id"] in by_call), None))
+            }
+            if extra:
+                fields["extra_content"] = extra
+            out.append(message(**fields))
             out.extend(results)
             pending_text.clear()
         calls, results = [], []
@@ -225,16 +247,15 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
             # The stored id, as Studio's chat replays it; Studio maps it back for local models.
             call_id = str(part.get("toolCallId") or f"call_{counter[0]}")
             arguments = _call_arguments(part)
-            calls.append(
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": str(part.get("toolName") or "tool"),
-                        "arguments": arguments,
-                    },
-                }
-            )
+            call = {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": str(part.get("toolName") or "tool"), "arguments": arguments},
+            }
+            # A provider's per-call replay data, such as Gemini's thought signature.
+            if isinstance(part.get("extra_content"), dict):
+                call["extra_content"] = part["extra_content"]
+            calls.append(call)
             results.append(
                 {
                     "role": "tool",
@@ -272,7 +293,9 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
                 turns.append({"role": "user", "content": text})
         elif role == "assistant":
             if with_tools:
-                replay = _assistant_messages(message.get("content"), counter)
+                replay = _assistant_messages(
+                    message.get("content"), counter, message.get("metadata")
+                )
             else:
                 text = strip_tool_notes(_text_of(message.get("content")))
                 replay = [{"role": "assistant", "content": text}] if text else []

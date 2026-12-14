@@ -757,6 +757,29 @@ def test_reasoning_is_replayed_with_its_tool_round():
     }
 
 
+def test_provider_replay_data_goes_back_with_its_tool_round():
+    """What Studio saved for replay returns as Chat sends it: a call's own extra_content (Gemini's
+    thought signature) and the round's native reasoning items (OpenAI Responses, Codex)."""
+    signature = {"google": {"thought_signature": "sig-1"}}
+    items = [{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"}]
+    parts = [
+        {
+            "type": "tool-call",
+            "toolCallId": "c1",
+            "toolName": "terminal",
+            "args": {"command": "ls"},
+            "result": "a.txt",
+            "extra_content": signature,
+        },
+        {"type": "text", "text": "One file."},
+    ]
+    metadata = {"openaiResponsesReasoning": {"byToolCall": {"c1": items}}}
+    first = prompt._assistant_messages(parts, [0], metadata)[0]
+    assert first["tool_calls"][0]["extra_content"] == signature
+    assert first["extra_content"] == {"openai_responses_reasoning": items}
+    assert "extra_content" not in prompt._assistant_messages(parts, [0])[0]
+
+
 def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
     """A passing UNSLOTH_CLAW_TELEGRAM_API_BASE applies to this run only, never to claw.json."""
     from core.claw import service
