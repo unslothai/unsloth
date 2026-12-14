@@ -2887,6 +2887,12 @@ def get_chat_template(
     _, tokenizer = patch_tokenizer(model = None, tokenizer = tokenizer)
     tokenizer.padding_side = old_padding_side
 
+    # ChatML has no BOS of its own. Where plain encodes prepend one (Mistral v0.3), the SFT text got <s>
+    # but apply_chat_template(tokenize = True) and vLLM encode without special tokens and did not. Emit it
+    # from the template so both match; SFT prep and the GGUF export already drop the automatic second one.
+    if type_chat_template == "chatml" and "bos_token" not in chat_template and _prepends_bos(tokenizer):
+        chat_template = "{{ bos_token }}" + chat_template
+
     # If not normal HF, we add a check to make old templates work
     if mapping != {"role" : "role", "content" : "content", "user" : "user", "assistant" : "assistant"}:
         role, content, user, assistant = (
