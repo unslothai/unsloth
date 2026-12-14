@@ -42,7 +42,7 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   assert.match(submenu, /<SkillsMenuBody onManage=\{onManage\} onEnable=\{\(\) => setSkillsOn\(true\)\} \/>/);
   assert.match(PILL, /<SkillsMenuBody\s+onManage=/);
   for (const source of [THREAD, SHARED]) {
-    assert.match(source, /skills: <PlusSkillsSubmenu onManage=\{\(\) => setSkillsDialogOpen\(true\)\} \/>,/);
+    assert.match(source, /skills: <PlusSkillsSubmenu onManage=\{\(\) => afterPlusPanelCloses\(\(\) => setSkillsDialogOpen\(true\)\)\} \/>,/);
   }
 });
 

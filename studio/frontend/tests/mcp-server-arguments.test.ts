@@ -444,7 +444,7 @@ test("MCP configuration remains reachable when the loaded model lacks tools", ()
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*setDialogOpen\(true\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openDialog\(\(\) => setDialogOpen\(true\)\);/,
   );
 });
 

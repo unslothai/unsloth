@@ -53,6 +53,21 @@ export function PlusMenuSection({ children }: { children: ReactNode }) {
   );
 }
 
+let afterClose: (() => void) | null = null;
+
+/** Opens a dialog from a panel row once the panel has gone. Opened at once, it loses focus: the
+    closing panel takes it back when the dialog lands under the pointer (Radix onItemLeave). */
+export function afterPlusPanelCloses(open: () => void): void {
+  afterClose = open;
+}
+
+/** The panel hosts' onCloseAutoFocus: the panel has unmounted, so a queued dialog can open. */
+export function runAfterPlusPanelCloses(): void {
+  const open = afterClose;
+  afterClose = null;
+  open?.();
+}
+
 const PLUS_SUB_CLASS =
   "unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub";
 const InPlusSub = createContext(false);
@@ -103,7 +118,7 @@ export function PlusSubContent({
 }
 
 export function PlusMenuNoResults({ query }: { query: string }) {
-  return <div className="plus-menu-empty">No features match "{query}"</div>;
+  return <div className="plus-menu-empty">No results for "{query}"</div>;
 }
 
 export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
@@ -129,10 +144,10 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   tools: "Run code and call tools",
   images: "Generate and edit images",
   deepResearch: "Get a detailed, cited report",
-  chatWithFiles: "Ask questions about your documents",
+  chatWithFiles: "RAG over your documents",
   browserUse: "Let the model drive a browser",
   computerUse: "Let the model use your desktop",
-  mcp: "Use your connected MCP servers",
+  mcp: "Servers and plugins",
   skills: "Load agent skills when relevant",
   memory: "Remember things across chats",
   enhancePrompt: "Rewrite your message before sending",
@@ -172,7 +187,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
   computerUse: "desktop screen mouse agent",
-  mcp: "servers connectors integrations",
+  mcp: "servers plugins connectors integrations",
   skills: "agent skills",
   memory: "remember",
   enhancePrompt: "rewrite improve rephrase",
@@ -526,9 +541,11 @@ export function PlusMenuFooter() {
         aria-label={label}
         title={label}
         onSelect={() =>
-          useSettingsDialogStore.getState().openDialog("chat", {
-            scrollTarget: "chat-menu",
-          })
+          afterPlusPanelCloses(() =>
+            useSettingsDialogStore.getState().openDialog("chat", {
+              scrollTarget: "chat-menu",
+            }),
+          )
         }
       >
         <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />

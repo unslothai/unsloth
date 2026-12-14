@@ -536,6 +536,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import {
+  afterPlusPanelCloses,
+  runAfterPlusPanelCloses,
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
   plusOffText,
@@ -7437,7 +7439,7 @@ const ComposerToolsMenu: FC<{
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
-  const mcpMenu = useMcpMenu({ watch: false });
+  const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
@@ -7595,7 +7597,7 @@ const ComposerToolsMenu: FC<{
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => setSkillsDialogOpen(true)} />,
+    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
@@ -7624,7 +7626,7 @@ const ComposerToolsMenu: FC<{
           {recentPrompts.length > 0 || recentLists.length > 0 ? (
             <DropdownMenuSeparator />
           ) : null}
-          <DropdownMenuItem onSelect={() => setPromptStorageOpen(true)}>
+          <DropdownMenuItem onSelect={() => afterPlusPanelCloses(() => setPromptStorageOpen(true))}>
             All saved prompts…
           </DropdownMenuItem>
         </PlusSubContent>
@@ -7692,7 +7694,7 @@ const ComposerToolsMenu: FC<{
           <PlusItemText label="Projects" description={PLUS_ITEM_DESCRIPTIONS.projects} />
         </DropdownMenuSubTrigger>
         <PlusSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
-          <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
+          <DropdownMenuItem onSelect={() => afterPlusPanelCloses(() => setNewProjectOpen(true))}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
             New project
           </DropdownMenuItem>
@@ -7716,7 +7718,7 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuSub>
     ),
     characters: (
-      <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
+      <DropdownMenuItem onSelect={() => afterPlusPanelCloses(() => setCharacterPickerOpen(true))}>
         <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} />
         <PlusItemText
           label={t("characters.plusMenu")}
@@ -7726,12 +7728,15 @@ const ComposerToolsMenu: FC<{
     ),
   };
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
+  const threadIsEmpty = useAuiState(({ thread }) => thread.isEmpty);
+  const inProject = useChatRuntimeStore((s) => s.activeProjectId != null);
+  const isNewChat = threadIsEmpty && !inProject;
   const { query } = search;
   const itemLabel = (id: PlusMenuItemId) =>
     id === "characters" ? t("characters.plusMenu") : undefined;
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
-  const sections = sectionPlusItems(plusOrder);
+  const sections = sectionPlusItems(plusOrder, { projectsLast: !isNewChat });
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id, itemLabel(id));
   const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
@@ -7798,14 +7803,14 @@ const ComposerToolsMenu: FC<{
         // Don't refocus the + on close; restored focus showed a stray ring.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
+          runAfterPlusPanelCloses();
           if (libraryPickerRequested.current) {
             libraryPickerRequested.current = false;
             if (chatActive) setLibraryPickerOpen(true);
           }
         }}
       >
-        {/* The composer stays live under the panel, so only a press elsewhere is swallowed. */}
-        <MenuDismissGuard triggerRef={plusRef} ignore=".unsloth-composer-surface" />
+        {/* No MenuDismissGuard: like ChatGPT's, a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
         {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
         {noResults ? <PlusMenuNoResults query={query} /> : null}

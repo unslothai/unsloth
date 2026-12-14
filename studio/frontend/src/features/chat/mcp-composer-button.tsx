@@ -116,7 +116,10 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
   );
 }
 
-export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
+export function useMcpMenu({
+  watch = true,
+  openDialog = (open) => open(),
+}: { watch?: boolean; openDialog?: (open: () => void) => void } = {}) {
   // Rows that open a dialog close the menu first; the host sets how when it renders the body.
   const closeRef = useRef<() => void>(() => {});
   const modelLoaded = useChatRuntimeStore(
@@ -303,8 +306,10 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
         key={id}
         onSelect={() => {
           closeRef.current();
-          setEditorShown(id);
-          setEditorOpen(id);
+          openDialog(() => {
+            setEditorShown(id);
+            setEditorOpen(id);
+          });
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
@@ -451,7 +456,7 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
         <DropdownMenuItem
           onSelect={() => {
             closeRef.current();
-            setBlenderOpen(true);
+            openDialog(() => setBlenderOpen(true));
           }}
           className={
             blenderEnabled ? "relative text-primary font-medium" : "relative"
@@ -493,7 +498,7 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
         <DropdownMenuItem
           onSelect={() => {
             closeRef.current();
-            setDialogOpen(true);
+            openDialog(() => setDialogOpen(true));
           }}
         >
           Manage MCP servers

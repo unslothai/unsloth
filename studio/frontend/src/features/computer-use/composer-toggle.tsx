@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Cursor02Icon } from "@hugeicons/core-free-icons";
-import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
+import { afterPlusPanelCloses, PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { parseExternalModelId } from "@/features/chat/external-providers";
@@ -46,7 +46,7 @@ export function ComputerUseMenuItem() {
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
         if (!ready) {
-          useSettingsDialogStore.getState().openDialog("computer-use");
+          afterPlusPanelCloses(() => useSettingsDialogStore.getState().openDialog("computer-use"));
           return;
         }
         useComputerUseStore.getState().setEnabled(toggle(enabled));

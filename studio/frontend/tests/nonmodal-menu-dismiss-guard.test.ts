@@ -26,6 +26,14 @@ const UNGUARDED = new Map<string, string>([
       "leaves, so a swallow would eat the click the pointer was heading for. A press on its " +
       "button opens a tab rather than the menu, so no press ever opens it.",
   ],
+  [
+    "components/assistant-ui/thread.tsx <DropdownMenu>",
+    "the composer's + panel: like ChatGPT's, the click that closes it also lands where it was aimed.",
+  ],
+  [
+    "features/chat/shared-composer.tsx <DropdownMenu>",
+    "the compare composer's + panel, which behaves like the main one.",
+  ],
 ]);
 
 function sources(dir: string, found: string[] = []): string[] {
@@ -153,16 +161,14 @@ test("the guard component is what mounts the watcher", () => {
   );
   assert.match(
     guard,
-    /useDismissingClickGuard\(triggerRef[,)]/,
+    /useDismissingClickGuard\(triggerRef\)/,
     "MenuDismissGuard must give the document watcher its trigger, or every mount above loses focus restoration",
   );
 });
 
-test("a guard can let presses on a live surface through, as the + panel's composer needs", () => {
-  const lib = readFileSync(path.join(SRC, "lib/menu-dismiss.ts"), "utf8");
-  assert.match(lib, /if \(ignore && target\.closest\(ignore\)\) return;/);
+test("the + panel lets the click that closes it land where it was aimed", () => {
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readFileSync(path.join(SRC, file), "utf8");
-    assert.match(src, /<MenuDismissGuard triggerRef=\{plusRef\} ignore="\.unsloth-composer-surface" \/>/);
+    assert.doesNotMatch(src, /<MenuDismissGuard triggerRef=\{plusRef\}/);
   }
 });

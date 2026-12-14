@@ -183,10 +183,8 @@ const arm = (
   window.addEventListener("blur", disarmAndReleaseFocus);
 };
 
-/** `ignore`: a press inside it is not a dismissing one (a menu anchored to a surface that stays live). */
 export function installDismissingClickGuard(
   triggerRef?: RefObject<HTMLElement | null>,
-  ignore?: string,
 ): () => void {
   const onPointerDown = (event: PointerEvent): void => {
     if (armed && pointerIsDown && event.pointerId !== armedPointerId) return;
@@ -195,7 +193,6 @@ export function installDismissingClickGuard(
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest(MENU_SURFACE)) return;
-    if (ignore && target.closest(ignore)) return;
     const trigger = triggerRef?.current;
     arm(
       event.pointerType === "touch",
@@ -212,7 +209,6 @@ export function installDismissingClickGuard(
 
 export function useDismissingClickGuard(
   triggerRef: RefObject<HTMLElement | null>,
-  ignore?: string,
 ): void {
-  useEffect(() => installDismissingClickGuard(triggerRef, ignore), [triggerRef, ignore]);
+  useEffect(() => installDismissingClickGuard(triggerRef), [triggerRef]);
 }

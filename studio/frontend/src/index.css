@@ -4111,8 +4111,9 @@ html[data-chat-font] .aui-root {
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
 	}
+	/* Top inset as the section headings', so it sits where "Add" would. */
 	.plus-menu-empty {
-		padding: calc(6px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1));
+		padding: calc(10px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(6px * var(--plus-s, 1));
 		font-size: var(--plus-font);
 		line-height: calc(var(--plus-font) * 18 / 13);
 		color: var(--muted-foreground);
@@ -4192,6 +4193,8 @@ html[data-chat-font] .aui-root {
 		border-radius: 9999px;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
+		/* The composer's colour, a hair lifted: one layer up from the panel (53 read as out of place). */
+		background-color: color-mix(in srgb, var(--card) 97%, white) !important;
 		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
@@ -5625,8 +5628,8 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
 	position: absolute;
 	z-index: 3;
-	right: calc(10px * var(--ui-space-scale, 1));
-	bottom: calc(10px * var(--ui-space-scale, 1));
+	right: calc(9px * var(--ui-space-scale, 1));
+	bottom: calc(9px * var(--ui-space-scale, 1));
 	justify-content: center;
 	width: calc(28px * var(--ui-space-scale, 1));
 	min-height: calc(28px * var(--ui-space-scale, 1));
@@ -5641,24 +5644,24 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
 /* ChatGPT's scrollbar: a 6px pill, 10px in from the panel's edge and 11px clear of its ends, always
-   shown. The bar is 16px wide with a transparent 10px right border, so the thumb sits off the edge. */
+   shown, counting the panel's 1px border. The bar is 15px with a transparent 9px right border. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: calc(16px * var(--ui-space-scale, 1));
+	width: calc(15px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	margin-block: calc(11px * var(--ui-space-scale, 1));
 	background: transparent;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	border-right: calc(10px * var(--ui-space-scale, 1)) solid transparent;
+	border-right: calc(9px * var(--ui-space-scale, 1)) solid transparent;
 	border-radius: 9999px;
-	background: rgb(0 0 0 / 0.18) padding-box;
+	background: rgb(0 0 0 / calc(0.18 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background: rgb(255 255 255 / 0.14) padding-box;
+	background: rgb(255 255 255 / calc(0.14 * var(--contrast-wash-gain, 1))) padding-box;
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {

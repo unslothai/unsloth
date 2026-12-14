@@ -38,6 +38,8 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { AiSpeechIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import {
+  afterPlusPanelCloses,
+  runAfterPlusPanelCloses,
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
   plusOffText,
@@ -51,7 +53,6 @@ import {
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -2534,7 +2535,7 @@ export function SharedComposer({
   // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
-  const mcpMenu = useMcpMenu({ watch: false });
+  const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
@@ -2665,7 +2666,7 @@ export function SharedComposer({
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => setSkillsDialogOpen(true)} />,
+    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -2757,7 +2758,7 @@ export function SharedComposer({
           <PlusItemText label="Projects" description={PLUS_ITEM_DESCRIPTIONS.projects} />
         </DropdownMenuSubTrigger>
         <PlusSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
-          <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
+          <DropdownMenuItem onSelect={() => afterPlusPanelCloses(() => setNewProjectOpen(true))}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
             New project
           </DropdownMenuItem>
@@ -2784,7 +2785,7 @@ export function SharedComposer({
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  const sections = sectionPlusItems(plusOrder);
+  const sections = sectionPlusItems(plusOrder, { projectsLast: true });
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
   const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
@@ -2959,10 +2960,12 @@ export function SharedComposer({
                 ref={search.contentRef}
                 onKeyDown={search.onKeyDown}
                 {...search.contentProps}
-                onCloseAutoFocus={(event) => event.preventDefault()}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  runAfterPlusPanelCloses();
+                }}
               >
-                {/* The composer stays live under the panel, so only a press elsewhere is swallowed. */}
-        <MenuDismissGuard triggerRef={plusRef} ignore=".unsloth-composer-surface" />
+                {/* No MenuDismissGuard: like ChatGPT's, a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
                 {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
                 {noResults ? <PlusMenuNoResults query={query} /> : null}

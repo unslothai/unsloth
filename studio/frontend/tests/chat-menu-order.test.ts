@@ -79,7 +79,7 @@ test("an install that saved pins before ordering existed gets the default order 
 test("both + menus render from the saved order, with no hard-coded browser use slot", () => {
   for (const path of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(path);
-    assert.match(src, /sectionPlusItems\(plusOrder\)/, path);
+    assert.match(src, /sectionPlusItems\(plusOrder[,)]/, path);
     assert.match(src, /browserUse: <BrowserAgentMenuItem \/>/, path);
     assert.ok(!src.includes('pinnedPlusItems.includes("chatWithFiles")'), path);
   }
@@ -204,7 +204,7 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
     assert.match(src, /ref=\{search\.contentRef\}/);
     assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
     // No More submenu: every item is listed, in the Tools or Chat section.
-    assert.match(src, /const sections = sectionPlusItems\(plusOrder\);/);
+    assert.match(src, /const sections = sectionPlusItems\(plusOrder, \{ projectsLast: [^}]+\}\);/);
     assert.ok(!src.includes("plusMoreDescription"));
     assert.match(src, /<PlusMenuSection>Chat<\/PlusMenuSection>/);
     assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
@@ -263,4 +263,25 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
   assert.equal(PLUS_MENU_LAYOUT, 3);
+});
+
+test("Projects leads Add only in a new chat, and drops to the very bottom anywhere else", () => {
+  const order = ["projects", "chatWithFiles", "enhancePrompt", "characters"] as const;
+  assert.deepEqual(sectionPlusItems(order).add, ["projects"]);
+  const placed = sectionPlusItems(order, { projectsLast: true });
+  assert.deepEqual(placed.add, []);
+  assert.equal(placed.chat.at(-1), "projects");
+  assert.deepEqual(sectionPlusItems(["characters"], { projectsLast: true }).chat, ["characters"]);
+  assert.match(readSrc("components/assistant-ui/thread.tsx"), /const isNewChat = threadIsEmpty && !inProject;/);
+});
+
+test("panel rows open their dialog only once the panel has gone, so the dialog keeps focus", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /export function afterPlusPanelCloses\(open: \(\) => void\): void/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /onCloseAutoFocus=\{\(event\) => \{\s*event\.preventDefault\(\);\s*runAfterPlusPanelCloses\(\);/, file);
+    assert.match(src, /onSelect=\{\(\) => afterPlusPanelCloses\(\(\) => setNewProjectOpen\(true\)\)\}/, file);
+    assert.match(src, /useMcpMenu\(\{ watch: false, openDialog: afterPlusPanelCloses \}\)/, file);
+  }
 });

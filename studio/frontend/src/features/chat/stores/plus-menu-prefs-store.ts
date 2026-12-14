@@ -167,16 +167,22 @@ const TOOL_ITEMS = new Set<PlusMenuItemId>([
 const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
 
 /** Every item, in the Add, Tools or Chat section by kind, in the Settings order. Nothing hides
- *  under More any more, so the Settings switches no longer move items. */
-export function sectionPlusItems(order: readonly PlusMenuItemId[]): {
+ *  under More any more, so the Settings switches no longer move items. `projectsLast` (anywhere
+ *  but a new chat) drops Projects to the very bottom: it only starts chats. */
+export function sectionPlusItems(
+  order: readonly PlusMenuItemId[],
+  { projectsLast = false }: { projectsLast?: boolean } = {},
+): {
   add: PlusMenuItemId[];
   tools: PlusMenuItemId[];
   chat: PlusMenuItemId[];
 } {
+  const isAdd = (id: PlusMenuItemId) => ADD_ITEMS.has(id) && !(projectsLast && id === "projects");
+  const chat = order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id));
   return {
-    add: order.filter((id) => ADD_ITEMS.has(id)),
+    add: order.filter(isAdd),
     tools: order.filter((id) => TOOL_ITEMS.has(id)),
-    chat: order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id)),
+    chat: projectsLast && order.includes("projects") ? [...chat, "projects"] : chat,
   };
 }
 
