@@ -445,8 +445,7 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
 
 
 def _without_unpaired_prompt(dataset):
-    """Stock TRL (the CPU SFTTrainer) reads ``prompt`` as prompt/completion data and older TRL rejects
-    ``chosen``/``rejected`` beside ``messages``. Only those go: ``messages`` stays, so TRL adds no second BOS."""
+    """Drop prompt/chosen/rejected from text datasets that TRL mishandles; keep messages, or TRL adds a second BOS."""
     if dataset is None:
         return dataset
     columns = resolve_column_names(dataset)

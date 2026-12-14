@@ -186,7 +186,6 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "rows, format_type, dropped",
     [
-        # ultrachat_200k / no_robots: a prompt string beside messages.
         (
             {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
             "auto",
