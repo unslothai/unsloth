@@ -1335,3 +1335,15 @@ test("only a manual load that will rewrite the split judges the rewritten text",
     /0 or at least/,
   );
 });
+
+test("sanitizeStoredExtraArgs consumes every owned value of a poisoned multi-value flag", () => {
+  const managed = new Set<string>();
+  for (const args of [
+    ["--no-warmup", "--control-vector-layer-range", "\x00", "10"],
+    ["--no-warmup", "--control-vector-layer-range", "1", "\x00"],
+    ["--no-warmup", "--lora-scaled", "\x00", "0.5"],
+    ["--no-warmup", "--control-vector-layer-range=1", "10"],
+  ]) {
+    assert.deepEqual(sanitizeStoredExtraArgs(args, managed), ["--no-warmup"]);
+  }
+});
