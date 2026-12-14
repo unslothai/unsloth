@@ -55,6 +55,45 @@ def test_explicit_reference_takes_precedence_over_catalog_position(reference):
     )
 
 
+@pytest.mark.parametrize(
+    ("url", "destination"),
+    [
+        ("https://example.com/caf\u00e9", "https://example.com/caf\u00e9"),
+        ("https://example.com/caf\u00e9", "HTTPS://example.com/caf%C3%A9"),
+        ("https://m\u00fcnich.example/report", "https://xn--mnich-kva.example/report"),
+    ],
+)
+def test_reference_matches_normalized_catalog_url_and_emits_original(url, destination):
+    report = f"See [1].\n\n[1]: {destination}"
+    sources = [{"url": url, "title": "Source"}]
+
+    assert _validate_report(report, sources, []) == f"See [Source]({url})."
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "1. [r]: https://example.com/report\n   First finding.\n2. Second finding.",
+        "Findings:\n1. [r]: https://example.com/report\n   First finding.\n2. Second finding.",
+        '> 1. - [r]:\n>      https://example.com/report "Title"\n>      First finding.\n'
+        "> 2. Second finding.",
+    ],
+)
+def test_definition_removal_preserves_rendered_list_items(report):
+    md = MarkdownIt("commonmark")
+    validated = _validate_report(report, [], [])
+
+    def blocks(markdown):
+        return [
+            (token.type, token.attrs, token.content)
+            for token in md.parse(markdown)
+            if token.type != "html_block"
+        ]
+
+    assert "https://example.com/report" not in validated
+    assert blocks(validated) == blocks(report)
+
+
 def test_later_definition_does_not_replace_uncatalogued_first_definition():
     actual = "https://example.com/actual"
     unknown = "https://example.com/unknown"
@@ -94,9 +133,12 @@ def test_reference_matches_the_inline_content_of_its_block(claim, label, expecte
     assert _links(validated) == [url]
 
 
-def test_reference_definition_in_sources_does_not_remove_the_next_section():
+@pytest.mark.parametrize("prefix", ["", "> 1. - "])
+def test_reference_definition_in_sources_does_not_remove_the_next_section(prefix):
     url = "https://example.com/actual"
-    report = f"See [Report][source].\n\n## Sources\n\n[source]: {url}\n\n## Details\nMore text."
+    report = (
+        f"See [Report][source].\n\n## Sources\n\n{prefix}[source]: {url}\n\n## Details\nMore text."
+    )
 
     assert _validate_report(report, [{"url": url, "title": "Source"}], []) == (
         f"See [Source]({url}).\n\n## Details\nMore text."
