@@ -217,6 +217,27 @@ def test_one_listing_shares_the_folder_budget(monkeypatch):
         release.set()
 
 
+def test_a_folder_cut_short_by_the_deadline_is_not_rescanned_while_stuck(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    calls = []
+
+    def stuck():
+        calls.append(1)
+        release.wait(10)
+
+    try:
+        past = time.monotonic() - 1
+        assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck, past) is None
+        started = time.monotonic()
+        assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
+        assert time.monotonic() - started < 1
+        assert len(calls) == 1
+    finally:
+        release.set()
+
+
 def test_collect_waits_once_for_all_slow_custom_folders(monkeypatch, tmp_path):
     monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
     monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S", 1.5)

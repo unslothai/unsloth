@@ -1350,6 +1350,11 @@ def _abandon_custom_folder_scan(
         short_path_for_log(row_path),
         waited,
     )
+    with _custom_folder_scans_lock:
+        # Given up early by a shared deadline: count it as past budget, or the next listing starts a second
+        # scan on the same hung mount.
+        if _custom_folder_scans.get(row_path, (0.0, None))[1] is future:
+            _custom_folder_scans[row_path] = (-math.inf, future)
     record_scan_slow(row_path)
     future.add_done_callback(lambda _f: clear_scan_slow(row_path))
 
