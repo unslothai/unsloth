@@ -444,7 +444,7 @@ test("MCP configuration remains reachable when the loaded model lacks tools", ()
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*setMenuOpen\(false\);\s*setDialogOpen\(true\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openDialog\(\(\) => setDialogOpen\(true\)\);/,
   );
 });
 
@@ -809,6 +809,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     .sort();
 
   assert.deepEqual(listOccurrences, [
+    "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
     "chat-mcp-servers-dialog.tsx",
     "components/edit-project-dialog.tsx",

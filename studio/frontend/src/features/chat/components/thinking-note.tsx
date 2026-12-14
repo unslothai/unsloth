@@ -11,7 +11,6 @@ export function ThinkingNote({
   model,
   className,
 }: {
-  /** null: not loaded, so every level is listed. */
   thinking: ModelThinking | null;
   model: string;
   className?: string;

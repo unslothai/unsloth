@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChipInput } from "@/components/chip-input";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -15,6 +16,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
+  AiBrain01Icon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
@@ -34,6 +36,8 @@ import { LorebookEditor } from "../components/editor/lorebook-editor";
 import { AssistantDefaultsEditor } from "../components/editor/assistant-defaults-editor";
 import { AssistantDrafter } from "../components/editor/assistant-drafter";
 import { StartersEditor } from "../components/editor/starters-editor";
+import { SpeakerModelEditor } from "../components/editor/speaker-model-editor";
+import { preferredModelOf, speakerModelOf } from "../speaker-model";
 import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
@@ -249,6 +253,16 @@ export function CharacterEditorPage({
               name={draft.name}
               greeting={draft.firstMes}
               onChange={(voice) => set("voice", voice)}
+            />
+          </EditorSection>
+
+          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(speakerModelOf(draft))}>
+            <SpeakerModelEditor
+              model={speakerModelOf(draft)?.model}
+              onChange={(model) => {
+                set("model", model);
+                if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
+              }}
             />
           </EditorSection>
 

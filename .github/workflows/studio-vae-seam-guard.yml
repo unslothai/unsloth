@@ -8,6 +8,8 @@ name: Studio VAE seam guard
 on:
   pull_request:
     paths:
+      - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
+      - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -24,6 +26,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
+      - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -92,6 +96,13 @@ jobs:
       - name: Diffusion auto-optimizer parity
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_autoopt_parity.py -q -rxXs --tb=short --timeout=600
+
+      # The vendored MiniMax-H3-Image VAE imports diffusers; Backend CI skips this test, so it must run here.
+      - name: MiniMax-H3-Image VAE reuses the fast ViT decoder blocks
+        working-directory: studio/backend
+        env:
+          UNSLOTH_H3_IMAGE_VAE_REQUIRE: '1'
+        run: python -m pytest tests/test_video_minimax_h3_vae.py -k test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock -q -rxXs --tb=short --timeout=600
 
       # Backend CI lacks diffusers, so the TP-2 suite runs here; last, so PEFT installs after the other steps.
       - name: Tensor-parallel denoiser on real Qwen-Image-2.1 blocks

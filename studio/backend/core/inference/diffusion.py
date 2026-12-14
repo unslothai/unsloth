@@ -73,6 +73,7 @@ from .diffusion_families import (
     DIFFUSION_CANCELLED_MSG,
     DIFFUSION_NOT_LOADED_MSG,
     IDEOGRAM4_FAMILY_NAME,
+    IDEOGRAM46_FAMILY_NAME,
     LUMINA2_FAMILY_NAME,
     DiffusionFamily,
     DiffusionModelReplacedError,  # re-exported: callers import it from either module
@@ -175,6 +176,13 @@ from .diffusion_ideogram4 import (
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
     load_ideogram4_pipeline,
+)
+from .diffusion_ideogram4_6 import (
+    edit_kwargs as ideogram46_edit_kwargs,
+    load_ideogram46_pipeline,
+    reference_budget_error as ideogram46_reference_budget_error,
+    reference_snap_size as ideogram46_reference_snap_size,
+    snapback_available as ideogram46_snapback_available,
 )
 from .diffusion_hidream import (
     HIDREAM_FAMILY_NAME,
@@ -2048,6 +2056,7 @@ def _generation_chunks(
     pipe: Any = None,
     rows_alone: bool = False,
     rows_pairs: bool = False,
+    row_order: Optional[list[int]] = None,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2075,16 +2084,46 @@ def _generation_chunks(
         ):
             return chunks
         # The modular bridge encodes each prompt alone and rechecks actual embedding shapes.
-        # Pair only adjacent singletons with the same padded text window, never reorder jobs.
+        keys = {}
+
+        def window(prompt: str) -> Any:
+            if prompt not in keys:
+                keys[prompt] = flux3_row_key(pipe, prompt)
+            return keys[prompt]
+
         paired = []
         for chunk in chunks:
             if len(chunk) == 1 and paired and len(paired[-1]) == 1:
-                key = flux3_row_key(pipe, paired[-1][0][0])
-                if key is not None and key == flux3_row_key(pipe, chunk[0][0]):
+                key = window(paired[-1][0][0])
+                if key is not None and key == window(chunk[0][0]):
                     paired[-1].extend(chunk)
                     continue
             paired.append(chunk)
-        return paired
+        if (
+            row_order is None
+            or len(paired) < 3
+            or (os.environ.get("UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER") or "").strip() == "0"
+        ):
+            return paired
+
+        # Index by input position: identical (prompt, seed) jobs can repeat.
+        slots: list[list[int]] = []
+        waiting = {}
+        offset = 0
+        for chunk in paired:
+            key = window(chunk[0][0]) if len(chunk) == 1 else None
+            peer = waiting.pop(key, None)
+            if peer is not None:
+                peer.append(offset)
+            else:
+                slots.append(list(range(offset, offset + len(chunk))))
+                if key is not None:
+                    waiting[key] = slots[-1]
+            offset += len(chunk)
+        if len(slots) == len(paired):
+            return paired
+        row_order.extend(i for group in slots for i in group)
+        return [[jobs[i] for i in group] for group in slots]
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -2099,6 +2138,20 @@ def _generation_chunks(
             chunk for run in prompt_length_runs(pipe, jobs) for chunk in chunk_jobs(run, batch_size)
         ]
     return chunk_jobs(jobs, batch_size)
+
+
+def _append_flux3_rows(
+    images: list, seeds: list, order: list[int], ready: dict, chunk: list, out: list
+) -> None:
+    """Publish only the completed input prefix; a failed or OOM-split chunk consumes no positions."""
+    if len(out) != len(chunk):
+        raise RuntimeError("FLUX.3 returned a different number of images than requested")
+    for image, (_, seed) in zip(out, chunk):
+        ready[order[len(images) + len(ready)]] = (image, seed)
+    while len(images) in ready:
+        image, seed = ready.pop(len(images))
+        images.append(image)
+        seeds.append(seed)
 
 
 def _component_index(
@@ -2852,6 +2905,9 @@ def _family_model_class(diffusers: Any, name: str) -> Any:
     ):
         from .diffusion_minimax_h3_image import in_tree_class as h3_image_class
         return h3_image_class(name)
+    if name in ("Ideogram46Pipeline", "Ideogram46Transformer2DModel"):
+        from .diffusion_ideogram4_6 import in_tree_class as ideogram46_class
+        return ideogram46_class(name)
     return getattr(diffusers, name)
 
 
@@ -5404,6 +5460,7 @@ def _image_cast_candidates(
             KREA2_FAMILY_NAME,
             ANIMA_FAMILY_NAME,
             IDEOGRAM4_FAMILY_NAME,
+            IDEOGRAM46_FAMILY_NAME,
         ):
             return []
         return candidates(
@@ -12677,6 +12734,37 @@ class DiffusionBackend:
                                     text_encoder = ideogram_te,
                                     **({"fp8_storage": True} if ideogram_fp8_storage else {}),
                                 )
+                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
+                                ideogram_te = te_prequant_pipe_kwargs(
+                                    fam,
+                                    fetch_base,
+                                    te_quant_mode = text_encoder_quant,
+                                    target = target,
+                                    dtype = dtype,
+                                    hf_token = hf_token,
+                                    logger = logger,
+                                    local_files_only = local_files_only,
+                                    dense_source = fetch_base if local_files_only else None,
+                                ).get("text_encoder")
+                                self._raise_if_load_cancelled(_load_token)
+                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
+                                    fam,
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    text_encoder_ready = ideogram_te is not None,
+                                    lora_active = _has_active_lora(loras),
+                                )
+                                pipe = load_ideogram46_pipeline(
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    check_cancelled = lambda: self._raise_if_load_cancelled(
+                                        _load_token
+                                    ),
+                                    text_encoder = ideogram_te,
+                                    fp8_storage = ideogram_fp8_storage,
+                                )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -17439,6 +17527,16 @@ class DiffusionBackend:
             ):
                 # Local fp8 mirror never matches base_repo by name; detect fp8 from shard headers (nf4 stays packed).
                 is_narrow_base = ideogram4_repo_is_fp8(repo_id)
+            if not is_narrow_base and fam.name == IDEOGRAM46_FAMILY_NAME and repo_id:
+                # The bf16 base is priced from its own bytes; the vendor fp8 repo widens to bf16 at load (nf4 stays
+                # packed), by id, or by shard header for a local copy.
+                is_narrow_base = _release_repo_id(
+                    repo_id
+                ).lower() == "ideogram-ai/ideogram-4.6-dev-fp8" or bool(
+                    local_repo is not None
+                    and local_repo.is_dir()
+                    and ideogram4_repo_is_fp8(repo_id)
+                )
             table = None
             if is_narrow_base:
                 table = family_bf16_components_gb(fam, fam.base_repo)
@@ -19023,16 +19121,28 @@ class DiffusionBackend:
                         "reference_resolution applies only to the reference and edit workflows."
                     )
                 source_sized = _is_source_sized(workflow, fam)
+                # Ideogram 4.6 with no size: the pipeline returns the first reference's exact size (snapback needs it).
+                ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
                         if not conditioned:
                             raise ValueError("width and height are required for this workflow.")
-                        width, height = match_source_size(
-                            fam, init_pil.size, ref_resolution or 1024
-                        )
+                        if fam.name == IDEOGRAM46_FAMILY_NAME:
+                            width, height = ideogram46_reference_snap_size(*init_pil.size)
+                            ideogram46_source_size = True
+                        else:
+                            width, height = match_source_size(
+                                fam, init_pil.size, ref_resolution or 1024
+                            )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
                     width = height = 1024
+                if fam.name == IDEOGRAM46_FAMILY_NAME and conditioned and init_pil is not None:
+                    budget_error = ideogram46_reference_budget_error(
+                        [im.size for im in (init_pil, *ref_extra)]
+                    )
+                    if budget_error is not None:
+                        raise ValueError(budget_error)
 
                 # ControlNet (diffusers): txt2img only. Builds the family CN pipeline around resident modules.
                 if controlnet is not None:
@@ -19231,6 +19341,21 @@ class DiffusionBackend:
                         kwargs["width"] = iw
                     if "height" in call_params:
                         kwargs["height"] = ih
+                if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                    kwargs.pop("image", None)
+                    if init_pil is not None:
+                        kwargs.pop("width", None)
+                        kwargs.pop("height", None)
+                        kwargs.update(
+                            ideogram46_edit_kwargs(
+                                [init_pil, *ref_extra],
+                                width,
+                                height,
+                                size_from_source = ideogram46_source_size,
+                            )
+                        )
+                    if "snapback" in call_params:
+                        kwargs["snapback"] = ideogram46_snapback_available()
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
                     if (not shift_w or not shift_h) and init_pil is not None:
@@ -19296,6 +19421,7 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                row_order: list[int] = []
                 chunks = _generation_chunks(
                     state.family,
                     jobs,
@@ -19304,6 +19430,15 @@ class DiffusionBackend:
                     pipe = pipe,
                     rows_alone = rows_alone,
                     rows_pairs = rows_pairs,
+                    row_order = (
+                        row_order
+                        if rows_pairs
+                        and workflow == "txt2img"
+                        and _hires_pass is None
+                        and not layer_count
+                        and variation_seed_list is None
+                        else None
+                    ),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -19913,6 +20048,7 @@ class DiffusionBackend:
                 self._gen = gen
                 images: list[Any] = []
                 per_image_seeds: list[int] = []
+                ready_rows: dict = {}
                 chunk_shapes: list[int] = []
                 graphs_before = fresh_compile_count()
                 compile_cache.note_use(state.compile_cache_ctx)
@@ -19990,6 +20126,15 @@ class DiffusionBackend:
                                 chunk_kwargs["negative_prompt"] = [
                                     chunk_kwargs["negative_prompt"]
                                 ] * len(chunk)
+                        if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                            # reference_images is one list per prompt; the negative prompt is one string for all.
+                            _refs = chunk_kwargs.get("reference_images")
+                            if _refs and isinstance(chunk_kwargs.get("prompt"), list):
+                                chunk_kwargs["reference_images"] = [list(_refs[0])] * len(
+                                    chunk_kwargs["prompt"]
+                                )
+                            if isinstance(chunk_kwargs.get("negative_prompt"), list):
+                                chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
                         t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
                         if t5_len is not None:
@@ -20248,8 +20393,13 @@ class DiffusionBackend:
                         else:
                             if soft_overlay is not None:
                                 out = [overlay_with_mask(o, *soft_overlay) for o in out]
-                            images.extend(out)
-                            per_image_seeds.extend(s for _, s in chunk)
+                            if row_order:
+                                _append_flux3_rows(
+                                    images, per_image_seeds, row_order, ready_rows, chunk, out
+                                )
+                            else:
+                                images.extend(out)
+                                per_image_seeds.extend(s for _, s in chunk)
                         chunk_shapes.append(len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
@@ -22078,7 +22228,8 @@ def _explicit_pipeline_components(fam: Any) -> Optional[tuple[str, ...]]:
         return FLUX3_COMPONENTS
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
-    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME):
+    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
+        # Ideogram 4.6's repo also carries magic_prompt_lora/ (2.9 GB), which no render reads.
         return ("scheduler", "text_encoder", "tokenizer", "transformer", "vae")
     if name == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Encoder comes from download_plan's te_files, never the bundled text_encoder/.

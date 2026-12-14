@@ -1649,6 +1649,40 @@ class UnslothMuon(torch.optim.Optimizer):
                     and value.shape == state[key].shape
                 ):
                     state[key] = value.to(state[key].device, copy = True)
+        # A decoded 8-bit momentum (portable resume) is packed on the first step: from the saved float32, not the
+        # weight-dtype copy, or the block scales move.
+        if self.__dict__.get("momentum_8bit", False):
+            floor = _muon_8bit_min_numel()
+            muon_ids = {
+                id(p)
+                for group in self.param_groups
+                if group.get("use_muon", False)
+                for p in group["params"]
+            }
+            for i, p in zip(saved_ids, params):
+                saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+                value, loaded = saved.get("momentum_buffer"), state.get("momentum_buffer")
+                if (
+                    id(p) in muon_ids
+                    and torch.is_tensor(value)
+                    and value.dtype == torch.float32
+                    and torch.is_tensor(loaded)
+                    and loaded.dtype != torch.float32
+                    and value.shape == loaded.shape
+                    and _q8_eligible(p, floor, sr)
+                ):
+                    if _is_dtensor(value) and _is_dtensor(loaded):
+                        v_local, l_local = _local_of(value), _local_of(loaded)
+                        if v_local.shape == l_local.shape:
+                            state["momentum_buffer"] = _dtensor_from_local(
+                                v_local.to(l_local.device, copy = True),
+                                loaded.device_mesh,
+                                loaded.placements,
+                                loaded.shape,
+                                loaded.stride(),
+                            )
+                    elif not _is_dtensor(value) and not _is_dtensor(loaded):
+                        state["momentum_buffer"] = value.to(loaded.device, copy = True)
         for i, p in zip(saved_ids, params):
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:

@@ -3,6 +3,7 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
 import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";
@@ -694,10 +695,16 @@ export function canUpdateGgufVariant(
   variant: { update_available?: boolean } | undefined,
   isGguf = true,
 ): boolean {
-  if (!isGguf || variant?.update_available !== true) {
+  if (variant?.update_available !== true) {
     return false;
   }
-  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+  if ((row.kind === "cached" || row.kind === "hub") && row.format === "mlx") {
+    return true;
+  }
+  return (
+    isGguf &&
+    (row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf"))
+  );
 }
 
 export function quantUpdateCachePath(

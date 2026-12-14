@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -35,7 +36,6 @@ type PickerProps = {
   /** start: open a new chat with the pick; add: add the pick to this chat's cast. */
   mode: "start" | "add";
   exclude?: string[];
-  /** Only characters or only assistants, with that kind's title and actions. */
   only?: "character" | "assistant";
   onClose: () => void;
   onPick: (ids: string[]) => void;
@@ -118,7 +118,6 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
     setPicked((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
   }
 
-  // Assistants always have templates to offer.
   const empty = status === "ready" && order.length === 0 && !assistantsOnly;
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>

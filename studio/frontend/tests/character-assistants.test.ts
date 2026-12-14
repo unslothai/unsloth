@@ -50,17 +50,6 @@ test("a one-on-one assistant gets the helper frame, untouched answers and no sto
   assert.equal(built.texts[1], answer);
 });
 
-test("an assistant draft saves its settings, and a character draft clears them", () => {
-  const draft = { ...blankDraft("assistant"), name: " Tutor ", assistant: { emoji: " 📚 ", starters: ["  Quiz me ", " ", "Explain"] } };
-  const { fields, clear } = toSavePayload(draft);
-  assert.deepEqual(fields.assistant, { emoji: "📚", starters: ["Quiz me", "Explain"] });
-  assert.ok(!clear.includes("assistant"));
-  const plain = toSavePayload({ ...blankDraft(), name: "Rin" });
-  assert.equal(plain.fields.assistant, undefined);
-  assert.ok(plain.clear.includes("assistant"));
-  assert.equal(cleanAssistant({ emoji: "", starters: Array.from({ length: 12 }, (_, i) => `p${i}`) }).starters.length, 8);
-});
-
 test("an assistant's context limit sends only its latest turns, starting on a user message", () => {
   const history = [
     { role: "assistant" as const, text: "Hello!" },
@@ -119,7 +108,15 @@ test("a model's draft is read from its JSON reply, thinking and fences ignored",
   assert.equal(parseAssistantDraft("{not json}"), null);
 });
 
-test("assistant defaults save only what is set, and thinking off drops the effort", () => {
+test("assistant settings save only what is set, and a character draft clears them", () => {
+  const draft = { ...blankDraft("assistant"), name: " Tutor ", assistant: { emoji: " 📚 ", starters: ["  Quiz me ", " ", "Explain"] } };
+  const { fields, clear } = toSavePayload(draft);
+  assert.deepEqual(fields.assistant, { emoji: "📚", starters: ["Quiz me", "Explain"] });
+  assert.ok(!clear.includes("assistant"));
+  const plain = toSavePayload({ ...blankDraft(), name: "Rin" });
+  assert.equal(plain.fields.assistant, undefined);
+  assert.ok(plain.clear.includes("assistant"));
+  assert.equal(cleanAssistant({ emoji: "", starters: Array.from({ length: 12 }, (_, i) => `p${i}`) }).starters.length, 8);
   assert.deepEqual(
     cleanAssistant({ emoji: "", starters: [], temperature: 0, webSearch: false, codeTools: true, contextMessages: 500, replyLanguage: "  " }),
     { emoji: "", starters: [], temperature: 0, codeTools: true, contextMessages: 200 },

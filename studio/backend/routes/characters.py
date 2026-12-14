@@ -80,6 +80,15 @@ class AssistantConfig(BaseModel):
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
 
 
+class CharacterModel(BaseModel):
+    """The model a character speaks with: a local model id or a connection model id, plus its quant."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    id: Annotated[str, Field(max_length = 1000), NotBlank]
+    variant: Optional[ShortText] = None
+
+
 class CharacterFields(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -103,6 +112,7 @@ class CharacterFields(BaseModel):
     characterBook: Optional[dict[str, Any]] = None
     voice: Optional[CharacterVoice] = None
     assistant: Optional[AssistantConfig] = None
+    model: Optional[CharacterModel] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -112,7 +122,7 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant"]] = Field(
+    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant", "model"]] = Field(
         default_factory = list
     )
 
@@ -196,7 +206,9 @@ def _without_card(character: dict) -> dict:
     out["cardSpec"] = (
         cards.card_data(character["card"])[1] if isinstance(character.get("card"), dict) else None
     )
-    out["voice"] = (character.get("extensions") or {}).get(cards.VOICE_EXTENSION)
+    extensions = character.get("extensions") or {}
+    out["voice"] = extensions.get(cards.VOICE_EXTENSION)
+    out["model"] = extensions.get(cards.MODEL_EXTENSION)
     out["assistant"] = cards.assistant_config(character.get("extensions"))
     if "card" in character:
         # Only on a single read: a group start resolves their macros on the client.
@@ -220,7 +232,11 @@ def _with_normalized_book(fields: dict) -> dict:
     return fields
 
 
-_EXTENSION_FIELDS = {"voice": cards.VOICE_EXTENSION, "assistant": cards.ASSISTANT_EXTENSION}
+_EXTENSION_FIELDS = {
+    "voice": cards.VOICE_EXTENSION,
+    "model": cards.MODEL_EXTENSION,
+    "assistant": cards.ASSISTANT_EXTENSION,
+}
 
 
 def _with_extensions(fields: dict, extensions: dict) -> dict:
@@ -355,7 +371,7 @@ async def replace_character(
     request: Request,
     filename: str = Query("", max_length = 255),
 ):
-    """Overwrites the definition from a card file; id, chats, favorite and voice stay."""
+    """Overwrites the definition from a card file; id, chats, favorite, voice and model stay."""
     current = await asyncio.to_thread(_character_or_404, character_id)
     data = await read_limited_body(request, cards.MAX_CARD_BYTES, _TOO_LARGE)
     try:
@@ -364,9 +380,13 @@ async def replace_character(
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     fields = cards.character_fields(parsed)
     fields.pop("favorite", None)
-    voice = (current.get("extensions") or {}).get(cards.VOICE_EXTENSION)
-    if voice:
-        fields["extensions"] = {**fields.get("extensions", {}), cards.VOICE_EXTENSION: voice}
+    kept = {
+        key: value
+        for key in cards.LOCAL_EXTENSIONS
+        if (value := (current.get("extensions") or {}).get(key))
+    }
+    if kept:
+        fields["extensions"] = {**fields.get("extensions", {}), **kept}
     updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
     if updated is not None and parsed.avatar:
         updated = await asyncio.to_thread(

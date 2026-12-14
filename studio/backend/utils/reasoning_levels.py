@@ -15,7 +15,6 @@ def offered_levels(levels: Iterable[str] | None) -> list[str]:
 
 
 def closest_effort(effort: str, levels: Iterable[str] | None) -> str:
-    """Nearest offered level below, else the lowest: the chat composer's clamp."""
     offered = offered_levels(levels)
     if not offered or effort in offered or effort not in EFFORT_SCALE:
         return effort

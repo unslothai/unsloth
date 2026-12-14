@@ -74,6 +74,12 @@ export interface AssistantSettings {
   preferredModel?: string;
 }
 
+export interface CharacterModel {
+  id: string;
+  /** A local GGUF's quant; unset matches any loaded quant of the repo. */
+  variant?: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -97,6 +103,7 @@ export interface Character {
   characterBook: Lorebook | null;
   voice?: CharacterVoice | null;
   assistant?: AssistantSettings | null;
+  model?: CharacterModel | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;
@@ -175,7 +182,15 @@ export interface CharacterChatSummary {
 export type RoleplayMessageMeta =
   | { kind: "opening" }
   | { kind: "turn"; speakerId: string }
-  | { kind: "reply"; speakerId: string; speakerName: string; greeting?: number; plan?: string[] };
+  | {
+      kind: "reply";
+      speakerId: string;
+      speakerName: string;
+      greeting?: number;
+      plan?: string[];
+      model?: string;
+      modelFallback?: boolean;
+    };
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
 

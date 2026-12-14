@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
+import "@/i18n/en/surfaces";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
@@ -11,7 +11,6 @@ import type { KnowledgeBase } from "@/features/rag/types/rag";
 import { useT } from "@/i18n";
 import { useEffect, useState, type ReactNode } from "react";
 import { MAX_CONTEXT_MESSAGES } from "../../draft";
-import { useLoadedModel } from "../../hooks/use-loaded-model";
 import type { AssistantSettings } from "../../types";
 import { NumericValueInput, snapSliderToStep } from "@/features/model-picker/components/numeric-value-input";
 import { ClampedNumberInput } from "../clamped-number-input";
@@ -36,7 +35,6 @@ export function AssistantDefaultsEditor({
   onChange: (assistant: AssistantSettings) => void;
 }) {
   const t = useT();
-  const loadedModel = useLoadedModel();
   const [bases, setBases] = useState<KnowledgeBase[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -108,30 +106,6 @@ export function AssistantDefaultsEditor({
           onChange={(event) => set({ replyLanguage: event.target.value || undefined })}
         />
       </label>
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="assistant-preferred-model" className="text-ui-14 font-semibold text-foreground">
-          {t("characters.assistants.preferredModel")}
-        </label>
-        <span className="-mt-0.5 text-ui-13 text-muted-foreground">{t("characters.assistants.preferredModelHint")}</span>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            id="assistant-preferred-model"
-            value={assistant.preferredModel ?? ""}
-            maxLength={1000}
-            placeholder="unsloth/Qwen3-8B-GGUF"
-            className="sm:w-80"
-            onChange={(event) => set({ preferredModel: event.target.value || undefined })}
-          />
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!loadedModel || loadedModel === assistant.preferredModel}
-            onClick={() => set({ preferredModel: loadedModel ?? undefined })}
-          >
-            {t("characters.assistants.useLoadedModel")}
-          </Button>
-        </div>
-      </div>
       <SamplingRow
         label={t("characters.assistants.temperature")}
         hint={t("characters.assistants.modelDefaultHint")}

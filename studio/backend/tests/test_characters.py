@@ -6,6 +6,7 @@
 import base64
 import io
 import json
+import time
 import shutil
 import struct
 import uuid
@@ -422,6 +423,21 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     assert created["voice"] == {"providerVoice": "nova"}
 
 
+def test_model_is_kept_in_extensions_and_never_exports(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    model = {"id": "unsloth/Qwen3-0.6B-GGUF", "variant": "Q4_K_M"}
+    patched = client.patch(f"/api/characters/{character_id}", json = {"model": model}).json()
+    assert patched["model"] == model
+
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_model" not in exported["data"]["extensions"]
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
+    imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
+    assert imported["model"] is None
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()
@@ -700,6 +716,7 @@ def test_fill_names_handles_both_macro_spellings():
         chats.fill_names("{{char}} & <USER> & {{ User }}", "Ann", "Pat\\1")
         == "Ann & Pat\\1 & Pat\\1"
     )
+    assert chats.fill_names("<CHAR> waves at <char>", "Ann", "Pat") == "Ann waves at Ann"
 
 
 def test_malformed_cards_are_read_or_refused_cleanly():
@@ -776,35 +793,54 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
-    assert {c["name"] for c in starters} == {
-        "Leo",
-        "Rin Takeda",
-        "Valentin Ashcombe",
-        "Kip",
-        "Brannoc Steele",
-        "Elowen",
-        "Kael Ardent",
-        "Dr. Vivienne Hart",
-        "Julian Cross",
-        "Magnus Fairweather",
-        "Ashvin Varendra",
-        "Sloane Mercer",
-    }
-    assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
-    rin = next(c for c in starters if c["name"] == "Rin Takeda")
-    full = client.get(f"/api/characters/{rin['id']}").json()
-    assert full["firstMes"] and full["alternateGreetings"] and full["characterBook"]["entries"]
-    assert client.get(f"/api/characters/{rin['id']}/avatar").headers["content-type"] == "image/webp"
+    assert [c["name"] for c in starters] == ["Leo"]
+    leo = starters[0]
+    assert leo["hasAvatar"] and leo["creator"] == "Unsloth"
+    full = client.get(f"/api/characters/{leo['id']}").json()
+    assert full["firstMes"] and full["alternateGreetings"]
+    assert client.get(f"/api/characters/{leo['id']}/avatar").headers["content-type"] == "image/webp"
     # The tutor replaces the roleplay instructions with its own.
-    leo = next(c for c in starters if c["name"] == "Leo")
-    tutor = client.get(f"/api/characters/{leo['id']}").json()
-    assert "language tutor" in tutor["systemPrompt"] and tutor["postHistoryInstructions"]
+    assert "language tutor" in full["systemPrompt"] and full["postHistoryInstructions"]
 
     # A second load adds nothing, and a deleted starter does not come back.
-    assert client.delete(f"/api/characters/{rin['id']}").status_code == 204
+    assert client.delete(f"/api/characters/{leo['id']}").status_code == 204
     again = client.get("/api/characters").json()["characters"]
-    assert len([c for c in again if "Starter" in c["tags"]]) == len(STARTERS) - 1
-    assert all(c["name"] != "Rin Takeda" for c in again)
+    assert not [c for c in again if "Starter" in c["tags"]]
+
+
+def test_retired_starters_leave_only_when_never_edited_or_chatted_with(client):
+    from storage import characters_db
+
+    def seed_old(starter, name):
+        fields = {"name": name, "creator": "Unsloth", "tags": ["Starter"]}
+        return characters_db.create_character(fields, starter_id = starter)
+
+    untouched = seed_old("sloane-mercer", "Sloane Mercer")
+    time.sleep(0.005)
+    # A customized copy imported with the same name, creator and tag is the user's, not the starter.
+    imported = characters_db.create_character(
+        {"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"], "description": "Mine."}
+    )
+    edited = seed_old("vivienne-hart", "Dr. Vivienne Hart")
+    client.patch(f"/api/characters/{edited['id']}", json = {"favorite": True})
+    chatted = seed_old("julian-cross", "Julian Cross")
+    thread = client.post("/api/characters/chats", json = {"characterIds": [chatted["id"]]})
+    # A chat deleted since still counts: the character was used.
+    studio_db.delete_chat_threads_with_active_runs([thread.json()["threadId"]])
+    assert not db.chat_index()
+
+    listed = {c["id"] for c in client.get("/api/characters").json()["characters"]}
+    assert untouched["id"] not in listed
+    assert {imported["id"], edited["id"], chatted["id"]} <= listed
+    assert characters_db.get_character(untouched["id"]) is None
+    assert characters_db.get_character(imported["id"]) is not None
+
+    # Once per account: a card the user makes later under the same name stays.
+    later = characters_db.create_character(
+        {"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"]}
+    )
+    client.get("/api/characters")
+    assert characters_db.get_character(later["id"]) is not None
 
 
 def test_starters_list_in_the_curated_order(client):
@@ -828,22 +864,6 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     character = client.get("/api/characters").json()["characters"][0]
     exported = client.get(f"/api/characters/{character['id']}/export?format=png")
     assert exported.status_code == 200 and exported.content.startswith(b"\x89PNG")
-
-
-def test_seeded_assistants_arrive_once_as_assistants(client):
-    from core.characters.assistants import SEEDED
-
-    listed = client.get("/api/characters").json()["characters"]
-    seeded = [c for c in listed if c["assistant"]]
-    assert {c["name"] for c in seeded} == {"Teacher", "Financial Advisor", "Health Tracker"}
-    assert len(seeded) == len(SEEDED)
-    assert all("Starter" not in c["tags"] and c["assistant"]["emoji"] for c in seeded)
-    assert all(c["assistant"]["starters"] and c["creatorNotes"] for c in seeded)
-    assert all(c["assistant"] is None for c in listed if "Starter" in c["tags"])
-    teacher = next(c for c in seeded if c["name"] == "Teacher")
-    assert client.delete(f"/api/characters/{teacher['id']}").status_code == 204
-    again = client.get("/api/characters").json()["characters"]
-    assert all(c["name"] != "Teacher" for c in again)
 
 
 def test_assistant_templates_list_and_add_copies(client):
@@ -1023,20 +1043,6 @@ def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
     stored = db.get_character(added["id"])
     for build in (cards.build_card_v2, cards.build_card_v3):
         assert "unsloth_assistant" not in build(stored)["data"]["extensions"]
-
-
-def test_assistant_template_cards_are_clean(client):
-    from core.characters.assistants import TEMPLATE_DIR, TEMPLATES
-    assert sorted(p.stem for p in TEMPLATE_DIR.glob("*.json")) == sorted(TEMPLATES)
-    for template in TEMPLATES:
-        card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text(encoding = "utf-8"))
-        data = card["data"]
-        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
-        assert not data["first_mes"] and data["description"] and len(data["tags"]) == 1
-        assistant = data["extensions"]["unsloth_assistant"]
-        assert assistant["emoji"] and 1 <= len(assistant["starters"]) <= 8
-        text = json.dumps(data, ensure_ascii = False)
-        assert "\u2014" not in text and "\u2013" not in text
 
 
 def test_imported_tags_fit_the_editor_and_charx_assets_do_not_leak_into_exports(client):

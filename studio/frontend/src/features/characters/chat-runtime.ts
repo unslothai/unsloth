@@ -145,13 +145,21 @@ export function promptHistoryOf(threadId: string, messages: readonly ThreadMessa
   };
 }
 
-/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
-export async function prepareCharacterRun(args: {
+export interface CharacterTurn {
+  scene: ChatScene;
+  cast: Character[];
+  persona: ResolvedPersona;
+  speaker: { speakerId: string; plan?: string[] };
+}
+
+type CharacterTurnArgs = {
   threadId: string | undefined;
   messages: readonly ThreadMessage[];
   runConfig?: { custom?: Record<string, unknown> } | null;
   revalidate?: boolean;
-}): Promise<CharacterRun | null> {
+};
+
+export async function resolveCharacterTurn(args: CharacterTurnArgs): Promise<CharacterTurn | null> {
   const { threadId, messages } = args;
   if (!threadId) return null;
   const store = useCharactersStore.getState();
@@ -184,7 +192,21 @@ export async function prepareCharacterRun(args: {
     requested: typeof requested === "string" ? requested : null,
     defaults: { replyOrder: prefs.replyOrder, allowSelfReplies: prefs.allowSelfReplies },
   });
-  if (!speaker) return null;
+  return speaker ? { scene, cast, persona, speaker } : null;
+}
+
+/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
+export async function prepareCharacterRun(
+  args: CharacterTurnArgs & {
+    /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
+    turn?: CharacterTurn | null;
+    model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+  },
+): Promise<CharacterRun | null> {
+  const { threadId, messages } = args;
+  const turn = args.turn === undefined ? await resolveCharacterTurn(args) : args.turn;
+  if (!threadId || !turn) return null;
+  const { scene, cast, persona, speaker } = turn;
   const { chat, input } = promptHistoryOf(threadId, messages);
   const options = characterPromptOptions();
   const built = buildCharacterPrompt({
@@ -221,6 +243,8 @@ export async function prepareCharacterRun(args: {
       speakerId: built.speaker.id,
       speakerName: built.speaker.name,
       ...(speaker.plan && cast.length > 1 ? { plan: speaker.plan } : {}),
+      ...(args.model?.model ? { model: args.model.model } : {}),
+      ...(args.model?.model && args.model.modelFallback ? { modelFallback: true } : {}),
     },
     built,
   };
