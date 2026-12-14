@@ -11,6 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { formatBytes } from "@/features/hub";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -28,6 +29,7 @@ import {
   useDiffusionPickToast,
   usePickToastProgress,
 } from "@/lib/use-diffusion-pick-toast";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { stagingBytes } from "./create-image-mode";
 import {
@@ -77,6 +79,7 @@ export function CreateImageDownloads() {
 }
 
 function DownloadsInner() {
+  const navigate = useNavigate();
   const pending = useCreateImageConfirmStore((s) => s.pending);
   const setPending = useCreateImageConfirmStore((s) => s.setPending);
   // Keyed to its pick, so a new pick never reads the previous pick's plan.
@@ -205,7 +208,30 @@ function DownloadsInner() {
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          {/* The model's Hub page, where its files, card and quantizations are; the dialog closes. */}
+          <Button
+            type="button"
+            variant="ghost"
+            className="sm:mr-auto"
+            onClick={() => {
+              if (!pending) return;
+              setPending(null);
+              void navigate({
+                to: "/hub",
+                search: {
+                  tab: "discover",
+                  kind: "models",
+                  model: pending.repoId,
+                  ...(pending.filename ? { file: pending.filename } : {}),
+                },
+              });
+            }}
+          >
+            More info
+          </Button>
+          <AlertDialogCancel className="border-0 shadow-none">
+            Cancel
+          </AlertDialogCancel>
           <AlertDialogAction
             disabled={plan.status !== "ready" || refusal !== null}
             onClick={(event) => {

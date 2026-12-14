@@ -468,3 +468,13 @@ test("the picker has a back button to the + menu", () => {
   );
   assert.match(picker, /icon=\{ChevronLeftStandardIcon\}/);
 });
+
+test("the download dialog links the model's Hub page and its Cancel has no border", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /More info/);
+  assert.match(
+    dialog,
+    /to: "\/hub",\s+search: \{\s+tab: "discover",\s+kind: "models",\s+model: pending\.repoId,/,
+  );
+  assert.match(dialog, /<AlertDialogCancel className="border-0 shadow-none">/);
+});
