@@ -7617,14 +7617,24 @@ def install_h3_image_vae_canvas(
     log: Any = None,
 ) -> tuple:
     """Composited-canvas tiled decode (seam-correct corners) plus, under the speed levers on CUDA, tile batching,
-    the tile-graph race and the probed fp16 decoder (``diffusion_vae_canvas``). Never raises."""
+    the tile-graph race, the probed fp16 decoder (``diffusion_vae_canvas``) and the fused ViT decoder block stack
+    (``video_minimax_h3_vae``). Never raises."""
+    levers: tuple = ()
     try:
         from .diffusion_minimax_h3_image_speed import speed_enabled
         from .diffusion_vae_canvas import install
-        return install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
+        levers = install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
     except Exception as exc:  # noqa: BLE001 - the stock tiled decode stays
         (log or logger).warning("diffusion.minimax_h3_image: VAE canvas skipped: %s", exc)
-        return ()
+    try:
+        from .diffusion_minimax_h3_image_speed import speed_enabled
+        from .video_minimax_h3_vae import install_h3_image_fast_decoder
+        levers = tuple(levers) + install_h3_image_fast_decoder(
+            vae, device, speed = speed_enabled(), logger = log or logger
+        )
+    except Exception as exc:  # noqa: BLE001 - the stock decoder stays
+        (log or logger).warning("diffusion.minimax_h3_image: fused VAE decoder skipped: %s", exc)
+    return tuple(levers)
 
 
 def _module_gb(module: Any) -> float:
