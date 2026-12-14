@@ -5346,7 +5346,6 @@ def _match_saved_groups(
 
 
 def _is_adamw_bf16(optimizer):
-    # Unsloth's AdamWBF16 (bf16 weights, float32 exp_avg / exp_avg_sq plus a per-weight sr_seed)
     return (
         type(optimizer).__name__ == "AdamWBF16"
         and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
@@ -5354,8 +5353,7 @@ def _is_adamw_bf16(optimizer):
 
 
 def _strip_adamw_bf16_keys(optimizer, state):
-    """An AdamWBF16 checkpoint resumed into another optimizer: drop its sr_seed state and seed group key (torch's
-    flattened load refuses them) and give torch Adam a float step. Returns whether any was dropped."""
+    """Drop AdamWBF16's sr_seed state and seed key (torch's load refuses them); return whether any was dropped."""
     if _is_adamw_bf16(optimizer) or not isinstance(state, dict):
         return False
     stripped = False
@@ -5521,9 +5519,7 @@ def _regroup_positional_embeddings(trainer, inner, state, numels):
 
 @contextlib.contextmanager
 def _keep_torchao_float32_moments(enabled):
-    """Keep float32 Adam moments uncast through set_optimizer_state_dict for torchao low-bit
-    optimizers: Optimizer.load_state_dict casts moments to param.dtype (fp16 underflows small
-    exp_avg_sq to zero and makes OptimStateFp8.copy_ NaN; bf16 truncates mantissa before packing)."""
+    """Keep torchao's float32 moments uncast (load_state_dict casts to param.dtype: fp16 underflows, bf16 truncates)."""
     if not enabled:
         yield
         return
@@ -6358,8 +6354,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         _, index, field = key.split(".", 2)
         if not index.isdigit() or "." in field:
             return
-        # TorchAO saves the LR as a tensor. _tensor_saved_group_targets allocates
-        # its tensor placeholder once the saved group count has been restored.
+        # TorchAO saves lr as a tensor; _tensor_saved_group_targets allocates it once the group count is restored.
         if hasattr(entry, "size") and field not in ("lr", "initial_lr"):
             return
         saved.setdefault(int(index), {})[field] = None
@@ -6378,9 +6373,8 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
 
 
 def _torchao_dcp_copy_mode(optimizer):
-    """torchao's cross-format copy_ expects a float32 ordinary tensor as source, so dequantize it first;
-    its quantizing copy_ also indexes the destination's qmap / scales with the source, so move a CPU-read
-    source over and upcast fp16 / bf16 sources to float32 (fp16 underflows and makes OptimStateFp8 NaN)."""
+    """torchao's cross-format copy_ needs a float32 plain source: dequantize packed ones; move plain ones to the
+    destination's device (its quantizing copy_ indexes qmap / scales with them) and upcast (fp16 underflow -> NaN)."""
     from .portable_resume import _torchao_low_bit
 
     if not _torchao_low_bit(optimizer):
@@ -6504,8 +6498,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         or _is_adamw_bf16(optimizer)
         or from_bf16
     ):
-        # The saved groups replaced the live targets, or come from another optimizer's group keys
-        # (AdamWBF16's seed, torch AdamW's amsgrad, ...): keep this optimizer's own options.
+        # Saved groups replaced the live targets or carry another optimizer's keys (seed, amsgrad): align to ours.
         _match_saved_groups(optimizer, load, root, align_keys = True)
     set_optimizer_state_dict(root, optimizer, load, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
@@ -6602,8 +6595,7 @@ def _match_saved_optimizer_keys(
     for fqn in list(per_param):
         entry = per_param[fqn]
         if torchao and "exp_avg" in entry and "exp_avg_sq" in entry:
-            # Local-shard bnb Adam exports two dense moments. Keep torchao's live
-            # quantizing copy_ targets under the saved names until the rename below.
+            # Saved float32 state1 / state2 (local-shard bnb): load torchao's exp_avg targets under those names.
             prefix = f"state.{fqn}."
             if (
                 all(

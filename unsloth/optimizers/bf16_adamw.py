@@ -652,8 +652,7 @@ class AdamWBF16(torch.optim.Optimizer):
                             int(seed_value), device = p.device, dtype = torch.int64
                         )
                 else:
-                    # Resumed from another optimizer (torch AdamW, bitsandbytes, AdamW4bit, torchao):
-                    # seed deterministically with the same formula as _initialize().
+                    # Resumed from another optimizer: same seed formula as _initialize().
                     sr_seed_tensor = torch.tensor(
                         (int(group["seed"]) + (index << 32)) % (2**63 - 1),
                         device = p.device,

@@ -1033,7 +1033,7 @@ def rename_optimizer_state_for(optimizer, full_state):
     to_torch = (
         isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
         or _torchao_low_bit(optimizer)
-        # Unsloth's AdamWBF16 keeps torch's exp_avg / exp_avg_sq names (float32 moments)
+        # AdamWBF16 (float32 moments) keeps torch's exp_avg / exp_avg_sq names
         or (
             type(optimizer).__name__ == "AdamWBF16"
             and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
