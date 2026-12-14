@@ -10,6 +10,26 @@ import unsloth.models.llama as L
 import unsloth.models.mistral as M
 
 
+class _CpuRotaryEmbedding(torch.nn.Module):
+    def __init__(self, dim = 8, max_position_embeddings = 128, base = 10000.0):
+        super().__init__()
+        self.dim = dim
+        self.max_position_embeddings = max_position_embeddings
+        self.max_seq_length = max_position_embeddings
+        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype = torch.float32) / dim))
+        t = torch.arange(max_position_embeddings, dtype = torch.float32)
+        freqs = torch.outer(t, inv_freq)
+        emb = torch.cat((freqs, freqs), dim = -1)
+        self.cos_cached = emb.cos()
+        self.sin_cached = emb.sin()
+
+    def get_cached(self, seq_len, device_index = 0):
+        return self.cos_cached[:seq_len], self.sin_cached[:seq_len]
+
+    def extend_rope_embedding(self, x, seq_len):
+        return self.cos_cached, self.sin_cached
+
+
 def _cpu_llama(return_dict = True):
     cfg = LlamaConfig(
         vocab_size = 64,
@@ -22,7 +42,7 @@ def _cpu_llama(return_dict = True):
     )
     model = LlamaForCausalLM(cfg).eval()
     model.max_seq_length = 128
-    rotary = L.LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 128, device = "cpu")
+    rotary = _CpuRotaryEmbedding(dim = 8, max_position_embeddings = 128)
     for layer in model.model.layers:
         layer._per_layer_device = torch.device("cpu")
         layer.self_attn.rotary_emb = rotary
@@ -41,7 +61,7 @@ def _cpu_mistral():
     )
     model = MistralForCausalLM(cfg).eval()
     model.max_seq_length = 128
-    rotary = L.LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 128, device = "cpu")
+    rotary = _CpuRotaryEmbedding(dim = 8, max_position_embeddings = 128)
     for layer in model.model.layers:
         layer._per_layer_device = torch.device("cpu")
         layer.self_attn.rotary_emb = rotary
@@ -141,23 +161,45 @@ def test_decode_defaults_position_ids_unmasked_and_left_padded(monkeypatch):
         assert torch.allclose(defaulted.logits, explicit.logits, atol = 1e-6)
 
         model_b = make_model()
+        prompt = torch.tensor([[0, 0, 3, 4], [1, 2, 3, 4]])
+        prefill_mask = torch.tensor([[0, 0, 1, 1], [1, 1, 1, 1]], dtype = torch.long)
         tok_b = torch.tensor([[7], [9]])
-        mask = torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype = torch.long)
+        decode_mask = torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype = torch.long)
         with torch.no_grad():
-            defaulted_b = call(
+            hf_prefill = model_b(
+                input_ids = prompt,
+                attention_mask = prefill_mask,
+                use_cache = True,
+            )
+            hf_decode = model_b(
+                input_ids = tok_b,
+                past_key_values = hf_prefill.past_key_values,
+                attention_mask = decode_mask,
+                use_cache = True,
+            )
+            fast_prefill = call(
+                model_b,
+                input_ids = prompt,
+                attention_mask = prefill_mask,
+                use_cache = True,
+            )
+            fast_decode = call(
                 model_b,
                 input_ids = tok_b,
-                past_key_values = _past(2, 4),
-                attention_mask = mask,
+                past_key_values = fast_prefill.past_key_values,
+                attention_mask = decode_mask,
+                use_cache = True,
             )
             explicit_b = call(
                 model_b,
                 input_ids = tok_b,
-                past_key_values = _past(2, 4),
-                attention_mask = mask,
-                position_ids = torch.tensor([[2], [4]]),
+                past_key_values = fast_prefill.past_key_values,
+                attention_mask = decode_mask,
+                position_ids = torch.tensor([[4], [4]]),
+                use_cache = True,
             )
-        assert torch.allclose(defaulted_b.logits, explicit_b.logits, atol = 1e-6)
+        assert torch.allclose(fast_decode.logits, hf_decode.logits, atol = 1e-5)
+        assert torch.allclose(fast_decode.logits, explicit_b.logits, atol = 1e-6)
 
 
 def test_graphed_decode_bypasses_tensor_logits_to_keep(monkeypatch):
@@ -213,5 +255,5 @@ def test_graphed_decode_defaults_position_ids_for_llama_and_mistral(monkeypatch)
     assert calls[0][1]._unsloth_position_bound == 5
     assert torch.equal(calls[1][1], torch.tensor([[4]]))
     assert calls[1][1]._unsloth_position_bound == 5
-    assert torch.equal(calls[2][1], torch.tensor([[2], [4]]))
+    assert torch.equal(calls[2][1], torch.tensor([[4], [4]]))
     assert calls[2][1]._unsloth_position_bound == 5

@@ -221,7 +221,7 @@ def MistralForCausalLM_fast_forward(
         and input_ids.shape[1] == 1
         and position_ids is None
     ):
-        position_ids = _decode_default_position_ids(past_key_values, input_ids, attention_mask)
+        position_ids = _decode_default_position_ids(past_key_values, input_ids)
     if (
         past_key_values is not None
         and input_ids is not None

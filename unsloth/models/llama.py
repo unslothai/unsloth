@@ -450,19 +450,11 @@ def _cached_prefill_defaults(
     return position_ids, attention_mask
 
 
-def _decode_default_position_ids(past_key_values, input_ids, attention_mask):
+def _decode_default_position_ids(past_key_values, input_ids):
     past_len = past_key_values[0][0].shape[-2]
-    if (
-        attention_mask is not None
-        and attention_mask.dim() == 2
-        and attention_mask.shape[-1] >= past_len + 1
-    ):
-        pos = attention_mask.long().sum(-1, keepdim = True) - 1
-        pos.masked_fill_(attention_mask[:, -1:] == 0, 1)
-        out = pos.to(input_ids.device)
-        out._unsloth_position_bound = max(int(attention_mask.shape[-1]), 2)
-        return out
-    out = torch.full((input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device)
+    out = torch.full(
+        (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
+    )
     out._unsloth_position_bound = int(past_len) + 1
     return out
 
@@ -2333,9 +2325,7 @@ def CausalLM_fast_forward(fast_forward_inference):
         return_dict = return_dict if return_dict is not None else config_return_dict(self.config)
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
             if position_ids is None:
-                position_ids = _decode_default_position_ids(
-                    past_key_values, input_ids, attention_mask
-                )
+                position_ids = _decode_default_position_ids(past_key_values, input_ids)
             if (
                 labels is None
                 and shift_labels is None
