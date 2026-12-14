@@ -1333,11 +1333,19 @@ def _normalized_variant(value: object) -> str:
 class _ModelDownloadProgress:
     """Best-effort polling of the model download endpoints."""
 
-    def __init__(self, base: str, key: str, model: str, variant: Optional[str]) -> None:
+    def __init__(
+        self,
+        base: str,
+        key: str,
+        model: str,
+        variant: Optional[str],
+        engram: Optional[str] = None,
+    ) -> None:
         self._base = base
         self._key = key
         self._model = model
         self._variant = variant or ""
+        self._engram = engram or ""
         self._expected_bytes = 0
         self._downloaded_bytes = 0
         self._failures = 0
@@ -1426,9 +1434,15 @@ class _ModelDownloadProgress:
         gguf: bool = False,
     ) -> dict:
         if gguf:
-            params = urlencode(
-                {"repo_id": repo, "variant": self._variant, "expected_bytes": self._expected_bytes}
-            )
+            query = {
+                "repo_id": repo,
+                "variant": self._variant,
+                "expected_bytes": self._expected_bytes,
+            }
+            # An alternate Engram table is fetched in place of the quant's own; without it the bytes never grow.
+            if self._engram:
+                query["engram_precision"] = self._engram
+            params = urlencode(query)
             url = f"{self._base}{self._progress_prefix}/gguf-download-progress?{params}"
         else:
             params = urlencode({"repo_id": repo})
@@ -1522,7 +1536,7 @@ def _load_model_with_progress(
             done.set()
 
     threading.Thread(target = _load, name = "unsloth-model-load", daemon = True).start()
-    progress = _ModelDownloadProgress(base, key, model, load.gguf_variant)
+    progress = _ModelDownloadProgress(base, key, model, load.gguf_variant, load.engram)
     loading_announced = False
     try:
         while not done.wait(_DOWNLOAD_POLL_INTERVAL_S):
@@ -1742,6 +1756,7 @@ def _start_studio_server(
                         marker.group(1),
                         model,
                         load.gguf_variant,
+                        load.engram,
                     )
             if progress is not None:
                 progress.poll()
@@ -2533,8 +2548,9 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
     for name in ("speculative_type", "spec_draft_n_max"):
         if name in overrides and getattr(load, name) is not None:
             payload[name] = getattr(load, name)
-    if "engram" in overrides and load.engram:
-        payload["engram_precision"] = load.engram
+    # Sent even blank: `--engram ""` asks for the quant's own table back.
+    if "engram" in overrides:
+        payload["engram_precision"] = load.engram or ""
     if "engine" in overrides:
         # Sent even as auto: saved settings or the resident would otherwise supply the engine.
         payload.update(_engine_request(load))

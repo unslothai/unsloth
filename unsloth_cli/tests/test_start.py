@@ -5786,8 +5786,8 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     class FakeProgress:
         downloaded_bytes = 0
 
-        def __init__(self, base, key, model, variant):
-            created.append((base, key, model, variant, "created"))
+        def __init__(self, base, key, model, variant, engram):
+            created.append((base, key, model, variant, engram, "created"))
 
         def poll(self):
             created.append("poll")
@@ -5812,11 +5812,11 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     returned_base, server = start._start_studio_server(
         BASE,
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "Q4_K_M"),
+        start.LoadOptions(gguf_variant = "Q4_K_M", engram = "Q8_0"),
     )
 
     assert (returned_base, server.pid) == (BASE, 4321)
-    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "created") in created
+    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "Q8_0", "created") in created
     assert created.count("poll") == 2
     assert created[-2:] == ["complete", "close"]
     assert not any(isinstance(event, tuple) and "server ready" in event[-1] for event in created)
@@ -5985,7 +5985,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
         BASE,
         "sk-test",
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "UD-Q4_K_XL"),
+        start.LoadOptions(gguf_variant = "UD-Q4_K_XL", engram = "Q8_0"),
         {"model_path": "owner/model-GGUF", "gguf_variant": "UD-Q4_K_XL"},
     )
 
@@ -5996,6 +5996,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
     progress_url = next(url for method, url, _ in calls if "gguf-download-progress" in url)
     assert "variant=UD-Q4_K_XL" in progress_url
     assert f"expected_bytes={4 * 1024**3}" in progress_url
+    assert "engram_precision=Q8_0" in progress_url
 
 
 # /api/inference/load commits its 200 early and pads; a late failure travels as `_deferred_error`.
@@ -11627,6 +11628,13 @@ def test_mlx_resident_keeps_its_slot_count(monkeypatch, default, named):
     monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
     load = start.LoadOptions(max_seq_length = 8192)
     assert _reload(monkeypatch, status, load, named)[0]["n_parallel"] == 2
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_blank_engram_replaces_the_resident_table(monkeypatch, named):
+    status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "engram_precision": "Q8_0"}
+    load = start.LoadOptions(gguf_variant = "Q4_K_M", engram = "")
+    assert _reload(monkeypatch, status, load, named)[0]["engram_precision"] == ""
 
 
 def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
