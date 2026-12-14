@@ -360,8 +360,34 @@ def test_a_repeated_stop_does_not_interrupt_the_generators_teardown():
     assert asyncio.run(run()) == ["released"]
 
 
-def test_a_failed_reply_marks_the_request_scope_the_middleware_reads():
+def test_a_reply_finished_without_its_post_still_claims_the_model_slot(monkeypatch):
     from core.inference import llama_keepwarm
+
+    claims = []
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: claims.append(1))
+
+    async def run():
+        sid = _id("o")
+        assert resumable_streams.reserve(sid, OWNER)
+        # The POST's connection is gone: nobody reads the follower, so its middleware never claims.
+        resumable_streams.wrap(sid, StreamingResponse(_reply(["data: a\n\n"], [])))
+        await resumable_streams._STREAMS[sid].task
+        stopped = _id("p")
+        assert resumable_streams.reserve(stopped, OWNER)
+        resumable_streams.wrap(stopped, StreamingResponse(_reply(["data: a\n\n"], [])))
+        resumable_streams.cancel(stopped, OWNER)
+        await resumable_streams._STREAMS[stopped].task
+
+    asyncio.run(run())
+    # Only the completed reply claims; a stopped one does not.
+    assert claims == [1]
+
+
+def test_a_failed_reply_marks_the_request_scope_the_middleware_reads(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    claims = []
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: claims.append(1))
 
     async def run():
         async def body():
@@ -380,3 +406,4 @@ def test_a_failed_reply_marks_the_request_scope_the_middleware_reads():
     scope = asyncio.run(run())
     # Else the 200 SSE end claims the slot and clears preview ownership after a failed turn.
     assert scope.get(llama_keepwarm._RESPONSE_FAILED_SCOPE_KEY)
+    assert claims == []

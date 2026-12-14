@@ -7,7 +7,8 @@ import test from "node:test";
 import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-let nextResponse: (url: string) => Response = () => new Response(null, { status: 500 });
+let nextResponse: (url: string, init?: { signal?: AbortSignal }) => Response | Promise<Response> =
+  () => new Response(null, { status: 500 });
 const fetched: {
   url: string;
   headers: Record<string, string>;
@@ -33,11 +34,11 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
     "@/features/auth": {
       authFetch: async (
         url: string,
-        init?: { headers?: Record<string, string> },
+        init?: { headers?: Record<string, string>; signal?: AbortSignal },
         options?: { retryNetworkErrors?: boolean },
       ) => {
         fetched.push({ url, headers: init?.headers ?? {}, options });
-        return nextResponse(url);
+        return nextResponse(url, init);
       },
     },
     "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
@@ -347,6 +348,20 @@ test("a lost POST still queued behind a model load is waited for, not given up",
   assert.deepEqual(deletes, []);
 });
 
+test("a reattach request that stalls is abandoned at the recovery deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  nextResponse = (url, init) => {
+    if (!url.includes("/resume/")) throw new TypeError("Load failed");
+    // Never answers, like a request stuck before its headers; only an abort ends it.
+    return new Promise((_, reject) =>
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+    );
+  };
+  deletes.length = 0;
+  await assert.rejects(withClock(t, drainResumable()));
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 /** Advances mocked timers until `run` settles, so retry windows do not take real minutes. */
 async function withClock<T>(t: { mock: { timers: { tick: (ms: number) => void } } }, run: Promise<T>) {
   let settled = false;
@@ -358,5 +373,6 @@ async function withClock<T>(t: { mock: { timers: { tick: (ms: number) => void } 
     await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(5_000);
   }
+  assert.ok(settled, "still waiting long after the recovery window");
   return run;
 }

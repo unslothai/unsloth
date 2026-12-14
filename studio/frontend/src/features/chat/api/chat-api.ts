@@ -2317,15 +2317,25 @@ async function resumeChatStream(
   notYetReserved = false,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | null> {
   while (!signal.aborted && Date.now() < window.deadline) {
+    // A request stalled before its headers must not outlive the recovery window; Stop still aborts it.
+    const attempt = new AbortController();
+    const forward = () => attempt.abort();
+    signal.addEventListener("abort", forward, { once: true });
+    const timer = setTimeout(forward, Math.max(0, window.deadline - Date.now()));
     try {
       const response = await authFetch(
         `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
-        { signal },
+        { signal: attempt.signal },
       );
+      // Stop keeps aborting the body read through `forward`; only the deadline timer ends here.
       if (response.ok && response.body) return response.body.getReader();
+      signal.removeEventListener("abort", forward);
       if (response.status === 404 && !notYetReserved) return null;
     } catch (error) {
+      signal.removeEventListener("abort", forward);
       if (signal.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
     }
     await window.backoff(signal);
   }

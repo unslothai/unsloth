@@ -109,6 +109,7 @@ def release(stream_id: Optional[str]) -> None:
 
 async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) -> None:
     stream.started = True
+    completed = False
     if activity is not None:
         from core.inference import llama_keepwarm
 
@@ -124,6 +125,7 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
         async for chunk in body:
             stream.data += chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8")
             stream.wake()
+        completed = not stream.cancelled
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -143,6 +145,10 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             except Exception:
                 pass
         if activity is not None:
+            # A reply finished through /resume never reaches the middleware's claim on its POST, so
+            # the producer adopts the model as that would; before the count drops, as there.
+            if completed and not scope.get(llama_keepwarm._RESPONSE_FAILED_SCOPE_KEY):
+                llama_keepwarm._claim_non_preview_slot()
             activity.finish()
         stream.finish()
 
