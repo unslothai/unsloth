@@ -64,7 +64,6 @@ def _case_tp_fsdp2_ignored(
     ids = _batch(ref, bsz = 4)
     mine = ids[2 * dp : 2 * dp + 2]
     if ignore_tp:
-        # Keep some plain trainables so FSDP2 still has dp-sharded params beside the ignored tp ones.
         for m in (ref, model):
             for n, p in m.named_parameters():
                 if n.endswith(("model.norm.weight", "lm_head.weight")):
