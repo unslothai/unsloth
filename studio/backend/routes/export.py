@@ -943,6 +943,7 @@ async def _drive_export_run(
     backend = get_export_backend()
     tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
     load = request.load.model_copy(update = {"op_id": request.op_id})
+    summary = request.summary
     exports = [(export_merged_model, body) for body in request.merged]
     if request.gguf is not None:
         exports.append((export_gguf, request.gguf))
@@ -951,18 +952,22 @@ async def _drive_export_run(
     if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
         # QAT needs the 16-bit base, and re-applying it rounds the base weights in place: load in
         # 16-bit and run the QAT exports after every other export.
-        exports.sort(
-            key = lambda item: getattr(item[1], "compressed_method", None) == QAT_EXPORT_METHOD
+        order = sorted(
+            range(len(exports)),
+            key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
         )
+        exports = [exports[i] for i in order]
+        # Outputs come back in run order, and the page labels them by position.
+        labels = (summary or {}).get("outputLabels")
+        if isinstance(labels, list) and len(labels) == len(order):
+            summary = {**summary, "outputLabels": [labels[i] for i in order]}
         if "load_in_4bit" not in load.model_fields_set:
             load = load.model_copy(update = {"load_in_4bit": False})
             load.model_fields_set.add("load_in_4bit")
     run = failure = None
     async with _export_run_lock:
         try:
-            run = await asyncio.to_thread(
-                backend.start_run, request.op_id, len(exports), request.summary
-            )
+            run = await asyncio.to_thread(backend.start_run, request.op_id, len(exports), summary)
             await load_checkpoint(load, subject, allow_ambient)
             run["phase"] = "exporting"
             for route, body in exports:

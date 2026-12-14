@@ -1965,7 +1965,16 @@ class ExportBackend:
                 self.current_model = _prepare_model_for_qat(
                     self.current_model, qat_scheme, lora_default = "auto"
                 )
-                self.current_model.save_pretrained_torchao(save_directory, self.current_tokenizer)
+                # Same credential handling as the merged export: an explicit token or the no-ambient sentinel.
+                token_kw = (
+                    {"token": hf_token}
+                    if (hf_token or is_anonymous(hf_token))
+                    and _supports_kwarg(self.current_model.save_pretrained_torchao, "token")
+                    else {}
+                )
+                self.current_model.save_pretrained_torchao(
+                    save_directory, self.current_tokenizer, **token_kw
+                )
                 if not Path(final_dir).is_dir():
                     raise RuntimeError("QAT export did not produce its output folder")
                 self._write_export_metadata(final_dir)

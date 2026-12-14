@@ -136,7 +136,9 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
         pass
 
     backend = types.SimpleNamespace(
-        start_run = lambda op_id, steps, summary: {"outputs": [], "steps_done": 0},
+        start_run = lambda op_id, steps, summary: seen.setdefault(
+            "run", {"outputs": [], "steps_done": 0, "summary": summary}
+        ),
         get_last_op = lambda: None,
     )
     monkeypatch.setattr(export_routes, "get_export_backend", lambda: backend)
@@ -154,6 +156,7 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
         ],
         gguf = {"save_directory": "out-gguf"},
         lora = {"save_directory": "out-lora"},
+        summary = {"outputLabels": ["QAT", "16-bit", "GGUF", "LoRA"]},
     )
 
     run, failure = asyncio.run(export_routes._drive_export_run(request, "alice", True))
@@ -161,6 +164,8 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
     assert failure is None and run["phase"] == "success"
     # The QAT export rounds the base in place, so it runs after GGUF and adapter exports too.
     assert seen["exports"] == [None, "gguf", "lora", "qat"]
+    # The page labels outputs by position, so the labels follow the new order.
+    assert run["summary"]["outputLabels"] == ["16-bit", "GGUF", "LoRA", "QAT"]
     (load_request,) = seen["loads"]
     assert load_request.load_in_4bit is False
     assert "load_in_4bit" in load_request.model_fields_set
@@ -175,7 +180,9 @@ class _QatModel(_CASES._Model):
         save_directory,
         tokenizer = None,
         torchao_config = None,
+        token = None,
     ):
+        self.token = token
         self.merges.append(("torchao", getattr(self, "qat", None), torchao_config))
         output = Path(f"{save_directory}-torchao")
         output.mkdir(parents = True, exist_ok = True)
@@ -223,7 +230,11 @@ def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatc
     backend, model, applied = _qat_backend(monkeypatch, calls)
 
     success, message, output_path = backend.export_merged_model(
-        str(tmp_path / "export"), compressed_method = "qat", qat_scheme = "int4", qat_distill = False
+        str(tmp_path / "export"),
+        hf_token = "hf_base",
+        compressed_method = "qat",
+        qat_scheme = "int4",
+        qat_distill = False,
     )
 
     assert success is True, message
@@ -231,6 +242,8 @@ def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatc
     assert applied == [("int4", None, "auto", False)]
     # No torchao_config: Core quantizes with the attached QAT config.
     assert model.merges == [("torchao", "int4", None)]
+    # The caller's credential reaches the merge, which may fetch a gated base.
+    assert model.token == "hf_base"
     assert output_path == str((tmp_path / "export-torchao").resolve())
     assert calls == []
     # The base is rounded in place now: a second QAT export needs a fresh load.
