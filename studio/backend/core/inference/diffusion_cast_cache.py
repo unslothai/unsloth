@@ -1092,6 +1092,57 @@ def save_from_source(
             reader.close()
 
 
+def map_zimage_from_source(
+    cands: list,
+    *,
+    room_mib: int,
+    logger: Any = None,
+    cancel_check: Optional[Any] = None,
+) -> Any:
+    """Cold discrete ROCm load. Return the validated mapped DiT or leave the RAM refusal in force."""
+    import torch
+
+    from .diffusion_small_host import spill_capacity_mib
+
+    if not image_enabled() or room_mib < 1024:
+        return None
+    for cand in cands:
+        if (
+            cand.component != "transformer"
+            or cand.library != "diffusers"
+            or cand.class_name != "ZImageTransformer2DModel"
+            or cand.dtype != torch.bfloat16
+        ):
+            continue
+        try:
+            # Writable non-tmpfs disk only; _persist rechecks under the writer lock.
+            free = spill_capacity_mib(_cache.cache_root())
+            if free is None or (free << 20) < cand.nbytes + _cache._DISK_MARGIN_BYTES:
+                return None
+            # One <=256 MiB fp32 tensor, its half cast and the 256 MiB flush must fit the 1 GiB room.
+            for shard in cand.shards:
+                header = _shard_header(shard)
+                if not header:
+                    return None
+                for entry in header.values():
+                    start, end = entry["data_offsets"]
+                    if entry["dtype"] != "F32" or end - start > (256 << 20):
+                        return None
+        except Exception:  # noqa: BLE001 - an unreadable cache or shard is a miss
+            return None
+        if cancel_check is not None:
+            cancel_check()
+        saved = save_from_source(cand, logger = logger, check = cancel_check)
+        if cancel_check is not None:
+            cancel_check()  # save_from_source treats an interrupted write as a miss
+        if saved is not None:
+            module = read(cand, logger = logger, cancel_check = cancel_check)
+            if cancel_check is not None:
+                cancel_check()
+            return module
+    return None
+
+
 class CastWrites:
     """Background writes of one load's cast components; registered with the prequant cache's background set."""
 

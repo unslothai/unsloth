@@ -444,6 +444,14 @@ class StepAppliedError(RuntimeError):
     """A launch failed after the weights were updated: raised as is, never replayed on the torch path."""
 
 
+def _prepare(kernel, grid, args, constexprs):
+    """Compile and load kernel before any launch: what can fail before a launch is submitted fails here."""
+    compiled = kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
+    init = getattr(compiled, "_init_handles", None)
+    if init is not None:
+        init()
+
+
 def _chunk_table(counts, device):
     counts = torch.tensor(counts, dtype = torch.int64)
     total = int(counts.sum())
@@ -525,13 +533,14 @@ class MultiTensorPlan4bit:
             if not self.compiled:
                 # Compile every kernel before any launch: the caller replays a failed step on the torch path.
                 for kernel, grid, args, constexprs in calls:
-                    kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
+                    _prepare(kernel, grid, args, constexprs)
                 self.compiled = True
             wrote = False
             try:
                 for kernel, grid, args, constexprs in calls:
-                    _run(kernel, grid, args, **constexprs)
+                    # Set before the call: Triton's launch exit hook can raise after the kernel was submitted.
                     wrote = wrote or kernel is _adamw4bit_kernel
+                    _run(kernel, grid, args, **constexprs)
             except Exception as error:
                 if wrote:
                     # The weights and state are already updated: a replay on the torch path would step them twice.
@@ -580,8 +589,12 @@ class MultiTensorPlan32bit:
         with torch.cuda.device(self.device):
             if not self.compiled:
                 # Compile before any launch: the caller replays a failed step weight by weight.
-                _adamw32_sr_multi_kernel.warmup(
-                    *args, grid = grid, **constexprs, enable_fp_fusion = True
-                )
+                _prepare(_adamw32_sr_multi_kernel, grid, args, constexprs)
                 self.compiled = True
-            _run(_adamw32_sr_multi_kernel, grid, args, **constexprs)
+            try:
+                _run(_adamw32_sr_multi_kernel, grid, args, **constexprs)
+            except Exception as error:
+                # Compiled and loaded above: the launch may already be submitted (an exit hook raising after it).
+                raise StepAppliedError(
+                    f"Unsloth: AdamW4bit failed in its float32-state launch ({type(error).__name__}: {error})"
+                ) from error

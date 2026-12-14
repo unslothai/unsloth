@@ -14,6 +14,7 @@ import type {
 import {
   ANIMATION_HOLD_MS,
   holdGlassMotion,
+  MOUNT_HOLD_MS,
   SETTLE_MS,
 } from "@/features/chat-background/glass-motion";
 import { FIND_PORTAL_ATTRIBUTE } from "@/features/find-in-page/lib/find-attributes";
@@ -33,7 +34,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import {
+  AnimatePresence,
+  motion,
+  useIsPresent,
+  useReducedMotionConfig,
+} from "motion/react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { mergeMonitorResponse } from "./monitor-snapshot";
@@ -343,6 +349,8 @@ function ApiMonitorPanel({
     void navigate({ to: "/api-monitor" });
   };
   const isPresent = useIsPresent();
+  // MotionConfig stops only transform and layout animations, so this opacity fade needs its own cut.
+  const reducedMotion = useReducedMotionConfig();
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const {
@@ -410,19 +418,21 @@ function ApiMonitorPanel({
         {...{ [FIND_PORTAL_ATTRIBUTE]: "" }}
         ref={monitorRef}
         data-testid="api-monitor-panel"
+        data-floating-panel=""
         // Takes its own clicks over a macOS browser page (native-view.ts).
         data-native-clickable=""
         onPointerDownCapture={() => raisePanel("api-monitor")}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        // A script-driven fade: without this its glass blur is computed again on every frame of it.
-        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS)}
+        transition={reducedMotion ? { duration: 0 } : undefined}
+        // A script-driven fade fires no DOM animation events: hold its glass and the standing glass through it.
+        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS)}
         onAnimationComplete={() => holdGlassMotion(monitorRef.current, SETTLE_MS)}
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
           // transition-none: see floating-monitor.tsx (a drop must not flash at the start spot).
-          "menu-soft-surface glass-card pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
+          "menu-soft-surface glass-card pointer-events-auto modal-pe-live absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
           // The CSS corner until it has been measured, so the first paint
           // is the corner it has always opened in rather than the top left.
           layout ? "top-0 left-0 resize" : "bottom-0 right-0",

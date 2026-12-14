@@ -386,6 +386,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.toggleApiMonitor.label",
     "settings.keyboardShortcuts.actions.toggleSidebar.label",
     "settings.keyboardShortcuts.actions.openMcpServers.label",
+    "settings.keyboardShortcuts.actions.openChatFiles.label",
     "settings.keyboardShortcuts.actions.clearAllUnreads.label",
     "settings.keyboardShortcuts.actions.logOut.label",
     "settings.keyboardShortcuts.actions.openSettings.label",
