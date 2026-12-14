@@ -16103,6 +16103,22 @@ class VideoBackend:
                         )
                 except Exception as exc:  # noqa: BLE001 -- the strided processors keep their backend
                     logger.warning("video.h3_attn: INT8 attention skipped: %s", exc)
+            elif (
+                int8_auto
+                and _enabled(STRIDED_ATTN_ENV)
+                and h3_int8_gate.exact_steps >= 2
+                and denoiser_pinned
+                and not denoiser_streamed
+                and denoiser_component == "transformer"
+                and attention_engaged in (None, "native", "flash")
+                and hasattr(getattr(pipe, "scheduler", None), "_step_index")
+            ):
+                from .video_minimax_h3_attn import install_gfx1151_video_auto
+                h3_int8_modules = install_gfx1151_video_auto(
+                    h3_denoiser, h3_torch_device, dtype, h3_policy, logger
+                )
+                if h3_int8_modules:
+                    h3_attn_levers += ("h3_strided_attn",)
             elif int8_forced and not strided_installed:
                 # no strided processor: a forced kernel falls back to the stock dispatch
                 try:
