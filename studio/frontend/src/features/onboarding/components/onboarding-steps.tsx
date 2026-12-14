@@ -410,13 +410,11 @@ export function DoneStep({
       </div>
       {/* The step's main next move, so it reads as a card rather than one more row. */}
       <div className="bg-muted/40 mt-8 flex items-center gap-4 rounded-2xl px-5 py-4">
-        <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
-          <HugeiconsIcon
-            icon={AssistantIcon}
-            className="size-5"
-            strokeWidth={1.75}
-          />
-        </span>
+        <HugeiconsIcon
+          icon={AssistantIcon}
+          className="size-6 shrink-0"
+          strokeWidth={1.75}
+        />
         <div className="min-w-0 flex-1">
           <div className="text-[0.9375rem] font-semibold">
             {t("onboarding.done.pickModel")}
@@ -434,10 +432,12 @@ export function DoneStep({
         </Button>
       </div>
       <ConnectAccounts>
-        <div className="flex items-center gap-3">
-          <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
-            <HugeiconsIcon icon={CursorInfo02Icon} className="size-5" strokeWidth={1.75} />
-          </span>
+        <div className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
+          <HugeiconsIcon
+            icon={CursorInfo02Icon}
+            className="size-5 shrink-0"
+            strokeWidth={1.75}
+          />
           <span
             id="onboarding-tour-label"
             className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium"
@@ -450,10 +450,12 @@ export function DoneStep({
             onCheckedChange={onTourChange}
           />
         </div>
-        <div className="flex items-center gap-3">
-          <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
-            <HugeiconsIcon icon={ImageIcon} className="size-5" strokeWidth={1.75} />
-          </span>
+        <div className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
+          <HugeiconsIcon
+            icon={ImageIcon}
+            className="size-5 shrink-0"
+            strokeWidth={1.75}
+          />
           <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium">
             {t("onboarding.done.createImage")}
           </span>
