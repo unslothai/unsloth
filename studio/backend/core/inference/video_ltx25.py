@@ -2530,6 +2530,24 @@ def _render(
         scheduler.keep_tokens = (per_frame, per_frame * latent_frames)
 
     frames = int(kwargs.get("num_frames") or 121)
+    if (
+        frames == 1
+        and "motion_speed" in call_params
+        and base.get("frame_rate")
+        and os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") != "0"
+    ):
+        # Diffusers rounds duration * 25 to zero audio tokens at >= 50 fps, breaking audio RoPE.
+        # Give it one token while retaining frame_rate / motion_speed for video coordinates.
+        # Studio muxes at the original request rate, independent of this local call dictionary.
+        fps = float(base["frame_rate"])
+        audio_rate = (
+            runner.audio_sampling_rate
+            / runner.audio_hop_length
+            / runner.audio_vae_temporal_compression_ratio
+        )
+        if round(1.0 / fps * audio_rate) == 0:
+            base["frame_rate"] = audio_rate
+            base["motion_speed"] = base.get("motion_speed", 1.0) * audio_rate / fps
     if dev:
         call = dict(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
