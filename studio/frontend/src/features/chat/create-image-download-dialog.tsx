@@ -214,7 +214,7 @@ function DownloadsInner() {
           <Button
             type="button"
             variant="muted"
-            className="gap-1.5 sm:mr-auto"
+            className="gap-1.5 !pl-2.5 sm:mr-auto"
             title="Open this model's page in the Model hub: its card, files, sizes and whether it fits"
             onClick={() => {
               if (!pending) return;
@@ -231,6 +231,7 @@ function DownloadsInner() {
             }}
           >
             <HugeiconsIcon
+              data-icon="inline-start"
               icon={InformationCircleIcon}
               strokeWidth={1.75}
               className="size-4"
