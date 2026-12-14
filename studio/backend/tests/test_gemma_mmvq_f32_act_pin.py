@@ -137,7 +137,7 @@ def test_other_or_unknown_sm_not_engaged(sm):
 @pytest.mark.parametrize(
     "cmd, env",
     [
-        # Spilled 5070 Ti 16 GB case: --fit on + --moe-cache-mib auto (-6.0% d0 regression).
+        # Spilled 16 GB plan: --fit on + --moe-cache-mib auto.
         (GEMMA_SPILLED_MTP_CMD, {}),
         # Omitted --fit defaults to --fit on in llama.cpp.
         ([a for a in GEMMA_RESIDENT_MTP_CMD if a not in ("--fit", "off")], {}),
@@ -230,10 +230,8 @@ def test_build_without_marker_fails_closed_and_skips_sm_probe(tmp_path):
     old_build = _build(tmp_path / "old", {"libggml-cuda.so": ("GGML_CUDA_MMVQ_F32_ACT_X",)})
     assert _pin(GEMMA_RESIDENT_MTP_CMD, lib_dir = old_build, gpu_sm = probe) is None
     assert calls == []
-    # Spilled launches also skip the lazy SM probe even on a pinned build.
     assert _pin(GEMMA_SPILLED_MTP_CMD, lib_dir = PINNED, gpu_sm = probe) is None
     assert calls == []
-    # Qualifying launch invokes the lazy SM probe once.
     assert _pin(GEMMA_RESIDENT_MTP_CMD, lib_dir = PINNED, gpu_sm = probe) == MMVQ_F32
     assert calls == [1]
 
@@ -245,13 +243,11 @@ def test_single_cuda_gpu_sm_resolution(monkeypatch):
     assert lc.LlamaCppBackend._single_cuda_gpu_sm(0) == 120
     assert lc.LlamaCppBackend._single_cuda_gpu_sm(1) is None
 
-    # Single-GPU host with CUDA_VISIBLE_DEVICES=0 (no PCI_BUS_ID): _cuda_compute_caps returns {},
-    # so _single_cuda_gpu_sm falls back to nvidia.get_compute_capabilities only when 1 GPU exists.
+    # Masked without PCI_BUS_ID order: caps are {}, so only a single-GPU host falls back to nvidia.
     monkeypatch.setattr(lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: {}))
     monkeypatch.setattr(nvidia, "get_compute_capabilities", lambda: {0: (12, 0)})
     assert lc.LlamaCppBackend._single_cuda_gpu_sm(0) == 120
 
-    # Multi-GPU host with ambiguous ordering fails closed.
     monkeypatch.setattr(nvidia, "get_compute_capabilities", lambda: {0: (8, 9), 1: (12, 0)})
     assert lc.LlamaCppBackend._single_cuda_gpu_sm(0) is None
 

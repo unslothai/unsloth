@@ -10118,9 +10118,7 @@ _GEMMA_FA_POS_MASK_ENV = "UNSLOTH_GEMMA_FA_POS_MASK"
 _LLAMA_FA_POS_MASK_ENV = "LLAMA_FA_POS_MASK"
 _GEMMA_MOE_SCALE_REDUCE_ENV = "UNSLOTH_GEMMA_MOE_SCALE_REDUCE"
 _CUDA_MOE_SCALE_REDUCE_ENV = "GGML_CUDA_MOE_SCALE_REDUCE"
-# Opt-in sm_120 F32-activation MMVQ path for fully GPU-resident Gemma-4 MTP: RTX 5090 32 GB
-# +7.0% d0 / +4.8% d16k / +1.5% chat (text byte-identical); spilled 16 GB RTX 5070 Ti regressed
-# -6.0% d0, so gate strictly to fully resident sm_120 Gemma-4 MTP. Kill switch: UNSLOTH_GEMMA_MMVQ_F32_ACT=0.
+# sm_120 F32-activation Q8_0 mat-vec: fully resident Gemma-4 MTP only, a spilled plan decodes slower.
 _GEMMA_MMVQ_F32_ACT_ENV = "UNSLOTH_GEMMA_MMVQ_F32_ACT"
 _CUDA_MMVQ_F32_ACT_ENV = "GGML_CUDA_MMVQ_F32_ACT"
 _CUDA_DISABLE_MMVQ_F32_ACT_ENV = "GGML_CUDA_DISABLE_MMVQ_F32_ACT"
@@ -10337,7 +10335,7 @@ def _cuda_pin_env(
         and _CUDA_DISABLE_MMVQ_F32_ACT_ENV not in env
         and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MMVQ_F32_ACT_ENV)
     ):
-        # sm_120 only (RTX 5090 measured): DGX Spark (sm_121) was never measured with it.
+        # sm_121 (DGX Spark) was never measured.
         _sm = gpu_sm() if callable(gpu_sm) else gpu_sm
         if _sm == 120:
             added[_CUDA_MMVQ_F32_ACT_ENV] = "1"
