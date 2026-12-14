@@ -9980,6 +9980,77 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
+# unslothai/llama.cpp#654: single-token CPU MUL_MAT_ID packs each worker's Q8_K input locally without the
+# shared-activation barrier (Qwen4-35B-A3B UD-Q4_K_XL shapes, 8 routed experts). Measured bit-identical on
+# AMD hosts: EPYC 7402P +4.5% tg256 (10/10 rounds), Ryzen 9 5950X +3.0% d0. Intel is untested, so the gate
+# requires AuthenticAMD x86_64 Linux and a prebuilt whose CPU backend carries the switch string.
+_QWEN4_CPU_MMID_LOCAL_ENV = "UNSLOTH_QWEN4_CPU_MMID_LOCAL"
+_CPU_MMID_LOCAL_ENV = "GGML_CPU_MMID_LOCAL"
+_CPU_TILED_MM_FORCE_ENV = "GGML_CPU_TILED_MM_FORCE"
+_GGML_CPU_LIB_GLOBS = ("libggml-cpu*.so*", "llama-server")
+_CPU_MMID_LOCAL_RE = re.compile(re.escape(_CPU_MMID_LOCAL_ENV.encode()) + b"\0")
+
+
+def _linux_x86_cpu_vendor(cpuinfo_path: Path = Path("/proc/cpuinfo")) -> str:
+    """CPU vendor_id on Linux x86_64 (e.g. 'AuthenticAMD'), or '' elsewhere or if unreadable."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    try:
+        machine = os.uname().machine.lower()
+    except (AttributeError, OSError):
+        return ""
+    if machine not in ("x86_64", "amd64"):
+        return ""
+    try:
+        match = re.search(
+            r"^vendor_id\s*:\s*(\S+)",
+            cpuinfo_path.read_text(encoding = "utf-8", errors = "replace"),
+            flags = re.MULTILINE,
+        )
+        return match.group(1) if match else ""
+    except OSError:
+        return ""
+
+
+def _qwen4_cpu_mmid_local_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    qwen4_q4: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    lib_dir: Path,
+    cpu_vendor: Optional[str] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CPU_MMID_LOCAL=1 for a single-slot Linux CUDA AMD x86_64 Qwen4 UD-Q4_K_XL
+    CPU-expert launch (--spec-type none, no MoE cache) when the build carries #654, or None."""
+    try:
+        spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
+    except ValueError:
+        return None
+    vendor = _linux_x86_cpu_vendor() if cpu_vendor is None else cpu_vendor
+    if (
+        not qwen4_q4
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not sys.platform.startswith("linux")
+        or vendor != "AuthenticAMD"
+        or _moe_switch(_QWEN4_CPU_MMID_LOCAL_ENV, switch_env) == "off"
+        or _CPU_MMID_LOCAL_ENV in env
+        or _CPU_TILED_MM_FORCE_ENV in env
+        or "GGML_BACKEND_PATH" in env
+        or "LLAMA_ARG_MOE_CACHE_MIB" in env
+        or "LLAMA_ARG_SPEC_TYPE" in env
+        or _extra_args_set_any_flag(cmd, ("--moe-cache-mib",))
+        or _extra_args_n_parallel(cmd, env) != 1
+        or spec_type != "none"
+        or not _lib_dir_matches(lib_dir, _GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
+    ):
+        return None
+    return {**env, _CPU_MMID_LOCAL_ENV: "1"}
+
+
 # #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
 # sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
 # MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
@@ -43053,6 +43124,37 @@ class LlamaCppBackend:
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        if (
+                            (_weak_link_cpu_experts or _thin_cache_cpu_experts)
+                            and not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and n_parallel == 1
+                            and _spec_canon_requested == "auto"
+                            and _argv_loads_pinned(run_cmd, env)
+                            and (
+                                _mmid_local_env := _qwen4_cpu_mmid_local_env(
+                                    run_cmd,
+                                    _attempt_env,
+                                    qwen4_q4 = self._is_qwen4_model(model_path)
+                                    and "ud-q4_k_xl" in os.path.basename(model_path or "").lower(),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _mmid_local_env
+                            logger.info(
+                                "Qwen4 CPU experts: single-token local MUL_MAT_ID input prep "
+                                "(%s=1; set %s=0 to disable).",
+                                _CPU_MMID_LOCAL_ENV,
+                                _QWEN4_CPU_MMID_LOCAL_ENV,
+                            )
                         if (
                             _thin_cache_cpu_experts
                             and not label
