@@ -109,7 +109,6 @@ def test_a_mapped_denoiser_matches_the_dense_conversion_bit_for_bit():
 
 
 def test_zimage_mapped_timestep_uses_the_compute_dtype():
-    # TimestepEmbedder reads mlp[0].weight.dtype before its first Linear runs.
     import copy
 
     diffusers = pytest.importorskip("diffusers")
