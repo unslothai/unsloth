@@ -43,7 +43,7 @@ MAX_TAGS = 64
 MAX_TAG_CHARS = 100
 # Where a character's read-aloud voice lives; it names this install's saved voices, so cards never carry it.
 VOICE_EXTENSION = "unsloth_voice"
-# The model a character speaks with: a local model or a connection of this install, so never exported either.
+# Names this install's models and connections, so never exported either.
 MODEL_EXTENSION = "unsloth_model"
 LOCAL_EXTENSIONS = (VOICE_EXTENSION, MODEL_EXTENSION)
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.

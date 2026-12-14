@@ -24,11 +24,11 @@ export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   chatModel?: { checkpoint: string; variant: string | null };
-  /** The slot name the status check confirmed, sent as the request's model: the store's copy can be stale. */
+  /** The slot name the status check confirmed; the store's copy can be stale. */
   served?: string;
 };
 
-/** Every chat model the server has loaded, read fresh: the store's copy only updates while a chat page polls. */
+/** Read fresh: the store's copy only updates while a chat page polls. */
 export async function fetchServingModels(signal?: AbortSignal): Promise<LoadedChatModelSlot[]> {
   const status = await getInferenceStatus(signal);
   const ids = status.serving ?? [];
@@ -39,7 +39,6 @@ export async function fetchServingModels(signal?: AbortSignal): Promise<LoadedCh
   }));
 }
 
-/** The run's runtime as the speaker's loaded model describes itself, the way a queued run adopts a model. */
 export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, status: InferenceStatusResponse): ChatRuntime {
   const context = loadedContextFields(status);
   return {

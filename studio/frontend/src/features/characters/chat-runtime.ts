@@ -193,7 +193,7 @@ export async function resolveCharacterTurn(args: CharacterTurnArgs): Promise<Cha
 /** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
 export async function prepareCharacterRun(
   args: CharacterTurnArgs & {
-    /** Already resolved for this send, so the speaker cannot change between picking its model and building its prompt. */
+    /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
     turn?: CharacterTurn | null;
     model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   },

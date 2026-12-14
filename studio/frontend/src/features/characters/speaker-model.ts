@@ -18,7 +18,7 @@ export type SpeakerModelRoute =
   | { kind: "external"; checkpoint: string }
   | { kind: "fallback" };
 
-/** Never loads anything: a model that is not loaded, or a connection that is off, falls back to the chat's model. */
+/** Never loads: an unloaded model or an off connection falls back to the chat's model. */
 export function routeSpeakerModel(
   model: CharacterModel | null | undefined,
   context: {
