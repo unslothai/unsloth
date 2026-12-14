@@ -1611,10 +1611,23 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
         assert managed_engine._windows_rows_matching_hip() is None
-    # Names that cannot be compared leave the choice to the engine's own check.
+    # Two discrete cards Windows lists the other way round still start on the card Studio picked.
+    swapped = [
+        {"index": 0, "name": "AMD Radeon RX 5700 XT"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped})
     monkeypatch.setattr(
-        managed_engine, "_windows_amd_adapter_names", lambda: ["Radeon A", "Radeon B"]
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
+    assert managed_engine._windows_rows_matching_hip() is None
+    # One card beside the integrated Radeon, listed the other way round: no id is usable, so the
+    # engine's own refusal answers.
+    pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
     assert managed_engine._windows_rows_matching_hip() is None
 
 

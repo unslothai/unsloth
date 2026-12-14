@@ -152,8 +152,8 @@ def _windows_amd_adapter_names() -> list[str] | None:
 def _windows_rows_matching_hip() -> set[int] | None:
     """GPU ids a self-masking engine can take on native Windows ROCm, None when every id can.
 
-    Strata checks --gpu N against Windows's adapter list but runs HIP device N. With an integrated
-    Radeon the two orders differ, so N is safe only where both name the same card."""
+    Strata checks --gpu N against Windows's adapter list but runs HIP device N. Where the two name
+    different cards and one is an integrated Radeon, N is refused or starts on the integrated chip."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
         return None
@@ -163,14 +163,19 @@ def _windows_rows_matching_hip() -> set[int] | None:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
     except Exception:
         return None
-    same = {
-        int(device["index"])
-        for device in devices
-        if 0 <= int(device["index"]) < len(names)
-        and hardware._adapter_name_is_live(device.get("name"), [names[int(device["index"])]])
-    }
-    # No agreeing id means the names could not be compared; the engine's own check then decides.
-    return same if same and len(same) < len(devices) else None
+    # ROCm and Windows space the same name differently ("RX6500 XT", "RX 6500 XT").
+    key = lambda name: re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+    integrated = {key(device.get("name")) for device in devices if device.get("unified_memory")}
+    usable = set()
+    for device in devices:
+        gpu_id = int(device["index"])
+        row = key(names[gpu_id]) if 0 <= gpu_id < len(names) else key(device.get("name"))
+        if row == key(device.get("name")) or not (
+            device.get("unified_memory") or row in integrated
+        ):
+            usable.add(gpu_id)
+    # With no usable id the engine's own check is left to answer.
+    return usable if usable and len(usable) < len(devices) else None
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
