@@ -31,11 +31,12 @@ def _quantize_every_weight(monkeypatch):
 
 
 class _Model(torch.nn.Module):
-    def __init__(self):
+    def __init__(self, dtype = torch.float32):
         super().__init__()
         g = torch.Generator().manual_seed(0)
         for name, shape in _SHAPES.items():
-            setattr(self, name, torch.nn.Parameter(torch.randn(shape, generator = g) * 0.1))
+            w = torch.randn(shape, generator = g) * 0.1
+            setattr(self, name, torch.nn.Parameter(w.to(dtype)))
 
 
 def _opt(model, eight_bit):
@@ -50,12 +51,12 @@ def _opt(model, eight_bit):
 def _step(model, opt, seed):
     g = torch.Generator().manual_seed(100 + seed)
     for p in model.parameters():
-        p.grad = torch.randn(p.shape, generator = g)
+        p.grad = torch.randn(p.shape, generator = g).to(p.dtype)
     opt.step()
 
 
-def _trained(steps = 2):
-    model = _Model()
+def _trained(steps = 2, dtype = torch.float32):
+    model = _Model(dtype)
     opt = _opt(model, True)
     for s in range(steps):
         _step(model, opt, s)
@@ -114,3 +115,19 @@ def test_fsdp2_named_state_keeps_the_codes():
     for n, p in model.named_parameters():
         assert torch.equal(named["state"][n]["momentum_q"], opt.state[p]["momentum_q"]), n
         assert "momentum_buffer" not in named["state"][n], n
+
+
+def test_bf16_8bit_receiver_keeps_the_saved_blocks():
+    # torch's loader casts momentum_buffer to the weight dtype; repacking a bf16 copy would move the block scales.
+    src_model, src = _trained(dtype = torch.bfloat16)
+    saved = src.state_dict()
+    model = _Model(torch.bfloat16)
+    model.load_state_dict(src_model.state_dict())
+    dst = _opt(model, True)
+    portable.portable_load_optimizer(model, dst, saved)
+    _step(src_model, src, 7)
+    _step(model, dst, 7)
+    for (n, p), q in zip(src_model.named_parameters(), model.parameters()):
+        for key in ("momentum_q", "momentum_absmax"):
+            assert torch.equal(dst.state[q][key], src.state[p][key]), (n, key)
+        assert torch.equal(q, p), n
