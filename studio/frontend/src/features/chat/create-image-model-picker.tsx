@@ -471,7 +471,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
             className="size-[calc(14px*var(--ui-space-scale,1))]"
           />
         </button>
-        Pick a model to create images
+        Pick a model to create images:
       </div>
       {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}

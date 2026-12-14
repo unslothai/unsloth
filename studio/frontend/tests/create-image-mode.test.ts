@@ -307,7 +307,7 @@ test("without an image model, Create image swaps the panel for the model picker"
     );
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
-  assert.match(picker, /Pick a model to create images/);
+  assert.match(picker, /Pick a model to create images:/);
   // The loaded model gets its own heading, ahead of On device and Recommended.
   assert.match(
     picker,
