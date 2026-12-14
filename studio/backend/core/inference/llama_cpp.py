@@ -11093,6 +11093,29 @@ def _spill_cache_cap_load_ok(
     return load_mode_left_auto(argv, env) or _argv_loads_pinned(argv, env)
 
 
+_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX_MAPPED"
+
+
+def _spill_cache_cap_host_ram_ok(
+    available_bytes: int,
+    model_size: Optional[int],
+    lazy_bytes: Callable[[], int],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether host RAM holds the GGUF minus the lookup tables llama.cpp streams from disk."""
+    need = max(0, int(model_size or 0))
+    have = max(0, int(available_bytes or 0))
+    if have >= need:
+        return True
+    if _moe_switch(_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, env) == "off":
+        return False
+    try:
+        streamed = max(0, int(lazy_bytes() or 0))
+    except Exception:  # noqa: BLE001 -- unpriceable keeps the whole-GGUF gate
+        return False
+    return have >= need - min(streamed, need)
+
+
 def _moe_cache_dropped_by_mmap(
     fit_load_mode: Optional[str],
     requested_load_mode: Optional[str],
@@ -35778,12 +35801,22 @@ class LlamaCppBackend:
                                             and _spill_cache_cap_load_ok(
                                                 load_mode, extra_args, os.environ
                                             )
-                                            # The cache pins the routed experts: on a host whose RAM cannot hold the
-                                            # GGUF it is mostly refused, and fewer tokens would buy no cache.
-                                            and (self._available_system_memory_mib() or 0)
-                                            * 1024
-                                            * 1024
-                                            >= model_size
+                                            # Without host RAM for the experts, the cache is mostly refused and fewer tokens buy nothing.
+                                            and _spill_cache_cap_host_ram_ok(
+                                                (self._available_system_memory_mib() or 0)
+                                                * 1024
+                                                * 1024,
+                                                model_size,
+                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                (lambda: 0)
+                                                if self._llama_server_runs_on_rocm(binary)
+                                                else lambda: self._lazy_read_host_bytes(
+                                                    model_path,
+                                                    caps = server_caps,
+                                                    extra_args = extra_args,
+                                                    env = os.environ,
+                                                ),
+                                            )
                                             and self._moe_cache_auto_eligible(
                                                 caps = server_caps,
                                                 gpu_memory_mode = gpu_memory_mode,
