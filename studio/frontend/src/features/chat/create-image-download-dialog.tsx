@@ -33,8 +33,9 @@ import {
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { stagingBytes } from "./create-image-mode";
-import { trackCreateImageLoad } from "./create-image-ready";
+import { deferImageLoadToTurn, stagingBytes } from "./create-image-mode";
+import { localCreateImageSwapAllowed, trackCreateImageLoad } from "./create-image-ready";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   type CreateImagePick,
   generatorName,
@@ -58,7 +59,20 @@ function loadRequest(pick: CreateImagePick) {
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
+function loadOnSend(pick: CreateImagePick): boolean {
+  return deferImageLoadToTurn(
+    useChatRuntimeStore.getState().params.checkpoint,
+    !!pick.replacingImage,
+    localCreateImageSwapAllowed(),
+  );
+}
+
 async function loadPick(pick: CreateImagePick): Promise<void> {
+  // Recheck at download completion: the user may have switched chats or providers.
+  if (loadOnSend(pick)) {
+    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    return;
+  }
   const fail = (message: string) =>
     toast.error(`Couldn't load ${pick.name}`, { description: message });
   try {
@@ -161,6 +175,9 @@ export function CreateImageDownloads() {
   const bytes = stagingBytes(entries);
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
+  const loadHint = pending && loadOnSend(pending)
+    ? "The image model loads when you send a message."
+    : "It loads once downloaded.";
   const title = pending
     ? `${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`
     : "";
@@ -223,7 +240,7 @@ export function CreateImageDownloads() {
                     ? `${entries.length > 0 ? `${formatBytes(bytes)} listed, but it` : "It"} couldn't list every file it needs, so more may download while it loads.`
                   : entries.length === 0
                     ? "Already on this device."
-                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. It loads once downloaded.`}
+                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. ${loadHint}`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

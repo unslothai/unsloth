@@ -15,6 +15,7 @@ registerBundlerResolver();
 installLocalStorageFake();
 const {
   CREATE_IMAGE_MCP_TOOL,
+  deferImageLoadToTurn,
   createImageToolName,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
@@ -366,7 +367,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
     picker,
-    /useCreateImageConfirmStore\.getState\(\)\.setPending\(pick\)/,
+    /useCreateImageConfirmStore\.getState\(\)\.setPending\(\{ \.\.\.pick, replacingImage: loaded !== null \}\)/,
   );
   assert.match(picker, /if \(gguf && !loaded\) \{\s+onToggle\(\);/);
   assert.match(picker, /filename: quant\.filename/);
@@ -526,6 +527,16 @@ test("Eject during a load POST cancels the load once the backend registers it", 
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /await trackCreateImageLoad\(\(\) =>\s*loadDiffusionModel\(/);
   assert.match(dialog, /\} catch \(error\) \{\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
+});
+
+test("defer a local pick even under Fit, but load replacements and MCP picks immediately", async () => {
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const local = "unsloth/Qwen4-35B-A3B-GGUF";
+  assert.equal(deferImageLoadToTurn(local, false, true), true);
+  assert.equal(deferImageLoadToTurn(local, true, true), false);
+  assert.equal(deferImageLoadToTurn(local, false, false), false);
+  assert.equal(deferImageLoadToTurn("", false, true), false);
+  assert.equal(deferImageLoadToTurn(buildExternalModelId("provider", "model"), false, true), false);
 });
 
 test("a local Create image turn forces the swap-aware native tool with the picked generator", () => {
