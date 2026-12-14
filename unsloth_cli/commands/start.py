@@ -8277,7 +8277,6 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     try:
         if not _quit_claude_desktop(ask = True):
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
-        # A session that never switched back, or one connected from Studio's Agents tab.
         if record.get("key_id") is not None:
             _revoke_app_key(record.get("base", ""), record["key_id"])
         _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Point the Claude Desktop app at Unsloth Studio and back. Stdlib only: the CLI imports it.
-
-Claude Desktop talks to Studio's own /v1/messages, so there is no proxy. The profile format and
-the idea come from Max (@maxkongerskov), unslothai/unsloth#21701 and #21878.
-"""
+"""Stdlib only: the CLI imports it. Profile format from @maxkongerskov, #21701 and #21878."""
 
 import contextlib
 import json
@@ -146,7 +142,6 @@ def connect(base: str, key: str, label: str, **record) -> None:
 
 
 def disconnect() -> dict:
-    """Remove the Unsloth profile and select the one applied before. Returns the saved record."""
     profile, meta_path, state_path = _paths()
     record, meta = state(), _read(meta_path)
     entries = _others(meta)
@@ -290,7 +285,6 @@ def open_app() -> None:
 
 
 def switch_back(pid: int, timeout: float = 60) -> bool:
-    """Quit Claude Desktop and disconnect, unless the switch now belongs to another session."""
     held = lambda: (state().get("studio") or {}).get("pid") == pid
     if held() and quit_app(timeout) and held():
         disconnect()
@@ -347,7 +341,6 @@ def _managed_keys() -> set:
 
 
 def policy_error() -> Optional[str]:
-    """A managed configuration makes Claude Desktop ignore the local profile."""
     try:
         managed = _managed_keys() - _APP_BEHAVIOR_KEYS
     except Exception:

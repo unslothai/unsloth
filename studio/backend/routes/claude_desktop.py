@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings → Agents → Claude Desktop: point the Claude app on this computer at Studio and back."""
-
 import asyncio
 import os
 import threading
@@ -195,7 +193,6 @@ def _locked(operation, *args) -> None:
 
 
 def _require_local(request: Request) -> None:
-    # This quits and opens an app on the computer running Studio.
     if not client_ip.is_direct_local_request(request):
         raise HTTPException(
             status_code = 403,
