@@ -2457,15 +2457,6 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
     return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
 
 
-def _mlx_spec_mode(mode: Optional[str]) -> Optional[str]:
-    try:
-        ensure_studio_backend_path(seed_cache_env = False)
-        from core.inference.mlx_speculative import mlx_spec_mode
-    except ImportError:
-        return mode
-    return mlx_spec_mode(mode)
-
-
 def _selects_device(extras) -> bool:
     if not extras:
         return False
@@ -2620,31 +2611,15 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
             # Manual to manual is a real no-op: the payload only sends the implicit gpu_layers = -1 when switching INTO manual, so a resident already pinned to a layer count keeps it through the round-trip and nothing changes.
+        # `unsloth run`'s options are unchanged only when status reports exactly the value asked for; predicting the server's per-backend reuse rules could miss a reload and skip the warning and the gates.
         elif name == "gpus":
             if status.get("requested_gpu_ids") != _gpu_id_list(load.gpus):
                 return True
         elif name == "parallel":
             if status.get("requested_parallel_slots") != load.parallel:
                 return True
-        elif name == "speculative_type":
-            wanted = load.speculative_type
-            if status.get("is_mlx"):
-                wanted = _mlx_spec_mode(wanted)
-            if status.get(name) != wanted:
-                return True
-        elif name == "spec_draft_n_max":
-            # Server rule: the cap counts only with an MTP/DSpark/DFlash drafter; mode decides first.
-            mode = load.speculative_type or status.get("speculative_type")
-            drafts = (
-                status.get("is_mlx")
-                or mode not in ("ngram", "ngram-simple", "off")
-                and (
-                    status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
-                    or status.get("spec_fallback_reason")
-                    in ("runtime_error", "mtp_partial_offload", "drafter_moe_spill")
-                )
-            )
-            if drafts and status.get(name) != load.spec_draft_n_max:
+        elif name in ("speculative_type", "spec_draft_n_max"):
+            if status.get(name) != getattr(load, name):
                 return True
         elif name == "engram":
             resident = status.get("engram_precision") or ""

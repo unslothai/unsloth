@@ -6416,19 +6416,10 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"speculative_type": "ngram"}, dict(speculative_type = "ngram"), False),
         ({"speculative_type": "auto"}, dict(speculative_type = "ngram"), True),
         ({"spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
-        ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), False),
-        (
-            {"speculative_type": "ngram", "spec_drafter_kind": "mtp"},
-            dict(speculative_type = "ngram", spec_draft_n_max = 8),
-            False,
-        ),
-        ({"spec_drafter_kind": "mtp", "spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
-        ({"spec_drafter_kind": "mtp", "spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
-        (
-            {"spec_fallback_reason": "drafter_moe_spill", "spec_draft_n_max": 2},
-            dict(spec_draft_n_max = 1),
-            True,
-        ),
+        ({"spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
+        # Plain equality: a cap status does not report, or a mode alias, counts as a change.
+        ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), True),
+        ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), True),
         ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
         ({"engram_precision": None}, dict(engram = "Q8_0"), True),
         (_VLLM_FP8, dict(engine = "vllm", engine_precision = "fp8"), False),
@@ -6437,18 +6428,6 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"engine": "vllm"}, dict(engine = "auto"), True),
         ({"engine": "auto"}, dict(engine = "sglang"), True),
         ({"engine": "vllm", "engine_precision": "auto"}, dict(engine_precision = "fp8"), False),
-        (
-            {"is_mlx": True, "spec_drafter_kind": "eagle3", "spec_draft_n_max": 2},
-            dict(spec_draft_n_max = 8),
-            True,
-        ),
-        ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), False),
-        ({"is_mlx": True, "speculative_type": "ngram"}, dict(speculative_type = "mtp+ngram"), True),
-        (
-            {"is_mlx": True, "speculative_type": "off", "spec_draft_n_max": 8},
-            dict(spec_draft_n_max = 8),
-            False,
-        ),
     ],
 )
 def test_load_settings_differ_compares_run_load_options(status, load, differs):
