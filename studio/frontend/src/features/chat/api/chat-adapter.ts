@@ -6527,6 +6527,20 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
+      const turnPersonaAvatar =
+        queuedRunSettings?.activePersonaAvatarDataUrl !== undefined
+          ? queuedRunSettings.activePersonaAvatarDataUrl
+          : useChatRuntimeStore.getState().activePersonaAvatarDataUrl;
+      const turnPersonaName =
+        queuedRunSettings?.activePersonaDisplayName !== undefined
+          ? queuedRunSettings.activePersonaDisplayName
+          : useChatRuntimeStore.getState().activePersonaDisplayName;
+      const turnPersonaCustom = () => ({
+        ...(turnPersonaAvatar ? { personaAvatarDataUrl: turnPersonaAvatar } : {}),
+        ...(turnPersonaName.trim()
+          ? { personaDisplayName: turnPersonaName.trim() }
+          : {}),
+      });
       const liveCustom = () => ({
         modelStamp,
         ...reasoningDurationTracker.metadata(),
@@ -6556,6 +6570,7 @@ export function createOpenAIStreamAdapter(
         },
         ...generationCustom(),
         ...roleplayCustom,
+        ...turnPersonaCustom(),
       });
       let incompleteReason: IncompleteReason | null = null;
       // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
@@ -7227,14 +7242,11 @@ export function createOpenAIStreamAdapter(
 
         const { supportsPreserveThinking, preserveThinking } = runtime;
         const personaState = useChatRuntimeStore.getState();
-        const snapshotPersonaAvatar = personaState.activePersonaAvatarDataUrl || undefined;
-        const snapshotPersonaName = personaState.activePersonaDisplayName.trim() || undefined;
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
           modelId: params.checkpoint,
-          ...(snapshotPersonaAvatar ? { personaAvatarDataUrl: snapshotPersonaAvatar } : {}),
-          ...(snapshotPersonaName ? { personaDisplayName: snapshotPersonaName } : {}),
+          ...turnPersonaCustom(),
           modelLabel:
             (isExternalRequest || responseModelId !== params.checkpoint
               ? responseModelId

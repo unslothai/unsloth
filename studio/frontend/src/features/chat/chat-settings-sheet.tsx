@@ -1041,6 +1041,8 @@ export function ChatSettingsPanel({
       if (p.loadConfig) {
         applyPresetLoadConfig(p.loadConfig);
       }
+      personaUploadGenRef.current += 1;
+      setActivePersona(p.avatarDataUrl ?? null, p.displayName ?? "");
       setActivePreset(name);
       setActivePresetSource(getPresetSource(name));
       if (p.loadConfig && params.checkpoint) {

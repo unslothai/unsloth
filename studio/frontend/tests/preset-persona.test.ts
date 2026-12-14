@@ -53,3 +53,26 @@ test("preset persona guards async upload races, bounds sizes, and snapshots per 
   assert.match(adapter, /personaAvatarDataUrl/);
   assert.match(badge, /responseDetails\.personaDisplayName/);
 });
+
+test("preset persona snapshots across queued runs, durable recovery, and preset reapplication", () => {
+  const queuedSrc = readFileSync(
+    new URL("../src/features/chat/utils/queued-chat-run-settings.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(queuedSrc, /"activePersonaAvatarDataUrl"/);
+  assert.match(queuedSrc, /"activePersonaDisplayName"/);
+
+  const recoverySrc = readFileSync(
+    new URL("../src/features/chat/utils/chat-generation-recovery.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(recoverySrc, /personaAvatarDataUrl/);
+  assert.match(recoverySrc, /personaDisplayName/);
+
+  const adapterSrc = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(adapterSrc, /turnPersonaCustom/);
+  assert.match(adapterSrc, /queuedRunSettings\?\.activePersonaAvatarDataUrl/);
+});
