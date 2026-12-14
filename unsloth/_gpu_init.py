@@ -981,7 +981,7 @@ def _define_kernels_against_triton_stub():
     lock = threading.Lock()
 
     class _KernelWithoutTriton:
-        # The stub's jit returns the bare function, so `kernel[grid](...)` died with "'function' object is not subscriptable".
+        # The stub's jit returns a bare function, which `kernel[grid]` cannot subscript.
         def __init__(self, fn):
             functools.update_wrapper(self, fn)
             self.fn = fn
@@ -1004,7 +1004,7 @@ def _define_kernels_against_triton_stub():
             return lambda f: _KernelWithoutTriton(f)
         return _KernelWithoutTriton(fn)
 
-    # Only Unsloth's kernel modules see the stub, and only while `import unsloth` runs (remove() restores it).
+    # Swapped only while `import unsloth` runs; remove() restores it.
     triton_stub.jit = jit
 
     def _stub_module(name):
