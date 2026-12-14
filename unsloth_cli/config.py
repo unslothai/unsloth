@@ -31,19 +31,19 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     training_type: Literal["lora", "full"] = "lora"
-    max_seq_length: int = 2048
+    max_seq_length: int = Field(2048, ge = 1)
     load_in_4bit: bool = True
     trust_remote_code: bool = False
     output_dir: Path = Path("./outputs")
-    num_epochs: int = 3
-    learning_rate: float = 2e-4
-    batch_size: int = 2
-    gradient_accumulation_steps: int = 4
-    warmup_steps: int = 5
-    max_steps: int = 0
-    save_steps: int = 0
-    weight_decay: float = 0.01
-    random_seed: int = 3407
+    num_epochs: int = Field(3, ge = 0)
+    learning_rate: float = Field(2e-4, gt = 0, lt = 1)
+    batch_size: int = Field(2, ge = 1)
+    gradient_accumulation_steps: int = Field(4, ge = 1)
+    warmup_steps: int = Field(5, ge = 0)
+    max_steps: int = Field(0, ge = 0)
+    save_steps: int = Field(0, ge = 0)
+    weight_decay: float = Field(0.01, ge = 0)
+    random_seed: int = Field(3407, ge = 0)
     packing: bool = False
     train_on_completions: bool = False
     gradient_checkpointing: Literal["unsloth", "true", "none"] = "unsloth"
@@ -69,9 +69,9 @@ class TrainingConfig(BaseModel):
 class LoraConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
-    lora_r: int = 64
-    lora_alpha: int = 16
-    lora_dropout: float = 0.0
+    lora_r: int = Field(64, ge = 1)
+    lora_alpha: int = Field(16, ge = 1)
+    lora_dropout: float = Field(0.0, ge = 0, lt = 1)
     target_modules: str = "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
     vision_all_linear: bool = False
     use_rslora: bool = False

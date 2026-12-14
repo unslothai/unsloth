@@ -48,6 +48,51 @@ def test_an_invalid_flag_value_exits_2_like_the_same_value_in_a_config(flag, val
     assert flag in result.output
 
 
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--learning-rate", "-1"),
+        ("--learning-rate", "0"),
+        ("--learning-rate", "1"),
+        ("--weight-decay", "-0.1"),
+        ("--batch-size", "0"),
+        ("--gradient-accumulation-steps", "0"),
+        ("--max-seq-length", "0"),
+        ("--max-steps", "-1"),
+        ("--warmup-steps", "-1"),
+        ("--random-seed", "-1"),
+        ("--lora-r", "0"),
+        ("--lora-alpha", "0"),
+        ("--lora-dropout", "1.5"),
+    ],
+)
+def test_an_out_of_range_number_exits_2_like_the_studio_api(flag, value):
+    result = _dry_run(flag, value)
+
+    assert result.exit_code == 2
+    assert result.output.startswith("Error: ")
+    assert flag in result.output
+
+
+def test_an_out_of_range_number_in_a_config_exits_2(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("training:\n  learning_rate: -1\nlora:\n  lora_r: 0\n", encoding = "utf-8")
+
+    result = _dry_run("--config", str(path))
+
+    assert result.exit_code == 2
+    assert "learning_rate" in result.output
+    assert "lora_r" in result.output
+
+
+def test_zero_is_still_accepted_where_it_means_off():
+    result = _dry_run(
+        "--warmup-steps", "0", "--max-steps", "0", "--weight-decay", "0", "--lora-dropout", "0"
+    )
+
+    assert result.exit_code == 0, result.output
+
+
 def test_every_invalid_flag_is_reported_at_once():
     result = _dry_run(
         "--training-type", "lroa", "--format-type", "chatlm", "--gradient-checkpointing", "maybe"
