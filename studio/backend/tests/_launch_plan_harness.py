@@ -69,6 +69,7 @@ PROFILES = {
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
+    "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
@@ -174,6 +175,7 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 6, 3, 128, "x8c48_txt")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 64, "c112k")
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         add(group, "qwen4_35b_a3b_q4kxl", 12, 3 if group.startswith("cuda") else 4, 64, "c112k_kvr")
