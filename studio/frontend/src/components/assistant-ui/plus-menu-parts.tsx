@@ -147,7 +147,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
 
 export const PLUS_ITEM_DESCRIPTIONS = {
   uploadAudio: "Transcribe or ask about a clip",
-  library: "Files already in Unsloth",
+  library: "Browse and search your files",
   webSearch: "Find real-time news, info and sources",
   tools: "Run code and call tools",
   images: "Generate and edit images",
@@ -176,7 +176,7 @@ const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
   addFiles: "Add photos & files",
   uploadAudio: "Upload audio",
-  library: "Attach from Library",
+  library: "Add Library files",
   webSearch: "Web search",
   tools: "Tools",
   images: "Images",

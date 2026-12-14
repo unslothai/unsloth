@@ -7830,7 +7830,7 @@ const ComposerToolsMenu: FC<{
           onSelect={() => { libraryPickerRequested.current = true; }}
         >
           <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
-          <PlusItemText label="Attach from Library" description={PLUS_ITEM_DESCRIPTIONS.library} />
+          <PlusItemText label="Add Library files" description={PLUS_ITEM_DESCRIPTIONS.library} />
         </DropdownMenuItem>
         ) : null}
         {addPlusItems.map((id) => (

@@ -11,8 +11,8 @@ const { store, fireWindowEvent } = installLocalStorageFake();
 const {
   PLUS_MENU_ORDER,
   PLUS_MENU_PINS_STORAGE_KEY,
-  keepSavedSlot,
   normalizePlusMenuOrder,
+  reorderPlusSection,
   plusMenuAtDefaults,
   sectionPlusItems,
   usePlusMenuPrefsStore,
@@ -90,9 +90,9 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
   // A hard stop at the list: the row no longer slides over the fixed rows or the heading.
   assert.match(src, /dragConstraints=\{bounds\}\s*dragElastic=\{0\}/);
   // Swaps go to a local draft; the persisted store (read by both + menus) only takes the drop.
-  assert.match(src, /onReorder=\{\(ids: PlusMenuItemId\[\]\) => setDraft\(ids\)\}/);
+  assert.match(src, /const reorder = \(ids: PlusMenuItemId\[\]\) => setDraft\(reorderPlusSection\(draftRef\.current \?\? order, ids\)\);/);
   assert.match(src, /onDragEnd=\{onDrop\}/);
-  assert.match(src, /if \(draftRef\.current\) \{\s*setOrder\(withFixed\(draftRef\.current\)\);/);
+  assert.match(src, /if \(draftRef\.current\) \{\s*setOrder\(draftRef\.current\);/);
   // layoutScroll on the settings pane would double-count its scroll against the constraints.
   assert.ok(!readSrc("features/settings/settings-dialog.tsx").includes("layoutScroll"));
 });
@@ -103,26 +103,32 @@ test("Deep research has no fixed slot in the panel; it follows the saved order",
   assert.match(src, /const toolPlusItems = sections\.tools\.filter\(visible\);/);
 });
 
-test("Settings shows Deep research under Tools with a switch and no drag handle", () => {
+test("Settings lays the menu out by the panel's sections, each row dragging only within its own", () => {
   const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
-  const tools = src.indexOf('label={t("settings.chat.menu.tools")}');
-  const row = src.indexOf("<ToggleRow id={FIXED_TOGGLE}");
-  assert.ok(tools > 0 && row > tools && row < src.indexOf("border-t", row), "Deep research is not under Tools");
-  const toggle = src.slice(src.indexOf("function ToggleRow"), src.indexOf("function MovableRow"));
-  assert.ok(toggle.includes("<Switch") && !toggle.includes("DragDropVerticalIcon"));
-  // It never joins the draggable list, and a drop or arrow key keeps it in the saved order.
-  assert.match(src, /\.filter\(\(id\) => id !== FIXED_TOGGLE\)/);
-  assert.match(src, /setOrder\(withFixed\(next\)\)/);
+  const add = src.indexOf('t("settings.chat.menu.groupAdd")');
+  const tools = src.indexOf('t("settings.chat.menu.groupTools")');
+  const chat = src.indexOf('t("settings.chat.menu.groupChat")');
+  assert.ok(add > 0 && tools > add && chat > tools, "sections are out of the panel's order");
+  assert.match(src.slice(tools, chat), /<MovableSection ids=\{sections\.tools\}/);
+  assert.match(src.slice(chat), /<MovableSection ids=\{sections\.chat\}/);
+  // The switches went with More: nothing in the panel reads them now.
+  assert.ok(!src.includes("<Switch"));
+  assert.match(src, /setOrder\(reorderPlusSection\(usePlusMenuPrefsStore\.getState\(\)\.order, next\)\)/);
 });
 
-test("moving another row keeps Deep research where it was in More, not at the top", () => {
-  const saved = ["chatWithFiles", "browserUse", "deepResearch", "mcp", "skills"] as const;
-  // Skills dragged to the top; the list it comes from never shows Deep research.
-  const moved = keepSavedSlot(["skills", "chatWithFiles", "browserUse", "mcp"], [...saved], "deepResearch");
-  assert.deepEqual(moved, ["skills", "chatWithFiles", "deepResearch", "browserUse", "mcp"]);
-  // A saved slot past the end of the list lands at its end; an order without it puts it first.
-  assert.deepEqual(keepSavedSlot(["mcp"], ["mcp", "skills", "deepResearch"], "deepResearch"), ["mcp", "deepResearch"]);
-  assert.deepEqual(keepSavedSlot(["mcp"], ["mcp"], "deepResearch"), ["deepResearch", "mcp"]);
+test("moving a row within its section leaves every other item where it was", () => {
+  const order = ["chatWithFiles", "enhancePrompt", "skills", "savedPrompts", "mcp"] as const;
+  // Tools reordered (MCP to the top); the Chat items keep their slots between them.
+  assert.deepEqual(reorderPlusSection([...order], ["mcp", "chatWithFiles", "skills"]), [
+    "mcp",
+    "enhancePrompt",
+    "chatWithFiles",
+    "savedPrompts",
+    "skills",
+  ]);
+  const placed = sectionPlusItems(reorderPlusSection([...order], ["mcp", "chatWithFiles", "skills"]));
+  assert.deepEqual(placed.tools, ["mcp", "chatWithFiles", "skills"]);
+  assert.deepEqual(placed.chat, ["enhancePrompt", "savedPrompts"]);
 });
 
 test("a menu change in another tab applies here, so this tab never sends a stale copy", () => {

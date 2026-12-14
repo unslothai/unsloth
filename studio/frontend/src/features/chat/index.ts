@@ -385,7 +385,8 @@ export {
 export {
   PLUS_MENU_ORDER,
   normalizePlusMenuOrder,
-  keepSavedSlot,
+  reorderPlusSection,
+  sectionPlusItems,
   splitPlusMenuItems,
   usePlusMenuPrefsStore,
   type PlusMenuItemId,
