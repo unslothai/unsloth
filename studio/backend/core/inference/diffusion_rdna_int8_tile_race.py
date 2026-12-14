@@ -51,8 +51,19 @@ RACE_TILES = (
     (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
-# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192): no first-session
-# race. Today's tile is the default build, so output is unchanged; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
+# MiniMax-H3 video (hidden 5376, 56 heads x 128, SwiGLU 14336) on gfx1151 Linux: video renders are not armed for the
+# deferred race, so these keys raced inline in the first render's first forward (about 24 s: render-1 step 1 minus
+# render-2 step 1, median of 59 fresh-home AMD CI processes, and again after every change to _SOURCES). Today's tile
+# kept 437 of 440 races at rows 8192 (864x480x124) and 16384 (960x544x124); the 3 other picks won by 4.8-8.2% once
+# and lost every other race of the same key (5376x7168 m16384: 35.4 / 39.3 / 40.7 / 40.5 ms vs today 38.6-39.7).
+_H3_VIDEO_PRERACED = tuple(
+    f"{nk}|m{rows}|torch.bfloat16|bias0|today128x128x128x8x8x2"
+    for nk in ("7168x5376", "5376x7168", "28672x5376", "5376x14336")
+    for rows in (8192, 16384)
+)
+# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192; MiniMax-H3 video, rows
+# 8192 / 16384): no first-session race. Today's tile is the default build, so output is unchanged;
+# UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
         {
@@ -62,6 +73,7 @@ PRERACED_TODAY: dict = {
             "18432x3072|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
             "3072x9216|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
             "3072x9216|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
+            *_H3_VIDEO_PRERACED,
         }
     ),
 }
