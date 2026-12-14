@@ -115,6 +115,7 @@ def _pin(
     qwen4 = False,
     inkling2 = False,
     qwen38_gqa6 = False,
+    cpu_share = False,
     switch = None,
 ):
     return lc._cuda_pin_env(
@@ -126,6 +127,7 @@ def _pin(
         qwen4 = qwen4,
         inkling2 = inkling2,
         qwen38_gqa6 = qwen38_gqa6,
+        cpu_share = cpu_share,
         switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
     )
 
@@ -713,3 +715,88 @@ def test_pin_log_line_reports_verify6():
     assert logged == ["GGML_CUDA_FA_Q8_VERIFY6"]
     inherited = {"GGML_CUDA_FA_Q8_VERIFY6": "0"}
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
+
+
+POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
+
+
+def test_planned_cpu_share_gets_cpu_pool():
+    assert _pin(SHARE_CMD, cpu_share = True) == POOL
+    assert _pin([*QWEN4_CMD, "--moe-cache-cpu-share=0.75"], cpu_share = True) == POOL
+    assert _pin(SHARE_CMD, qwen4 = True, cpu_share = True) == {**QWEN4, **POOL}
+    # The pool follows the share Studio planned, not a share the user put in the argv.
+    assert _pin(SHARE_CMD) is None
+
+
+@pytest.mark.parametrize(
+    "tail", [[], ["--moe-cache-cpu-share", "0"], ["--moe-cache-cpu-share", "x"]]
+)
+def test_cpu_pool_needs_a_positive_share_in_argv(tail):
+    assert _pin([*QWEN4_CMD, *tail], cpu_share = True) is None
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_cpu_pool_kill_switch(value):
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) is None
+    assert (
+        _pin(SHARE_CMD, qwen4 = True, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) == QWEN4
+    )
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_DOWN_OVERLAP": value}) == POOL
+
+
+def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            SHARE_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = False,
+            qwen4 = False,
+            cpu_share = True,
+        )
+
+    assert run() == POOL
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_POOL", "0")
+    assert run() is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_cpu_pool_value_wins(value):
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_cpu_pool_needs_plain_cuda(backend):
+    assert _pin(SHARE_CMD, cpu_share = True, backend = backend) is None
+
+
+def test_cpu_pool_needs_one_device():
+    assert _pin(SHARE_CMD, cpu_share = True, single = False) is None
+
+
+def _lib(tmp_path, name, payload):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "llama-server").write_bytes(b"\x7fELF server")
+    (d / "libllama.so.1.1.1").write_bytes(b"\x00junk" + payload + b"junk")
+    return str(d / "llama-server")
+
+
+def test_thin_share_pays_with_the_pool_or_without_the_in_graph_lookup(tmp_path):
+    pays = lc._llama_lib_thin_share_pays
+    # The pool computes the share beside the in-graph lookup.
+    assert pays(
+        _lib(tmp_path, "pool", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL\x00")
+    )
+    # The in-graph lookup without the pool: the split path of the share loses to it.
+    assert not pays(
+        _lib(
+            tmp_path, "ingraph", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL_STATS\x00"
+        )
+    )
+    # Older builds keep today's rule, and so does a binary that cannot be read.
+    assert pays(_lib(tmp_path, "old", b"LLAMA_MOE_CACHE_PROMPT_REUSE\x00"))
+    assert pays(None)
+    assert pays(str(tmp_path / "missing" / "llama-server"))

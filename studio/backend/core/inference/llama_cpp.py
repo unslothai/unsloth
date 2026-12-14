@@ -10012,6 +10012,32 @@ _LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
 # unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
+# unslothai/llama.cpp CPU expert pool: with a MoE cache CPU share, persistent CPU workers compute the CPU share of the
+# misses beside the GPU (the in-graph ClassLRU lookup copies the misses used most often) instead of a CPU split of the
+# graph per layer. llama.cpp keeps the split path where the pool does not apply (scaled experts such as Gemma-4 and
+# Inkling, more than one device), and older builds ignore the env. Qwen4-35B-A3B Q4 decode at share 0.75 against the
+# in-graph lookup without a share: RTX 5060 8 GB (PCIe 4 x8) 76.5 vs 68.3 tok/s (+12%), RTX 3060 12 GB (PCIe 3 x16)
+# 69.0 vs 68.8 (the split path: 70.3 and 61.4).
+_MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
+_LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
+_LLAMA_MOE_CPU_POOL_RE = re.compile(rb"LLAMA_MOE_CPU_POOL\x00")
+# A libllama that prefers the in-graph ClassLRU lookup gains 12-15% on a thin cache by itself; there the split path of
+# the CPU share (which needs the host lookup) lost 10.8% on the RTX 3060 above, so without the pool the share is left out.
+_LLAMA_MOE_PREFER_IN_GRAPH_RE = re.compile(rb"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00")
+
+
+def _llama_lib_thin_share_pays(binary: Optional[str]) -> bool:
+    """Whether the thin-cache CPU share pays with libllama beside ``binary``: it has the CPU expert pool, or it
+    has no in-graph lookup to lose (an older build, or one that cannot be read)."""
+    if not binary:
+        return True
+    try:
+        lib_dir = _llama_lib_dir(binary)
+        if _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_POOL_RE):
+            return True
+        return not _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_PREFER_IN_GRAPH_RE)
+    except Exception:  # noqa: BLE001 -- an unreadable lib dir keeps today's rule
+        return True
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -10025,6 +10051,21 @@ def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
     return str(value or "").strip().lower() == "auto"
 
 
+def _argv_moe_cpu_share(cmd: Sequence[str]) -> float:
+    """The last --moe-cache-cpu-share in cmd, 0 if there is none or it is not a number."""
+    args = [str(a) for a in cmd]
+    value = None
+    for i, raw in enumerate(args):
+        name, eq, inline = raw.partition("=")
+        if name == "--moe-cache-cpu-share":
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    try:
+        share = float(str(value or "0").strip())
+    except ValueError:
+        return 0.0
+    return share if math.isfinite(share) else 0.0
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10035,11 +10076,13 @@ def _cuda_pin_env(
     qwen4: bool,
     inkling2: bool = False,
     qwen38_gqa6: bool = False,
+    cpu_share: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
     qwen35moe: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
-    already set (inherited) is left alone, and for the Gemma pair so is its partner."""
+    already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
+    planned the MoE cache CPU share in cmd (the thin-cache rule or the UNSLOTH_MOE_CACHE_CPU_SHARE opt-in)."""
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}
@@ -10113,6 +10156,13 @@ def _cuda_pin_env(
         and _CUDA_FA_Q8_VERIFY6_ENV not in env
     ):
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
+    if (
+        cpu_share
+        and _moe_switch(_MOE_CPU_POOL_ENV, switch_env) != "off"
+        and _LLAMA_MOE_CPU_POOL_ENV not in env
+        and _argv_moe_cpu_share(cmd) > 0
+    ):
+        added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -41487,6 +41537,7 @@ class LlamaCppBackend:
                             )
                             is not None
                             and _moe_share < _thin_max
+                            and _llama_lib_thin_share_pays(binary)
                             # The link query last: only a priced thin cache pays for nvidia-smi.
                             and _thin_cache_takes_cpu_share(
                                 _moe_share,
@@ -43093,6 +43144,8 @@ class LlamaCppBackend:
                                 inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
                                 qwen35moe = self._is_qwen35moe_model(model_path),
+                                cpu_share = "--moe-cache-cpu-share"
+                                in (getattr(self, "_moe_cache_flags", None) or ()),
                             )
                         )
                         if _pin_env is not None:
@@ -43110,6 +43163,7 @@ class LlamaCppBackend:
                                             _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
                                             _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
+                                            _LLAMA_MOE_CPU_POOL_ENV,
                                         )
                                     )
                                 ),
