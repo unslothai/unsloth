@@ -1183,7 +1183,7 @@ def _rocm_version_key(name: str) -> tuple:
 
 
 def windows_hip_sdk_bin_dirs() -> list[str]:
-    """HIP SDK bin dirs with hipblas.dll and amdhip64_7.dll, in priority order (the installer never adds bin to PATH)."""
+    """HIP SDK bin dirs with hipblas.dll and amdhip64_7.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
     roots = [os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH")]
     base = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "AMD" / "ROCm"
     try:
