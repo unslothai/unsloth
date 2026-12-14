@@ -298,17 +298,39 @@ test("a script-driven animation holds its surface through the running controller
   const panel = new FakeElement(["surface"]);
   motion.holdGlassMotion(panel as unknown as Element, 1000);
   assert.ok(!panel.hasAttribute(ATTR), "no controller: glass motion is off, nothing changes");
-  const { ctl } = page();
+  const { ctl, sidebar, composer } = page();
   motion.holdGlassMotion(panel as unknown as Element, motion.ANIMATION_HOLD_MS);
   assert.ok(panel.hasAttribute(ATTR));
   motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS);
   tick(motion.SETTLE_MS);
   assert.ok(!panel.hasAttribute(ATTR), "the end of the animation releases it SETTLE_MS later");
+  assert.deepEqual(moving(sidebar, composer), [true, true], "the standing glass is held too (ms when no page hold is given)");
   ctl.stop();
   const other = new FakeElement(["surface"]);
   motion.holdGlassMotion(other as unknown as Element, 1000);
   assert.ok(!other.hasAttribute(ATTR), "a stopped controller is no longer reachable");
   motion.holdGlassMotion(null, 1000);
+});
+
+test("a script-driven fade holds the standing glass like an animation event: through its end, never cut short", () => {
+  const { doc, ctl, sidebar, frame, composer } = page();
+  const panel = new FakeElement(["surface"]);
+  doc.fire("keydown", doc);
+  // The fade starts with the key that opened it and outlasts that key's SETTLE_MS hold.
+  motion.holdGlassMotion(panel as unknown as Element, motion.ANIMATION_HOLD_MS, motion.MOUNT_HOLD_MS);
+  tick(motion.SETTLE_MS + 1);
+  assert.deepEqual(moving(panel, sidebar, frame, composer), [true, true, true, true], "the key's hold ends, the fade's does not");
+  tick(motion.MOUNT_HOLD_MS - motion.SETTLE_MS - 2);
+  motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS);
+  tick(motion.SETTLE_MS - 1);
+  assert.deepEqual(moving(sidebar, composer), [true, true], "the end of the fade holds it SETTLE_MS more");
+  tick(1);
+  assert.deepEqual(moving(panel, sidebar, frame, composer), [false, false, false, false]);
+  doc.fire("keydown", doc);
+  motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS, 10);
+  tick(10);
+  assert.ok(sidebar.hasAttribute(ATTR), "a shorter page hold never cuts a longer one short");
+  ctl.stop();
 });
 
 // --- wiring and CSS contract -----------------------------------------------------------------------
@@ -407,7 +429,10 @@ test("in motion, Liquid 3D drops its wide blurred inner glows on dialogs and men
 
 test("the API monitor's script fade and the Settings pane's scrolling skip per-frame blur and raster work", () => {
   const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
-  assert.match(overlay, /onAnimationStart=\{\(\) => holdGlassMotion\(monitorRef\.current, ANIMATION_HOLD_MS\)\}/);
+  assert.match(overlay, /onAnimationStart=\{\(\) => holdGlassMotion\(monitorRef\.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS\)\}/);
+  // Reduce motion (the default) cuts CSS fades to 0.01 ms; MotionConfig leaves opacity animating, so the panel cuts its own.
+  assert.match(overlay, /const reducedMotion = useReducedMotionConfig\(\);/);
+  assert.match(overlay, /transition=\{reducedMotion \? \{ duration: 0 \} : undefined\}/);
   assert.match(overlay, /onAnimationComplete=\{\(\) => holdGlassMotion\(monitorRef\.current, SETTLE_MS\)\}/);
   assert.match(overlay, /"menu-soft-surface /, "the panel is a glass surface the pause rules cover");
   assert.match(readSrc("features/settings/settings-dialog.tsx"), /ref=\{mainScrollRef\}\s+data-settings-main-scroll=""/);

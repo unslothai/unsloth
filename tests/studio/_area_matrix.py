@@ -95,20 +95,23 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# These may not get worse while a new mode or area meets MAX_RATIO / LENGTH_RATIO. Glass: with
-# software compositing (the gate's headless Chromium; these ceilings assume it) every frame redraws
-# the window, so the sidebar's blur costs on any repaint: small areas up to 7.8x on GitHub runners.
-# glass-motion.ts swaps the blur for a plain fill while anything moves, so scrolling Settings reads
-# 1.4-4.5x (main 7.8-14.0x) and the thread 1.8-4.9x (main 4.6-8.3x); 7x leaves runner margin.
-# It also pauses through bursts of keys and presses: typing reads 1.3-1.7x locally (main 3.1-3.6x,
-# runners 4.1-4.9x before it); a message click 1.3-2.3x (main 2.9-3.7x) but noisy, so it keeps 10x.
+# These may not get worse while a new mode or area meets MAX_RATIO / LENGTH_RATIO; a named entry may
+# also sit below MAX_RATIO to hold a fixed area to its fix. Glass: with software compositing (the
+# gate's headless Chromium; these ceilings assume it) every drawn frame redraws each of the window's
+# render surfaces in full (sidebar and composer blur, the thread viewport's mask, the wallpaper layer):
+# about 7 ms a frame against 0.6 ms in the default look. glass-motion.ts swaps the blur for a fill
+# while anything moves, keys and presses included. After the gate's fresh-page rechecks every area
+# fits MAX_RATIO in every glass mode (5 local runs: scrolling the thread <= 2.7x, Settings <= 2.9x,
+# typing <= 3.3x; runners' first readings <= 2.8x, 4.0x once, 1.6x), except:
+# - message_click: its frames are few, but each redraws every glass surface, over a default of
+#   ~50 ms (the CPU_BASE_FLOOR_MS yardstick): 2.2-4.0x after rechecks locally (4.0x in liquid-3d),
+#   1.9-3.6x on runners' first readings (one-off 4.8x and 7.9x first readings).
+# - api_monitor is held to 2.5x: Reduce motion (on by default) now cuts its 300 ms opacity fade in
+#   and out like every CSS fade, 1.2-1.8x locally; with the fade it read 3.0-3.9x (runners 3.0-8.2x).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(
-    [f"{m}:*=10" for m in _GLASS_MODES]
-    + [f"{m}:thread_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:settings_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:type=6" for m in _GLASS_MODES]
+    [f"{m}:message_click=5" for m in _GLASS_MODES] + [f"{m}:api_monitor=2.5" for m in _GLASS_MODES]
 )
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 

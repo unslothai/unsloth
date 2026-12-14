@@ -140,12 +140,14 @@ def test_appearance_check(base, mode, fails, monkeypatch):
 # runs; scrolls pause the Glass blur (glass-motion.ts), so worst readings fell from 8.3x (thread)
 # and 14.0x (Settings) to at most 4.9x in local and runner runs.
 RUNNER_READINGS = [
-    ("blurred", "thread_scroll", 4.9),
-    (am.GLASS, "reasoning_toggle", 7.8),
-    ("blurred", "settings_scroll", 4.9),
-    ("frosted", "settings_scroll", 4.9),
-    # Before keys and presses paused the blur (main runner, Frontend CI 42610880257).
-    ("liquid", "type", 4.9),
+    # Worst readings after the gate's fresh-page rechecks (5 local runs) or on runners' first readings.
+    ("liquid", "thread_scroll", 2.8),
+    ("blurred", "settings_scroll", 2.9),
+    ("liquid", "type", 3.3),
+    (am.GLASS, "message_click", 4.0),
+    ("liquid", "message_click", 3.5),
+    # Reduce motion cuts the API monitor's fade: 1.2-1.8x (3.0-3.9x locally with it, 3.0-8.2x on runners).
+    (am.GLASS, "api_monitor", 1.8),
 ]
 
 
@@ -174,6 +176,27 @@ def test_shipped_ceilings_clear_runner_noise_but_not_a_real_regression(
     assert verdict(
         ratio * 1.5
     ), f"{mode}:{area} at 1.5x main's worst reading still passes; the ceiling catches nothing"
+
+
+def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    limits = am.known_limits(am.KNOWN_DEFAULT)
+    assert not [
+        k for k in limits if k[1] == "*"
+    ], "a wildcard ceiling hides every area's glass cost"
+    for mode in ("frosted", "blurred", "liquid", am.GLASS):
+        pages = {
+            (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
+            # The 300 ms fade in and out under Reduce motion: 3.0x locally, +160 ms over the default.
+            (am.SHORT, mode): _page({"api_monitor": {"elements": 10, "cpu_ms": 240}}),
+        }
+        result = {**_result(pages), "areas": ["api_monitor"]}
+        [row] = [
+            v
+            for v in am.judge(result, known = am.KNOWN_DEFAULT)
+            if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+        ]
+        assert row["fail"], f"{mode}: the API monitor's fade coming back passes the gate"
 
 
 def test_an_area_that_stops_running_fails():

@@ -14,6 +14,7 @@ import type {
 import {
   ANIMATION_HOLD_MS,
   holdGlassMotion,
+  MOUNT_HOLD_MS,
   SETTLE_MS,
 } from "@/features/chat-background/glass-motion";
 import { FIND_PORTAL_ATTRIBUTE } from "@/features/find-in-page/lib/find-attributes";
@@ -33,7 +34,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import {
+  AnimatePresence,
+  motion,
+  useIsPresent,
+  useReducedMotionConfig,
+} from "motion/react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { mergeMonitorResponse } from "./monitor-snapshot";
@@ -343,6 +349,10 @@ function ApiMonitorPanel({
     void navigate({ to: "/api-monitor" });
   };
   const isPresent = useIsPresent();
+  // Reduce motion (on by default) cuts every CSS fade to 0.01 ms, but MotionConfig only stops transform and
+  // layout animations, so this opacity fade would still run 300 ms in and 300 ms out. Under software
+  // compositing each of its frames redraws every glass layer in the window (blur, thread mask, wallpaper).
+  const reducedMotion = useReducedMotionConfig();
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const {
@@ -417,8 +427,10 @@ function ApiMonitorPanel({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        // A script-driven fade: without this its glass blur is computed again on every frame of it.
-        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS)}
+        transition={reducedMotion ? { duration: 0 } : undefined}
+        // A script-driven fade fires no animation events: hold its glass and the standing glass (sidebar,
+        // composer) through it, or their blur is computed again on every frame of the 300 ms fade in and out.
+        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS)}
         onAnimationComplete={() => holdGlassMotion(monitorRef.current, SETTLE_MS)}
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
