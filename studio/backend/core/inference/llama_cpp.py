@@ -9997,6 +9997,58 @@ def _cuda_pin_env(
     return {**env, **added} if added else None
 
 
+# unslothai/llama.cpp#628: --kv-resident N keeps the newest N KV cells of the Qwen4 QSA layers in VRAM and the rest in
+# pinned host memory, and --fit gives the freed VRAM to the expert cache; output is bit-identical. 112K context, q8_0
+# KV, RTX 3060 12 GB UD-Q4_K_XL (projected expert share 0.25): decode +3% at d0-16K without a draft (+8% with MTP n1),
+# -2% to +2% at 64-100K. An RTX 4060 Ti 16 GB (UD-Q4_K_XL 0.37, UD-IQ3_XXS 0.58), whose expert cache already hit ~99%,
+# gained under 2% and lost 4-9% at 64-100K.
+_KV_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT"
+_KV_RESIDENT_CELLS = 16384
+_KV_RESIDENT_MIN_CTX = 32768
+_KV_RESIDENT_MAX_SHARE = 0.3
+_KV_RESIDENT_USER_ENVS = ("LLAMA_ARG_KV_RESIDENT", "LLAMA_KV_RESIDENT")
+
+
+def _kv_resident_flags(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    supported: bool,
+    qwen4: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    resident_share: Optional[float],
+    pinned: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--kv-resident`` for a spilled single-slot Qwen4 above 32K on one Linux CUDA GPU under the pinned Auto
+    expert cache, or []; a user's --kv-resident or LLAMA_ARG_KV_RESIDENT / LLAMA_KV_RESIDENT wins."""
+    try:
+        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        flash_attn = _last_flag_value(cmd, frozenset({"-fa", "--flash-attn"}))
+    except ValueError:
+        return []
+    if (
+        not supported
+        or not qwen4
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_KV_RESIDENT_ENV, switch_env) == "off"
+        or any(name in env for name in _KV_RESIDENT_USER_ENVS)
+        or _extra_args_set_any_flag(cmd, ("--kv-resident",))
+        or ctx <= _KV_RESIDENT_MIN_CTX
+        or str(flash_attn or "").lower() != "on"
+        or _extra_args_n_parallel(cmd, env) != 1
+        or not _argv_moe_cache_auto(cmd)
+        or not pinned
+        or resident_share is None
+        or resident_share >= _KV_RESIDENT_MAX_SHARE
+    ):
+        return []
+    return ["--kv-resident", str(_KV_RESIDENT_CELLS)]
+
+
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
 # beta/gate and #665 HC post-norm; #663 GDN pending rows for MTP2 (read by libllama's graph and the backend).
 # Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201). Kill switch: UNSLOTH_QWEN4_VK_FUSIONS=0.
@@ -14433,6 +14485,7 @@ class LlamaCppBackend:
                 "supports_spec_draft_sampling": False,
                 "supports_spec_draft_adaptive": False,
                 "supports_spec_draft_n_ubatch": False,
+                "supports_kv_resident": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -14515,6 +14568,7 @@ class LlamaCppBackend:
         supports_spec_draft_sampling = False
         supports_spec_draft_adaptive = False
         supports_spec_draft_n_ubatch = False
+        supports_kv_resident = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -14724,6 +14778,8 @@ class LlamaCppBackend:
             )
             supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
             supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
+            # unslothai/llama.cpp#628; a build without it exits on the flag, so fail closed.
+            supports_kv_resident = bool(probe_ok and _is_real("--kv-resident"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -14876,6 +14932,7 @@ class LlamaCppBackend:
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
+            "supports_kv_resident": supports_kv_resident,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -42351,6 +42408,10 @@ class LlamaCppBackend:
                             gpus or _detected_gpus,
                         )
 
+                # --kv-resident pair the first unlabelled attempt added; kept for the whole load so a restored
+                # argv snapshot (the flash-attention recovery's) is stripped too.
+                _kv_resident_pair: list = []
+
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to four launches (first, ROCm env correction, no-MoE-cache retry, --fit
                     recovery); separate flags keep a library mix from spending the fit slot, so a
@@ -42362,7 +42423,7 @@ class LlamaCppBackend:
                     nonlocal _last_spawn_cmd, _mem_host_resident, _did_rocm_retry
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
-                    nonlocal _fit_retry_pool
+                    nonlocal _fit_retry_pool, _kv_resident_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
@@ -42702,6 +42763,33 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
+                        if _kv_resident_pair:
+                            run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
+                        _kv_resident_now = (
+                            []
+                            if label or _spawn_attempt or _spawn_cpu_only or not _detected_gpus
+                            else _kv_resident_flags(
+                                run_cmd,
+                                env,
+                                supported = bool(server_caps.get("supports_kv_resident")),
+                                qwen4 = self._is_qwen4_model(model_path),
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                resident_share = _spill_mtp_share,
+                                pinned = _argv_loads_pinned(run_cmd, env),
+                            )
+                        )
+                        if _kv_resident_now:
+                            _kv_resident_pair = _kv_resident_now
+                            run_cmd = [*run_cmd, *_kv_resident_now]
+                            logger.info(
+                                "Qwen4 resident KV window: the newest %s cells of the sparse attention layers stay "
+                                "in VRAM, the rest in host memory, for %.0f%% projected expert residency "
+                                "(set %s=0 to keep the whole KV cache in VRAM).",
+                                _KV_RESIDENT_CELLS,
+                                100 * (_spill_mtp_share or 0.0),
+                                _KV_RESIDENT_ENV,
+                            )
                         _attempt_env = env
                         if (
                             (_weak_link_cpu_experts or _thin_cache_cpu_experts)

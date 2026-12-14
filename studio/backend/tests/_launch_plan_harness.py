@@ -62,6 +62,9 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 PROFILES = {
     "auto": {},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
+    # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
+    "c112k": {"ctx": 114688},
+    "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -83,6 +86,16 @@ PROFILES = {
         "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
+}
+
+# --help blocks a profile's build adds to the fixture help text.
+HELP_EXTRA = {
+    "kv_resident": (
+        "--kv-resident N                         resident KV window: keep only the N most recently written KV cells\n"
+        "                                        per sequence of the sparse-attention layers in device memory\n"
+        "                                        (default: 0, the whole cache in device memory)\n"
+        "                                        (env: LLAMA_ARG_KV_RESIDENT)\n"
+    ),
 }
 
 
@@ -161,6 +174,13 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 64, "c112k")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        add(group, "qwen4_35b_a3b_q4kxl", 12, 3 if group.startswith("cuda") else 4, 64, "c112k_kvr")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        add("cuda-linux", model, 10, 3, 64, "c112k_kvr")
+        add("cuda-linux", model, 16, 4, 64, "c112k_kvr")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 3, 64, "c112k_kvr")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -234,7 +254,7 @@ import os, sys
 a = sys.argv[1:]
 D = os.path.dirname(os.path.abspath(__file__))
 if any(x in ("-h", "--help", "--usage") for x in a):
-    sys.stdout.write(open(os.path.join(D, "help.txt")).read()); sys.exit(0)
+    sys.stdout.write(open(os.path.join(D, "help.txt")).read() + os.environ.get("FAKE_HELP_EXTRA", "")); sys.exit(0)
 if "--version" in a:
     sys.stderr.write("version: {build} (00000000)\nbuilt with a fake toolchain\n"); sys.exit(0)
 if "--list-devices" in a:
@@ -699,6 +719,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
+    if prof.get("help_extra"):
+        os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
@@ -813,6 +835,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if flag(a, "--kv-resident"):
+        parts.append("kvr=%s" % flag(a, "--kv-resident"))
     env = {
         k: v
         for k, v in (row.get("env_added") or {}).items()
