@@ -6,7 +6,6 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useOpenCharacterChat } from "../actions";
 import { CharacterPickerDialog } from "./character-picker";
 
-/** Character Chat or Assistant Chat from the composer's + menu: pick one (or several), and the chat opens. */
 export function CharacterChatPicker({ onClose, only }: { onClose: () => void; only: "character" | "assistant" }) {
   const { open } = useOpenCharacterChat();
   return (

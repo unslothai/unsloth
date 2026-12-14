@@ -9904,6 +9904,68 @@ _MOE_SHORT_CPU_MIN_BATCH = "48"
 _QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
+# unslothai/llama.cpp#655: after the weights load, --fit tries one fewer prompt pass over the host experts (a wider
+# ubatch) when the live device and host margins hold. 6 GB RTX 2060 (PCIe 3 x8), Qwen4-35B-A3B UD-IQ3_XXS with CPU
+# experts: 4 -> 3 passes at n_ubatch 704, pp8k 1.19-1.22x, pp16k 1.18-1.20x, decode flat; greedy text at 16K differs
+# (the ubatch boundaries move) with the teacher-forced KL of any other ubatch width. Builds without #655 ignore it,
+# and #655 stands down when a projector is loaded, so only text-only launches carry the variable.
+_QWEN4_IQ3_PASSES_ENV = "UNSLOTH_QWEN4_IQ3_PASSES"
+_FIT_FEWER_PASSES_ENV = "LLAMA_FIT_FEWER_PASSES"
+
+
+def _qwen4_iq3_pass_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    *,
+    iq3: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus LLAMA_FIT_FEWER_PASSES=1 for a fitted single-GPU Linux CUDA Qwen4 UD-IQ3_XXS launch with
+    --spec-type none and no named batch, ubatch, expert cache or projector, or None; an inherited value (0 included) wins."""
+    try:
+        fit = _last_flag_value(cmd, frozenset({"-fit", "--fit"}))
+        fit_target = _last_flag_value(cmd, frozenset({"-fitt", "--fit-target"}))
+        spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
+    except ValueError:
+        return None
+    if (
+        not iq3
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_QWEN4_IQ3_PASSES_ENV, switch_env) == "off"
+        or _FIT_FEWER_PASSES_ENV in env
+        or _extra_args_set_any_flag(
+            cmd,
+            (
+                *_BATCH_FLAGS,
+                *_UBATCH_FLAGS,
+                "--moe-cache-mib",
+                "--mmproj",
+                "-mm",
+                "--mmproj-url",
+                "-mmu",
+            ),
+        )
+        or any(
+            env.get(name)
+            for name in (
+                "LLAMA_ARG_BATCH",
+                "LLAMA_ARG_UBATCH",
+                "LLAMA_ARG_MMPROJ",
+                "LLAMA_ARG_MMPROJ_URL",
+            )
+        )
+        or fit != "on"
+        or fit_target != "512"
+        or spec_type != "none"
+    ):
+        return None
+    return {**env, _FIT_FEWER_PASSES_ENV: "1"}
+
+
 def _moe_short_cpu_env(
     env: Mapping[str, str],
     switch_env: Optional[Mapping[str, str]] = None,
@@ -9995,6 +10057,57 @@ def _cuda_pin_env(
     ):
         added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
     return {**env, **added} if added else None
+
+
+# The 12 GB Qwen4 UD-IQ3_XXS MTP plan prefills at -ub 1536 under the default 2048 batch, so each batch runs a
+# 1536-row and a 512-row pass; a 3072 batch runs two 1536-row passes (and lets a layer-major build group them).
+# Greedy text moves like any other ubatch width (teacher-forced KL in #23418). UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
+_QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
+_QWEN4_PROMPT_GROUP_UBATCH = 1536
+_QWEN4_PROMPT_GROUP_BATCH = 3072
+_QWEN4_PROMPT_GROUP_MAX_CTX = 32768
+
+
+def _qwen4_prompt_group_batch(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    qwen4_iq3: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--batch-size 3072`` for the single-slot Linux CUDA Qwen4 UD-IQ3_XXS MTP plan at -ub 1536 with F16 KV, the
+    pinned Auto expert cache and at most 32K context, or []; any named batch or ubatch wins."""
+    try:
+        ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        flash_attn = _last_flag_value(cmd, frozenset({"-fa", "--flash-attn"}))
+        spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
+    except ValueError:
+        return []
+    if (
+        not qwen4_iq3
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
+        or ubatch != str(_QWEN4_PROMPT_GROUP_UBATCH)
+        or _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
+        or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
+        or str(flash_attn or "").lower() != "on"
+        or spec_type != "draft-mtp"
+        or _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
+        or _extra_args_n_parallel(cmd, env) != 1
+        or _effective_main_cache_types(cmd, env) != ("f16", "f16")
+        or not _argv_moe_cache_auto(cmd)
+        or not _argv_loads_pinned(cmd, env)
+        # A projector offloaded to the GPU shares the room the larger batch's buffers take.
+        or ("--mmproj" in cmd and "--no-mmproj-offload" not in cmd)
+    ):
+        return []
+    return ["--batch-size", str(_QWEN4_PROMPT_GROUP_BATCH)]
 
 
 # unslothai/llama.cpp#628: --kv-resident N keeps the newest N KV cells of the Qwen4 QSA layers in VRAM and the rest in
@@ -42408,8 +42521,9 @@ class LlamaCppBackend:
                             gpus or _detected_gpus,
                         )
 
-                # --kv-resident pair the first unlabelled attempt added; kept for the whole load so a restored
-                # argv snapshot (the flash-attention recovery's) is stripped too.
+                # --batch-size / --kv-resident pairs the first unlabelled attempt added; kept for the whole load so
+                # a restored argv snapshot (the flash-attention recovery's) is stripped too.
+                _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
@@ -42423,7 +42537,7 @@ class LlamaCppBackend:
                     nonlocal _last_spawn_cmd, _mem_host_resident, _did_rocm_retry
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
-                    nonlocal _fit_retry_pool, _kv_resident_pair
+                    nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
@@ -42763,6 +42877,36 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
+                        if _prompt_group_pair:
+                            run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
+                        _prompt_group_now = (
+                            _qwen4_prompt_group_batch(
+                                run_cmd,
+                                env,
+                                qwen4_iq3 = self._is_qwen4_model(model_path)
+                                and "ud-iq3_xxs" in os.path.basename(model_path or "").lower(),
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                            )
+                            if not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            else []
+                        )
+                        if _prompt_group_now:
+                            _prompt_group_pair = _prompt_group_now
+                            run_cmd = [*run_cmd, *_prompt_group_now]
+                            logger.info(
+                                "Qwen4 IQ3 prompt: --batch-size %s, two %s-row passes per batch "
+                                "(set %s=0 to keep the default batch).",
+                                _QWEN4_PROMPT_GROUP_BATCH,
+                                _QWEN4_PROMPT_GROUP_UBATCH,
+                                _QWEN4_PROMPT_GROUPS_ENV,
+                            )
                         if _kv_resident_pair:
                             run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
                         _kv_resident_now = (
@@ -42816,6 +42960,33 @@ class LlamaCppBackend:
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        if (
+                            _thin_cache_cpu_experts
+                            and not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and n_parallel == 1
+                            and _argv_loads_pinned(run_cmd, env)
+                            and (
+                                _pass_env := _qwen4_iq3_pass_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    iq3 = "ud-iq3_xxs" in os.path.basename(model_path or "").lower(),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _pass_env
+                            logger.info(
+                                "Qwen4 IQ3 CPU experts: --fit may take one fewer prompt pass after load "
+                                "(set %s=0 to keep the planned ubatch).",
+                                _QWEN4_IQ3_PASSES_ENV,
+                            )
                         _pin_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus

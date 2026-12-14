@@ -2,7 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import {
+  characterOutbound,
+  prepareCharacterCountRun,
+  prepareCharacterRun,
+  resolveCharacterTurn,
+} from "@/features/characters/chat-runtime";
+import { speakerModelRun } from "@/features/characters/speaker-model-run";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
@@ -4985,6 +4991,8 @@ export function createOpenAIStreamAdapter(
           ) ?? undefined
         );
       };
+      // The chat keeps its own pick when a speaker's model answers.
+      let speakerChatModel: { checkpoint: string; variant: string | null } | undefined;
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
@@ -4995,8 +5003,8 @@ export function createOpenAIStreamAdapter(
         runModelPersisted = true;
         await persistChatModelSelection(
           resolvedThreadId,
-          modelId,
-          modelGgufVariant,
+          speakerChatModel?.checkpoint ?? modelId,
+          speakerChatModel ? speakerChatModel.variant : modelGgufVariant,
           runModelIntent,
         );
       };
@@ -5525,6 +5533,22 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      // Before params are read: the speaker's model replaces the chat's for this turn.
+      const characterTurn = await resolveCharacterTurn({
+        threadId: resolvedThreadId,
+        messages: rawMessages,
+        runConfig,
+        revalidate: true,
+      });
+      let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
+      let speakerServedModel: string | undefined;
+      if (characterTurn && !options.pairId) {
+        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
+        runtime = speaking.runtime;
+        speakerModelMeta = speaking.meta;
+        speakerChatModel = speaking.chatModel;
+        speakerServedModel = speaking.served;
+      }
       const { params } = runtime;
       if (
         options.pairId &&
@@ -5724,8 +5748,8 @@ export function createOpenAIStreamAdapter(
       const characterRun = await prepareCharacterRun({
         threadId: resolvedThreadId,
         messages: survivingMessages,
-        runConfig,
-        revalidate: true,
+        turn: characterTurn,
+        model: speakerModelMeta,
       });
       const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
@@ -7549,11 +7573,13 @@ export function createOpenAIStreamAdapter(
             !queuedRunSettings && !continuation,
           );
           return {
-            model: servedCheckpoint(
-              useChatRuntimeStore.getState().loadedModels,
-              params.checkpoint,
-              runtime.activeGgufVariant,
-            ),
+            model:
+              speakerServedModel ??
+              servedCheckpoint(
+                useChatRuntimeStore.getState().loadedModels,
+                params.checkpoint,
+                runtime.activeGgufVariant,
+              ),
             messages: outboundMessages,
             stream: true,
             ...(continuation ? { continue_final_message: true } : {}),

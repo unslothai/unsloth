@@ -86,6 +86,7 @@ def _parts(message: dict) -> list[dict]:
     content = message.get("content")
     if isinstance(content, str):
         return text_part(content)
+    images: list[dict] = []
     parts: list[dict] = []
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
@@ -98,18 +99,18 @@ def _parts(message: dict) -> list[dict]:
             and block.get("data")
             and str(block.get("mimeType") or "").startswith("image/")
         ):
-            parts.insert(
-                0, {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
+            images.append(
+                {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
             )
         elif kind == "toolCall":
             args = block.get("arguments")
             parts.append(
                 tool_call(
-                    str(block.get("id") or len(parts)),
+                    str(block.get("id") or (len(images) + len(parts))),
                     {"name": block.get("name"), "input": args if isinstance(args, dict) else {}},
                 )
             )
-    return parts
+    return images + parts
 
 
 def _bash_parts(message: dict) -> list[dict]:

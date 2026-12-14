@@ -23,6 +23,9 @@ import { en } from "../src/i18n/locales/en.ts";
 const TS_FILE = /\.tsx?$/;
 const IMPORTS_FULL_CATALOG =
   /^import\s+(?!type\b)[^;]*from\s+["'][^"']*i18n\/locales\/en(?:\.ts)?["']/m;
+const OBJECT_KEY = /^\s*([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*:\s*\{\s*$/;
+const LEAF_KEY = /^\s*([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*:\s*(?:["'`]|$)/;
+const CLOSE = /^\s*\}/;
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
 type Tree = { readonly [key: string]: string | Tree };
@@ -64,12 +67,83 @@ const KEY_LITERAL = new RegExp(
 const IMPORTS_SURFACES =
   /^import\s+["'][^"']*i18n\/en\/surfaces(?:\.ts)?["'];/m;
 
+const STARTUP_FILE = "src/i18n/en/startup.ts";
+const SURFACES_FILE = "src/i18n/en/surfaces.ts";
+
+/** How far `path` reaches into `tree`, and how many leaves sit under the deepest node reached. */
+function reach(tree: Tree, path: string[]): [number, number] {
+  let node: string | Tree = tree;
+  let depth = 0;
+  for (const segment of path) {
+    if (typeof node === "string" || !Object.hasOwn(node, segment)) {
+      break;
+    }
+    node = node[segment] as string | Tree;
+    depth += 1;
+  }
+  return [depth, typeof node === "string" ? 1 : leaves(node).length];
+}
+
+/** The part a key belongs in: the one already holding most of its parent; new namespaces start up front. */
+function homeOf(key: string): string {
+  const parent = key.split(".").slice(0, -1);
+  const [inSurfaces, surfaceLeaves] = reach(enSurfaces, parent);
+  const [inStartup, startupLeaves] = reach(enStartup, parent);
+  const surfaces =
+    inSurfaces > inStartup ||
+    (inSurfaces === inStartup && inSurfaces > 0 && surfaceLeaves > startupLeaves);
+  return surfaces ? SURFACES_FILE : STARTUP_FILE;
+}
+
+function moveMessage(keys: string[]): string {
+  return [
+    "English strings live in src/i18n/en/startup.ts (startup) or src/i18n/en/surfaces.ts",
+    "(lazily loaded surfaces), never in src/i18n/locales/en.ts (see src/i18n/README.md):",
+    ...keys.map((key) => `  move "${key}" to ${homeOf(key)}`),
+    `Use ${SURFACES_FILE} only when every module using the key loads lazily and imports it.`,
+  ].join("\n");
+}
+
+/** `key: "..."` and `key: {` lines of a source file, as dotted paths. */
+function literalKeys(source: string): string[] {
+  const stack: string[] = [];
+  const found: string[] = [];
+  for (const raw of source.replace(/\/\*[\s\S]*?\*\//g, "").split("\n")) {
+    const line = raw.replace(/^\s*\/\/.*$/, "");
+    const open = OBJECT_KEY.exec(line);
+    if (open) {
+      stack.push(unquote(open[1] as string));
+      continue;
+    }
+    const leaf = LEAF_KEY.exec(line);
+    if (leaf) {
+      found.push([...stack, unquote(leaf[1] as string)].join("."));
+    }
+    if (CLOSE.test(line) && stack.length > 0) {
+      stack.pop();
+    }
+  }
+  return found;
+}
+
+function unquote(name: string): string {
+  return name.replace(/^["']|["']$/g, "");
+}
+
+test("locales/en.ts holds no strings of its own", () => {
+  const source = readFileSync(join(SRC, "i18n", "locales", "en.ts"), "utf8");
+  const keys = literalKeys(source);
+  assert.deepEqual(keys, [], moveMessage(keys));
+});
+
 test("the two English parts are disjoint and together are the whole catalog", () => {
-  const all = leaves(en as Tree);
   const startup = leaves(enStartup);
   const surfaces = leaves(enSurfaces);
-  assert.equal(startup.length + surfaces.length, all.length);
-  assert.deepEqual(new Set(all), new Set([...startup, ...surfaces]));
+  const parts = new Set([...startup, ...surfaces]);
+  const extra = leaves(en as Tree).filter((key) => !parts.has(key));
+  assert.deepEqual(extra, [], moveMessage(extra));
+  assert.equal(parts.size, startup.length + surfaces.length);
+  assert.equal(leaves(en as Tree).length, parts.size);
   assert.throws(() => mergeMessageTrees(enStartup, enStartup), /both define/);
 });
 
@@ -96,11 +170,13 @@ test("every module that names a surface string imports en/surfaces", () => {
     }
     users += 1;
     if (!IMPORTS_SURFACES.test(text)) {
-      missing.push(`${rel} (${named[0]?.[1]})`);
+      missing.push(
+        `src/${rel} names "${named[0]?.[1]}", which lives in ${SURFACES_FILE}: add \`import "@/i18n/en/surfaces";\` to src/${rel}, or move the key to ${STARTUP_FILE} if a startup module needs it`,
+      );
     }
   }
   assert.ok(users > 0, "no module names a surface string: the scan is broken");
-  assert.deepEqual(missing, [], 'add `import "@/i18n/en/surfaces";` to these');
+  assert.deepEqual(missing, [], missing.join("\n"));
 });
 
 test("the app never imports the complete English catalog", () => {
