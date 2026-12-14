@@ -154,7 +154,6 @@ def test_from_pretrained_refuses_use_async_before_the_engine(tmp_path, monkeypat
             )
         assert "AsyncGRPOTrainer" in str(err.value)
     else:
-        # Same path without use_async goes on to the (mocked) engine: the guard is not over-eager.
         with pytest.raises(_EngineReached):
             llama.FastLlamaModel.from_pretrained(
                 str(tmp_path),
