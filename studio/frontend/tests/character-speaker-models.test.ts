@@ -202,4 +202,14 @@ test("an assistant's preferred model answers when loaded, and a miss stays quiet
   assert.equal(missed.runtime, runtime);
   assert.equal(missed.meta, undefined);
   assert.equal(toastCalls.length, before);
+
+  // A card's hint never routes to a connection, and a pick never exports an install's path.
+  const imported = await speakerModelRun(
+    turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: buildExternalModelId("conn-1", "gpt") } }),
+    runtime,
+    signal,
+  );
+  assert.equal(imported.runtime, runtime);
+  assert.equal(speakerModel.preferredModelOf({ id: "/Users/me/models/my-model.gguf" }), undefined);
+  assert.equal(speakerModel.preferredModelOf({ id: GEMMA, variant: "Q8_0" }), `${GEMMA}:Q8_0`);
 });

@@ -9,7 +9,7 @@ import {
 import { buildExternalModelId, isExternalModelId } from "@/features/chat/external-providers";
 import type { ExternalProviderConfig } from "@/features/chat/external-providers";
 import { compareModelDisplayName } from "@/features/chat/lib/external-model-label";
-import { withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { publicModelId, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import type { Character, CharacterModel } from "./types";
 
 export type SpeakerModelRoute =
@@ -18,20 +18,24 @@ export type SpeakerModelRoute =
   | { kind: "external"; checkpoint: string }
   | { kind: "fallback" };
 
-/** The character's own model, else an assistant's preferred one (a repo id, maybe with `:QUANT`). */
+// A Hugging Face repo id with an optional `:QUANT`: never a connection id or a path, which name this install.
+const PORTABLE_MODEL = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)(?::([\w.-]+))?$/;
+
+/** The character's own model, else an assistant's preferred one, which a card may carry from anywhere. */
 export function speakerModelOf(
   character: Pick<Character, "model" | "assistant"> | undefined,
 ): { model: CharacterModel; preferred: boolean } | null {
   if (character?.model?.id) return { model: character.model, preferred: false };
-  const preferred = character?.assistant?.preferredModel?.trim();
-  if (!preferred) return null;
-  const quant = /^([^/:]+\/[^/:]+):([^/:]+)$/.exec(preferred);
-  return { model: quant ? { id: quant[1], variant: quant[2] } : { id: preferred }, preferred: true };
+  const portable = PORTABLE_MODEL.exec(character?.assistant?.preferredModel?.trim() ?? "");
+  if (!portable) return null;
+  return { model: portable[2] ? { id: portable[1], variant: portable[2] } : { id: portable[1] }, preferred: true };
 }
 
 export function preferredModelOf(model: CharacterModel | null): string | undefined {
   if (!model?.id || isExternalModelId(model.id)) return undefined;
-  return model.variant ? `${model.id}:${model.variant}` : model.id;
+  const repo = publicModelId(model.id);
+  if (!PORTABLE_MODEL.test(repo) || repo.includes(":")) return undefined;
+  return model.variant ? `${repo}:${model.variant}` : repo;
 }
 
 /** Never loads anything: a model that is not loaded, or a connection that is off, falls back to the chat's model. */
