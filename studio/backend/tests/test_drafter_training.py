@@ -637,8 +637,12 @@ def test_drafter_gguf_names_preserve_version_dots_and_strip_shards():
     from core.export import drafter_export
     from utils.models.drafters.common import _drafter_matches_weight
 
-    assert drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "dspark-Qwen3.5-9B-F16.gguf"
-    assert drafter_export.eagle3_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "eagle3-Qwen3.5-9B-F16.gguf"
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "dspark-Qwen3.5-9B-F16.gguf"
+    )
+    assert (
+        drafter_export.eagle3_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "eagle3-Qwen3.5-9B-F16.gguf"
+    )
     assert (
         drafter_export.dspark_gguf_name(["Llama-3.2-3B-Instruct-Q4_K_M.gguf"])
         == "dspark-Llama-3.2-3B-Instruct-F16.gguf"

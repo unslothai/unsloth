@@ -222,7 +222,6 @@ def _gguf_model_stem(ggufs: list[str]) -> str:
     stem = re.sub(r"-\d{3,}-of-\d{3,}$", "", stem, flags = re.IGNORECASE)
     try:
         from utils.gguf_names import GGUF_QUANT_RE
-
         stem = re.sub(
             rf"[.-](?:{GGUF_QUANT_RE.pattern})(?:-\d+(?:\.\d+)?bpw)?$",
             "",
