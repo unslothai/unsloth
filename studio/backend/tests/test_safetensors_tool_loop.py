@@ -3461,6 +3461,8 @@ class TestGGUFSafetensorsHealingParity:
             "If you approve, I'll apply the changes.",
             "Before I delete anything, I'll wait for your go-ahead.",
             "I'll write notes.txt with python. Just say the word and I'll proceed.",
+            "I'll update the stacks once you give me the go-ahead.",
+            "I'll apply the edits. Confirm and I'll proceed.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3480,6 +3482,10 @@ class TestGGUFSafetensorsHealingParity:
             "I'll check your permission settings first.",
             "I'll search for the latest release to confirm the version.",
             "Should I go ahead? Let me check the logs first.",
+            "If you give me a moment, I'll search the web for the answer.",
+            "Here's my plan: 1. Search the docs. 2. Confirm the version.",
+            'I\'ll write "Continue?" to prompt.txt.',
+            'I\'ll add a "Continue?" prompt to the script.',
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 

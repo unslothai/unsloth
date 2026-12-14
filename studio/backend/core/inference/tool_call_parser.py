@@ -199,13 +199,14 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 _SENTENCE_END = re.compile(r"[.!?。！？\n]")
 _LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
-_BEFORE_LAST_SENTENCE = re.compile(r"(?s).*[.!?。！？\n](?=[^.!?。！？\n])")
+_BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
 _HAND_BACK = re.compile(
     r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
     r"\b(?:like|want|prefer|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b"
-    r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\b"
+    r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
     r"|\b(?:once|when|if|after|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
-    r"(?:confirm|approve|agree|say so|give|okay|ok|green-?light|sign off|are ready|['’]re ready)"
+    r"(?:confirm|approve|agree|say so|okay|ok|green-?light|sign off|are ready|['’]re ready"
+    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))"
     r"|\b(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
     r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+for\s+you\b"
     r"|\byour\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
