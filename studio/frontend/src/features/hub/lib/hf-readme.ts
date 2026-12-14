@@ -3,6 +3,7 @@
 
 import { LruMap } from "@/features/hub/lib/lru-map";
 import { fetchWithTimeout } from "@/features/hub/lib/network";
+import { resolveReadmeRelativeUrl } from "@/features/hub/lib/rehype-readme-urls";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { defaultUrlTransform, type UrlTransform } from "streamdown";
@@ -107,9 +108,10 @@ const BLOCKED_README_PROTOCOLS = new Set(["javascript:", "vbscript:"]);
 
 function resolveAgainstBase(src: string, baseUrl: string): string {
   if (!src) return src;
-  if (ABSOLUTE_URL_RE.test(src)) return src;
+  const trimmed = src.trim();
+  if (!trimmed || ABSOLUTE_URL_RE.test(trimmed)) return src;
   try {
-    return new URL(src, baseUrl).toString();
+    return resolveReadmeRelativeUrl(trimmed, baseUrl).toString();
   } catch {
     return src;
   }

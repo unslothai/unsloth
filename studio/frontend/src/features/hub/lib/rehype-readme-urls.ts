@@ -7,7 +7,44 @@ import type { Plugin } from "unified";
 const MEDIA_TAGS = new Set(["img", "video", "audio", "source", "track"]);
 // `/{datasets|spaces}/owner/repo/blob/rev/...` is the HTML file viewer; `resolve` serves the bytes.
 const HF_BLOB_PATH_RE = /^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/)blob\//;
+const REPO_RESOLVE_TAIL_RE =
+  /\/(?:(?:datasets|spaces)\/)?[^/]+\/[^/]+\/resolve\/[^/]+\/?$/;
 const HF_HOSTS = new Set(["huggingface.co", "www.huggingface.co", "hf.co"]);
+
+function readmeMountPrefix(base: URL): string {
+  const match = REPO_RESOLVE_TAIL_RE.exec(base.pathname);
+  return match ? base.pathname.slice(0, match.index) : "";
+}
+
+export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
+  const base = new URL(baseUrl);
+  const prefix = readmeMountPrefix(base);
+  if (!prefix || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
+    return new URL(url, base);
+  }
+  if (url === prefix || url.startsWith(`${prefix}/`)) {
+    const resolved = new URL(url, base.origin);
+    if (
+      resolved.pathname === prefix ||
+      resolved.pathname.startsWith(`${prefix}/`)
+    ) {
+      return resolved;
+    }
+    return new URL(
+      `${prefix}${resolved.pathname}${resolved.search}${resolved.hash}`,
+      base.origin,
+    );
+  }
+  const virtualBase = new URL(
+    base.pathname.slice(prefix.length) || "/",
+    base.origin,
+  );
+  const resolved = new URL(url, virtualBase);
+  return new URL(
+    `${prefix}${resolved.pathname}${resolved.search}${resolved.hash}`,
+    base.origin,
+  );
+}
 
 export function resolveReadmeUrl(
   url: string,
@@ -17,20 +54,32 @@ export function resolveReadmeUrl(
   const trimmed = url.trim();
   if (!trimmed || /^(?:#|data:|mailto:|tel:)/i.test(trimmed)) return url;
   let parsed: URL;
+  let base: URL;
   try {
-    parsed = new URL(trimmed, baseUrl);
+    base = new URL(baseUrl);
+    parsed = resolveReadmeRelativeUrl(trimmed, baseUrl);
   } catch {
     return url;
   }
   // Other schemes pass through untouched for harden to judge.
   if (!/^https?:$/.test(parsed.protocol)) return url;
-  const base = new URL(baseUrl);
-  if (
-    media &&
-    (parsed.origin === base.origin || HF_HOSTS.has(parsed.hostname)) &&
-    HF_BLOB_PATH_RE.test(parsed.pathname)
-  ) {
-    parsed.pathname = parsed.pathname.replace(HF_BLOB_PATH_RE, "$1resolve/");
+  if (media) {
+    const prefix = readmeMountPrefix(base);
+    if (
+      parsed.origin === base.origin &&
+      prefix &&
+      parsed.pathname.startsWith(`${prefix}/`)
+    ) {
+      const repoPath = parsed.pathname.slice(prefix.length);
+      if (HF_BLOB_PATH_RE.test(repoPath)) {
+        parsed.pathname = `${prefix}${repoPath.replace(HF_BLOB_PATH_RE, "$1resolve/")}`;
+      }
+    } else if (
+      (parsed.origin === base.origin || HF_HOSTS.has(parsed.hostname)) &&
+      HF_BLOB_PATH_RE.test(parsed.pathname)
+    ) {
+      parsed.pathname = parsed.pathname.replace(HF_BLOB_PATH_RE, "$1resolve/");
+    }
   }
   return parsed.toString();
 }
