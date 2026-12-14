@@ -9917,7 +9917,7 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
-# Opt-in CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
+# CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
 # #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
 # sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
 # MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
@@ -9934,6 +9934,19 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
+# unslothai/llama.cpp#666: Inkling MoE cache sends missed down banks on the shared copy queue; it gates itself.
+# Inkling-2-Mini, --moe-cache-mib auto, RTX 5070 / 3060 12 GB: decode +3.6-5.7%, same text. Kill switch:
+# UNSLOTH_INKLING_DOWN_DMA=0.
+_INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
+_MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
+# unslothai/llama.cpp#667/#668: Qwen4 layer-major prompts overlap down and up expert DMA with compute.
+# Spilled Qwen4-35B-A3B UD-Q4_K_XL, --moe-cache-mib auto, RTX 5070 / 3060 12 GB: pp +4.1-4.8% (#667),
+# +2.6-3.9% (#668, +26 MiB VRAM), +6.7-8.9% together, same text. Kill switches: UNSLOTH_MOE_PROMPT_DOWN_DMA=0,
+# UNSLOTH_MOE_PROMPT_UP_DMA=0.
+_MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
+_LLAMA_MOE_PROMPT_DOWN_DMA_ENV = "LLAMA_MOE_PROMPT_DOWN_DMA"
+_MOE_PROMPT_UP_DMA_ENV = "UNSLOTH_MOE_PROMPT_UP_DMA"
+_LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -9955,6 +9968,7 @@ def _cuda_pin_env(
     single_gpu: bool,
     gemma4: bool,
     qwen4: bool,
+    inkling2: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
@@ -9994,6 +10008,27 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
+    if (
+        inkling2
+        and _moe_switch(_INKLING_DOWN_DMA_ENV, switch_env) != "off"
+        and _MOE_CACHE_INKLING_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_MOE_CACHE_INKLING_DMA_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_MOE_PROMPT_DOWN_DMA_ENV, switch_env) != "off"
+        and _LLAMA_MOE_PROMPT_DOWN_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_LLAMA_MOE_PROMPT_DOWN_DMA_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_MOE_PROMPT_UP_DMA_ENV, switch_env) != "off"
+        and _LLAMA_MOE_PROMPT_UP_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_LLAMA_MOE_PROMPT_UP_DMA_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -23589,6 +23624,16 @@ class LlamaCppBackend:
                 *(getattr(self, "_gguf_general_names", None) or ()),
             ),
         )
+
+    def _is_inkling2_model(self, model_path: Optional[str]) -> bool:
+        """Whether the GGUF architecture is in ``_INKLING2_ARCHS``."""
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        return arch in _INKLING2_ARCHS
 
     def _flashnext_cache_kv_applies(self, model_path: Optional[str]) -> bool:
         if _moe_switch(_FLASHNEXT_CACHE_KV_ENV) == "off" or _moe_switch(_MOE_CACHE_ENV) == "off":
@@ -42738,6 +42783,7 @@ class LlamaCppBackend:
                                 single_gpu = _fit_devices == 1,
                                 gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
                                 qwen4 = self._is_qwen4_model(model_path),
+                                inkling2 = self._is_inkling2_model(model_path),
                             )
                         )
                         if _pin_env is not None:
@@ -42751,6 +42797,9 @@ class LlamaCppBackend:
                                         (
                                             "GGML_CUDA_",
                                             _MOE_CACHE_GEMMA_DMA_ENV,
+                                            _MOE_CACHE_INKLING_DMA_ENV,
+                                            _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
+                                            _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
                                         )
                                     )
