@@ -24,8 +24,7 @@ _KEEP_AFTER_DONE_S = 600.0
 # Generating at once; finished replies are kept up to _MAX_KEPT, oldest evicted first.
 _MAX_LIVE = 64
 _MAX_KEPT = 256
-# Replay memory: a stream keeps at most its last _MAX_BUFFER bytes (a reader further behind gets a
-# 404 and the turn reads as interrupted), and finished replies together at most _MAX_KEPT_BYTES.
+# Replay memory: each stream keeps its last _MAX_BUFFER bytes, finished ones _MAX_KEPT_BYTES together.
 _MAX_BUFFER = 8 * 1024 * 1024
 _MAX_KEPT_BYTES = 128 * 1024 * 1024
 # Stop ends a generation through its own cancel path; only one still running after this is cancelled
@@ -58,7 +57,7 @@ class _Stream:
     def __init__(self, owner: tuple[str, str]) -> None:
         self.owner = owner
         self.data = bytearray()
-        # Absolute offset of data[0]; offsets readers send are absolute.
+        # Absolute offset of data[0].
         self.base = 0
         self.done = False
         self.changed = asyncio.Event()
@@ -91,7 +90,6 @@ class _Stream:
         self.done = True
         self.finished_at = time.monotonic()
         self.wake()
-        # Enforce the kept-bytes budget now, not on the next request.
         _sweep()
         # An idle server gets no next reservation to sweep, so expire this one on a timer.
         try:
@@ -208,7 +206,6 @@ async def _pump(
                 await athrow(asyncio.CancelledError())
             except (asyncio.CancelledError, Exception):
                 pass
-        # Closing the generator runs its cleanup, which is what stops the generation.
         aclose = getattr(body, "aclose", None)
         if aclose is not None:
             try:
@@ -280,9 +277,8 @@ def wrap(
     # The producer owns these now: a follower failing before its first byte must not tear them down.
     cleanup = getattr(response, "_unstarted_cleanup", None)
     response._unstarted_cleanup = None
-    # Idle unload and swap guards count requests, and the producer outlives this one: it takes the
-    # request's count over, so the generation is counted once. A remote-provider request opted out
-    # of local tracking, so its producer stays out too.
+    # The producer outlives this request, so it takes the request's count over; a remote-provider
+    # request opted out of local tracking, so its producer does too.
     activity = None
     admitted = False
     if not (isinstance(scope, dict) and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)):
