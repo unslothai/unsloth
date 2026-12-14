@@ -391,6 +391,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
         groups = list(optimizer.param_groups)
         state = optimizer.state
         # Optimizer.__init__ re-adds the same group dicts through the forwarding properties below.
@@ -557,6 +558,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
 
     def _abort(self):
         """An exception ended this step (an OOM in a batch's update, a step hook raising): the weights stepped so
@@ -812,12 +814,19 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return
         if self._measuring:
             self._account(params)
+            self._dropped_ids.clear()
             self._free_grads(params)
             return
         for p in params:
             if id(p) in self._done:
                 raise self._second_gradient(p)
-        self._clip(self._account(params))
+        info = self._account(params)
+        if self._dropped_ids:
+            params = [p for p in params if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not params:
+                return
+        self._clip(info)
         self._step_only(params)
 
     def _account(self, params):
@@ -850,20 +859,64 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                     q  # this rank's share: the next step's P is reduced the same way
                 )
             # The previous step's squares of these tensors (a tensor new this step counts as unchanged).
-            previous = (
+            prev_vec = (
                 torch.stack(
                     [self._prev_sq.get(id(p), q).to(sq.device) for p, q in zip(group, parts)]
-                ).sum()
+                )
                 if estimate
                 else None
             )
+            previous = prev_vec.sum() if prev_vec is not None else None
             if self._fsdp:
-                both = torch.cat(
-                    [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
-                )
-                both = self._all_reduce(both)
-                sq, previous = both[:-1], (both[-1] if previous is not None else None)
-                norms = sq.sqrt()
+                # Native FSDP2 zero-fills a weight this rank did not use and drops that gradient at the end of
+                # backward when no rank used it (_finish_unused_vote), but this batch steps before then: vote here,
+                # in the same all-reduce, so a weight no rank used is skipped as by optimizer.step().
+                fsdp2 = sys.modules.get("unsloth.models.fsdp2_native")
+                take = getattr(fsdp2, "_take_unused_pending", None)
+                flags, local_unused = take(group) if callable(take) else (None, False)
+                if flags is not None:
+                    n = len(group)
+                    flag_t = torch.tensor(flags, dtype = sq.dtype, device = sq.device)
+                    if prev_vec is not None:
+                        both = torch.cat([sq, prev_vec, flag_t])
+                    else:
+                        both = torch.cat([sq, sq.new_zeros(1), flag_t])
+                    both = self._all_reduce(both)
+                    fsdp2.FSDP2_UNUSED_VOTES[0] += 1
+                    sq = both[:n]
+                    if prev_vec is not None:
+                        prev_reduced = both[n : 2 * n]
+                        used_flags = both[2 * n :]
+                    else:
+                        prev_reduced = None
+                        used_flags = both[n + 1 :]
+                    dropped = (
+                        {i for i, v in enumerate(used_flags.tolist()) if v == 0.0}
+                        if local_unused
+                        else set()
+                    )
+                    if dropped:
+                        for i in dropped:
+                            group[i].grad = None
+                            self._cur_sq.pop(id(group[i]), None)
+                            self._dropped_ids.add(id(group[i]))
+                        fsdp2.FSDP2_UNUSED_SKIPPED[0] += len(dropped)
+                        keep = [i for i in range(n) if i not in dropped]
+                        if not keep:
+                            continue
+                        grads = [grads[i] for i in keep]
+                        sq = sq[keep]
+                        previous = prev_reduced[keep].sum() if prev_reduced is not None else None
+                    else:
+                        previous = prev_reduced.sum() if prev_reduced is not None else None
+                    norms = sq.sqrt()
+                else:
+                    both = torch.cat(
+                        [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
+                    )
+                    both = self._all_reduce(both)
+                    sq, previous = both[:-1], (both[-1] if previous is not None else None)
+                    norms = sq.sqrt()
             square = sq.sum()
             self._norm_sq[key] = square if key not in self._norm_sq else self._norm_sq[key] + square
             if previous is not None:
@@ -1020,7 +1073,13 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 left.append(p)
         if not left:
             return
-        self._clip(self._account(left), final = True)
+        info = self._account(left)
+        if self._dropped_ids:
+            left = [p for p in left if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not left:
+                return
+        self._clip(info, final = True)
         # In batches of at most batch_bytes: a multi-tensor step's temporaries span its whole batch, and the
         # planner budgets them for one batch.
         batch, size = [], 0
