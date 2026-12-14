@@ -422,6 +422,23 @@ def untrack_current_media_request(scope) -> None:
     media_keepwarm.end_request(owner, counted = False)
 
 
+# The request's in-flight count moved to a background reservation; its completion still claims the slot.
+_COUNT_TRANSFERRED_SCOPE_KEY = "_unsloth_keepwarm_count_transferred"
+
+
+def transfer_request_count(scope) -> None:
+    """Drop a tracked request's count once a background reservation carries it; idempotent."""
+    if (
+        not isinstance(scope, dict)
+        or not scope.get(_TRACKED_SCOPE_KEY)
+        or scope.get(_UNTRACKED_SCOPE_KEY)
+        or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY)
+    ):
+        return
+    scope[_COUNT_TRANSFERRED_SCOPE_KEY] = True
+    _note_untracked_end(_is_preview_path(scope.get("path") or ""))
+
+
 def untrack_current_request(scope) -> None:
     """Untrack a non-local-GGUF request so it cannot trip the swap busy guard; idempotent."""
     if not isinstance(scope, dict) or scope.get(_UNTRACKED_SCOPE_KEY):
@@ -850,7 +867,7 @@ class LlamaKeepWarmMiddleware:
             # Balance note_admitted_inference in the finally so no exit path leaks it; before the early returns.
             if scope.get(_ADMITTED_SCOPE_KEY):
                 _note_admitted_end()
-            if scope.get(_UNTRACKED_SCOPE_KEY):
+            if scope.get(_UNTRACKED_SCOPE_KEY) or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY):
                 return
             # Runs before FastAPI auth: balance 401/403 but do not stamp activity.
             if code in (401, 403):

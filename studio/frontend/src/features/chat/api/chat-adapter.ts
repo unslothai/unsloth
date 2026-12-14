@@ -560,12 +560,21 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
           keepalive: true,
         });
       };
-      // An expired token must not turn Stop into a no-op now that a disconnect does not cancel.
-      void send()
-        .then(async (response) => {
+      // A disconnect no longer cancels, so neither an expired token nor being offline may drop Stop.
+      const deadline = Date.now() + 10 * 60_000;
+      let delay = 1_000;
+      const attempt = async (): Promise<void> => {
+        try {
+          const response = await send();
           if (response.status === 401 && (await refreshSession())) await send();
-        })
-        .catch(() => {});
+        } catch {
+          if (Date.now() + delay > deadline) return;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          delay = Math.min(delay * 2, 30_000);
+          return attempt();
+        }
+      };
+      void attempt();
     },
   };
 }

@@ -178,8 +178,7 @@ def wrap(
         activity = llama_keepwarm.InferenceActivityReservation()
         activity.reserve()
         activity.start_admitted()
-        if isinstance(scope, dict) and scope.get(llama_keepwarm._TRACKED_SCOPE_KEY):
-            llama_keepwarm.untrack_current_request(scope)
+        llama_keepwarm.transfer_request_count(scope)
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
     response.body_iterator = _follow(stream, 0)
     return response

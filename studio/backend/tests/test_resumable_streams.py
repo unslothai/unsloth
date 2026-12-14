@@ -301,6 +301,32 @@ def test_an_attached_generation_is_counted_once_and_stays_counted_for_its_tools(
     from core.inference import llama_keepwarm
 
     assert during == 1
-    # The request no longer counts it, so the middleware's end does not decrement again.
-    assert after == 0 and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)
+    # The request no longer counts it, so the middleware's end does not decrement again, but it is
+    # not untracked: a fully delivered reply still claims the model slot.
+    assert after == 0 and scope.get(llama_keepwarm._COUNT_TRANSFERRED_SCOPE_KEY)
+    assert not scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)
     assert seen == [True]
+
+
+def test_transferred_request_still_claims_the_model_slot(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    claims = []
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: claims.append(1))
+
+    async def app(scope, receive, send):
+        llama_keepwarm.transfer_request_count(scope)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        pass
+
+    before = (llama_keepwarm._pending, llama_keepwarm._inflight)
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions"}
+    asyncio.run(llama_keepwarm.LlamaKeepWarmMiddleware(app)(scope, _receive, _send))
+    assert claims == [1]
+    assert (llama_keepwarm._pending, llama_keepwarm._inflight) == before
