@@ -54,6 +54,8 @@ from models import (
     ExportLoRAAdapterRequest,
     ConvertQ4NXRequest,
     ExportDiffusionLoRARequest,
+    ExportRunRequest,
+    ExportRunStatus,
     LlmCompressorExportProbeResponse,
     ExportDecisionInfoResponse,
     MoeInfoResponse,
@@ -243,8 +245,13 @@ async def cancel_export(
 
 
 @router.get("/status", response_model = ExportStatusResponse)
-async def get_export_status(current_subject: str = Depends(get_current_subject)):
-    """Get export backend status (loaded checkpoint, model type, PEFT flag)."""
+async def get_export_status(
+    run_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """Get export backend status (loaded checkpoint, model type, PEFT flag).
+
+    With `run_id`, `run` is that run while the server still knows it, else the latest one.
+    """
     if job_is_foreign(get_export_backend()):
         return ExportStatusResponse(
             current_checkpoint = None,
@@ -277,6 +284,7 @@ async def get_export_status(current_subject: str = Depends(get_current_subject))
             last_op_output_path = last_op_output_path,
             last_op_error = last_op.get("error") if last_op else None,
             decision = getattr(backend, "decision", None),
+            run = backend.get_run(run_id),
         )
     except Exception as e:
         logger.error(f"Error getting export status: {e}", exc_info = True)
@@ -901,6 +909,87 @@ async def export_lora_adapter(
             status_code = 500,
             detail = "Failed to export LoRA adapter",
         )
+
+
+# Referenced here so a run outlives the request that started it.
+_export_runs: set = set()
+_export_run_lock = asyncio.Lock()
+
+
+async def _drive_export_run(
+    request: ExportRunRequest, subject: str, allow_ambient: bool
+) -> Tuple[Optional[Dict[str, Any]], Optional[HTTPException]]:
+    from core.export.orchestrator import CHECKPOINT_CHANGED, OP_CANCELLED
+
+    backend = get_export_backend()
+    tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
+    exports = [(export_merged_model, body) for body in request.merged]
+    if request.gguf is not None:
+        exports.append((export_gguf, request.gguf))
+    if request.lora is not None:
+        exports.append((export_lora_adapter, request.lora))
+    run = failure = None
+    async with _export_run_lock:
+        try:
+            run = await asyncio.to_thread(
+                backend.start_run, request.op_id, len(exports), request.summary
+            )
+            await load_checkpoint(
+                request.load.model_copy(update = {"op_id": request.op_id}), subject, allow_ambient
+            )
+            run["phase"] = "exporting"
+            for route, body in exports:
+                response = await route(body.model_copy(update = tie), subject, allow_ambient)
+                run["outputs"].append(response.details)
+                run["steps_done"] += 1
+        except HTTPException as exc:
+            failure = exc
+        except Exception as exc:
+            logger.error(f"Export run failed: {exc}", exc_info = True)
+            failure = HTTPException(status_code = 500, detail = "Export failed")
+        if run is None:
+            return None, failure
+        phase = "success"
+        if failure is not None:
+            detail = failure.detail
+            if isinstance(detail, dict):
+                detail = detail.get("message")
+            last_op = backend.get_last_op() or {}
+            stopped = last_op.get("id") == request.op_id and last_op.get("status") == "cancelled"
+            phase = "cancelled" if stopped or detail == OP_CANCELLED else "error"
+            run["error"] = str(detail or "Export failed")
+        # A refusal means another load replaced this run's checkpoint; that worker is not this run's to free.
+        if failure is None or failure.detail != CHECKPOINT_CHANGED:
+            try:
+                await cleanup_export_memory(subject)
+            except HTTPException:
+                pass
+        run["phase"] = phase
+    return run, failure
+
+
+@router.post("/run", response_model = ExportRunStatus)
+async def run_export(
+    request: ExportRunRequest,
+    current_subject: str = Depends(get_current_subject),
+    allow_ambient: bool = Depends(allow_ambient_hf_token),
+):
+    """Load a checkpoint, make every requested export from it, then free the worker.
+
+    Runs on the server, so it finishes even if the caller's page reloads or closes; GET
+    /api/export/status reports it as `run`. A run started while another is going waits its turn.
+    """
+    if not (request.merged or request.gguf or request.lora):
+        raise HTTPException(status_code = 400, detail = "Name at least one export to run.")
+    if _export_run_lock.locked() and job_is_foreign(get_export_backend()):
+        raise HTTPException(status_code = 409, detail = {"code": "job_busy", "message": "Busy"})
+    task = asyncio.create_task(_drive_export_run(request, current_subject, allow_ambient))
+    _export_runs.add(task)
+    task.add_done_callback(_export_runs.discard)
+    run, failure = await asyncio.shield(task)
+    if failure is not None:
+        raise failure
+    return run
 
 
 # SSE shape mirrors routes/training.py: id/event/data, leading retry:, Last-Event-ID.

@@ -224,7 +224,7 @@ export async function regenerateChatTitle(
   }
 }
 
-/** The Library's and the chat header's Regenerate title, with the same toasts. */
+/** The Library's and the chat Rename dialog's Regenerate title, with the same toasts. */
 export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<void> {
   // A fast refresh would only flash the toast.
   const toastId = `regenerate-title-${chat.id}`;

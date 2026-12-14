@@ -451,3 +451,87 @@ def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want)
     assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
     assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
     assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")
+
+
+def test_int8_qkv_fusion_frees_each_block_before_the_next():
+    import gc
+    import weakref
+
+    model = _quantized_padded(_model())
+    sources = []
+    for block in model.transformer_blocks:
+        attn = block.attn
+        sources.append(
+            [
+                weakref.ref(getattr(attn, n)._modules["inner"].weight)
+                for n in ("to_q", "to_k", "to_v")
+            ]
+        )
+    alive = []
+    orig = A._self_check
+
+    def check(parts, fused):
+        alive.append(sum(1 for refs in sources if any(r() is not None for r in refs)))
+        return orig(parts, fused)
+
+    # refcounting alone: torchao's bound extra_repr cycle would otherwise wait for a full GC
+    gc.disable()
+    A._self_check = check
+    try:
+        assert S._fuse_qkv(model, None) == 2
+    finally:
+        A._self_check = orig
+        gc.enable()
+    del check
+    assert alive == [2, 1]
+    assert all(r() is None for refs in sources for r in refs)
+
+
+def test_a_block_left_unfused_keeps_its_row_pads(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    orig = A._self_check
+
+    def refuse_first(parts, fused):
+        calls.append(1)
+        return False if len(calls) == 1 else orig(parts, fused)
+
+    monkeypatch.setattr(A, "_self_check", refuse_first)
+    assert S._fuse_qkv(model, None) == 1
+    first, second = (b.attn for b in model.transformer_blocks)
+    assert not first.fused_projections
+    for n in ("to_q", "to_k", "to_v"):
+        pad = getattr(first, n)
+        assert type(pad).__name__ == "H3ImageRowPad" and "inner" in pad._modules
+    assert second.fused_projections and type(second.to_qkv).__name__ == "H3ImageRowPad"
+
+
+def test_int8_qkv_fusion_returns_each_blocks_cache(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: calls.append(1))
+    assert S._fuse_qkv(model, None) == 2
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("error, fused", [("oom", 2), ("other", 1)])
+def test_a_fuse_oom_is_retried_once(monkeypatch, error, fused):
+    model = _quantized_padded(_model())
+    calls, emptied = [], []
+    orig = A._fuse_parts
+
+    def fail_first(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise (
+                torch.OutOfMemoryError("CUDA out of memory")
+                if error == "oom"
+                else ValueError("bad")
+            )
+        return orig(*args)
+
+    monkeypatch.setattr(A, "_fuse_parts", fail_first)
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: emptied.append(1))
+    assert S._fuse_qkv(model, None) == fused
+    assert len(calls) == (3 if error == "oom" else 2)
+    assert len(emptied) == (4 if error == "oom" else 2)

@@ -1011,6 +1011,43 @@ class TestTheInheritedEnvironmentIsPriced:
         assert _call_std_route(monkeypatch, path = gguf)["inherited_device_pin"] is False
 
 
+class TestPooledEmbeddingAutoContext:
+    _POOLED = {**_SWA_MODEL, "context_length": 262144}
+
+    @pytest.mark.parametrize("pooling_type", [1, 2])
+    def test_auto_stops_at_the_pooled_batch_ceiling(self, monkeypatch, tmp_path, pooling_type):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        gguf = _write_gguf(
+            tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": pooling_type}
+        )
+        auto = _call_std_route(monkeypatch, path = gguf, n_ctx = None)
+        typed = _call_std_route(monkeypatch, path = gguf, n_ctx = _POOLED_AUTO_MAX_CTX)
+        assert auto["n_ctx"] == _POOLED_AUTO_MAX_CTX
+        assert auto["native_context"] == 262144
+        assert auto["context_is_pinned"] is False
+        assert auto["kv_bytes"] == typed["kv_bytes"]
+
+    @pytest.mark.parametrize(
+        "fields, n_ctx, expected",
+        [
+            ({"pooling_type": 3}, None, 262144),
+            ({}, None, 262144),
+            ({"pooling_type": 1}, 32768, 32768),
+        ],
+    )
+    def test_last_pooling_chat_models_and_typed_contexts_are_unchanged(
+        self, monkeypatch, tmp_path, fields, n_ctx, expected
+    ):
+        gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", {**self._POOLED, **fields})
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = n_ctx)["n_ctx"] == expected
+
+    def test_an_inherited_context_is_unchanged(self, monkeypatch, tmp_path):
+        gguf = _write_gguf(tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": 1})
+        monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "65536")
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = None)["n_ctx"] == 65536
+
+
 def test_the_shared_loggers_stub_is_still_a_package():
     """The shared loggers stub needs __path__ or this module cannot be collected at all."""
     stub = test_kv_cache_estimation._loggers_stub

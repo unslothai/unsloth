@@ -1646,6 +1646,9 @@ class ExportBackend:
                 else None
             )
             if not self.is_peft and not _IS_MLX:
+                # The 16-bit reload rounds fp32 A_log / dt_bias; restore the checkpoint's fp32 copies.
+                from core.export.fp32_decay import restore_fp32_decay_parameters
+                restore_fp32_decay_parameters(model, checkpoint_path)
                 self._attach_full_checkpoint_mtp_head(checkpoint_path)
 
             if self._audio_type:

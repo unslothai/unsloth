@@ -276,7 +276,15 @@ def _kernel_module():
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon_half_gram.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except RuntimeError as exc:
+        sys.modules.pop(name, None)
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
+        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        if has_real_cuda() or not str(exc).startswith("0 active drivers"):
+            raise
+        pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
 
 
@@ -405,7 +413,8 @@ def test_dispatch_declines_under_transforms(monkeypatch):
             seen[key] = M._use_half_gram(Y, torch.bfloat16)
             return t + 1
 
-        torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
+        if hasattr(torch.jit, "trace"):
+            torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
         torch.func.vmap(lambda t: record(t, "vmap"))(torch.ones(2, 2))
         _set_cuda_autocast(True)
         try:
@@ -413,7 +422,10 @@ def test_dispatch_declines_under_transforms(monkeypatch):
         finally:
             _set_cuda_autocast(False)
         assert M._use_half_gram(Y, torch.bfloat16)
-    assert seen == {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    expected = {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    if not hasattr(torch.jit, "trace"):
+        del expected["jit_trace"]
+    assert seen == expected
 
 
 def _set_cuda_autocast(enabled):
@@ -644,3 +656,38 @@ def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
     )
     assert M._collective_device(None, [cpu, gpu1]) == torch.device("cuda", 1)
     assert M._collective_device(None, []) == torch.device("cuda", 0)
+
+
+@pytest.mark.parametrize(
+    "error, skips",
+    [
+        (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (RuntimeError("2 active drivers ([a, b]). There should only be one."), False),
+        (NameError("name 'tl' is not defined"), False),
+        (RuntimeError("something else"), False),
+    ],
+)
+def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skips):
+    pytest.importorskip("triton")
+    # On a GPU every kernel import error is real, the driverless one included.
+    skips = skips and not has_real_cuda()
+
+    class Loader:
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            raise error
+
+    spec = importlib.util.spec_from_loader("_test_muon_half_gram_kernel", Loader())
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", lambda *a, **k: spec)
+    if skips:
+        with pytest.raises(pytest.skip.Exception):
+            _kernel_module()
+    else:
+        try:
+            with pytest.raises(type(error)):
+                _kernel_module()
+        except pytest.skip.Exception:
+            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            pytest.fail(f"the loader skipped a real import error: {error!r}")

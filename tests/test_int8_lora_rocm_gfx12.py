@@ -334,3 +334,49 @@ def test_cpu_dequantize_takes_the_torch_path_on_rocm(monkeypatch):
         pytest.skip("quantize_weight runs on CUDA here")
     out = i8.dequantize_weight(wq, ws, torch.bfloat16)
     assert out.dtype == torch.bfloat16 and out.shape == w.shape
+
+
+def _lora_operands(
+    M = 64,
+    K = 256,
+    N = 128,
+    R = 16,
+):
+    xq = torch.zeros((M, K), dtype = torch.int8)
+    XA = torch.zeros((M, R), dtype = torch.bfloat16)
+    Bt = torch.zeros((R, N), dtype = torch.bfloat16)
+    dY = torch.zeros((M, N), dtype = torch.bfloat16)
+    L = torch.zeros((M, R), dtype = torch.bfloat16)
+    Rm = torch.zeros((R, K), dtype = torch.bfloat16)
+    return xq, XA, Bt, dY, L, Rm
+
+
+def test_rdna4_runs_the_lora_term_in_the_int8_epilogue(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert i8._arch(torch.device("cuda", 0)).cublas
+    assert i8._fused_lora_ok(xq, XA, Bt)
+    assert i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+
+
+def test_rdna4_fused_lora_switch(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(i8, "_ROCM_FUSED_LORA", False)
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert not i8._fused_lora_ok(xq, XA, Bt)
+    assert not i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+
+
+def test_sm75_keeps_the_separate_lora_term(monkeypatch):
+    # NVIDIA sm_75 has no Triton int8 MMA: the ROCm switch must not reach it.
+    monkeypatch.setattr(i8, "_ROCM", False)
+    monkeypatch.setattr(i8, "_ARCH", {})
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (7, 5))
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert not i8._fused_lora_ok(xq, XA, Bt)
+    assert not i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+    monkeypatch.setattr(i8, "_ARCH", {})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    assert i8._fused_lora_ok(xq, XA, Bt)
+    assert i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
