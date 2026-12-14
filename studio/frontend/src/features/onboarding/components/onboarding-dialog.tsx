@@ -126,13 +126,17 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     close();
   }, [close]);
 
-  // The Pick a model row skips the tour: the picker is what the user asked for.
-  const finish = useCallback((pickModel = false) => {
+  // The last page's model and image buttons skip the tour: they name where the user wants to go.
+  const finish = useCallback((next: "chat" | "model" | "image" = "chat") => {
     for (const p of pages) seen.current.add(p);
     record(page, true);
     close();
+    if (next === "image") {
+      void navigate({ to: "/images" });
+      return;
+    }
     void navigate({ to: "/chat" });
-    if (tour && !pickModel) {
+    if (tour && next === "chat") {
       whenReady(() => {
         if (!isTourListening(CHAT_TOUR)) return false;
         window.dispatchEvent(
@@ -190,7 +194,8 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         device={device}
         tour={tour}
         onTourChange={setTour}
-        onPickModel={() => finish(true)}
+        onPickModel={() => finish("model")}
+        onCreateImage={() => finish("image")}
       />
     );
 

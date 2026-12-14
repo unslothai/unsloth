@@ -47,7 +47,7 @@ export function ConnectAccounts() {
           {t("onboarding.connect.body")}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
         {ACCOUNTS.map((account) => {
           const provider = providers.find(
             (p) => (p.backendProviderType ?? p.providerType) === account.type,

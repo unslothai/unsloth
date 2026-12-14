@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import {
   CpuIcon,
   CursorInfo02Icon,
+  ImageIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -27,7 +28,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { greetingName } from "../lib/pages";
 import type { DeviceSummary } from "../use-device-summary";
 import { ConnectAccounts } from "./connect-accounts";
-import { Group, Mascot, Row, Tile } from "./onboarding-ui";
+import { Mascot, Row, Tile } from "./onboarding-ui";
 
 const AVATARS = [
   "Sloth emojis/large sloth wave.png",
@@ -372,11 +373,13 @@ export function DoneStep({
   tour,
   onTourChange,
   onPickModel,
+  onCreateImage,
 }: {
   device: DeviceSummary;
   tour: boolean;
   onTourChange: (next: boolean) => void;
   onPickModel: () => void;
+  onCreateImage: () => void;
 }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
@@ -431,22 +434,40 @@ export function DoneStep({
         </Button>
       </div>
       <ConnectAccounts />
-      <Group className="mt-8">
-        <Row
-          lead={<Tile icon={CursorInfo02Icon} />}
-          label={
-            <span id="onboarding-tour-label">{t("onboarding.done.tour")}</span>
-          }
-          description={t("onboarding.done.tourBody")}
-          trailing={
-            <Switch
-              aria-labelledby="onboarding-tour-label"
-              checked={tour}
-              onCheckedChange={onTourChange}
-            />
-          }
-        />
-      </Group>
+      <div className="mt-8 grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+        <div className="flex items-center gap-3">
+          <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
+            <HugeiconsIcon icon={CursorInfo02Icon} className="size-5" strokeWidth={1.75} />
+          </span>
+          <span
+            id="onboarding-tour-label"
+            className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium"
+          >
+            {t("onboarding.done.tour")}
+          </span>
+          <Switch
+            aria-labelledby="onboarding-tour-label"
+            checked={tour}
+            onCheckedChange={onTourChange}
+          />
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
+            <HugeiconsIcon icon={ImageIcon} className="size-5" strokeWidth={1.75} />
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium">
+            {t("onboarding.done.createImage")}
+          </span>
+          <Button
+            variant="muted"
+            size="sm"
+            className="h-8 shrink-0 rounded-full px-3.5 text-sm font-medium"
+            onClick={onCreateImage}
+          >
+            {t("onboarding.done.createImageAction")}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

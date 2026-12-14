@@ -70,7 +70,7 @@ test("onboarding arms it only on the path without the tour", async () => {
   const source = await readSrcAsync(
     "features/onboarding/components/onboarding-dialog.tsx",
   );
-  const at = source.indexOf("if (tour && !pickModel) {");
+  const at = source.indexOf('if (tour && next === "chat") {');
   assert.notEqual(at, -1);
   const tourBranch = source.slice(at, source.indexOf("} else {", at));
   assert.ok(!tourBranch.includes("armPlusMenuHint"));
@@ -81,7 +81,13 @@ test("the last onboarding page's Pick a model row finishes into the model picker
   const dialog = await readSrcAsync(
     "features/onboarding/components/onboarding-dialog.tsx",
   );
-  assert.match(dialog, /onPickModel=\{\(\) => finish\(true\)\}/);
+  assert.match(dialog, /onPickModel=\{\(\) => finish\("model"\)\}/);
+  // Create an image goes straight to Images, with neither the tour nor the picker.
+  assert.match(dialog, /onCreateImage=\{\(\) => finish\("image"\)\}/);
+  assert.match(
+    dialog,
+    /if \(next === "image"\) \{\s*void navigate\(\{ to: "\/images" \}\);\s*return;\s*\}/,
+  );
   assert.match(
     dialog,
     /\} else \{\s*armPlusMenuHint\(\);\s*whenReady\(\(\) => triggerShortcut\("openModelPicker"\)\);/,
@@ -90,6 +96,7 @@ test("the last onboarding page's Pick a model row finishes into the model picker
     "features/onboarding/components/onboarding-steps.tsx",
   );
   assert.match(steps, /onClick=\{onPickModel\}/);
+  assert.match(steps, /onClick=\{onCreateImage\}/);
 });
 
 test("opening the + menu finishes the hint", async () => {
