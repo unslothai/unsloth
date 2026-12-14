@@ -450,6 +450,21 @@ def _cached_prefill_defaults(
     return position_ids, attention_mask
 
 
+def _decode_default_position_ids(past_key_values, input_ids, attention_mask):
+    past_len = past_key_values[0][0].shape[-2]
+    if (
+        attention_mask is not None
+        and attention_mask.dim() == 2
+        and attention_mask.shape[-1] >= past_len + 1
+    ):
+        pos = attention_mask.long().cumsum(-1) - 1
+        pos.masked_fill_(attention_mask == 0, 1)
+        return pos[:, -1:].to(input_ids.device)
+    return torch.full(
+        (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
+    )
+
+
 def _slice_position_ids(position_ids, seq_length):
     if position_ids is not None and 0 < seq_length < position_ids.shape[-1]:
         position_ids = position_ids[..., -seq_length:]
@@ -2313,8 +2328,19 @@ def CausalLM_fast_forward(fast_forward_inference):
         past_key_values = _cache_as_legacy_tuple(past_key_values)
         if past_key_values is not None and len(past_key_values) == 0:
             past_key_values = None
+        return_dict = return_dict if return_dict is not None else config_return_dict(self.config)
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
-            if labels is None and shift_labels is None and _decode_graphs.enabled():
+            if position_ids is None:
+                position_ids = _decode_default_position_ids(
+                    past_key_values, input_ids, attention_mask
+                )
+            if (
+                labels is None
+                and shift_labels is None
+                and not isinstance(logits_to_keep, torch.Tensor)
+                and not isinstance(num_logits_to_keep, torch.Tensor)
+                and _decode_graphs.enabled()
+            ):
                 graphed = _decode_graphs.decode_step(
                     self, fast_forward_inference, _decode_logits, _decode_step_mask, input_ids,
                     past_key_values, position_ids, attention_mask,
@@ -2353,9 +2379,6 @@ def CausalLM_fast_forward(fast_forward_inference):
                 output_hidden_states
                 if output_hidden_states is not None
                 else _scoring_output_hidden_states(self.config)
-            )
-            return_dict = (
-                return_dict if return_dict is not None else config_return_dict(self.config)
             )
             self.model._has_no_labels = labels is None and shift_labels is None
             outputs = _run_backbone(
