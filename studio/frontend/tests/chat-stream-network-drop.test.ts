@@ -383,6 +383,18 @@ test("a reattach the server can no longer replay fails the turn and stops it, ev
   assert.deepEqual(deletes, [STREAM_ID]);
 });
 
+test("a tool round cut while recovery never hears back fails the turn and stops it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const toolRound = 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+  nextResponse = (url) => {
+    if (url.includes("/resume/")) throw new TypeError("Load failed");
+    return sse(FIRST + toolRound);
+  };
+  deletes.length = 0;
+  await assert.rejects(withClock(t, drainResumable()), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 test("a reply that ends on finish_reason without [DONE] completes once the server has nothing more", async () => {
   const last = 'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}\n\n';
   nextResponse = (url) =>
