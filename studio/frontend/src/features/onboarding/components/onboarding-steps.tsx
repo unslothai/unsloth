@@ -384,7 +384,7 @@ export function DoneStep({
   const name = greetingName(displayName);
   return (
     <div className="my-auto">
-      <div className="mt-2 mb-10 space-y-2.5 text-center">
+      <div className="mt-2 mb-6 space-y-2.5 text-center">
         <div className="flex items-center justify-center gap-3">
           <span className="bg-control-accent text-control-accent-foreground flex size-8 shrink-0 items-center justify-center rounded-full">
             <HugeiconsIcon
@@ -406,25 +406,32 @@ export function DoneStep({
       <div aria-live="polite">
         <AcceleratorRow summary={device} />
       </div>
-      <Group className="mt-10">
-        <Row
-          lead={<Tile icon={DashboardCircleIcon} />}
-          label={t("onboarding.done.pickModel")}
-          description={t("onboarding.done.pickModelBody")}
-          trailing={
-            <Button
-              variant="muted"
-              size="sm"
-              className="h-7 rounded-full px-3.5 text-xs font-medium"
-              onClick={onPickModel}
-            >
-              {t("onboarding.done.pickModelAction")}
-            </Button>
-          }
-        />
-      </Group>
+      {/* The step's main next move, so it reads as a card rather than one more row. */}
+      <div className="border-control-accent/40 bg-control-accent/10 mt-6 flex items-center gap-4 rounded-2xl border px-5 py-4">
+        <span className="bg-control-accent text-control-accent-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
+          <HugeiconsIcon
+            icon={DashboardCircleIcon}
+            className="size-5"
+            strokeWidth={1.75}
+          />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[0.9375rem] font-semibold">
+            {t("onboarding.done.pickModel")}
+          </div>
+          <div className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+            {t("onboarding.done.pickModelBody")}
+          </div>
+        </div>
+        <Button
+          className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 h-9 shrink-0 rounded-full px-4 text-sm font-semibold"
+          onClick={onPickModel}
+        >
+          {t("onboarding.done.pickModelAction")}
+        </Button>
+      </div>
       <ConnectAccounts />
-      <Group className="mt-10">
+      <Group className="mt-6">
         <Row
           lead={<Tile icon={CursorInfo02Icon} />}
           label={

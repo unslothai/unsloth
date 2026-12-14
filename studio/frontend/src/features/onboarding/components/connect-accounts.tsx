@@ -12,7 +12,6 @@ import { useSettingsDialogStore } from "@/features/settings/stores/settings-dial
 import { type TranslationKey, useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Group, Row } from "./onboarding-ui";
 
 const ACCOUNTS: {
   type: string;
@@ -42,8 +41,8 @@ export function ConnectAccounts() {
   const t = useT();
   const providers = useExternalProvidersStore((s) => s.providers);
   return (
-    <div className="mt-10">
-      <div className="mb-6">
+    <div className="mt-6">
+      <div className="mb-3">
         <div className="text-sm font-semibold">
           {t("onboarding.connect.title")}
         </div>
@@ -51,28 +50,29 @@ export function ConnectAccounts() {
           {t("onboarding.connect.body")}
         </div>
       </div>
-      <Group>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {ACCOUNTS.map((account) => {
           const provider = providers.find(
             (p) => (p.backendProviderType ?? p.providerType) === account.type,
           );
           const connected = isConnected(provider);
           return (
-            <Row
+            <div
               key={account.type}
-              lead={
+              className="bg-muted/40 rounded-2xl px-4 py-3"
+            >
+              <div className="flex items-center gap-3">
                 <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full">
                   <ApiProviderLogo
                     providerType={account.type}
                     className="size-4"
                   />
                 </span>
-              }
-              label={t(account.label)}
-              description={t(account.body)}
-              trailing={
-                connected ? (
-                  <span className="text-muted-foreground flex items-center gap-1.5 px-2 text-xs font-medium">
+                <div className="min-w-0 flex-1 truncate text-sm font-medium">
+                  {t(account.label)}
+                </div>
+                {connected ? (
+                  <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs font-medium">
                     <HugeiconsIcon
                       icon={Tick02Icon}
                       className="size-3.5"
@@ -84,7 +84,7 @@ export function ConnectAccounts() {
                   <Button
                     variant="muted"
                     size="sm"
-                    className="h-7 rounded-full px-3.5 text-xs font-medium"
+                    className="h-7 shrink-0 rounded-full px-3.5 text-xs font-medium"
                     onClick={() =>
                       useSettingsDialogStore
                         .getState()
@@ -95,12 +95,15 @@ export function ConnectAccounts() {
                   >
                     {t("onboarding.connect.connect")}
                   </Button>
-                )
-              }
-            />
+                )}
+              </div>
+              <div className="text-muted-foreground mt-2 text-xs leading-snug">
+                {t(account.body)}
+              </div>
+            </div>
           );
         })}
-      </Group>
+      </div>
     </div>
   );
 }
