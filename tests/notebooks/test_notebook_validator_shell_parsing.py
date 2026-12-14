@@ -5682,3 +5682,79 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv.rule_inst_003_peft_torchao(skipped_forced, colab, "nb.ipynb", 0) == []
+
+    # Shell cell magics execute immediately, so their pip commands stay in compatibility replay.
+    bash_compat = "\n".join(
+        [
+            "%%capture",
+            "%%bash",
+            'true; pip install --no-deps "torch==2.12.0" "torchcodec==0.11.1"',
+        ]
+    )
+    assert nv.resolved_set(bash_compat, {}).get("torch") == "2.12.0"
+    assert nv.rule_inst_004_torchcodec_torch(bash_compat, COLAB_TORCH211, "nb.ipynb", 0) != []
+
+    # A guard written inside an unresolved branch invalidates its prior settled value.
+    unresolved_branch_guard = "\n".join(
+        [
+            "legacy = False",
+            "if bool(1):",
+            "    legacy = True",
+            "if legacy:",
+            '    req = "torchao==0.10.0"',
+            '    !pip install --no-deps "{req}"',
+            "else:",
+            '    req = "torchao>=0.16.0"',
+            '    !pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(unresolved_branch_guard, colab, "nb.ipynb", 0) != []
+
+    # A bare ordinary --upgrade keeps an established floor instead of discarding it.
+    bare_upgrade = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            "!pip install --no-deps --upgrade torchao",
+        ]
+    )
+    assert nv._install_cell_lower_bound(bare_upgrade, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(bare_upgrade, colab, "nb.ipynb", 0) == []
+
+    interp_bare_upgrade = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'pkg = "torchao"',
+            '!pip install --no-deps --upgrade "{pkg}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(interp_bare_upgrade, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(interp_bare_upgrade, colab, "nb.ipynb", 0) == []
+
+    # A named direct reference in a placeholder is one requirement, so its marker applies.
+    interp_direct_ref = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version < \'3.10\'"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(interp_direct_ref, colab, "nb.ipynb", 0) == []
+
+    interp_direct_ref_active = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version >= \'3.10\'"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(interp_direct_ref_active, colab, "nb.ipynb", 0) != []
+
+    # A named direct reference followed by another package is still rejected as multi-package.
+    multi_direct_ref = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl torchao==0.10.0"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(multi_direct_ref, colab, "nb.ipynb", 0) != []

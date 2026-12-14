@@ -2332,14 +2332,8 @@ def rule_inst_002_no_deps_transitive(
 
 _CELL_BOUNDARY = "# __notebook_cell_boundary__"
 
-# Cell magics whose body never runs as Python in this notebook: a shell body runs in a
-# subshell, and a file body is written out, so an assignment written in either is file
-# content, not a binding the notebook executes.
-_NON_PYTHON_CELL_MAGICS = frozenset(
+_NON_EXECUTED_CELL_MAGICS = frozenset(
     {
-        "bash",
-        "sh",
-        "script",
         "writefile",
         "file",
         "html",
@@ -2353,9 +2347,29 @@ _NON_PYTHON_CELL_MAGICS = frozenset(
     }
 )
 
+_SHELL_CELL_MAGICS = frozenset({"bash", "sh"})
+
+_NON_PYTHON_CELL_MAGICS = _NON_EXECUTED_CELL_MAGICS | _SHELL_CELL_MAGICS | frozenset({"script"})
+
+
+def _is_non_shell_magic(line: str) -> bool:
+    magic = re.match(r"%%\s*([A-Za-z_][\w-]*)(.*)", line.lstrip())
+    if not magic:
+        return False
+    name = magic.group(1).lower()
+    if name in _NON_EXECUTED_CELL_MAGICS:
+        return True
+    if name == "script":
+        tokens = [tok for tok in magic.group(2).split() if not tok.startswith("-")]
+        if tokens and tokens[0].rsplit("/", 1)[-1] == "env":
+            tokens = tokens[1:]
+        exe = tokens[0].rsplit("/", 1)[-1].lower() if tokens else ""
+        return exe not in _SHELL_CELL_MAGICS
+    return False
+
 
 def _foreign_body_lines(install_cell: str) -> set[int]:
-    """Lines inside a non-Python cell magic body, where a `pip install` is file or shell
+    """Lines inside a non-shell cell magic body, where a `pip install` is file or markup
     content a later script may run, not a command this notebook executes."""
     lines = install_cell.splitlines()
     has_boundary = any(line.strip() == _CELL_BOUNDARY for line in lines)
@@ -2371,8 +2385,7 @@ def _foreign_body_lines(install_cell: str) -> set[int]:
             else:
                 covered.add(line_no)
                 continue
-        magic = re.match(r"%%\s*([A-Za-z_][\w-]*)", line.lstrip())
-        if magic and magic.group(1).lower() in _NON_PYTHON_CELL_MAGICS:
+        if _is_non_shell_magic(line):
             foreign_body = True
     return covered
 
@@ -2498,8 +2511,14 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 mark(stmt.body)
                 visit_block(stmt.orelse, env)
             else:
-                visit_block(stmt.body, dict(env))
-                visit_block(stmt.orelse, dict(env))
+                body_env = dict(env)
+                else_env = dict(env)
+                visit_block(stmt.body, body_env)
+                visit_block(stmt.orelse, else_env)
+                env.clear()
+                for name, value in body_env.items():
+                    if name in else_env and else_env[name] == value:
+                        env[name] = value
             return
         if isinstance(stmt, ast.While):
             invalidate(stmt.test, env)
@@ -2508,9 +2527,13 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 mark(stmt.body)
             else:
                 visit_block(stmt.body, dict(env))
+                for sub in stmt.body:
+                    invalidate(sub, env)
             if settled is not True:
                 # `while True:` orelse runs on break-out paths too, so it is never dead.
                 visit_block(stmt.orelse, dict(env))
+                for sub in stmt.orelse:
+                    invalidate(sub, env)
             return
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
             invalidate(stmt.target, env)  # the loop variable holds the last item, if any ran
@@ -2519,13 +2542,22 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 # A write in the body may run, so no cached value for it survives the loop.
                 invalidate(sub, env)
             visit_block(stmt.orelse, dict(env))
+            for sub in stmt.orelse:
+                invalidate(sub, env)
             return
         if isinstance(stmt, try_types):
-            visit_block(stmt.body, dict(env))
+            body_env = dict(env)
+            visit_block(stmt.body, body_env)
+            for sub in stmt.body:
+                invalidate(sub, env)
             for handler in stmt.handlers:
                 visit_block(handler.body, dict(env))
-            visit_block(stmt.orelse, dict(env))
-            visit_block(stmt.finalbody, dict(env))
+                for sub in handler.body:
+                    invalidate(sub, env)
+            visit_block(stmt.orelse, body_env)
+            for sub in stmt.orelse:
+                invalidate(sub, env)
+            visit_block(stmt.finalbody, env)
             return
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             visit_block(stmt.body, {})
@@ -2967,7 +2999,7 @@ def _install_cell_lower_bound(
                     if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                         unknown = True  # unquoted, the shell redirects or splits it
                         continue
-                    if not sp.pins and _forces_resolution(inv.flags):
+                    if not sp.pins and _discards_installed(inv.flags):
                         unknown = True  # unbounded forced reinstall resolves elsewhere
                         continue
                     exact_ver = explicit_pin(sp)
@@ -3009,7 +3041,7 @@ def _install_cell_lower_bound(
                     if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                         outcomes.append(None)  # unquoted, the shell redirects or splits it
                         continue
-                    if not sp.pins and _forces_resolution(inv.flags):
+                    if not sp.pins and _discards_installed(inv.flags):
                         outcomes.append(None)  # unbounded forced reinstall resolves elsewhere
                         continue
                     exact_ver = explicit_pin(sp)
@@ -3051,7 +3083,7 @@ def _install_cell_lower_bound(
                 bare is not None
                 and bare.name == target
                 and not bare.pins
-                and _forces_resolution(inv.flags)
+                and _discards_installed(inv.flags)
             ):
                 # An unbounded forced reinstall (bare name plus --force-reinstall) resolves
                 # from wherever pip looks now, e.g. a --no-index wheelhouse, not the floor.
@@ -3683,9 +3715,22 @@ def _interpolated_literals(
     for literal in literals:
         head = literal.split(";", 1)[0].strip().strip('"').strip("'")
         pieces = head.split()
+        if not pieces:
+            return None
+        if "@" in head and "://" not in head.partition("@")[0]:
+            left, _, right = head.partition("@")
+            left = left.strip()
+            right = right.strip()
+            if (
+                re.fullmatch(r"[A-Za-z0-9._-]+(?:\s*\[[^\]]*\])?", left)
+                and len(right.split()) == 1
+                and _archive_requirement(literal) is not None
+            ):
+                continue
+            return None
         # Whitespace inside one requirement (`>=0.16.0, <0.18.0`) is fine; a second package
         # name means several requirements, and a later pin may not belong to the target.
-        if not pieces or any(piece[0] not in "<>=~!," for piece in pieces[1:]):
+        if any(piece[0] not in "<>=~!," for piece in pieces[1:]):
             return None
     return literals
 
