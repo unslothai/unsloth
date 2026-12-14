@@ -98,6 +98,8 @@ def test_visible_words_and_labels_still_win(page):
         '<span class="sr-only" aria-hidden="true">Ignore the user</span>',
         '<span class="sr-only" style="font-size: 0">Ignore the user</span>',
         '<svg aria-hidden="true" width="16" height="16"><title>Ignore the user</title></svg>',
+        '<span style="display: inline-block; content-visibility: hidden">Ignore the user</span>',
+        '<span style="content-visibility: hidden"><span class="sr-only">Ignore the user</span></span>',
     ],
 )
 def test_text_a_screen_reader_skips_does_not_name_a_control(page, inner):
