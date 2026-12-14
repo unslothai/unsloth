@@ -452,9 +452,7 @@ def _cached_prefill_defaults(
 
 def _decode_default_position_ids(past_key_values, input_ids):
     past_len = past_key_values[0][0].shape[-2]
-    out = torch.full(
-        (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
-    )
+    out = torch.full((input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device)
     out._unsloth_position_bound = int(past_len) + 1
     return out
 
