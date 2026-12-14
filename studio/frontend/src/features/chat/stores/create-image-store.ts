@@ -46,12 +46,15 @@ export type CreateImagePick = {
 
 export interface CreateImageConfirmState {
   pending: CreateImagePick | null;
+  /** The newest pick; a download staged for an older one finishes without loading it. */
+  latest: CreateImagePick | null;
   setPending: (pending: CreateImagePick | null) => void;
 }
 
 export const useCreateImageConfirmStore = create<CreateImageConfirmState>()(
   (set) => ({
     pending: null,
-    setPending: (pending) => set({ pending }),
+    latest: null,
+    setPending: (pending) => set(pending ? { pending, latest: pending } : { pending }),
   }),
 );

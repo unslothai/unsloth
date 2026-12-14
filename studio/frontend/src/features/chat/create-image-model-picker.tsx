@@ -322,6 +322,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       loaded.repoId.toLowerCase() === pick.repoId.toLowerCase() &&
       (!pick.filename || !loaded.filename || loaded.filename === pick.filename);
     if (same) {
+      useCreateImageConfirmStore.setState({ latest: pick });
       useCreateImageStore.getState().setEnabled(true);
     } else {
       // Opened at once, the closing panel would take the dialog's focus.

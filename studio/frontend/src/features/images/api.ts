@@ -37,6 +37,8 @@ export interface DiffusionResolvedControl {
 import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface DiffusionStatus {
+  /** The load in flight or resident. */
+  load_id?: string | null;
   resident_load_id?: string | null;
   chat_swap_available?: boolean;
   loaded: boolean;

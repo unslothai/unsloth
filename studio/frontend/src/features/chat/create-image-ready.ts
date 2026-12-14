@@ -41,7 +41,23 @@ export async function loadedImageModel(): Promise<string | null> {
 
 export async function ejectCreateImage(): Promise<void> {
   useCreateImageStore.getState().setEnabled(false);
-  const name = await loadedImageModel();
+  const status = await getDiffusionStatus().catch(() => null);
+  const name = status?.loaded
+    ? (status.display_repo_id ?? status.repo_id ?? null)
+    : null;
+  // A load still in flight is cancelled by the same unload.
+  const loading = !status?.loaded && Boolean(status?.load_id);
+  if (!name && loading) {
+    try {
+      await unloadDiffusionModel();
+      toast.success("Create image is off", { description: "Stopped loading the image model." });
+    } catch (error) {
+      toast.error("Create image is off, but the image model is still loading", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
   if (!name) {
     toast.success("Create image is off", {
       description: "No image model was loaded.",

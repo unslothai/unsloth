@@ -423,7 +423,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
     picker,
-    /if \(same\) \{\s+useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
+    /if \(same\) \{\s+useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
   );
   assert.match(picker, /known\.rows\.length === 1/);
   assert.match(
@@ -493,8 +493,24 @@ test("the download host survives a thread-switch remount, and StrictMode does no
 
 test("Eject cancels a download's pending auto-load, and the open picker forgets the ejected model", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /pickToast\.dismiss\(done\.toastId\);[\s\S]{0,140}if \(!useCreateImageStore\.getState\(\)\.enabled\) return;\s*void loadPick\(done\.pick\);/);
+  assert.match(dialog, /pickToast\.dismiss\(done\.toastId\);[\s\S]{0,140}if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /subscribeModelEjected\("image", \(\) => live && setLoaded\(null\)\)/);
   assert.match(picker, /live = false;\s*unsubscribe\(\);/);
+});
+
+test("a newer pick supersedes a staged download's auto-load, and Eject cancels a load in flight", async () => {
+  const { useCreateImageConfirmStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const a = { repoId: "a/A", name: "A", kind: "pipeline" as const };
+  const b = { repoId: "b/B", name: "B", kind: "pipeline" as const };
+  useCreateImageConfirmStore.getState().setPending(a);
+  useCreateImageConfirmStore.getState().setPending(null);
+  assert.equal(useCreateImageConfirmStore.getState().latest, a);
+  useCreateImageConfirmStore.getState().setPending(b);
+  assert.equal(useCreateImageConfirmStore.getState().latest, b);
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /if \(useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\) return;\s*void loadPick\(done\.pick\);/);
+  assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
+  const ready = readSrc("features/chat/create-image-ready.ts");
+  assert.match(ready, /const loading = !status\?\.loaded && Boolean\(status\?\.load_id\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
 });

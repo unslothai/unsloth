@@ -87,8 +87,9 @@ export function CreateImageDownloads() {
       staged.current = null;
       if (!done) return;
       pickToast.dismiss(done.toastId);
-      // Ejected while it downloaded: the user asked for nothing to be loaded.
+      // Ejected, or another model picked, while it downloaded.
       if (!useCreateImageStore.getState().enabled) return;
+      if (useCreateImageConfirmStore.getState().latest !== done.pick) return;
       void loadPick(done.pick);
     },
     onCancelled: () => {
