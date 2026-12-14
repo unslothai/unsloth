@@ -5378,6 +5378,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "translate": False,
     "characters": False,
     "monitor": False,
+    "assistants": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5424,6 +5425,7 @@ SidebarNavItemId = Literal[
     "translate",
     "characters",
     "monitor",
+    "assistants",
 ]
 
 

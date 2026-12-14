@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
-from core.characters import cards, chats, starters
+from core.characters import assistants, cards, chats, starters
 from models.validators import NotBlank
 from storage import characters_db as db
 from storage import studio_db
@@ -60,6 +60,26 @@ class CharacterVoice(BaseModel):
     pitch: Optional[float] = Field(default = None, ge = 0, le = 2)
 
 
+class AssistantConfig(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    emoji: Annotated[str, Field(max_length = cards.MAX_EMOJI_CHARS)] = ""
+    starters: list[Annotated[str, Field(max_length = cards.MAX_STARTER_CHARS), NotBlank]] = Field(
+        default_factory = list, max_length = cards.MAX_ASSISTANT_STARTERS
+    )
+    temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
+    topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    webSearch: Optional[bool] = None
+    codeTools: Optional[bool] = None
+    knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
+    replyLanguage: Optional[ShortText] = None
+    mcpTools: Optional[bool] = None
+    thinking: Optional[bool] = None
+    thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
+    preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+
+
 class CharacterFields(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -82,6 +102,7 @@ class CharacterFields(BaseModel):
     depthPrompt: Optional[DepthPrompt] = None
     characterBook: Optional[dict[str, Any]] = None
     voice: Optional[CharacterVoice] = None
+    assistant: Optional[AssistantConfig] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -91,7 +112,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook", "voice"]] = Field(default_factory = list)
+    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant"]] = Field(
+        default_factory = list
+    )
 
 
 class PersonaCreate(BaseModel):
@@ -138,6 +161,9 @@ class CharacterChatCreate(BaseModel):
     userName: ShortText = ""
     projectId: Optional[str] = Field(default = None, max_length = 128)
     settings: Optional[SceneSettings] = None
+    reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
+        default = None, max_length = 16
+    )
     # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
     # the client (its clock and locale).
     greetings: Optional[
@@ -171,6 +197,7 @@ def _without_card(character: dict) -> dict:
         cards.card_data(character["card"])[1] if isinstance(character.get("card"), dict) else None
     )
     out["voice"] = (character.get("extensions") or {}).get(cards.VOICE_EXTENSION)
+    out["assistant"] = cards.assistant_config(character.get("extensions"))
     if "card" in character:
         # Only on a single read: a group start resolves their macros on the client.
         out["groupOnlyGreetings"] = chats.group_only_greetings(character)
@@ -193,15 +220,23 @@ def _with_normalized_book(fields: dict) -> dict:
     return fields
 
 
-def _with_voice(fields: dict, extensions: dict) -> dict:
-    """Moves a set or cleared ``voice`` into the character's extensions."""
-    if "voice" not in fields:
+_EXTENSION_FIELDS = {"voice": cards.VOICE_EXTENSION, "assistant": cards.ASSISTANT_EXTENSION}
+
+
+def _with_extensions(fields: dict, extensions: dict) -> dict:
+    if not any(key in fields for key in _EXTENSION_FIELDS):
         return fields
     fields = dict(fields)
-    voice = fields.pop("voice")
-    merged = {k: v for k, v in extensions.items() if k != cards.VOICE_EXTENSION}
-    if voice:
-        merged[cards.VOICE_EXTENSION] = {k: v for k, v in voice.items() if v not in (None, "")}
+    merged = dict(extensions)
+    for key, extension in _EXTENSION_FIELDS.items():
+        if key not in fields:
+            continue
+        value = fields.pop(key)
+        merged.pop(extension, None)
+        if value is not None:
+            kept = {k: v for k, v in value.items() if v not in (None, "")}
+            if kept or key == "assistant":
+                merged[extension] = kept
     fields["extensions"] = merged
     return fields
 
@@ -235,7 +270,7 @@ def list_characters():
 
 @router.post("", status_code = 201)
 def create_character(payload: CharacterCreate):
-    fields = _with_voice(_with_normalized_book(payload.model_dump(exclude_none = True)), {})
+    fields = _with_extensions(_with_normalized_book(payload.model_dump(exclude_none = True)), {})
     try:
         return _without_card(db.create_character(fields))
     except db.CharacterLimitReached as exc:
@@ -272,6 +307,23 @@ def chat_index():
     return {"chats": db.chat_index()}
 
 
+@router.get("/assistant-templates")
+def list_assistant_templates():
+    return {"templates": assistants.list_templates()}
+
+
+@router.post("/assistant-templates/{template_id}", status_code = 201)
+def add_assistant_template(template_id: str):
+    parsed = assistants.template_card(template_id)
+    if parsed is None:
+        raise HTTPException(status_code = 404, detail = "Template not found")
+    try:
+        character = db.create_character(cards.character_fields(parsed), card = parsed.card)
+    except db.CharacterLimitReached as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+    return _without_card(character)
+
+
 @router.get("/{character_id}")
 def get_character(character_id: str):
     return _without_card(_character_or_404(character_id))
@@ -282,8 +334,8 @@ def update_character(character_id: str, payload: CharacterUpdate):
     fields = payload.model_dump(exclude_none = True, exclude = {"clear"})
     for cleared in payload.clear:
         fields[cleared] = None
-    if "voice" in fields:
-        fields = _with_voice(fields, _character_or_404(character_id).get("extensions") or {})
+    if any(key in fields for key in _EXTENSION_FIELDS):
+        fields = _with_extensions(fields, _character_or_404(character_id).get("extensions") or {})
     updated = db.update_character(character_id, _with_normalized_book(fields))
     if updated is None:
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)
@@ -477,6 +529,7 @@ def create_character_chat(payload: CharacterChatCreate):
             project_id = payload.projectId,
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
+            reasoning_levels = payload.reasoningLevels,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None
