@@ -7089,6 +7089,19 @@ def _place_text_encoder(
     streamer placed after the encoder still takes (``dit_restream_pin_bytes``); a split encoder pin leaves them."""
     if encoder is None:
         return None
+    try:
+        import torch
+        dev = torch.device(device)
+        if dev.type == "cuda":
+            from .diffusion_patch_embed import install_patch_embed_linear
+            install_patch_embed_linear(
+                types.SimpleNamespace(components = {"text_encoder": encoder}),
+                types.SimpleNamespace(device = dev.type),
+                logger = logger,
+                rocm_only = True,
+            )
+    except Exception as exc:  # noqa: BLE001 - optimisation only, stock Conv3d stays
+        logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
