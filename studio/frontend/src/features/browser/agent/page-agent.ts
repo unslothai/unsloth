@@ -158,6 +158,7 @@ export function installPageAgent(): PageAgent {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
   };
   const quoted = (value: string) => JSON.stringify(value);
+  const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value);
 
   // Form libraries draw their own box over a transparent native checkbox or radio.
   const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
@@ -339,7 +340,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true, ...view() };
   };
 
-  const stateOf = (el: Element, role: string): string[] => {
+  const stateOf = (el: Element, role: string, max = Infinity): string[] => {
     const parts: string[] = [];
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
@@ -349,7 +350,7 @@ export function installPageAgent(): PageAgent {
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
       }
-      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(clean(field.value, 60))}`);
+      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(clip(field.value.trim(), max))}`);
     } else if (tag === "select") {
       const select = el as HTMLSelectElement;
       const chosen = select.selectedOptions[0];
@@ -359,7 +360,7 @@ export function installPageAgent(): PageAgent {
         parts.push(`options: ${options.slice(0, 8).join(" | ")}${options.length > 8 ? ` (+${options.length - 8} more)` : ""}`);
       }
     } else if (role === "textbox" && (el as HTMLElement).isContentEditable) {
-      const value = clean((el as HTMLElement).innerText, 60);
+      const value = clip((el as HTMLElement).innerText.trim(), max);
       const secret = SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el));
       if (secret) parts.push(value ? "filled" : "empty");
       else if (value) parts.push(`value=${quoted(value)}`);
@@ -378,9 +379,9 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
-  const elementLine = (el: Element, role: string): string => {
+  const elementLine = (el: Element, role: string, max?: number): string => {
     const name = nameOf(el);
-    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role)].filter(Boolean).join(" ");
+    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role, max)].filter(Boolean).join(" ");
   };
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
@@ -475,7 +476,11 @@ export function installPageAgent(): PageAgent {
         if (sized(rect) || role === "checkbox" || role === "radio") {
           flush();
           if (shown) {
-            push(elementLine(el, role));
+            const room = budget - used - 1;
+            const line = elementLine(el, role, room);
+            const fits = line.length <= room;
+            push(fits ? line : elementLine(el, role, 2 * room - line.length));
+            if (!fits) cut = true;
             if (role === "link" && links.length < MAX_LINKS) {
               const href = (el as HTMLAnchorElement).href;
               if (href) links.push(href);
