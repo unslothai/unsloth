@@ -140,7 +140,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
 export const PLUS_ITEM_DESCRIPTIONS = {
   uploadAudio: "Transcribe or ask about a clip",
   library: "Files already in Unsloth",
-  webSearch: "Find real-time news and info",
+  webSearch: "Up-to-date answers from the web",
   tools: "Run code and call tools",
   images: "Generate and edit images",
   deepResearch: "Get a detailed, cited report",
