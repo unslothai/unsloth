@@ -6632,8 +6632,7 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
 
 
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    """Whether a library matching ``globs`` in ``lib_dir`` carries the env switch ``name``. A build without the
-    pin lacks the string; no ``lib_dir`` fails closed."""
+    """Whether a library in ``lib_dir`` matching ``globs`` carries env name ``name``; no ``lib_dir`` fails closed."""
     return lib_dir is not None and _lib_dir_matches(
         lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
     )
@@ -10088,15 +10087,9 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
-# unslothai/llama.cpp#678: compact 1D I32 FA position mask for single-slot non-unified Gemma-4 launches under
-# --fit on; frees ~293 MiB compute reserve for the MoE cache (RTX 5070 / 3060 12 GB: +2.4..+7.3% decode, same text).
-# Set only when libllama carries the env name. Kill switch: UNSLOTH_GEMMA_FA_POS_MASK=0.
+# Env pins from unslothai/llama.cpp#678 (FA position mask) and #680 (fused MoE scale reduce).
 _GEMMA_FA_POS_MASK_ENV = "UNSLOTH_GEMMA_FA_POS_MASK"
 _LLAMA_FA_POS_MASK_ENV = "LLAMA_FA_POS_MASK"
-# unslothai/llama.cpp#680: fuse Gemma-4's per-expert down scale into the MoE reduction (RTX 5070 12 GB:
-# pp8k +2.8%, pp16k +2.3%, decode neutral, bit-exact). Measured on the spilled 12 GB plan only; it changes
-# prompt batches of 32+ tokens, not placement. Set only when libggml-cuda carries the env name.
-# Kill switch: UNSLOTH_GEMMA_MOE_SCALE_REDUCE=0.
 _GEMMA_MOE_SCALE_REDUCE_ENV = "UNSLOTH_GEMMA_MOE_SCALE_REDUCE"
 _CUDA_MOE_SCALE_REDUCE_ENV = "GGML_CUDA_MOE_SCALE_REDUCE"
 _INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
@@ -10220,8 +10213,7 @@ def _cuda_pin_env(
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
-    planned the MoE cache CPU share in cmd (the thin-cache rule or the UNSLOTH_MOE_CACHE_CPU_SHARE opt-in).
-    Pins checked with ``_lib_reads_env`` engage only when the build in ``lib_dir`` carries their env name."""
+    planned the MoE cache CPU share in cmd (thin-cache rule or UNSLOTH_MOE_CACHE_CPU_SHARE opt-in)."""
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}

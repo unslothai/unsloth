@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default-on CUDA pins for Gemma-4-26B-A4B launches: #678 compact 1D FA position mask
-(``LLAMA_FA_POS_MASK=1``, single-slot non-unified ``--fit on``) and #680 fused per-expert
-down-scale reduction (``GGML_CUDA_MOE_SCALE_REDUCE=1``, all single-GPU CUDA Gemma-4)."""
+"""Default-on CUDA pins for Gemma-4 launches: unslothai/llama.cpp#678 and #680."""
 
 from __future__ import annotations
 
@@ -21,11 +19,10 @@ SCALE_REDUCE = {"GGML_CUDA_MOE_SCALE_REDUCE": "1"}
 BOTH = {**POS_MASK, **SCALE_REDUCE}
 KEYS = (*POS_MASK, *SCALE_REDUCE)
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "launch_plan" / "golden.txt"
-PINNED = None  # a lib dir whose libraries carry both pins (set per module below)
+PINNED = None
 
 
 def _build(lib_dir, libs):
-    """Write fake libraries into lib_dir; each carries the env names listed for it."""
     for name, keys in libs.items():
         (lib_dir / name).write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in keys))
     return lib_dir
@@ -80,7 +77,6 @@ GEMMA_RESIDENT_CMD = [
 
 
 def _ours(out, env):
-    """Launch env restricted to the two Gemma-4 pins, or None when neither was added."""
     if out is None:
         return None
     added = {k: v for k, v in out.items() if k in KEYS and k not in env}
@@ -124,7 +120,6 @@ def test_gemma_spilled_one_slot_non_unified_gets_both():
     env = {"A": "1"}
     assert _pin(GEMMA_FIT_1SLOT_CMD, env) == {"A": "1", **BOTH}
     assert env == {"A": "1"}
-    # Also fires for v10-style spec=none (no drafter) and -fit=on without --moe-cache-mib auto.
     no_mtp = [
         "llama-server",
         "-m",
@@ -134,7 +129,6 @@ def test_gemma_spilled_one_slot_non_unified_gets_both():
         "-fit=on",
     ]
     assert _pin(no_mtp) == BOTH
-    # Explicit --no-kv-unified overrides LLAMA_ARG_KV_UNIFIED=1.
     assert _pin([*no_mtp, "--no-kv-unified"], {"LLAMA_ARG_KV_UNIFIED": "1"}) == {
         "LLAMA_ARG_KV_UNIFIED": "1",
         **BOTH,
@@ -278,7 +272,6 @@ def test_each_pin_reads_its_own_library(tmp_path):
         )
         == SCALE_REDUCE
     )
-    # Each name only counts in its own library.
     swapped = {"libllama.so": tuple(SCALE_REDUCE), "libggml-cuda.so": tuple(POS_MASK)}
     assert _pin(GEMMA_FIT_1SLOT_CMD, lib_dir = _build(tmp_path / "c", swapped)) is None
 
@@ -289,7 +282,6 @@ def test_windows_build_markers(tmp_path):
 
 
 def test_golden_cells_wait_for_the_prebuilt():
-    """The golden harness models today's prebuilt, which lacks both pins, so no cell carries them yet."""
     text = GOLDEN.read_text(encoding = "utf-8")
     assert "|gemma4_" in text
     for key in KEYS:
