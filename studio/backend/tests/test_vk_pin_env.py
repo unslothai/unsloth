@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Vulkan Qwen4 pin switches on a one-slot R9700 launch. No GPU or model required."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import core.inference.llama_cpp as lc  # noqa: E402
+
+CARD = dict(index = 0, name = "AMD Radeon AI PRO R9700 (RADV GFX1201)", type_known = True, is_igpu = False)
+CMD = ["llama-server", "--device", "Vulkan0", "--parallel", "1", "--fit", "off", "-ngl", "-1"]
+MTP = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+FUSIONS = {
+    "GGML_VK_HC_DOWN_SILU": "1",
+    "GGML_VK_QK_RMS_PAIR": "1",
+    "GGML_VK_GDN_BETA_GATE": "1",
+    "GGML_VK_HC_POST_NORM": "1",
+}
+PENDING = "GGML_VK_GDN_PENDING"
+
+
+@pytest.fixture
+def select(tmp_path):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING)) + b"\0"
+    )
+    (tmp_path / "libllama.so.1").write_bytes(PENDING.encode() + b"\0")
+
+    def choose(
+        *,
+        cmd = CMD + MTP,
+        cards = (CARD,),
+        env = None,
+        switch = None,
+    ):
+        return lc._vk_pin_env(
+            cmd,
+            env or {},
+            lib_dir = tmp_path,
+            devices = cards,
+            switch_env = {} if switch is None else {lc._QWEN4_VK_FUSIONS_ENV: switch},
+        )
+
+    return choose
+
+
+def test_default_on_mtp2_and_plain(select):
+    assert select() == {**FUSIONS, PENDING: "1"}
+    assert select(cmd = CMD) == FUSIONS
+    assert select(cmd = CMD + ["--spec-type", "none"]) == FUSIONS
+
+
+@pytest.mark.parametrize("switch", ["0", "off", "false"])
+def test_kill_switch(select, switch):
+    assert select(switch = switch) is None
+    assert select(cmd = CMD, switch = switch) is None
+
+
+def test_visible_device_kept_and_env_not_mutated(select):
+    env = {"GGML_VK_VISIBLE_DEVICES": "1"}
+    assert select(env = env) == {**env, **FUSIONS, PENDING: "1"}
+    assert env == {"GGML_VK_VISIBLE_DEVICES": "1"}
+
+
+@pytest.mark.parametrize(
+    "cards",
+    [
+        [],
+        [CARD, {**CARD, "index": 1}],
+        [{**CARD, "index": 1}],
+        [{**CARD, "is_igpu": True}],
+        [{**CARD, "type_known": False}],
+        [{**CARD, "name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}],
+        [{**CARD, "name": "AMD Radeon RX 9070 XT (RADV GFX1201)"}],
+        [{**CARD, "name": "AMD Radeon AI PRO R9700"}],
+    ],
+)
+def test_unmeasured_inventory(select, cards):
+    assert select(cards = cards) is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--parallel", "4"],
+        ["--device", "Vulkan1"],
+        ["--kv-unified"],
+        ["--moe-cache-mib", "auto"],
+        ["--cache-type-k", "q8_0"],
+        ["--cache-type-v", "q8_0"],
+        ["--spec-type", "ngram-mod"],
+        ["--spec-draft-n-max", "3"],
+    ],
+)
+def test_other_graphs(select, extra):
+    assert select(cmd = CMD + MTP + extra) is None
+
+
+@pytest.mark.parametrize("key", [*FUSIONS, PENDING, "GGML_VK_DISABLE_FUSION", "GGML_BACKEND_PATH"])
+@pytest.mark.parametrize("value", ["", "0", "1"])
+def test_inherited_setting_owns_the_group(select, key, value):
+    assert select(env = {key: value}) is None
+
+
+def test_pending_needs_libllama_support(select, tmp_path):
+    (tmp_path / "libllama.so.1").write_bytes(b"old")
+    assert select() is None
+    assert select(cmd = CMD) == FUSIONS
+
+
+def test_libllama_soname_zero(select, tmp_path):
+    (tmp_path / "libllama.so.1").rename(tmp_path / "libllama.so.0")
+    assert select() == {**FUSIONS, PENDING: "1"}
+
+
+def test_partial_or_missing_backend(select, tmp_path):
+    (tmp_path / "libggml-vulkan.so").rename(tmp_path / "libggml-vulkan.so.old")
+    assert select() is None
+    (tmp_path / "libggml-vulkan.so").write_bytes(b"GGML_VK_HC_DOWN_SILU\0")
+    assert select() is None
+    assert select(cmd = CMD) is None
+
+
+@pytest.mark.parametrize("key", ["KV_UNIFIED", "CACHE_TYPE_K", "MOE_CACHE_MIB", "RPC", "SPEC_TYPE"])
+def test_inherited_server_options(select, key):
+    assert select(env = {"LLAMA_ARG_" + key: "1"}) is None

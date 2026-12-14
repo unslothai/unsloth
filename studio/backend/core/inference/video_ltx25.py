@@ -2057,6 +2057,8 @@ def make_ancestral_scheduler(base_scheduler: Any) -> Any:
             memo[id(self)] = new
             for key, value in self.__dict__.items():
                 setattr(new, key, value if key == "noise_generator" else copy.deepcopy(value, memo))
+            # step() matches keep_tokens by token count only: an equal-count audio clone would skip its ancestral noise.
+            new.keep_tokens = None
             return new
 
         def step(self, model_output, timestep, sample, *args: Any, **kwargs: Any):  # type: ignore[override]

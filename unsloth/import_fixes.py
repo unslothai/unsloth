@@ -6542,6 +6542,31 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     return restored
 
 
+def patch_trainer_max_steps_none():
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original_init = Trainer.__init__
+    if getattr(original_init, "_unsloth_max_steps_none", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        training_args = (
+            kwargs.get("args") if "args" in kwargs else (args[1] if len(args) > 1 else None)
+        )
+        if training_args is not None and getattr(training_args, "max_steps", -1) is None:
+            training_args.max_steps = -1
+        return original_init(self, *args, **kwargs)
+
+    __init__._unsloth_max_steps_none = True
+    Trainer.__init__ = __init__
+
+
 def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return

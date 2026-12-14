@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import {
   type ContextTruncation,
   compactionBoundary,
@@ -253,7 +254,8 @@ test("the context meter counts exactly the compaction notices the thread renders
   assert.match(CHAT_PAGE, /compactionCount=\{compactionCount\}/);
   // A chat that never compacted keeps the tooltip it had.
   assert.match(CONTEXT_USAGE_BAR, /\(input\.compactionCount \?\? 0\) > 0 && \(/);
-  assert.match(CONTEXT_USAGE_BAR, />Compactions</);
+  assert.match(CONTEXT_USAGE_BAR, /\{t\("chatExtras\.contextUsage\.compactions"\)\}/);
+  assert.equal(enText("chatExtras.contextUsage.compactions"), "Compactions");
 });
 
 /** The source of one function, by brace matching from its declaration. */

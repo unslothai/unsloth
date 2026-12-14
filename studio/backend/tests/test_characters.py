@@ -281,7 +281,9 @@ def test_import_list_edit_export_and_delete(client):
     character_id = character["id"]
 
     listed = client.get("/api/characters").json()["characters"]
-    assert [c["id"] for c in listed if "Starter" not in c["tags"]] == [character_id]
+    assert [c["id"] for c in listed if "Starter" not in c["tags"] and not c["assistant"]] == [
+        character_id
+    ]
 
     patched = client.patch(
         f"/api/characters/{character_id}", json = {"name": "Mira II", "clear": ["characterBook"]}
@@ -826,6 +828,185 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     character = client.get("/api/characters").json()["characters"][0]
     exported = client.get(f"/api/characters/{character['id']}/export?format=png")
     assert exported.status_code == 200 and exported.content.startswith(b"\x89PNG")
+
+
+def test_assistant_templates_list_and_add_copies(client):
+    from core.characters.assistants import TEMPLATES
+
+    templates = client.get("/api/characters/assistant-templates").json()["templates"]
+    assert [t["id"] for t in templates] == list(TEMPLATES)
+    assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
+    assert all(t["instructions"] and "greeting" not in t for t in templates)
+    added = client.post("/api/characters/assistant-templates/financial-advisor")
+    assert added.status_code == 201, added.text
+    character = added.json()
+    assert character["name"] == "Financial Advisor" and character["tags"] == ["Finance"]
+    budget = next(t for t in templates if t["id"] == "financial-advisor")
+    assert character["assistant"]["starters"] == budget["starters"]
+    chat = client.post("/api/characters/chats", json = {"characterIds": [character["id"]]}).json()
+    assert chat["greetingIds"] == []
+    second = client.post("/api/characters/assistant-templates/financial-advisor").json()
+    assert second["id"] != character["id"]
+    assert client.post("/api/characters/assistant-templates/nope").status_code == 404
+    researcher = client.post("/api/characters/assistant-templates/research-assistant").json()
+    assert researcher["assistant"]["webSearch"] is True
+    assert client.post("/api/characters/assistant-templates/..%2Fteacher").status_code == 404
+
+
+def test_assistant_settings_save_clear_and_travel_with_the_card(client):
+    created = client.post(
+        "/api/characters",
+        json = {
+            "name": "Tutor",
+            "description": "Explains things.",
+            "assistant": {"emoji": "📚", "starters": ["Teach me fractions"]},
+            "voice": {"engine": "system", "rate": 1.2},
+        },
+    ).json()
+    assert created["assistant"] == {"emoji": "📚", "starters": ["Teach me fractions"]}
+    patched = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"emoji": "", "starters": []}}
+    ).json()
+    assert patched["assistant"] == {"emoji": "", "starters": []}
+    assert patched["voice"] == {"engine": "system", "rate": 1.2}
+    patched = client.patch(
+        f"/api/characters/{created['id']}",
+        json = {"assistant": {"emoji": "🧮", "starters": ["Quiz me"]}},
+    ).json()
+    exported = client.get(f"/api/characters/{created['id']}/export?format=json").json()
+    assert exported["data"]["extensions"]["unsloth_assistant"] == {
+        "emoji": "🧮",
+        "starters": ["Quiz me"],
+    }
+    assert "unsloth_voice" not in exported["data"]["extensions"]
+    imported = _import(client, json.dumps(exported).encode(), "tutor.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "🧮", "starters": ["Quiz me"]}
+    cleared = client.patch(f"/api/characters/{created['id']}", json = {"clear": ["assistant"]}).json()
+    assert cleared["assistant"] is None and cleared["voice"]
+    too_many = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"starters": ["x"] * 9}}
+    )
+    assert too_many.status_code == 422
+
+
+def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
+    defaults = {
+        "emoji": "💰",
+        "starters": [],
+        "temperature": 0.3,
+        "topP": 0.8,
+        "webSearch": True,
+        "codeTools": False,
+        "knowledgeBaseId": "kb-1",
+        "contextMessages": 12,
+        "replyLanguage": "Spanish",
+        "mcpTools": True,
+        "thinking": True,
+        "thinkingEffort": "high",
+        "preferredModel": "unsloth/Qwen3-8B-GGUF",
+    }
+    advisor = client.post(
+        "/api/characters", json = {"name": "Advisor", "description": "Money.", "assistant": defaults}
+    ).json()
+    assert advisor["assistant"] == defaults
+    solo = client.post("/api/characters/chats", json = {"characterIds": [advisor["id"]]}).json()
+    settings = studio_db.get_chat_thread(solo["threadId"])["settings"]
+    assert settings["temperature"] == 0.3 and settings["temperatureEdited"] is True
+    assert settings["topP"] == 0.8 and settings["topPEdited"] is True
+    assert settings["toolsEnabled"] is True and settings["codeToolsEnabled"] is False
+    assert settings["ragEnabled"] is True
+    assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
+    assert settings["mcpEnabledForChat"] is True
+    assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
+    assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
+
+    other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
+    group = client.post(
+        "/api/characters/chats", json = {"characterIds": [advisor["id"], other.json()["id"]]}
+    ).json()
+    group_settings = studio_db.get_chat_thread(group["threadId"])["settings"]
+    assert group_settings["toolsEnabled"] is False and "temperature" not in group_settings
+
+    plain = client.post(
+        "/api/characters",
+        json = {"name": "Tutor", "description": "Teaches.", "assistant": {"emoji": "📚"}},
+    ).json()
+    plain_chat = client.post("/api/characters/chats", json = {"characterIds": [plain["id"]]}).json()
+    plain_settings = studio_db.get_chat_thread(plain_chat["threadId"])["settings"]
+    assert plain_settings["toolsEnabled"] is False and "temperature" not in plain_settings
+
+    bad = client.patch(f"/api/characters/{advisor['id']}", json = {"assistant": {"temperature": 3}})
+    assert bad.status_code == 422
+    bad = client.patch(
+        f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "ultra"}}
+    )
+    assert bad.status_code == 422
+    quiet = client.post(
+        "/api/characters",
+        json = {
+            "name": "Quiet",
+            "description": "Short answers.",
+            "assistant": {"thinking": False, "thinkingEffort": "low"},
+        },
+    ).json()
+    quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
+    quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
+    assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
+
+
+def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
+    deep = client.post(
+        "/api/characters",
+        json = {
+            "name": "Deep",
+            "description": "Thinks hard.",
+            "assistant": {"thinkingEffort": "xhigh"},
+        },
+    ).json()
+
+    def start(levels):
+        body = {"characterIds": [deep["id"]], "reasoningLevels": levels}
+        chat = client.post("/api/characters/chats", json = body).json()
+        return studio_db.get_chat_thread(chat["threadId"])["settings"]["reasoningEffort"]
+
+    assert start(None) == "xhigh"
+    assert start(["low", "medium", "high"]) == "high"
+    assert start(["low", "high", "max"]) == "max"
+    assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
+
+
+def test_malformed_assistant_extension_reads_as_clean_settings(client):
+    card = {
+        **V2,
+        "data": {
+            **V2["data"],
+            "extensions": {
+                "unsloth_assistant": {
+                    "emoji": 5,
+                    "starters": "a,b",
+                    "temperature": "hot",
+                    "topP": 10**400,
+                    "webSearch": "yes",
+                    "contextMessages": 0,
+                    "replyLanguage": "  ",
+                }
+            },
+        },
+    }
+    imported = _import(client, json.dumps(card).encode(), "odd.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "", "starters": []}
+    plain = _import(client, json.dumps(V2).encode(), "plain.json").json()["character"]
+    assert plain["assistant"] is None
+
+
+def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
+    from core.characters import cards
+
+    added = client.post("/api/characters/assistant-templates/financial-advisor").json()
+    client.patch(f"/api/characters/{added['id']}", json = {"clear": ["assistant"]})
+    stored = db.get_character(added["id"])
+    for build in (cards.build_card_v2, cards.build_card_v3):
+        assert "unsloth_assistant" not in build(stored)["data"]["extensions"]
 
 
 def test_imported_tags_fit_the_editor_and_charx_assets_do_not_leak_into_exports(client):

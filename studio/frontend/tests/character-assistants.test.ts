@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { blankDraft, cleanAssistant, toSavePayload } from "../src/features/characters/draft.ts";
+import {
+  ASSISTANT_FRAME,
+  buildCharacterPrompt,
+  type PromptCharacter,
+} from "../src/features/characters/prompt/build.ts";
+
+function character(overrides: Partial<PromptCharacter> & { id: string; name: string }): PromptCharacter {
+  return {
+    description: "",
+    personality: "",
+    scenario: "",
+    mesExample: "",
+    systemPrompt: "",
+    postHistoryInstructions: "",
+    depthPrompt: null,
+    characterBook: null,
+    ...overrides,
+  };
+}
+
+const teacher = character({ id: "t", name: "Teacher", description: "You explain things step by step.", assistant: true });
+const rin = character({ id: "r", name: "Rin", description: "{{char}} is a swordswoman." });
+const options = { trimIncomplete: true, collapseBlankLines: true };
+
+test("a one-on-one assistant gets the helper frame, untouched answers and no stop strings", () => {
+  const answer = "Here is a table:\n\n\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+  const built = buildCharacterPrompt({
+    cast: [teacher],
+    speakerId: "t",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history: [
+      { role: "user", text: "Show me a table" },
+      { role: "assistant", text: answer },
+      { role: "user", text: "Thanks" },
+    ],
+    options,
+  });
+  assert.equal(built.assistant, true);
+  assert.ok(built.system.startsWith(ASSISTANT_FRAME.replace("{{char}}", "Teacher").replace("{{user}}", "Sam")));
+  assert.ok(!built.system.includes("roleplay"));
+  assert.ok(built.system.includes("You explain things step by step."));
+  assert.deepEqual(built.stop, []);
+  assert.equal(built.texts[1], answer);
+});
+
+test("an assistant's context limit sends only its latest turns, starting on a user message", () => {
+  const history = [
+    { role: "assistant" as const, text: "Hello!" },
+    { role: "user" as const, text: "q1" },
+    { role: "assistant" as const, text: "a1" },
+    { role: "user" as const, text: "q2" },
+    { role: "assistant" as const, text: "a2" },
+    { role: "user" as const, text: "q3" },
+  ];
+  const run = (contextMessages: number) =>
+    buildCharacterPrompt({
+      cast: [{ ...teacher, contextMessages }],
+      speakerId: "t",
+      persona: { name: "Sam", description: "" },
+      scene: {},
+      history,
+      options,
+    }).sent;
+  assert.deepEqual(run(3), [false, false, false, true, true, true]);
+  assert.deepEqual(run(2), [false, false, false, false, false, true]);
+  assert.deepEqual(run(50), [true, true, true, true, true, true]);
+  const resumed = buildCharacterPrompt({
+    cast: [{ ...teacher, contextMessages: 1 }],
+    speakerId: "t",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history: [...history, { role: "assistant" as const, text: "partial" }],
+    options,
+  }).sent;
+  assert.deepEqual(resumed.slice(-2), [true, true]);
+  const roleplay = buildCharacterPrompt({
+    cast: [{ ...rin, contextMessages: 1 }],
+    speakerId: "r",
+    persona: { name: "Sam", description: "" },
+    scene: {},
+    history,
+    options,
+  }).sent;
+  assert.ok(roleplay.every(Boolean));
+});
+
+test("a model's draft is read from its JSON reply, thinking and fences ignored", async () => {
+  const { parseAssistantDraft } = await import("../src/features/characters/draft-assistant.ts");
+  const reply =
+    '<think>planning</think>Here you go:\n```json\n{"name": "Chem Tutor", "emoji": "🧪", "summary": "Chemistry help.", ' +
+    '"instructions": "You are a chemistry tutor.", "greeting": "Hi {{user}}!", "starters": ["Balance H2 + O2", "", 5]}\n```';
+  assert.deepEqual(parseAssistantDraft(reply), {
+    name: "Chem Tutor",
+    emoji: "🧪",
+    summary: "Chemistry help.",
+    instructions: "You are a chemistry tutor.",
+    starters: ["Balance H2 + O2"],
+  });
+  assert.equal(parseAssistantDraft("Sorry, I can't do that."), null);
+  assert.equal(parseAssistantDraft('{"name": "No instructions"}'), null);
+  assert.equal(parseAssistantDraft("{not json}"), null);
+});
+
+test("assistant settings save only what is set, and a character draft clears them", () => {
+  const draft = { ...blankDraft("assistant"), name: " Tutor ", assistant: { emoji: " 📚 ", starters: ["  Quiz me ", " ", "Explain"] } };
+  const { fields, clear } = toSavePayload(draft);
+  assert.deepEqual(fields.assistant, { emoji: "📚", starters: ["Quiz me", "Explain"] });
+  assert.ok(!clear.includes("assistant"));
+  const plain = toSavePayload({ ...blankDraft(), name: "Rin" });
+  assert.equal(plain.fields.assistant, undefined);
+  assert.ok(plain.clear.includes("assistant"));
+  assert.equal(cleanAssistant({ emoji: "", starters: Array.from({ length: 12 }, (_, i) => `p${i}`) }).starters.length, 8);
+  assert.deepEqual(
+    cleanAssistant({ emoji: "", starters: [], temperature: 0, webSearch: false, codeTools: true, contextMessages: 500, replyLanguage: "  " }),
+    { emoji: "", starters: [], temperature: 0, codeTools: true, contextMessages: 200 },
+  );
+  assert.deepEqual(cleanAssistant({ emoji: "", starters: [], thinking: false, thinkingEffort: "high", mcpTools: true, preferredModel: " m " }), {
+    emoji: "",
+    starters: [],
+    mcpTools: true,
+    thinking: false,
+    preferredModel: "m",
+  });
+  assert.deepEqual(cleanAssistant({ emoji: "", starters: [], thinkingEffort: "low", mcpTools: false }), {
+    emoji: "",
+    starters: [],
+    thinkingEffort: "low",
+  });
+});

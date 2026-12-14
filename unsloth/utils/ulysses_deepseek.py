@@ -425,7 +425,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
 
     weights = indexer.weights_proj(hidden_states.to(indexer.weights_proj.weight.dtype)).float()
     weights = weights * (indexer.n_heads**-0.5)
-    k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
+    # einsum, not matmul with k as [B, 1, D, S]: for B > 1 that broadcast copies the keys once per query row.
+    k_f = k_full.float()
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
     # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
@@ -436,8 +437,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     parts = []
     for s in range(0, local_seq, chunk):
         e = min(local_seq, s + chunk)
-        scores = torch.matmul(q[:, s:e].float(), k_t) * indexer.softmax_scale  # [B, c, H, S]
-        scores = F.relu(scores)
+        scores = torch.einsum("bchd,bsd->bchs", q[:, s:e].float(), k_f)
+        scores = F.relu(scores * indexer.softmax_scale)
         index_scores = torch.matmul(weights[:, s:e].unsqueeze(-2), scores).squeeze(-2)  # [B, c, S]
         q_pos = torch.arange(q_start + s, q_start + e, device = hidden_states.device)
         causal = q_pos[:, None] >= k_idx[None, :]

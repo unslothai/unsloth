@@ -647,6 +647,26 @@ def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
 
 
 _install_cpu_adamw_4bit()
+
+
+def _install_cpu_max_steps_none(config_cls = _SFTConfig):
+    import functools
+
+    if not isinstance(config_cls, type) or getattr(config_cls, "_unsloth_max_steps_none", False):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        if "max_steps" in kwargs and kwargs["max_steps"] is None:
+            kwargs["max_steps"] = -1
+        original_init(self, *args, **kwargs)
+
+    config_cls.__init__ = __init__
+    config_cls._unsloth_max_steps_none = True
+
+
+_install_cpu_max_steps_none()
 for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
     try:
         _config = getattr(sys.modules.get("trl"), _name, None)
@@ -655,7 +675,8 @@ for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig",
     if isinstance(_config, type):
         _install_cpu_muon(_config)
         _install_cpu_adamw_4bit(_config)
-del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit
+        _install_cpu_max_steps_none(_config)
+del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit, _install_cpu_max_steps_none
 
 
 class UnslothTrainingArguments(_SFTConfig):
@@ -911,6 +932,33 @@ def _install_cpu_parallel_resume_guard():
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
+
+    add = Trainer.add_callback
+
+    @functools.wraps(add)
+    def add_callback(self, callback):
+        result = add(self, callback)
+        if (
+            type(callback).__name__ == "SyncRefModelCallback"
+            and type(callback).__module__ == "trl.trainer.callbacks"
+            and any(
+                c.__module__ in ("trl.trainer.dpo_trainer", "trl.trainer.kto_trainer")
+                for c in type(self).__mro__
+            )
+            and getattr(self.args, "sync_ref_model", False)
+            and callback.ref_model is not None
+            and callback.ref_model is getattr(self, "ref_model", None)
+        ):
+            portable = _import_without_triton("models.portable_resume")
+            if not portable._sharded_trainer(self):
+                # Install the optimizer loader first so it stays inside the reference loader.
+                portable.install_portable_resume(self)
+                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
+                    self, callback.ref_model
+                )
+        return result
+
+    Trainer.add_callback = add_callback
 
 
 _install_cpu_parallel_resume_guard()
