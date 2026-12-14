@@ -20273,6 +20273,7 @@ class LlamaCppBackend:
             ):
                 return []
             from utils.hardware import rocm_windows_free_is_untrusted
+            from utils.hardware.hardware import rocm_linux_kernel_free_mib
 
             cap_by_reserved = rocm_windows_free_is_untrusted()
             rows = LlamaCppBackend._hip_listed_discrete_rows(
@@ -20291,6 +20292,12 @@ class LlamaCppBackend:
                 if not arch_keeps(idx):
                     continue
                 free_mib = row["free_mib"]
+                # Linux: DRM free also counts the desktop and Vulkan users HIP misses (None elsewhere).
+                kernel_free_mib = rocm_linux_kernel_free_mib(
+                    ordinal, total_bytes = row["total_mib"] * 1024 * 1024
+                )
+                if kernel_free_mib is not None:
+                    free_mib = min(free_mib, kernel_free_mib)
                 if cap_by_reserved:
                     # A fresh child's WDDM free misses what this process holds: cap as trusted_mem_get_info does.
                     try:

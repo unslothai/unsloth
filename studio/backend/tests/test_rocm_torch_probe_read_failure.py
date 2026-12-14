@@ -37,6 +37,7 @@ def gr33n(monkeypatch):
         "listed": [("ROCm0", R9700), ("ROCm1", R9700), ("ROCm2", IGPU)],
         "list_calls": 0,
         "reserved": {},
+        "kernel": {},
     }
     torch = types.SimpleNamespace(
         __version__ = "2.11.0+rocm7.14",
@@ -85,6 +86,11 @@ def gr33n(monkeypatch):
 
     monkeypatch.setattr(B, "_run_list_device_rows", staticmethod(_rows))
     monkeypatch.setattr(hardware, "rocm_windows_free_is_untrusted", lambda: True)
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(
+        hw, "rocm_linux_kernel_free_mib", lambda d = None, **_k: state["kernel"].get(d)
+    )
     token = llama_cpp._TORCH_GPU_READ_FAILED.set(False)
     yield state
     llama_cpp._TORCH_GPU_READ_FAILED.reset(token)
@@ -165,3 +171,13 @@ def test_gpu_device_ordinal_declines_the_fallback(gr33n, monkeypatch):
     gr33n["read"] = _hip_error
     assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == []
     assert gr33n["list_calls"] == 0
+
+
+def test_listed_free_is_capped_by_the_linux_drm_reading(gr33n):
+    # Linux: sysfs counts the desktop and Vulkan users that HIP's free misses.
+    gr33n["read"] = _hip_error
+    gr33n["kernel"] = {0: 28000}
+    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
+        (0, 28000, 32624),
+        (1, 32472, 32624),
+    ]
