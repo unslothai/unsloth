@@ -152,7 +152,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   tools: "Run code and call tools",
   images: "Generate and edit images",
   deepResearch: "Get a detailed, cited report",
-  chatWithFiles: "RAG over your documents",
+  chatWithFiles: "Ask questions about your docs",
   browserUse: "Let the model drive a browser",
   computerUse: "Let the model use your desktop",
   mcp: "Servers and plugins",
