@@ -4194,7 +4194,7 @@ html[data-chat-font] .aui-root {
 		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
 	}
 	/* The panel's submenus: pill hovers like the panel's rows, and a shadow in the panel's own colour. */
-	.unsloth-plus-menu.sidebar-row-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
+	.unsloth-plus-menu.sidebar-row-menu.plus-sub:not(.plus-sub-rect) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
 		border-radius: 9999px;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {

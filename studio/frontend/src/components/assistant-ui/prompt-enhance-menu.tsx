@@ -402,7 +402,8 @@ export function PromptEnhanceSubmenu({
       )}
       <PlusSubContent
         collisionPadding={16}
-        className="unsloth-plus-menu w-[calc(296px*var(--ui-space-scale,1))]"
+        // Two-line rows: rounded rectangles, not the other submenus' pills.
+        className="unsloth-plus-menu plus-sub-rect w-[calc(296px*var(--ui-space-scale,1))]"
       >
         {draft ? (
           <div className="flex flex-col gap-2 p-1" onKeyDown={keepKeys}>
