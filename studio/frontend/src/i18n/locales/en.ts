@@ -5433,6 +5433,7 @@ export const en = {
     mentions: "Skills",
     manage: "Manage skills",
     turnOff: "Turn off skills",
+    turnOn: "Turn on skills",
     bulkActions: "Skill actions",
     enableAll: "Enable all",
     disableAll: "Disable all",

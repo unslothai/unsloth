@@ -239,6 +239,9 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
+  assert.match(parts, /const onPick = restoreDraft;/);
+  // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
+  assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);

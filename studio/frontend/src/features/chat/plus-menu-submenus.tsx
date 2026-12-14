@@ -2,18 +2,26 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PLUS_ITEM_DESCRIPTIONS, PlusItemText, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
-import { DropdownMenuSub, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useT } from "@/i18n";
 import { McpServerIcon, Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { refreshSkillsCatalog } from "./api/skills-api";
 import type { useMcpMenu } from "./mcp-composer-button";
 import { SkillsMenuBody, useSkillsSwitch } from "./skills-composer-button";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 const SUB_WIDTH = "w-[calc(232px*var(--ui-space-scale,1))]";
 
 /** Its dialog lives with the host: the panel unmounts on close. */
 export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
+  const t = useT();
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
   return (
     <DropdownMenuSub onOpenChange={(open) => open && refreshSkillsCatalog()}>
@@ -22,6 +30,13 @@ export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
         <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
       </DropdownMenuSubTrigger>
       <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
+        {/* After the pill's X, the ticked skills come back without touching the catalog. */}
+        {skillsOn ? null : (
+          <>
+            <DropdownMenuItem onSelect={() => setSkillsOn(true)}>{t("skills.turnOn")}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {/* Switching a skill on here also turns Skills on, which the pill never needs to. */}
         <SkillsMenuBody onManage={onManage} onEnable={() => setSkillsOn(true)} />
       </PlusSubContent>
@@ -40,6 +55,7 @@ export function PlusMcpSubmenu({
   disabled: boolean;
   disabledHint?: string;
 }) {
+  const chatOn = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   return (
     <DropdownMenuSub onOpenChange={(open) => open && void mcp.refresh()}>
       <DropdownMenuSubTrigger disabled={disabled} className={mcp.active ? "text-primary font-medium" : undefined}>
@@ -47,6 +63,12 @@ export function PlusMcpSubmenu({
         <PlusItemText label="MCP" description={disabled ? disabledHint : PLUS_ITEM_DESCRIPTIONS.mcp} />
       </DropdownMenuSubTrigger>
       <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
+        {chatOn ? null : (
+          <>
+            <DropdownMenuItem onSelect={() => mcp.setMcpEnabledForChat(true)}>Turn on MCP</DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {mcp.renderBody(onClose)}
       </PlusSubContent>
     </DropdownMenuSub>
