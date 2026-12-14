@@ -693,3 +693,30 @@ def test_vendored_classes_are_used_only_without_the_diffusers_ones(monkeypatch):
     finally:
         m.pipeline_class.cache_clear()
         m.transformer_class.cache_clear()
+
+
+def test_46_quant_keeps_the_conditioning_projections_dense():
+    """L4, 8 prompts, seed 1000, int8 against bf16: keeping the conditioning / embedding / final projections dense
+    took the median LPIPS 0.032 -> 0.018 and the chalkboard lettering prompt 0.057 -> 0.019 for ~1% of the int8 speed."""
+    from core.inference import diffusion_transformer_quant as tq
+
+    keep = (
+        "llm_cond_proj",
+        "input_proj",
+        "ref_latent_proj",
+        "adaln_proj",
+        "t_embedding",
+        "final_layer",
+    )
+    for scheme in ("int8", "fp8"):
+        tokens = tq.exclude_tokens_for_scheme(scheme, "ideogram-4.6")
+        assert set(keep) <= set(tokens), scheme
+        assert not set(keep) & set(tq.exclude_tokens_for_scheme(scheme, "ideogram-4")), scheme
+    # the per-block attention / MLP Linears stay quantizable
+    tokens = tq.exclude_tokens_for_scheme("int8", "ideogram-4.6")
+    for name in (
+        "layers.5.attention.to_q",
+        "layers.5.feed_forward.w1",
+        "layers.33.attention.to_out.0",
+    ):
+        assert not any(t in name for t in tokens), name

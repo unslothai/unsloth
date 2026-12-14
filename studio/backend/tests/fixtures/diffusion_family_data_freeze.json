@@ -2667,7 +2667,14 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
@@ -2682,7 +2689,14 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
@@ -2697,7 +2711,14 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
@@ -2719,7 +2740,13 @@
      "guidance_embed",
      "time_text_embed",
      "pooled",
-     "time_embed"
+     "time_embed",
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
     ],
     "pad": [],
     "runtime_quant": [],
@@ -2734,7 +2761,14 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
@@ -2748,7 +2782,14 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
