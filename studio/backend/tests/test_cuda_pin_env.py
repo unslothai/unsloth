@@ -391,7 +391,6 @@ def _drop(cmd, flag):
         (QWEN4_CMD, {"qwen4": True}, QWEN4),
         ([*QWEN4_CMD[:-2], "--moe-cache-mib=auto"], {"qwen4": True}, QWEN4),
         (GEMMA_CACHE_CMD, {"gemma4": True}, GDMA),
-        # Pins follow the family flags, not the -m file name.
         (INKLING_CACHE_CMD, {}, None),
         (INKLING_CACHE_CMD, {"qwen4": True}, QWEN4),
         (QWEN4_CMD, {"inkling2": True}, IDMA),
@@ -604,7 +603,6 @@ def test_is_inkling2_model_helper():
 
 
 def _pin_log_prefixes():
-    """The prefixes the "CUDA pins:" log line keeps, read from the launch code."""
     src = Path(lc.__file__).read_text(encoding = "utf-8")
     i = src.index('"CUDA pins: %s."')
     start = src.index("k.startswith(", i) + len("k.startswith(")
