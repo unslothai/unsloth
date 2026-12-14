@@ -7100,7 +7100,7 @@ def _place_text_encoder(
                 logger = logger,
                 rocm_only = True,
             )
-    except Exception as exc:  # noqa: BLE001 - optimisation only, stock Conv3d stays
+    except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
