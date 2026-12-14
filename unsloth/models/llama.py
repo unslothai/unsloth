@@ -460,9 +460,7 @@ def _decode_default_position_ids(past_key_values, input_ids, attention_mask):
         pos = attention_mask.long().cumsum(-1) - 1
         pos.masked_fill_(attention_mask == 0, 1)
         return pos[:, -1:].to(input_ids.device)
-    return torch.full(
-        (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
-    )
+    return torch.full((input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device)
 
 
 def _slice_position_ids(position_ids, seq_length):
