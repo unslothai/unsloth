@@ -17,6 +17,8 @@ export interface Preset {
   name: string;
   params: InferenceParams;
   loadConfig?: PresetLoadConfig;
+  avatarDataUrl?: string;
+  displayName?: string;
 }
 
 export type PresetOwnedParams = Pick<
@@ -144,6 +146,10 @@ export function normalizeCustomPresets(presets: Preset[]): Preset[] {
         name,
         params: preset.params,
         ...(preset.loadConfig ? { loadConfig: preset.loadConfig } : {}),
+        ...(preset.avatarDataUrl
+          ? { avatarDataUrl: preset.avatarDataUrl }
+          : {}),
+        ...(preset.displayName ? { displayName: preset.displayName } : {}),
       };
     })
     .filter((preset): preset is Preset => preset !== null);

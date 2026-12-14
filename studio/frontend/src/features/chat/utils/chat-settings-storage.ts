@@ -191,6 +191,15 @@ function sanitizeInferenceParamsByModel(
 
 function toFullPreset(preset: PersistedChatPreset): Preset {
   const loadConfig = normalizePresetLoadConfig(preset.loadConfig);
+  const avatarDataUrl =
+    typeof preset.avatarDataUrl === "string" &&
+    preset.avatarDataUrl.startsWith("data:image/")
+      ? preset.avatarDataUrl
+      : undefined;
+  const displayName =
+    typeof preset.displayName === "string" && preset.displayName.trim()
+      ? preset.displayName.trim()
+      : undefined;
   return {
     name: preset.name,
     params: {
@@ -199,6 +208,8 @@ function toFullPreset(preset: PersistedChatPreset): Preset {
       checkpoint: defaultInferenceParams.checkpoint,
     },
     ...(loadConfig ? { loadConfig } : {}),
+    ...(avatarDataUrl ? { avatarDataUrl } : {}),
+    ...(displayName ? { displayName } : {}),
   };
 }
 
@@ -215,10 +226,21 @@ function sanitizeCustomPresets(
       if (!name) return null;
       const params = sanitizeInferenceParams(item.params);
       const loadConfig = normalizePresetLoadConfig(item.loadConfig);
+      const avatarDataUrl =
+        typeof item.avatarDataUrl === "string" &&
+        item.avatarDataUrl.startsWith("data:image/")
+          ? item.avatarDataUrl
+          : undefined;
+      const displayName =
+        typeof item.displayName === "string" && item.displayName.trim()
+          ? item.displayName.trim()
+          : undefined;
       return {
         name,
         params: params ?? {},
         ...(loadConfig ? { loadConfig } : {}),
+        ...(avatarDataUrl ? { avatarDataUrl } : {}),
+        ...(displayName ? { displayName } : {}),
       };
     })
     .filter((preset): preset is PersistedChatPreset => preset !== null);
@@ -229,6 +251,8 @@ function sanitizeCustomPresets(
       name: preset.name,
       params: presets[index]?.params ?? {},
       ...(preset.loadConfig ? { loadConfig: preset.loadConfig } : {}),
+      ...(preset.avatarDataUrl ? { avatarDataUrl: preset.avatarDataUrl } : {}),
+      ...(preset.displayName ? { displayName: preset.displayName } : {}),
     }),
   );
 }
