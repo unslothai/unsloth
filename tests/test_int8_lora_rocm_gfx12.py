@@ -352,8 +352,6 @@ def _lora_operands(
 
 
 def test_rdna4_runs_the_lora_term_in_the_int8_epilogue(monkeypatch):
-    # The base GEMMs stay on torch._int_mm, but the forward and input-gradient LoRA terms take the fused Triton
-    # epilogue kernels instead of a separate LoRA GEMM.
     _amd(monkeypatch, "gfx1201", (12, 0))
     xq, XA, Bt, dY, L, Rm = _lora_operands()
     assert i8._arch(torch.device("cuda", 0)).cublas

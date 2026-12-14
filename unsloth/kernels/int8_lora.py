@@ -126,8 +126,6 @@ _SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 # 0 turns ROCm off. Other AMD GPUs stay off: gfx1151 measured slower than bf16 (see the recipe's rocm gate).
 _ROCM_INT8 = os.environ.get("UNSLOTH_INT8_LORA_ROCM", "1") != "0"
 _ROCM = is_rocm_torch(torch)
-# AMD RDNA4: the LoRA term in the epilogue of a Triton int8 GEMM (forward and input gradient) instead of
-# torch._int_mm plus a separate LoRA GEMM. 0 keeps the torch._int_mm route for those calls too.
 _ROCM_FUSED_LORA = os.environ.get("UNSLOTH_INT8_LORA_ROCM_FUSED", "1") != "0"
 
 
@@ -193,16 +191,13 @@ def _arch_for(cap) -> _Arch:
 _ARCH = {}
 
 
-# ROCm: the base GEMMs on torch._int_mm, the rotation and quantization in the two-pass Triton kernel, one-pass row
-# quantization. The fused LoRA epilogue kernels use their own tiles: on an R9700 (gfx1201) these were the fastest of
-# a sweep over Qwen3-1.7B / 4B projections (forward 0.60x, input gradient 0.73x the torch._int_mm + LoRA GEMM time).
+# Tiles tuned on an R9700 (gfx1201) over Qwen3-1.7B/4B projections: fwd 0.60x, dgrad 0.73x of the torch._int_mm + LoRA GEMM.
 _ROCM_TILE = (128, 128, 128, 8, 8, 2)
 _ROCM_DGRAD_TILE = (128, 128, 8, 8, 2)
 _ROCM_ARCH = _Arch((False, _ROCM_DGRAD_TILE, True, False, True))
 
 
 def _fused_epilogue_arch(device) -> bool:
-    """True when the LoRA term may run in a Triton int8 GEMM epilogue on this device."""
     arch = _arch(device)
     return not arch.cublas or (_ROCM and _ROCM_FUSED_LORA)
 
