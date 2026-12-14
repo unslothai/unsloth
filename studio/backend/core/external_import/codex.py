@@ -41,6 +41,11 @@ _META: dict[Path, dict] = {}
 _BY_ROLLOUT_ID: dict[Path, dict[str, Path]] = {}
 _NAMES: dict[Path, dict[str, list[str]]] = {}
 _NAMES_TAIL_BYTES = 8 << 20
+_SHELL = re.compile(
+    r"<user_shell_command>\n<command>\n(.*?)\n</command>\n<result>\nExit code: (-?\d+)\n"
+    r"(?:.*?\n)?Output:\n(.*)\n</result>\n</user_shell_command>",
+    re.S,
+)
 
 
 def _meta(path: Path) -> dict:
@@ -229,6 +234,15 @@ def _turn(text: str, images: list[str]) -> list[dict]:
     )
 
 
+def _shell(record: str) -> str:
+    match = _SHELL.fullmatch(record.strip())
+    if match is None:
+        return record
+    command, code, output = match.groups()
+    text = f"!{command}" + (f"\n\n{output.strip(chr(10))}" if output.strip() else "")
+    return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
     revision = session_id_of(path)
@@ -239,6 +253,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     images: list[str] = []
     pictured: set[str] = set()
     made: set[str] = set()
+    shells: set[str] = set()
     ends = [0]
     drawn = [0]
     for position, (origin, ordinal, line) in enumerate(_records(path)):
@@ -251,16 +266,20 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         message_id = stable_id("codex", session_id, origin, str(ordinal), length = 16)
         item = payload.get("item") if kind == ("event_msg", "item_completed") else None
         if kind == ("response_item", "message") and payload.get("role") == "user":
-            # The image bytes are only here; the turn's event that follows names just a path.
-            images = [
-                str(part["image_url"])
-                for part in payload.get("content") or []
-                if isinstance(part, dict)
-                and part.get("type") == "input_image"
-                and str(part.get("image_url") or "").startswith("data:image/")
-            ]
-            continue
-        if kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
+            content = [part for part in payload.get("content") or [] if isinstance(part, dict)]
+            text = "".join(str(part.get("text") or "") for part in content)
+            if not text.startswith("<user_shell_command>"):
+                # The image bytes are only here; the turn's event that follows names just a path.
+                images = [
+                    str(part["image_url"])
+                    for part in content
+                    if part.get("type") == "input_image"
+                    and str(part.get("image_url") or "").startswith("data:image/")
+                ]
+                continue
+            role, parts = "user", _turn(_shell(text), [])
+            shells.add(message_id)
+        elif kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
             role = "user" if payload["type"] == "user_message" else "assistant"
             attached = payload.get("images") or payload.get("local_images")
             parts = _turn(str(payload.get("message") or ""), images if attached else [])
@@ -336,8 +355,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     base = revision.partition(":")[0]
     # An ":images" mark predates generated images.
     earlier = {revision: ends, f"{base}:images": drawn} if made else {revision: ends}
-    fallback = title_from(first_user_text(messages), "Codex session")
+    prompts = [m for m in messages if m["id"] not in shells]
+    fallback = title_from(first_user_text(prompts) or first_user_text(messages), "Codex session")
     names = [title_from(name, "") for name in _thread_names(_home_of(path)).get(session_id, [])]
+    tag = "shell" if shells else "generated" if made else "images" if pictured else ""
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
@@ -346,10 +367,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
-        revision = f"{base}:generated" if made else f"{base}:images" if pictured else revision,
+        revision = f"{base}:{tag}" if tag else revision,
         inherited = inherited,
-        reread = frozenset(reread | pictured),
-        earlier = earlier if pictured else {},
+        # Every reader before ":shell" skipped exactly the `!` commands.
+        reread = frozenset(shells or reread | pictured),
+        earlier = earlier if pictured and not shells else {},
     )
 
 
