@@ -192,7 +192,7 @@ test("a scroll inside a dialog pauses it with the standing glass; typing in a fi
   ctl.stop();
 });
 
-test("keys, presses and edits pause the standing glass and the surface they land in through the burst", () => {
+test("keys and edits pause the standing glass and the surface they land in through the burst", () => {
   const { doc, ctl, sidebar, frame, composer, float } = page();
   const field = new FakeElement(["field"]);
   composer.append(field);
@@ -208,8 +208,13 @@ test("keys, presses and edits pause the standing glass and the surface they land
   const button = new FakeElement();
   const dialog = new FakeElement(["surface"]).append(button);
   doc.body.append(dialog);
+  doc.fire("keydown", button);
+  assert.deepEqual(moving(dialog, sidebar, composer), [true, true, true], "a key in a dialog pauses the dialog too");
+  tick(motion.SETTLE_MS);
+  // Swapping the glass to its fill and back costs more than the frame or two a click draws.
+  assert.ok(!motion.INTERACTION_EVENTS.includes("pointerdown" as never), "a press pauses no glass");
   doc.fire("pointerdown", button);
-  assert.deepEqual(moving(dialog, sidebar, composer), [true, true, true], "a press in a dialog pauses the dialog too");
+  assert.deepEqual(moving(dialog, sidebar, composer), [false, false, false], "a press alone leaves every blur on");
   doc.fire("keydown", doc);
   ctl.stop();
 });
