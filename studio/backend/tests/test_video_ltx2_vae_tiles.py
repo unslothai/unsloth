@@ -494,3 +494,11 @@ def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch
     monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: True)
     assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+
+def test_band_pricing_counts_last_band_beside_full_clip_output():
+    # _decode_bands keeps the last fp32 band on the card while the full clip is assembled in decoder precision.
+    band, peak = vt._band_accum_and_handoff(1, 241, 34, 60, 34, 19, 32, 2)
+    full = 2 * 3 * 241 * 34 * 32 * 60 * 32
+    assert band == 4 * 3 * 241 * 34 * 32 * 19 * 32
+    assert peak >= band + full
