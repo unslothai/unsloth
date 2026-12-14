@@ -3,11 +3,19 @@
 
 import asyncio
 
+import pytest
 from starlette.responses import StreamingResponse
 
 from state import resumable_streams
 
 OWNER = ("acct", "alice")
+
+
+@pytest.fixture(autouse = True)
+def _fresh_registry(monkeypatch):
+    # Ids repeat across tests and finished streams are kept for minutes, so each test starts empty.
+    monkeypatch.setattr(resumable_streams, "_STREAMS", {})
+    monkeypatch.setattr(resumable_streams, "_STOPPED_EARLY", {})
 
 
 def _id(ch: str) -> str:
