@@ -4039,25 +4039,20 @@ html[data-chat-font] .aui-root {
 		box-shadow: 0 4px 14px var(--background);
 	}
 
-	/* Composer "+" panel: 13px text, 31px pill rows, 18px icons, 18px corners, 8px gutter. */
 	.composer-plus-menu {
 		--plus-s: var(--ui-space-scale, 1);
-		/* The composer buttons' size ("Approve for me", Search), so the two follow the text-size setting together. */
+		/* The composer buttons' size, so both follow the text-size setting. */
 		--plus-font: var(--text-ui-14);
 	}
 	.unsloth-plus-menu.composer-plus-menu[data-slot] {
-		/* A touch under the composer's own corner. */
 		border-radius: calc(var(--plus-radius, calc(28px * var(--plus-s))) - 6px * var(--plus-s)) !important;
 		padding: 0 calc(8px * var(--plus-s));
-		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
 		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(374px * var(--plus-s)));
-		/* A 1px rim, about 8% ink. */
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
-	/* The panel sits a step darker than the composer: 70% of the way from the page to the composer. */
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
 		border-color: rgb(255 255 255 / 0.08) !important;
@@ -4074,7 +4069,6 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
 		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
 	}
-	/* The keyboard highlight while the caret stays in the composer. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"])[data-plus-active] {
 		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
 	}
@@ -4084,60 +4078,50 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
 		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
 	}
-	/* Customize sits over the rows, so its hover is solid: a step lighter (dark) or darker (light). */
+	/* Solid, since the button sits over the rows. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]) {
 		background-color: color-mix(in oklab, var(--foreground) 13%, var(--plus-bg)) !important;
 	}
-	/* The leading icon only; ticks and chevrons keep their own size. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
 		width: calc(18px * var(--plus-s)) !important;
 		height: calc(18px * var(--plus-s)) !important;
 	}
-	/* Light labels and icons a step off black (full black read too heavy); hover still goes full. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary):not(:hover, :focus, [data-highlighted], [data-state="open"]),
 	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
 		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
 	}
-	/* Dark inks: label and icon at 74%, full on hover; description 37%, 53% on hover. */
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
 		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
 	}
-	/* Rows sit flush rather than 2px apart like other menus. */
 	.unsloth-plus-menu.composer-plus-menu :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
 		margin-block: 0;
 	}
-	/* Headings stay put while their rows scroll under them; the next one slides over. */
 	.unsloth-plus-menu.composer-plus-menu .plus-menu-section {
 		position: sticky;
 		top: calc(-3px * var(--plus-s));
 		z-index: 1;
 		background-color: inherit;
 		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
-		/* A pixel under the rows; the line height stays the rows', so spacing is unchanged. */
 		font-size: calc(var(--plus-font) - 1px * var(--plus-s));
 		line-height: calc(var(--plus-font) * 18 / 13);
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
 	}
-	/* Top inset as the section headings', so it sits where "Add" would. */
 	.plus-menu-empty {
 		padding: calc(10px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(6px * var(--plus-s, 1));
 		font-size: var(--plus-font);
 		line-height: calc(var(--plus-font) * 18 / 13);
 		color: var(--muted-foreground);
 	}
-	/* Submenu rows end at their text: the chevron (and Enhance prompt's New tag) follow it, not the edge. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] .plus-item-text {
 		flex: 0 1 auto;
 	}
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > :is(svg:last-child, .ml-auto) {
 		margin-left: 0;
 	}
-	/* The chevron's glyph sits mid-box: pulled in so it is 12px past the words, not 18.5. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > svg:last-child {
 		margin-left: calc(-6.5px * var(--plus-s));
 	}
-	/* A stuck heading fades the rows scrolling under it. */
 	.composer-plus-menu {
 		--plus-bg: var(--popover);
 	}
@@ -4180,7 +4164,6 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) .plus-item-desc {
 		color: color-mix(in oklab, var(--popover-foreground) 53%, transparent) !important;
 	}
-	/* The shortcut chip: 15px tall, 12px medium text at the label's ink, on a faint wash. */
 	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		display: inline-flex;
 		flex-shrink: 0;
@@ -4200,21 +4183,17 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
 	}
-	/* The panel's submenus: pill hovers like the panel's rows, and a shadow in the panel's own colour. */
 	.unsloth-plus-menu.sidebar-row-menu.plus-sub:not(.plus-sub-rect) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
 		border-radius: 9999px;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
-		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
 		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
 		box-shadow: 0 0 16px 0 color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
-	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) > svg:last-child {
 		color: var(--popover-foreground) !important;
 	}
-	/* The hint line: muted, in line with the section labels, the last thing in the list. */
 	.plus-menu-footer {
 		margin-inline: calc(-8px * var(--plus-s, 1));
 		padding: calc(9px * var(--plus-s, 1)) calc(18px * var(--plus-s, 1)) calc(13px * var(--plus-s, 1));
@@ -5595,16 +5574,14 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		transparent
 	);
 }
-/* The + panel: its 3px top inset moves in here (a stuck heading would show rows through the 8px
-   bleed), and only the bottom fades, only while rows sit below it. */
+/* Top inset here, not on the panel: a stuck heading would show rows through the bleed. */
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
 	margin-top: 0;
 	padding-top: calc(3px * var(--ui-space-scale, 1));
 	background-color: inherit;
 	mask-image: none;
 }
-/* Pinned to the panel's bottom edge with no height of its own: the more-below fade (an overlay, so
-   the corner button is not faded with the rows) and the Customize button. */
+/* An overlay, so the corner button is not faded with the rows. */
 .composer-plus-menu .plus-menu-dock {
 	position: sticky;
 	bottom: 0;
@@ -5617,7 +5594,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
 	height: calc(24px * var(--ui-space-scale, 1));
-	/* Rows ease out over 20px, then a solid 4px of panel above the edge. */
 	background: linear-gradient(
 		to bottom,
 		transparent 0,
@@ -5633,11 +5609,10 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	);
 	pointer-events: none;
 }
-/* A custom order has no headings, so the first row takes the inset a heading would give it. */
+/* No heading on top: the first row takes the inset a heading would give it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-flat] > [data-slot="dropdown-menu-viewport"] {
 	padding-top: calc(8px * var(--ui-space-scale, 1));
 }
-/* Settings can drop the line after each name, on-state "Turn … off" included. */
 .unsloth-plus-menu.composer-plus-menu[data-plus-plain] .plus-item-desc {
 	display: none;
 }
@@ -5663,8 +5638,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-/* The scrollbar: a 6px pill, 10px in from the panel's edge and 11px clear of its ends, always
-   shown, counting the panel's 1px border. The bar is 15px with a transparent 9px right border. */
+/* A 6px thumb 10px in from the edge: a 15px bar with a transparent 9px right border. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }

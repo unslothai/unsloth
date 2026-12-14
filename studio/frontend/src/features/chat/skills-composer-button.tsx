@@ -36,8 +36,7 @@ export function useSkillsSwitch(): [boolean, (on: boolean) => void] {
   return [skillsSwitchedOn(on, enabledCount), setOn];
 }
 
-/** The Skills dropdown's rows, shared by the composer pill and the + panel's Skills submenu.
- *  `onEnable` runs when a skill is switched on, so the + panel can turn Skills on with it. */
+/** `onEnable` lets the + panel turn Skills on along with a skill. */
 export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; onEnable?: () => void }) {
   const t = useT();
   const { skills } = useSkillsCatalog();

@@ -222,8 +222,6 @@ function HeadingRow({
   );
 }
 
-/** The "+" menu as it shows, headings included: every row and heading drags anywhere, each item
- *  keeps its switch, and a heading can be renamed or removed. */
 export function ChatMenuOrderList({
   items,
 }: { items: Partial<Record<PlusMenuItemId, ItemMeta>> }) {
@@ -318,7 +316,6 @@ export function ChatMenuOrderList({
   );
 }
 
-/** How the "+" menu looks: the line after each name, and its width as a share of the composer's. */
 export function PlusMenuLookRows() {
   const t = useT();
   const showDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);

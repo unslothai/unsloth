@@ -12,8 +12,7 @@ import { SkillsMenuBody, useSkillsSwitch } from "./skills-composer-button";
 
 const SUB_WIDTH = "w-[calc(232px*var(--ui-space-scale,1))]";
 
-/** The + panel's Skills row: the composer pill's Skills menu, as a submenu. Its dialog lives with
- *  the host, outside the panel, which unmounts on close. */
+/** Its dialog lives with the host: the panel unmounts on close. */
 export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
   return (
@@ -30,8 +29,6 @@ export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
   );
 }
 
-/** The + panel's MCP row: the composer pill's MCP menu, as a submenu. `mcp` comes from the host so
- *  its setup dialogs outlive the panel. */
 export function PlusMcpSubmenu({
   mcp,
   onClose,

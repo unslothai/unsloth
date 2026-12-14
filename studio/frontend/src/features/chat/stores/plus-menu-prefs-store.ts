@@ -27,7 +27,6 @@ export type PlusMenuItemId =
   | "characters"
   | "assistants";
 
-/** A section heading's slot in the menu; the built-in ones are below, the user can add more. */
 export type PlusMenuHeadingId = `heading:${string}`;
 export type PlusMenuEntry = PlusMenuItemId | PlusMenuHeadingId;
 
@@ -47,16 +46,13 @@ export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, s
   return labels[id] || PLUS_MENU_HEADINGS[id] || "Section";
 }
 
-// The order before headings joined it, which held the movable items only.
 const LEGACY_ORDER: PlusMenuItemId[] = [
   "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
   "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
-// Rows that only existed outside the saved order before headings joined it.
 const CORE_ITEMS: PlusMenuItemId[] = ["addFiles", "library", "webSearch", "tools"];
 
-// Default layout, headings included; Settings > Chat lets the user rearrange all of it.
 export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "heading:add",
   "addFiles",
@@ -82,7 +78,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "exportChat",
 ];
 
-// The first headed layout: a menu still on it moves to the one above, a rearranged one stays.
+// A menu still on the first headed default moves to the current one.
 const HEADED_V1_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
   "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
@@ -92,7 +88,6 @@ const HEADED_V1_ORDER: PlusMenuEntry[] = [
 
 export const PLUS_MENU_ITEMS = PLUS_MENU_ORDER.filter((entry): entry is PlusMenuItemId => !isPlusMenuHeading(entry));
 
-// A pin is whether the item shows in the + menu at all; every item shows until switched off.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   addFiles: true,
   library: true,
@@ -143,7 +138,6 @@ const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = {
   exportChat: false, characters: false,
 };
 
-// The v2 order (MCP up front, Computer use under More): an order still on it moves to the panel's.
 const V2_ORDER: PlusMenuItemId[] = [
   "deepResearch", "chatWithFiles", "browserUse", "mcp", "computerUse", "skills", "memory",
   "enhancePrompt", "savedPrompts", "compareChat", "projects", "characters", "exportChat",
@@ -160,8 +154,6 @@ export function migrateV1Defaults<T extends { pins?: Partial<Record<string, bool
   return { ...saved, pins: { ...pins, computerUse: false, mcp: true }, order: [...PLUS_MENU_ORDER] };
 }
 
-/** Saved v2 prefs: an order still on the v2 default takes the panel's; a reordered one stays. The
- *  panel lists every item, so pins no longer place anything and are left as saved. */
 export function migrateV2Order<T extends { order?: unknown }>(saved: T): T {
   if (!Array.isArray(saved.order)) return saved;
   const order = saved.order.filter((id) => V2_ORDER.includes(id));
@@ -170,13 +162,11 @@ export function migrateV2Order<T extends { order?: unknown }>(saved: T): T {
   return { ...saved, order: [...PLUS_MENU_ORDER] };
 }
 
-/** Saved v3 pins placed items in "More" (off) or on top (on); they now hide an item, so all turn on. */
 export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>> }>(saved: T): T {
   if (!saved.pins || Object.values(saved.pins).every((on) => on !== false)) return saved;
   return { ...saved, pins: { ...DEFAULT_PINS } };
 }
 
-/** Every older layout, oldest first. */
 export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(
   saved: T,
 ): T {
@@ -186,9 +176,7 @@ export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, 
 /** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
 export const PLUS_MENU_LAYOUT = 4;
 
-/** Drops unknown ids; items missing from an older save go after their default predecessor. A
- *  removed heading stays removed. An order saved before headings were in it (movable items only)
- *  keeps its arrangement inside the default layout. */
+/** A removed heading stays removed; an order from before headings keeps its arrangement. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
   const known = new Set<string>(PLUS_MENU_ITEMS);
   let entries: unknown[] = Array.isArray(saved) ? saved : [...PLUS_MENU_ORDER];
@@ -196,7 +184,7 @@ export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
   if (legacy) {
     const items = entries.filter((e, i): e is PlusMenuItemId => known.has(e as string) && entries.indexOf(e) === i);
     const untouched = items.every((id, i) => id === LEGACY_ORDER.filter((v) => items.includes(v))[i]);
-    // A rearranged one showed as one list under the fixed rows, without headings: it stays that way.
+    // A rearranged pre-heading order was one flat list, and stays one.
     entries = untouched ? [...PLUS_MENU_ORDER] : [...CORE_ITEMS, ...items];
   }
   const order: PlusMenuEntry[] = [];
@@ -217,7 +205,6 @@ export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
   return order;
 }
 
-/** `order` with the entries named in `next` rearranged to its order, every other one left in place. */
 export function reorderPlusSection<T extends string>(order: readonly T[], next: readonly T[]): T[] {
   const moved = new Set(next);
   let at = 0;
@@ -240,8 +227,7 @@ export interface PlusMenuGroup {
   items: PlusMenuItemId[];
 }
 
-/** The layout cut at its headings; items before the first one form a group without a heading.
- *  `projectsLast` (anywhere but a new chat) drops Projects to the very bottom: it only starts chats. */
+/** `projectsLast` (anywhere but a new chat) drops Projects to the bottom. */
 export function plusMenuGroups(
   order: readonly PlusMenuEntry[],
   { projectsLast = false }: { projectsLast?: boolean } = {},
@@ -255,7 +241,6 @@ export function plusMenuGroups(
   return groups;
 }
 
-/** The panel's width as a share of the composer's; under 40% the rows' labels no longer fit. */
 export const PLUS_MENU_WIDTH = { min: 40, max: 100, default: 100 } as const;
 
 export function clampPlusMenuWidth(value: unknown): number {
@@ -281,15 +266,12 @@ export interface PlusMenuPrefsState {
   togglePin: (id: PlusMenuItemId) => void;
   order: PlusMenuEntry[];
   setOrder: (order: PlusMenuEntry[]) => void;
-  /** Renamed headings; a built-in one missing here shows its default name. */
   headingLabels: Record<string, string>;
   renameHeading: (id: PlusMenuHeadingId, label: string) => void;
   removeHeading: (id: PlusMenuHeadingId) => void;
   addHeading: () => void;
-  /** The short line after each item's name. */
   showDescriptions: boolean;
   setShowDescriptions: (on: boolean) => void;
-  /** Percent of the composer's width, 40 to 100. */
   widthPercent: number;
   setWidthPercent: (percent: number) => void;
   /** Default order and pins; saved prompt and list pins are kept. */
@@ -319,7 +301,6 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         set((state) => {
           const next = { ...state.headingLabels };
           const name = label.trim().slice(0, PLUS_MENU_HEADING_MAX);
-          // A built-in heading cleared or set back to its name is just the default again.
           if (!name || name === PLUS_MENU_HEADINGS[id]) delete next[id];
           else next[id] = name;
           return { headingLabels: next };

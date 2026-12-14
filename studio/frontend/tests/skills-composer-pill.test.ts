@@ -37,7 +37,6 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   assert.equal(skillsSwitchedOn(true, 0), true);
   assert.equal(skillsSwitchedOn(false, 2), false);
   assert.match(PILL, /role="button"[\s\S]*?setSkillsOn\(false\);[\s\S]*?<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/);
-  // The + panel's Skills row shows the pill's own menu body; switching a skill on there turns Skills on.
   const submenu = await read("../src/features/chat/plus-menu-submenus.tsx");
   assert.match(submenu, /<SkillsMenuBody onManage=\{onManage\} onEnable=\{\(\) => setSkillsOn\(true\)\} \/>/);
   assert.match(PILL, /<SkillsMenuBody\s+onManage=/);
