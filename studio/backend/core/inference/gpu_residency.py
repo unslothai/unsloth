@@ -322,9 +322,7 @@ def _planned_root_text_encoder_files(
             else resolve_diffusion_device_target()
         )
         with _cache_only_scope(True):
-            sources = te_prequant_sources_for_base(
-                fam, base, te_quant_mode = planned, target = target
-            )
+            sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
         source = sources.get("text_encoder") if isinstance(sources, dict) else None
         if source is None:
             return {}
@@ -528,9 +526,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         # A partial download would be priced as the whole pipeline.
         prequant = 0
         root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
-        if not any(
-            _pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs
-        ):
+        if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs)
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
