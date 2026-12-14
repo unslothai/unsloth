@@ -6113,11 +6113,18 @@ def _base_state_items_of(base, dtype, resident):
     for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
-        # modules_to_save / trainable-token wrappers: the base is `original_module`; the trained copies are the
-        # adapter's, which the merge reads from the model.
-        if ".modules_to_save." in key or ".token_adapter." in key:
+        # Base weights live at original_module (modules_to_save) or token_adapter.base_layer; renames below strip those.
+        if (
+            ".modules_to_save." in key
+            or ".trainable_tokens_delta" in key
+            or ".trainable_tokens_original" in key
+        ):
             continue
-        name = key.replace(".base_layer", "").replace(".original_module", "")
+        name = (
+            key.replace(".token_adapter", "")
+            .replace(".base_layer", "")
+            .replace(".original_module", "")
+        )
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
