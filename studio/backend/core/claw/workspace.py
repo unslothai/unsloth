@@ -31,6 +31,8 @@ PERSONA_FILES: tuple[tuple[str, int], ...] = (
 MEMORY_FILE = "MEMORY.md"
 MEMORY_CAP = 8192
 HISTORY_FILE = "HISTORY.md"
+# Handoff notes kept: the chat prompt shows them all, so an older one would never be read.
+HISTORY_KEEP = 5
 HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
@@ -160,31 +162,61 @@ def _append_under(path: Path, heading: str, lines: list[str]) -> None:
     _write_private(path, text)
 
 
-def remember(fact: str, now: Optional[datetime] = None) -> str:
-    """Append a fact under MEMORY.md `## Inbox`: 'added', 'known' (already there) or 'full'.
+def remember(
+    fact: str,
+    replaces: str = "",
+    now: Optional[datetime] = None,
+) -> str:
+    """Add a fact under MEMORY.md `## Inbox`; with `replaces` (text from one line of the file),
+    put it in that line's place, or delete the line when `fact` is empty. Returns 'added',
+    'known', 'replaced', 'removed', 'missing' (not exactly one line contains `replaces`) or 'full'.
 
     Every chat prompt shows the whole file, up to MEMORY_CAP. A fact that would not fit is refused
-    rather than hidden past the cap, as Studio's own memory refuses when full."""
+    rather than hidden past the cap, and the model makes room by replacing or removing a line."""
     # A model copying the file's format adds the date this line adds.
     fact = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)$", "", " ".join((fact or "").split()))
     path = home() / MEMORY_FILE
-    existing = path.read_text(encoding = "utf-8") if path.exists() else ""
-    if fact and f"- {fact}" in existing:
+    existing = path.read_text(encoding = "utf-8") if path.exists() else TEMPLATES[MEMORY_FILE]
+    line = f"- {fact} ({(now or datetime.now()).strftime('%Y-%m-%d')})" if fact else ""
+    if replaces.strip():
+        lines = existing.splitlines()
+        found = [
+            n
+            for n, text in enumerate(lines)
+            if replaces.strip() in text and not text.lstrip().startswith("#")
+        ]
+        if len(found) != 1:
+            return "missing"
+        lines[found[0] : found[0] + 1] = [line] if line else []
+        text = "\n".join(lines) + "\n"
+        if len(text.encode("utf-8")) > MEMORY_CAP:
+            return "full"
+        _write_private(path, text)
+        return "replaced" if line else "removed"
+    if f"- {fact}" in existing:
         return "known"
-    line = f"- {fact} ({(now or datetime.now()).strftime('%Y-%m-%d')})"
     if len(existing.encode("utf-8")) + len(line.encode("utf-8")) + 2 > MEMORY_CAP:
         return "full"
     _append_under(path, "Inbox", [line])
     return "added"
 
 
+def history_entries() -> list[str]:
+    try:
+        text = (home() / HISTORY_FILE).read_text(encoding = "utf-8")
+    except OSError:
+        return []
+    return [
+        block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()[:1] not in ("", "#")
+    ]
+
+
 def append_history(entry: str) -> None:
-    path = home() / HISTORY_FILE
+    """Add a conversation's handoff note to HISTORY.md, keeping the newest HISTORY_KEEP."""
     entry = entry.strip()
-    if not entry:
-        return
-    previous = path.read_text(encoding = "utf-8") if path.exists() else "# History\n"
-    _write_private(path, previous.rstrip("\n") + "\n\n" + entry + "\n")
+    if entry:
+        kept = [*history_entries(), entry][-HISTORY_KEEP:]
+        _write_private(home() / HISTORY_FILE, "# History\n\n" + "\n\n".join(kept) + "\n")
 
 
 # --- heartbeat ---------------------------------------------------------------------------------

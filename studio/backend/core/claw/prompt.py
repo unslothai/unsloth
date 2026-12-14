@@ -75,9 +75,7 @@ def system_prompt(kind: str, access: str, tz: str, workspace_dir: Optional[str])
         from core.claw.memory import recent_history
         history = recent_history()
         if history:
-            blocks.append(
-                "# Earlier conversation (summaries; older turns are no longer shown)\n" + history
-            )
+            blocks.append("# Previous conversations (handoff notes, oldest first)\n" + history)
     return "\n\n".join(blocks)
 
 

@@ -87,9 +87,13 @@ SEND_FILE = _fn(
 REMEMBER = _fn(
     "remember",
     "Save one durable fact or standing preference about the owner or their projects to long-term "
-    "memory, as one short sentence. Use it when the owner asks you to remember something or states "
-    "a lasting preference.",
-    {"fact": {"type": "string"}},
+    "memory (MEMORY.md, shown in every chat), as one short sentence. Use it when the owner asks you "
+    "to remember something or states a lasting preference. To correct or drop an outdated line, "
+    "pass `replaces` with text from that line; an empty `fact` removes it.",
+    {
+        "fact": {"type": "string"},
+        "replaces": {"type": "string", "description": "Text from the one line this fact replaces"},
+    },
     ["fact"],
 )
 JOB = _fn(
@@ -357,19 +361,20 @@ def _remember(args: dict) -> str:
     from core.claw import workspace
 
     fact = str(_first(args, "fact", "text", "memory", "content", "note") or "").strip()
-    if not fact:
+    replaces = str(args.get("replaces") or "").strip()
+    if not fact and not replaces:
         return "Error: fact is required."
     if len(fact) > 500:
         return "Error: keep a memory under 500 characters; save one fact per call."
-    result = workspace.remember(fact)
-    if result == "known":
-        return "Already in memory."
-    if result == "full":
-        return (
-            f"Not saved: MEMORY.md is full ({workspace.MEMORY_CAP // 1024} KB). Tell the owner, "
-            "who can prune it; you cannot edit it."
-        )
-    return "Saved to memory."
+    return {
+        "added": "Saved to memory.",
+        "known": "Already in memory.",
+        "replaced": "Replaced in memory.",
+        "removed": "Removed from memory.",
+        "missing": "Error: not exactly one line of MEMORY.md contains `replaces`; quote more of it.",
+        "full": f"Not saved: MEMORY.md is full ({workspace.MEMORY_CAP // 1024} KB). Replace or "
+        "remove an outdated line with `replaces`, or ask the owner what can go.",
+    }[workspace.remember(fact, replaces)]
 
 
 def _bool(value: Any) -> bool:

@@ -20,7 +20,7 @@ import pytest_asyncio
 
 from core.claw import config as claw_config
 from core.claw import service as claw_service
-from core.claw import prompt, store, tools, workspace
+from core.claw import store, tools, workspace
 from core.claw.engine import TurnFailed, TurnResult
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID, FakeTelegram
 
@@ -1195,68 +1195,39 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_new_folds_the_whole_conversation_into_history(claw, monkeypatch):
-    """A conversation left with /new is read in full, one slice per summary when it is long, so
-    its first messages reach memory too. A slice that fails is retried without redoing the rest."""
+async def test_new_writes_one_handoff_note_and_a_compaction_writes_nothing(claw, monkeypatch):
+    """Inside a conversation Studio compacts and the claw writes no memory. /new writes one short
+    note from where the conversation ended, and never adds facts to MEMORY.md."""
     service, script, fake = claw
-    monkeypatch.setattr(claw_service, "SUMMARY_TOKENS", 400)  # 800 characters per summary
-    summaries = []
+    monkeypatch.setattr(claw_service, "SUMMARY_TOKENS", 400)  # 800 characters of transcript
+    notes = []
 
     def reply(messages, context, thread):
-        if context is None:  # a summary request
-            summaries.append(messages[-1]["content"])
-            if len(summaries) == 2:
-                return TurnFailed("busy", "the model is busy")
-            return "HISTORY: Took notes.\nFACTS:\n- none"
+        if context is None:  # the note request
+            notes.append(messages[-1]["content"])
+            return "Took notes 0 to 3; nothing is open."
         return "ok"
 
     script.reply = reply
+    memory_file = workspace.home() / workspace.MEMORY_FILE
+    before = memory_file.read_text()
+    # Every turn reports a compaction Studio started: nothing for the claw to write.
+    script.replay = {"contextTruncation": {"fits": True, "checkpoint_started": True}}
     for n in range(4):
         seq = len(fake.sent)
         fake.inject_text(f"note {n}: " + "detail " * 60)
         await _sent(fake, seq)
+    await asyncio.sleep(0.3)
+    assert notes == [] and not workspace.history_entries()
     seq = len(fake.sent)
     fake.inject_text("/new")
     await _sent(fake, seq)
     deadline = time.time() + 10
-    while time.time() < deadline and len(summaries) < 2:
-        await asyncio.sleep(0.05)
-    seq = len(fake.sent)
-    fake.inject_text("next")  # an answered turn retries the fold
-    await _sent(fake, seq)
     while time.time() < deadline and store.get_state(claw_service.PENDING_KEY):
         await asyncio.sleep(0.05)
-    assert not store.get_state(claw_service.PENDING_KEY)
-    folded = [text for n, text in enumerate(summaries) if n != 1]
-    for n in range(4):
-        assert sum(f"note {n}:" in text for text in folded) == 1
-    history = (workspace.home() / workspace.HISTORY_FILE).read_text()
-    assert history.count("\n[") == len(folded) > 2
-
-
-@pytest.mark.asyncio
-async def test_what_studio_compacts_away_goes_to_memory(claw):
-    """A reply on which Studio started a new compaction epoch folds the conversation into memory,
-    as /new does: the turns the model stops seeing stay in its prompt as summary and facts."""
-    service, script, fake = claw
-    script.reply = lambda messages, context, thread: (
-        "HISTORY: Talked about the beagle Biscuit.\nFACTS:\n- none" if context is None else "ok"
-    )
-    fake.inject_text("My dog Biscuit is a beagle.")
-    await _sent(fake, 0)
-    assert not any(call["kind"] is None for call in script.calls)
-    script.replay = {"contextTruncation": {"fits": True, "checkpoint_started": True}}
-    seq = len(fake.sent)
-    fake.inject_text("and he is three")
-    await _sent(fake, seq)
-    history = workspace.home() / workspace.HISTORY_FILE
-    deadline = time.time() + 10
-    while time.time() < deadline and not history.exists():
-        await asyncio.sleep(0.05)
-    summary = next(call for call in script.calls if call["kind"] is None)
-    assert "My dog Biscuit is a beagle." in summary["messages"][-1]["content"]
-    assert "beagle Biscuit" in history.read_text()
-    assert "beagle Biscuit" in prompt.system_prompt("chat", "sandbox", "UTC", None)
+    assert len(notes) == 1 and "note 3:" in notes[0] and "note 0:" not in notes[0]
+    assert workspace.history_entries()[-1].endswith("Took notes 0 to 3; nothing is open.")
+    assert memory_file.read_text() == before
 
 
 @pytest.mark.asyncio
@@ -1327,9 +1298,9 @@ async def test_an_album_is_one_turn(claw, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_new_without_a_ready_model_folds_the_conversation_later(claw, monkeypatch):
-    """/new while the model is unloaded, then a summary that fails once: the old conversation
-    still reaches HISTORY.md, summarized, after the next answered turns."""
+async def test_new_without_a_ready_model_writes_the_note_later(claw, monkeypatch):
+    """/new while the model is unloaded, then a note request that fails once: the old
+    conversation still gets its HISTORY.md note, after the next answered turns."""
     service, script, fake = claw
     ready = {"now": True}
     real_state = claw_service.ClawService.model_state
@@ -1346,7 +1317,7 @@ async def test_new_without_a_ready_model_folds_the_conversation_later(claw, monk
             summaries.append(1)
             if len(summaries) == 1:
                 return TurnFailed("busy", "the model is busy")
-            return "HISTORY: Talked about the beagle Biscuit.\nFACTS:\n- none"
+            return "Talked about the beagle Biscuit."
         return "ok"
 
     script.reply = reply

@@ -282,16 +282,29 @@ def test_remember_appends_under_inbox_and_dedupes(ws):
             == "Already in memory."
         )
         assert tools.execute("remember", {"fact": "Lives near the coast. (2026-01-02)"})
+        # A correction replaces the line it names; an empty fact removes one.
+        assert (
+            tools.execute(
+                "remember", {"fact": "Lives in the mountains.", "replaces": "near the coast"}
+            )
+            == "Replaced in memory."
+        )
+        assert tools.execute("remember", {"fact": "x", "replaces": "nowhere"}).startswith("Error")
+        assert (
+            tools.execute("remember", {"fact": "", "replaces": "no emoji"})
+            == "Removed from memory."
+        )
     finally:
         tools.deactivate(token)
     text = (workspace.home() / "MEMORY.md").read_text()
     inbox = text.split("## Inbox", 1)[1]
-    assert inbox.count("Prefers English, no emoji.") == 1 and "(2026-01-02)" not in inbox
+    assert "(2026-01-02)" not in inbox and "coast" not in inbox and "emoji" not in inbox
+    assert inbox.count("Lives in the mountains.") == 1
 
 
 def test_a_fact_that_would_not_fit_in_the_prompt_is_refused(ws):
     """Every chat prompt shows MEMORY.md up to its cap: a fact past it would be saved but never
-    seen, so it is refused and the model is told."""
+    seen, so it is refused, and the model is told how to make room."""
     workspace.seed_templates()
     token = tools.activate(_context(ws))
     try:
@@ -299,11 +312,14 @@ def test_a_fact_that_would_not_fit_in_the_prompt_is_refused(ws):
             reply = tools.execute("remember", {"fact": f"Fact number {n} " + "x" * 60})
             if not reply.startswith("Saved"):
                 break
+        assert reply.startswith("Not saved: MEMORY.md is full") and "replaces" in reply
+        shown = dict(workspace.persona_sections(include_memory = True))["MEMORY.md"]
+        assert f"Fact number {n - 1} " in shown and "truncated" not in shown
+        # The model makes room itself.
+        tools.execute("remember", {"fact": "", "replaces": "Fact number 0 "})
+        assert tools.execute("remember", {"fact": "Fact number 0 is back"}).startswith("Saved")
     finally:
         tools.deactivate(token)
-    assert reply.startswith("Not saved: MEMORY.md is full")
-    shown = dict(workspace.persona_sections(include_memory = True))["MEMORY.md"]
-    assert f"Fact number {n - 1} " in shown and "truncated" not in shown
 
 
 def test_job_done_writes_state_once(ws):
@@ -446,17 +462,7 @@ def test_history_messages_text_only_and_merged():
     }
 
 
-def test_memory_parse_and_slices():
-    history, facts = memory.parse_output(
-        "<think>x</think>HISTORY: Trained a small model.\n\nFACTS:\n- Owner prefers short answers.\n- none\n"
-    )
-    assert history == "Trained a small model."
-    assert facts == ["Owner prefers short answers."]
-    assert memory.parse_output("Just some text")[0] == "Just some text"
-    projects = ", ".join(f"Project {n} (lead {n}, budget {n}00 euros)" for n in range(20))
-    assert memory.parse_output(f"HISTORY: x\nFACTS:\n- Owner's projects: {projects}")[1] == [
-        f"Owner's projects: {projects}"
-    ]
+def test_handoff_note_reads_the_end_and_history_keeps_what_the_prompt_shows():
     branch = [
         {
             "id": str(i),
@@ -465,11 +471,20 @@ def test_memory_parse_and_slices():
         }
         for i in range(10)
     ]
-    assert memory.unfolded(branch, "3")[0]["id"] == "4" and memory.unfolded(branch, None) == branch
-    parts = memory.slices(branch, "UTC", max_chars = 1000)
-    assert [message["id"] for fold, _ in parts for message in fold] == [str(i) for i in range(10)]
-    assert len(parts) > 1 and all(len(text) <= 1000 for _, text in parts)
-    assert "m0 " in parts[0][1] and "m9 " in parts[-1][1]
+    text = memory.transcript(branch, "UTC", max_chars = 1000)
+    assert text.startswith("[...]") and "m9 " in text and "m0 " not in text and len(text) < 1100
+    long = "First part is done. " * 30
+    entry = memory.note_entry(f"<think>x</think>Handoff note: {long}", 0, 0, "UTC")
+    assert entry.startswith("[1970-01-01 00:00] First part") and entry.endswith("done.")
+    assert (
+        len(entry) <= memory.NOTE_CHARS + 20
+        and memory.note_entry("<think>x</think>", 0, 0, "UTC") == ""
+    )
+    for n in range(7):
+        workspace.append_history(f"[2026-12-0{n + 1} 10:00] conversation {n}")
+    kept = workspace.history_entries()
+    assert len(kept) == workspace.HISTORY_KEEP and kept[-1].endswith("conversation 6")
+    assert memory.recent_history() == "\n".join(kept)
 
 
 def test_a_compacted_reply_keeps_the_epoch_studio_started():

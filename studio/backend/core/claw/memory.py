@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memory: what leaves the model's view, a conversation left with /new or the turns Studio compacted
-away, is folded into HISTORY.md and its new facts into MEMORY.md, which every chat prompt shows.
+"""Handoff notes: a conversation left with /new gets one short note in HISTORY.md, so the next
+conversation knows what was going on. Within a conversation Studio compacts the context, as in
+Chat, and the conversation itself stays in Studio. Durable facts reach MEMORY.md only through the
+`remember` tool or the owner's own edits, never from a summary.
 
-Runs as separate requests, never as chat messages, so the owner never sees them. Plain-text output
-with two labelled sections parses reliably even from small local models.
+The note is a separate request, never a chat message, so the owner never sees it.
 """
 
 from __future__ import annotations
@@ -18,18 +19,12 @@ from zoneinfo import ZoneInfo
 from core.claw import workspace
 
 _TURN_CHARS = 2000
+# Five notes of this size fill what the chat prompt shows of HISTORY.md.
+NOTE_CHARS = 400
 
-INSTRUCTIONS = """You maintain the long-term memory of a personal assistant. Below is part of a conversation between the owner and the assistant, and the assistant's current memory file.
+INSTRUCTIONS = f"""You write a handoff note between two conversations of a personal assistant. Below is the end of a conversation between the owner and the assistant.
 
-Write exactly two sections and nothing else:
-
-HISTORY: one to three sentences summarizing what happened in this part of the conversation, with names, numbers and file paths someone could search for later.
-
-FACTS:
-- one line per durable fact about the owner, their preferences or their projects that is NOT already in the memory file
-- write "- none" if there is nothing new
-
-Do not include passing small talk or one-off details."""
+In one to three sentences, at most {NOTE_CHARS} characters, say what the conversation was about, what was decided and what is still open or in progress, with the names, numbers and file paths needed to pick it up. Write only the note."""
 
 
 def _stamp(ms: Optional[int], tz: str) -> str:
@@ -41,12 +36,6 @@ def _stamp(ms: Optional[int], tz: str) -> str:
     return moment.strftime("%Y-%m-%d %H:%M")
 
 
-def unfolded(branch: list[dict], boundary_id: Optional[str]) -> list[dict]:
-    """The messages after the boundary: the part of the conversation not in memory yet."""
-    ids = [message["id"] for message in branch]
-    return branch[ids.index(boundary_id) + 1 :] if boundary_id in ids else branch
-
-
 def _line(message: dict, tz: str) -> str:
     from core.claw.prompt import _text_of, _tools_note, user_text
 
@@ -55,7 +44,7 @@ def _line(message: dict, tz: str) -> str:
     elif message.get("role") == "assistant":
         text = _text_of(message.get("content"))
         note = _tools_note(message.get("content"))
-        # Not the bracketed form: a summary that copied it would reach the chat prompt.
+        # Not the bracketed form: a note that copied it would reach the chat prompt.
         label = f"ASSISTANT (ran {note[len('[tools used: '):-1]})" if note else "ASSISTANT"
     else:
         return ""
@@ -66,82 +55,45 @@ def _line(message: dict, tz: str) -> str:
     return f"[{_stamp(message.get('createdAt'), tz)}] {label}: {text}"
 
 
-def slices(messages: list[dict], tz: str, max_chars: int) -> list[tuple[list[dict], str]]:
-    """The messages in order, cut into slices whose transcripts fit in `max_chars`, each with its
-    transcript: one summary request per slice, so a long conversation is read in full."""
-    out: list[tuple[list[dict], str]] = []
-    group: list[dict] = []
+def transcript(messages: list[dict], tz: str, max_chars: int) -> str:
+    """The newest messages whose transcript fits in `max_chars`: where the conversation ended up."""
     lines: list[str] = []
     size = 0
-    for message in messages:
+    for message in reversed(messages):
         line = _line(message, tz)
-        if line and lines and size + len(line) > max_chars:
-            out.append((group, "\n\n".join(lines)))
-            group, lines, size = [], [], 0
-        group.append(message)
-        if line:
-            lines.append(line)
-            size += len(line) + 2
-    if group:
-        out.append((group, "\n\n".join(lines)))
-    return out
+        if not line:
+            continue
+        if lines and size + len(line) > max_chars:
+            lines.append("[...]")
+            break
+        lines.append(line)
+        size += len(line) + 2
+    return "\n\n".join(reversed(lines))
 
 
-def parse_output(text: str) -> tuple[str, list[str]]:
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags = re.DOTALL).strip()
-    history_match = re.search(
-        r"HISTORY\s*:\s*(.*?)(?:\n\s*FACTS\s*:|\Z)", text, flags = re.DOTALL | re.IGNORECASE
-    )
-    facts_match = re.search(r"FACTS\s*:\s*(.*)\Z", text, flags = re.DOTALL | re.IGNORECASE)
-    history = (history_match.group(1) if history_match else text).strip()
-    history = " ".join(history.split())[:1200]
-    facts: list[str] = []
-    if facts_match:
-        for line in facts_match.group(1).splitlines():
-            line = line.strip().lstrip("-*•").strip()
-            if not line or line.lower().rstrip(".") in ("none", "nothing new", "n/a"):
-                continue
-            # Whole: a cut fact reads as complete and wrong. MEMORY_CAP bounds the file.
-            facts.append(" ".join(line.split()))
-    return history, facts[:12]
-
-
-def build_request(transcript: str) -> list[dict]:
-    memory_text = workspace.read_capped(
-        workspace.home() / workspace.MEMORY_FILE, workspace.MEMORY_CAP
-    )
+def build_request(text: str) -> list[dict]:
     return [
         {"role": "system", "content": INSTRUCTIONS},
-        {
-            "role": "user",
-            "content": f"CURRENT MEMORY FILE:\n{memory_text or '(empty)'}\n\nCONVERSATION:\n"
-            + transcript,
-        },
+        {"role": "user", "content": "CONVERSATION:\n" + text},
     ]
 
 
-def apply(
-    history: str, facts: list[str], first_ms: Optional[int], last_ms: Optional[int], tz: str
-) -> tuple[int, int]:
-    """Write the results; returns how many facts were new and how many did not fit."""
+def note_entry(output: str, first_ms: Optional[int], last_ms: Optional[int], tz: str) -> str:
+    """The model's note as a dated HISTORY.md entry, or "" when it wrote nothing usable."""
+    note = " ".join(re.sub(r"<think>.*?</think>", "", output or "", flags = re.DOTALL).split())
+    note = re.sub(r"^(handoff note|note)\s*:\s*", "", note, flags = re.IGNORECASE)
+    if len(note) > NOTE_CHARS:
+        # Whole sentences: a cut one reads as complete and wrong.
+        cut = note[:NOTE_CHARS]
+        note = cut[: cut.rfind(". ") + 1] or cut
+    if not note:
+        return ""
     span = _stamp(first_ms, tz)
     if last_ms and _stamp(last_ms, tz)[:10] != span[:10]:
         span += f" to {_stamp(last_ms, tz)}"
-    if history:
-        workspace.append_history(f"[{span}] {history}")
-    results = [workspace.remember(fact) for fact in facts]
-    return results.count("added"), results.count("full")
+    return f"[{span}] {note}"
 
 
-def recent_history(limit: int = 5, max_chars: int = 2000) -> str:
-    """The last few HISTORY.md entries, for the chat system prompt."""
-    path = workspace.home() / workspace.HISTORY_FILE
-    try:
-        text = path.read_text(encoding = "utf-8")
-    except OSError:
-        return ""
-    entries = [
-        block.strip() for block in re.split(r"\n\s*\n", text) if block.strip().startswith("[")
-    ]
-    joined = "\n".join(entries[-limit:])
-    return joined[-max_chars:]
+def recent_history(max_chars: int = 2000) -> str:
+    """HISTORY.md's notes, for the chat system prompt."""
+    return "\n".join(workspace.history_entries()[-workspace.HISTORY_KEEP :])[-max_chars:]

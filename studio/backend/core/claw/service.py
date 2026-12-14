@@ -30,11 +30,9 @@ logger = get_logger(__name__)
 THREAD_STATE_KEY = "thread_id"
 THREAD_OWNER_KEY = "thread_owner"
 OFFSET_STATE_KEY = "telegram_offset"
-BOUNDARY_PREFIX = "boundary:"
 USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
-# Conversations left with /new or compacted by Studio, not folded into memory yet:
-# {thread id: failed tries}.
+# Conversations left with /new whose handoff note is not written yet: {thread id: failed tries}.
 PENDING_KEY = "consolidate_pending"
 
 OUTBOX_RETRY_S = 20.0
@@ -48,8 +46,8 @@ JOB_POLL_S = 15.0
 ACK_AFTER_S = 20.0
 # Telegram sends an album as one update per photo, the caption with the first.
 ALBUM_WAIT_S = 2.0
-# A memory summary reads up to twice this many characters of transcript per request (fewer when
-# the model's window is smaller); also the window assumed for a connection model.
+# A handoff note reads up to twice this many characters of the conversation's end (fewer when the
+# model's window is smaller); also the window assumed for a connection model.
 SUMMARY_TOKENS = 32768
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
@@ -1009,11 +1007,8 @@ class ClawService:
                 tools = result.tool_names,
                 prompt_tokens = usage.get("prompt_tokens"),
             )
-            if (result.replay.get("contextTruncation") or {}).get("checkpoint_started"):
-                # Studio compacted the conversation: what left the model's view goes to memory,
-                # as a conversation left with /new does.
-                await asyncio.to_thread(self._set_pending, thread_id, 0)
             if await asyncio.to_thread(store.get_state, PENDING_KEY):
+                # A conversation left with /new while the model could not write its note.
                 self._spawn(self._fold_pending(), "claw-consolidate")
         except TurnFailed as failure:
             if failure.code == "cancelled":
@@ -1160,22 +1155,22 @@ class ClawService:
         )
 
     async def _fold_pending(self) -> None:
-        """Fold the pending conversations into memory. One that cannot be summarized now (no
-        model ready, a failed request) waits for the next answered turn; after three failed tries
-        a stub entry records it."""
+        """Write the handoff note of each conversation left with /new. One that cannot be written
+        now (no model ready, a failed request) waits for the next answered turn; after three failed
+        tries it is dropped: the conversation itself stays in Studio."""
         state = await self.model_state()
         if not state["ready"]:
             return
-        for thread_id in list(await asyncio.to_thread(store.get_state, PENDING_KEY, {})):
-            failures = (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).get(thread_id)
-            if failures is None:
-                continue  # folded meanwhile by another pass
-            done = await self._consolidate(
-                thread_id,
-                min(int(state.get("context") or SUMMARY_TOKENS), SUMMARY_TOKENS),
-                give_up = failures >= 2,
-            )
-            await asyncio.to_thread(self._set_pending, thread_id, None if done else failures + 1)
+        budget = 2 * min(int(state.get("context") or SUMMARY_TOKENS), SUMMARY_TOKENS)
+        async with self._memory_lock:  # two passes must not write the same note twice
+            for thread_id, failures in list(
+                (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).items()
+            ):
+                done = await self._write_note(thread_id, budget)
+                if not done and failures >= 2:
+                    self.emit("notice", "Gave up on a history note after three failed tries.")
+                left = None if done or failures >= 2 else failures + 1
+                await asyncio.to_thread(self._set_pending, thread_id, left)
 
     def _set_pending(self, thread_id: str, failures: Optional[int]) -> None:
         pending = store.get_state(PENDING_KEY, {})
@@ -1185,77 +1180,40 @@ class ClawService:
             pending[thread_id] = failures
         store.set_state(PENDING_KEY, pending)
 
-    async def _consolidate(self, thread_id: str, context_tokens: int, give_up: bool) -> bool:
-        """Fold the thread's messages past its boundary into HISTORY.md and MEMORY.md, one slice of
-        the transcript per request, moving the boundary past each slice. False when a summary
-        failed: the rest is tried again later, unless `give_up`, which records a stub entry."""
+    async def _write_note(self, thread_id: str, budget_chars: int) -> bool:
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
-        async with self._memory_lock:  # two passes must not fold the same messages twice
-            boundary = await asyncio.to_thread(store.get_state, BOUNDARY_PREFIX + thread_id)
-            branch = await asyncio.to_thread(
-                lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
-            )
-            parts = memory.slices(
-                memory.unfolded(branch, boundary), self.timezone, context_tokens * 2
-            )
-            entries = added = full = 0
-            for index, (fold, transcript) in enumerate(parts):
-                if transcript:
-                    self.emit("status", f"Consolidating {len(fold)} messages into memory.")
-                    try:
-                        history, facts = await self._summarize(transcript)
-                    except TurnFailed as failure:
-                        if not give_up:
-                            self.emit(
-                                "notice",
-                                f"Memory update failed ({failure.code}); it will be tried again.",
-                            )
-                            return False
-                        # One stub entry stands for everything left.
-                        fold = [message for rest, _ in parts[index:] for message in rest]
-                        history = (
-                            f"[RAW] {len(fold)} messages could not be summarized ({failure.code})."
-                        )
-                        facts = []
-                    new, refused = await asyncio.to_thread(
-                        memory.apply,
-                        history,
-                        facts,
-                        fold[0].get("createdAt"),
-                        fold[-1].get("createdAt"),
-                        self.timezone,
-                    )
-                    entries, added, full = entries + 1, added + new, full + refused
-                await asyncio.to_thread(
-                    store.set_state, BOUNDARY_PREFIX + thread_id, fold[-1]["id"]
-                )
-                if fold[-1] is branch[-1]:
-                    break
-        if entries:
-            self.emit("status", f"Memory updated: {entries} summaries, {added} new facts.")
-        if full:
-            await self.notify(
-                f"[claw] MEMORY.md is full: {full} new fact(s) were not saved. Prune it in "
-                f"{workspace.home() / workspace.MEMORY_FILE}."
-            )
-        return True
-
-    async def _summarize(self, transcript: str) -> tuple[str, list[str]]:
-        result = await run_turn(
-            self.app,
-            run_id = str(uuid.uuid4()),
-            owner_subject = self.owner_subject,
-            messages = memory.build_request(transcript),
-            tool_fields = {"tool_choice": "none", "enabled_tools": []},
-            model = self.config.get("model") if _is_connection(self.config.get("model")) else None,
-            timezone = self.timezone,
-            cancel_event = threading.Event(),
-            timeout_s = 600,
-            extra_fields = {"enable_thinking": False, "temperature": 0.3},
+        branch = await asyncio.to_thread(
+            lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
         )
-        return memory.parse_output(result.content)
+        text = memory.transcript(branch, self.timezone, budget_chars)
+        if not text:
+            return True
+        try:
+            result = await run_turn(
+                self.app,
+                run_id = str(uuid.uuid4()),
+                owner_subject = self.owner_subject,
+                messages = memory.build_request(text),
+                tool_fields = {"tool_choice": "none", "enabled_tools": []},
+                model = self.config.get("model")
+                if _is_connection(self.config.get("model"))
+                else None,
+                timezone = self.timezone,
+                cancel_event = threading.Event(),
+                timeout_s = 600,
+                extra_fields = {"enable_thinking": False, "temperature": 0.3},
+            )
+        except TurnFailed as failure:
+            self.emit("notice", f"History note failed ({failure.code}); it will be tried again.")
+            return False
+        entry = memory.note_entry(
+            result.content, branch[0].get("createdAt"), branch[-1].get("createdAt"), self.timezone
+        )
+        await asyncio.to_thread(workspace.append_history, entry)
+        self.emit("status", "History note written for the previous conversation.")
+        return True
 
     # --- jobs ------------------------------------------------------------------------------------
 
