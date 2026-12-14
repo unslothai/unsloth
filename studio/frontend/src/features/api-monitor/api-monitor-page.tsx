@@ -7,6 +7,7 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useRequestLogSplit } from "./request-log-split";
 import { apiMonitorTourSteps } from "./tour";
 
+import { isFollowingTail } from "@/components/tauri/log-follow";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -92,6 +93,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -726,6 +728,18 @@ function PayloadBlock({
     !truncated && preview !== body && body.length <= PAYLOAD_SHOW_ALL_MAX_CHARS;
   const shown = showAll && canShowAll ? body : preview;
   const [boxRef, singleLine] = useSingleLine<HTMLPreElement>();
+  const following = useRef(false);
+  const previousBody = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box || tone) return;
+    if (previousBody.current === null) {
+      following.current = isFollowingTail(box);
+    } else if (following.current && previousBody.current !== body) {
+      box.scrollTop = box.scrollHeight;
+    }
+    previousBody.current = body;
+  }, [body, boxRef, tone]);
   const copyable = Boolean(body) && !truncated;
   return (
     <section className="flex min-w-0 flex-col gap-1.5">
@@ -756,6 +770,9 @@ function PayloadBlock({
         {/* Prompt and reply bodies, so keep them out of the reload snapshot. */}
         <pre
           ref={boxRef}
+          onScroll={(event) => {
+            following.current = isFollowingTail(event.currentTarget);
+          }}
           data-reload-snapshot-sensitive
           className={cn(
             "max-h-72 overflow-auto whitespace-pre-wrap break-words scroll-rounded p-3 text-ui-11 leading-[1.55]",
