@@ -10220,7 +10220,9 @@ def _kv_resident_flags(
 
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
-# beta/gate and #665 HC post-norm.
+# beta/gate and #665 HC post-norm; MTP2 adds #663 GDN pending rows and #673 conv replay.
+# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
+# Kill switches: UNSLOTH_QWEN4_VK_FUSIONS=0 (whole group), UNSLOTH_QWEN4_VK_CONV_REPLAY=0 (#673 only).
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
 _QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
 _VK_QWEN4_FUSION_ENVS = (
