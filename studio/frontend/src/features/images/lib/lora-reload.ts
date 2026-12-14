@@ -32,6 +32,8 @@ export interface LoraBakeStatus {
   transformer_quant?: string | null;
   supports_lora?: boolean;
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
+  /** Tensor-parallel shards run adapters per request: nothing is baked at load. */
+  tp_lora?: boolean;
 }
 
 export interface LoraPick {
@@ -46,7 +48,7 @@ function bakeScheme(status: LoraBakeStatus): string | null {
 }
 
 export function bakesLorasAtLoad(status: LoraBakeStatus | null | undefined): boolean {
-  if (!status?.loaded) return false;
+  if (!status?.loaded || status.tp_lora) return false;
   return bakeScheme(status) !== null || (status.family ?? "").trim().toLowerCase() === H3_IMAGE_FAMILY;
 }
 

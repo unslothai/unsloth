@@ -247,6 +247,7 @@ from utils.lan_access_settings import (
     save_lan_access_addresses,
     save_lan_access_port,
     set_lan_access_auto_start,
+    restart_lan_access,
     start_lan_access,
     stop_lan_access,
 )
@@ -255,6 +256,7 @@ from utils.remote_access_settings import (
     remote_access_status,
     set_remote_access_allowed,
     set_remote_access_auto_start,
+    restart_remote_access,
     start_remote_access,
     stop_remote_access,
 )
@@ -1204,6 +1206,8 @@ class ModelOverridePayload(BaseModel):
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
+    engine_mtp: Optional[Literal["auto", "on", "off"]] = None
+    engine_parallel_requests: Optional[int] = Field(default = None, ge = 1, le = 64)
     # None leaves the stored value alone (the UI has no control for flags); [] clears them.
     llama_extra_args: Optional[list[str]] = None
     # ge=1: the setter drops a falsy value, so reject 0 here instead of discarding it silently.
@@ -3239,6 +3243,8 @@ def update_openai_auto_switch_override(
                         "engine_kv_cache_dtype",
                         "engine_seed",
                         "engine_gpu_memory_utilization",
+                        "engine_mtp",
+                        "engine_parallel_requests",
                     )
                 },
                 # Omitted keeps what the row a load reads holds, which may be an alias retired below.
@@ -4610,6 +4616,20 @@ def start_remote_access_route(
     return response
 
 
+@_owner_settings_router.post("/remote-access/restart", response_model = RemoteAccessResponse)
+def restart_remote_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        response = RemoteAccessResponse(**restart_remote_access(request.app.state))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.remote_access_restart_requested subject=%s", current_subject)
+    return response
+
+
 @_owner_settings_router.post("/remote-access/stop", response_model = RemoteAccessResponse)
 def stop_remote_access_route(
     request: Request,
@@ -4741,6 +4761,20 @@ def start_lan_access_route(
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     logger.info("settings.lan_access_start_requested subject=%s", current_subject)
+    return response
+
+
+@_owner_settings_router.post("/lan-access/restart", response_model = LanAccessResponse)
+def restart_lan_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> LanAccessResponse:
+    try:
+        response = LanAccessResponse(**restart_lan_access(request.app))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.lan_access_restart_requested subject=%s", current_subject)
     return response
 
 
@@ -4963,7 +4997,7 @@ def _chat_memory_response() -> ChatMemoryResponse:
         enabled = agents_md.memory_enabled(),
         text = agents_md.read_memory(),
         path = agents_md._label(agents_md.global_agents_md_path()),
-        max_bytes = agents_md.MAX_AGENTS_MD_BYTES,
+        max_bytes = agents_md.max_agents_md_bytes(),
         locked_by_environment = not agents_md.agents_md_enabled(),
     )
 
@@ -5344,6 +5378,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "translate": False,
     "characters": False,
     "monitor": False,
+    "assistants": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5390,6 +5425,7 @@ SidebarNavItemId = Literal[
     "translate",
     "characters",
     "monitor",
+    "assistants",
 ]
 
 
@@ -5673,6 +5709,8 @@ class PlusMenuPrefsPayload(BaseModel):
     order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    # Default-layout generation; a client upgrades a record saved on an older one.
+    layout: Optional[int] = Field(None, ge = 1, le = 1000)
 
 
 _GlassMaterial = Literal["transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"]

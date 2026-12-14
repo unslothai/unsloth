@@ -91,7 +91,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -1818,7 +1818,7 @@ def _sf_heal_events_to_sse(
                 [
                     {
                         "index": state["idx"],
-                        "id": value["id"],
+                        "id": client_tool_call_id(value["id"]),
                         "type": "function",
                         "function": value["function"],
                     }
@@ -4096,6 +4096,7 @@ from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
     StreamToolCallHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     heal_openai_message_events,
@@ -5636,6 +5637,10 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
+# Keyed requests that left Studio: key -> (monotonic time, routed slot, cancelled).
+_RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
+_RECENT_EXIT_TTL_S = 30.0
+
 
 def _account_cancel_key(key):
     # Tuples cannot collide with the legacy string ids of one-account installs.
@@ -5647,6 +5652,9 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
+    # Oldest first, so pruning stops at the first live entry.
+    while _RECENT_EXITS and now - next(iter(_RECENT_EXITS.values()))[0] > _RECENT_EXIT_TTL_S:
+        _RECENT_EXITS.popitem(last = False)
 
 
 class _TrackedCancel:
@@ -5680,6 +5688,7 @@ class _TrackedCancel:
             else None
         )
         self._slot = None
+        self._routed = None
 
     @classmethod
     def for_payload(
@@ -5709,6 +5718,8 @@ class _TrackedCancel:
             for k in self.keys:
                 if k and _PENDING_CANCELS.pop(k, None) is not None:
                     should_cancel = True
+        # Captured here: some paths exit twice, and the first exit clears self._slot.
+        self._routed = routed_slot.get()
         if self._active is not None:
             self._active.__enter__()
             self._slot = routed_slot.get()
@@ -5721,6 +5732,11 @@ class _TrackedCancel:
 
     def __exit__(self, *exc):
         with _CANCEL_LOCK:
+            if self.keys:
+                exited = (time.monotonic(), self._routed, self.event.is_set())
+                for k in self.keys:
+                    _RECENT_EXITS[k] = exited
+                    _RECENT_EXITS.move_to_end(k)
             for k in self.keys:
                 bucket = _CANCEL_REGISTRY.get(k)
                 if bucket is None:
@@ -6335,20 +6351,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, skill_in_scope
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
         cached_at, cached = _AGENT_SKILLS_CACHE.get(key, (0.0, []))
-        if time.monotonic() - cached_at < _AGENT_SKILLS_CACHE_TTL_S:
-            return cached
-        try:
-            current = enabled_skills()
-        except SkillError as exc:
-            logger.warning("Agent Skills unavailable: %s", exc)
-            current = []
-        _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
-        return current
+        if time.monotonic() - cached_at >= _AGENT_SKILLS_CACHE_TTL_S:
+            try:
+                cached = enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                cached = []
+            _AGENT_SKILLS_CACHE[key] = (time.monotonic(), cached)
+    return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
 def _skill_tool_tip(
@@ -6824,10 +6839,11 @@ async def _select_request_tools(
         ]
     if tools_on and payload.enabled_tools is not None:
         from core.inference.computer_use import COMPUTER_TOOL_NAME
+        from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown.
+            can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
-                _computer_use_tool, payload, ui_events and supports_vision, engine, encoder
+                _computer_use_tool, payload, can_show and supports_vision, engine, encoder
             )
             if computer is not None:
                 # First, or a small model with code tools scripts the mouse in Python instead.
@@ -9995,6 +10011,15 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Owner session only (as _refused_repo_cached_gguf); a native lease names one exact artifact.
     if not owner_session or getattr(request, "native_path_lease", None):
         return request
+    strata_import = False
+    if getattr(request, "engine", None) == "strata":
+        from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
+
+        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        if is_qwen4_catalog_selection(identifier, request.gguf_variant):
+            return request
+        # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
+        strata_import = identifier.lower() == QWEN4_REPO.lower()
     wanted = f"{identifier}:{request.gguf_variant}" if request.gguf_variant else identifier
     try:
         resolved = resolve_local_gguf(wanted)
@@ -10006,13 +10031,15 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Only a GGUF snapshot of this repo: its path maps back to the repo id (status, unload, consent).
     if not variant or (hf_cache_repo_id(load_path) or "").lower() != identifier.lower():
         return request
+    if strata_import and is_qwen4_catalog_selection(identifier, variant):
+        return request
     # A repo directly in the active hub cache already loads by repo id without downloading.
     try:
         from hub.utils.hf_cache_state import same_existing_path
         from routes.models import _resolve_hf_cache_dir
 
         repo_dir = next(p for p in Path(load_path).parents if p.name.startswith("models--"))
-        if same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
+        if not strata_import and same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
             return request
     except Exception:
         return request
@@ -12206,7 +12233,9 @@ async def _reject_unservable_model(
     ):
         # The resolver and the Hub id check never see these ids; without this the route
         # answers a bare "load a model first".
+        await asyncio.to_thread(_refuse_audio_cpp_asr, requested_model)
         from core.inference.ensure_model import not_resident_with_switch_off
+
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
         raise not_resident_with_switch_off("audio", requested_model).http_exception(path)
 
@@ -12316,6 +12345,9 @@ async def _reject_unservable_model(
         gguf_hub_repo = await asyncio.to_thread(_resident_id_is_namespaced)
     if not (quantified or here or gguf_hub_repo):
         return
+    if downloaded:
+        # A spec-vouched ASR repo (Nemotron Transcribe) has an LLM header, so only this path sees it.
+        await asyncio.to_thread(_refuse_audio_cpp_asr, requested_model)
     if (
         switchable
         and fastapi_request is not None
@@ -12454,6 +12486,13 @@ def _names_audio_cpp_model(requested_model: Optional[str]) -> bool:
     return isinstance(requested_model, str) and looks_like_audio_cpp(requested_model)
 
 
+def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
+    from core.inference.audio_cpp_models import asr_refusal
+    message = asr_refusal(requested_model)
+    if message:
+        raise HTTPException(status_code = 400, detail = message)
+
+
 def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     """Answered from the HF cache alone: an umbrella folder id cannot be keyed by the local index, and a repo GGUF would otherwise reach llama-server."""
     from core.inference import audio_cpp_files
@@ -12465,6 +12504,7 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     base, _variant = split_variant_ref(requested_model)
     if parse_identifier(base) is None:
         return None
+    _refuse_audio_cpp_asr(requested_model)
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
@@ -19956,6 +19996,8 @@ _MANAGED_ENGINE_LAUNCH_DEFAULTS = {
     "engine_kv_cache_dtype": "auto",
     "engine_seed": None,
     "engine_gpu_memory_utilization": None,
+    "engine_mtp": "auto",
+    "engine_parallel_requests": None,
 }
 
 
@@ -21542,6 +21584,8 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
             kv_cache_dtype = getattr(request, "engine_kv_cache_dtype", "auto"),
             seed = getattr(request, "engine_seed", None),
             gpu_memory_utilization = getattr(request, "engine_gpu_memory_utilization", None),
+            mtp = getattr(request, "engine_mtp", "auto"),
+            parallel_requests = getattr(request, "engine_parallel_requests", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -24970,6 +25014,73 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    port = getattr(llama_backend, "_port", None)
+    if not getattr(llama_backend, "is_loaded", False) or not port:
+        return None
+    from routes.llama_compat import _upstream_client
+
+    try:
+        async with _upstream_client() as client:
+            response = await client.get(
+                f"http://127.0.0.1:{port}/slots",
+                headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
+                timeout = 2.0,
+            )
+        response.raise_for_status()
+        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+    except Exception as exc:
+        logger.debug("llama-server /slots read failed: %s", exc)
+        return None
+
+
+def _live_requests_on(slot) -> int:
+    """Each model decodes on its own llama-server, so count only requests routed to the same one."""
+    if slot is not None:
+        with model_slots.lock:
+            return len(slot.generations)
+    return active_generations.count(None, model_slots.all_generations(), include_external = False)
+
+
+async def _cancel_id_state(cancel_id: str) -> dict:
+    key = _account_cancel_key(cancel_id)
+    with _CANCEL_LOCK:
+        _prune_pending(time.monotonic())
+        events = list(_CANCEL_REGISTRY.get(key, ()))
+        pending = key in _PENDING_CANCELS
+        exited = _RECENT_EXITS.get(key)
+    if events:
+        state = "cancelling" if all(ev.is_set() for ev in events) else "running"
+    elif pending and exited is None:
+        state = "cancel_pending"
+    else:
+        state = "stopped"
+        if exited is not None and exited[2]:
+            # Slots are unlabeled, so more busy slots than live Studio requests means a dropped one still decodes.
+            slot = exited[1]
+            busy = await _llama_busy_slots(slot.llama if slot is not None else _llama_cpp_backend)
+            if busy is not None and busy > _live_requests_on(slot):
+                state = "cancelling"
+            else:
+                with _CANCEL_LOCK:
+                    if _RECENT_EXITS.get(key) is exited:
+                        _RECENT_EXITS[key] = exited[:2] + (False,)
+    return {"cancel_id": cancel_id, "state": state, "requests": len(events)}
+
+
+@studio_router.get("/cancel/{cancel_id}")
+async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
+    """State of the requests registered under a cancel_id.
+
+    running        - registered and not cancelled.
+    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
+                     decoding it after Studio closed the connection.
+    cancel_pending - cancel stashed before the request registered; applied when it does.
+    stopped        - not running in Studio or llama-server, or the id was never seen.
+    """
+    return await _cancel_id_state(cancel_id)
+
+
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
     request: ToolConfirmRequest,
@@ -25123,9 +25234,10 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 async def get_sampling_defaults(model: str, current_subject: str = Depends(get_current_subject)):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
 
-    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, then the
-    model's recommendation, then the schema default), so the API page's example request shows the
-    values a client would actually get. Off-loop: the first read of a model loads its YAML.
+    The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, saved
+    sampling, the loaded model's Extra Arguments, its recommendation, then the schema default), so
+    the API page's example request shows the values a client would actually get.
+    Off-loop: the first read of a model loads its YAML.
     """
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
@@ -25155,8 +25267,22 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-            variant_kwargs = _loaded_variant_kwargs(llama_backend)
-    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+            variant_kwargs = {
+                **_loaded_variant_kwargs(llama_backend),
+                "extra_sampling": _loaded_extra_args_sampling(model_id),
+            }
+    effective = resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
+    # An out-of-schema launch value (--top-k 200) would make the copied example a 400; omitted, the
+    # request still gets it from the default fill.
+    return {f: v for f, v in effective.items() if _fits_chat_request(f, v)}
+
+
+def _fits_chat_request(field: str, value) -> bool:
+    try:
+        ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], **{field: value})
+    except ValidationError:
+        return False
+    return True
 
 
 @studio_router.delete("/monitor")
@@ -26239,11 +26365,15 @@ def _audio_convert_problem(model_info: dict, label: str, run_inputs: dict) -> Op
     return None
 
 
+def _builtin_voice_names(options) -> list:
+    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
+    return [v for v in speakers or () if isinstance(v, str)]
+
+
 def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
     """Send a requested built-in speaker as the ``voice`` option when the loaded model lists it
     and the request set none."""
-    speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
-    if voice in (speakers or ()) and "voice" not in (payload.audio_options or {}):
+    if voice in _builtin_voice_names(options) and "voice" not in (payload.audio_options or {}):
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
@@ -26607,6 +26737,9 @@ async def generate_audio(
     # /chat/completions hands its own request here: no saved voice, and the clip is kept.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
+    builtin_voice = (
+        payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
+    )
 
     run = None
     if voice_id:
@@ -26641,7 +26774,7 @@ async def generate_audio(
         if run is not None:
             return await _speak(run, request, current_subject, persist = persist, **tts_kwargs)
         wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-            text, payload, request, current_subject, **tts_kwargs
+            text, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
         )
         record = None
         if persist:
@@ -30024,7 +30157,6 @@ def _audio_decoder_is_available() -> bool:
 
 def _decode_audio_base64(b64: str) -> "np.ndarray":
     """Decode base64 audio (any format) → float32 numpy array at 16kHz."""
-    import torchaudio
     import tempfile
     import os
     from utils.media_playlist import refuse_playlist
@@ -30033,6 +30165,19 @@ def _decode_audio_base64(b64: str) -> "np.ndarray":
     raw = base64.b64decode(b64)
     # torchaudio and torchcodec open the file through FFmpeg, which follows playlist entries.
     refuse_playlist(raw)
+    try:
+        import torchaudio
+    except (ImportError, OSError) as exc:
+        if sys.platform != "win32":
+            raise
+        from utils.code_integrity import code_integrity_block_reason
+
+        # torch.ops.load_library wraps the Windows loader error in an OSError.
+        if not (code_integrity_block_reason(exc) or code_integrity_block_reason(exc.__cause__)):
+            raise
+        logger.warning("Windows blocked the TorchAudio import. Decoding the attachment with PyAV.")
+        samples, _ = _decode_audio_mono_with_av(raw, target_rate = 16000)
+        return samples
     # torchaudio.load needs a path or file-like with a format hint; write a
     # temp file so it can auto-detect the format.
     with tempfile.NamedTemporaryFile(
@@ -30594,7 +30739,9 @@ def _av_open(av, source, **extra):
         return av.open(source, mode = "r", format = None, **extra)
 
 
-def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
+def _decode_audio_mono_with_av(
+    raw: bytes, *, target_rate: int | None = None
+) -> "tuple[np.ndarray, int]":
     """Decode an audio container with PyAV's bundled FFmpeg libraries."""
     import io
 
@@ -30630,8 +30777,8 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
             raise ValueError("audio container has no audio stream")
         for frame in container.decode(default_audio_stream(container)):
             if resampler is None:
-                sample_rate = int(frame.sample_rate or 0)
-                if sample_rate <= 0:
+                sample_rate = target_rate or int(frame.sample_rate or 0)
+                if not frame.sample_rate or frame.sample_rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
                 ceiling = _decoded_sample_ceiling(sample_rate)
                 joined = np.empty(
@@ -32906,8 +33053,8 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns the
-        # newest one asks about, within the prompt room left, as the evicting fit does.
+        # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
+        recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -32917,6 +33064,7 @@ async def _finish_external_compaction(
             query_messages = branch,
             thread_id = thread_id,
             style = "inline",
+            force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
             recall_budget_tokens = (
                 retrieval_budget(
@@ -33572,7 +33720,11 @@ async def _proxy_to_external_provider(
                 await _stop_local_disconnect_cancel_watcher(disconnect_task)
 
                 with _CANCEL_LOCK:
+                    # Remote provider: no llama-server slot to wait on, so never re-checked.
+                    exited = (time.monotonic(), None, False)
                     for key in cancel_keys:
+                        _RECENT_EXITS[key] = exited
+                        _RECENT_EXITS.move_to_end(key)
                         bucket = _CANCEL_REGISTRY.get(key)
                         if bucket:
                             bucket.discard(cancel_event)
@@ -35108,6 +35260,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         upstream.sampling_model or upstream.model,
         thinking = payload.enable_thinking if upstream.supports_reasoning else None,
+        use_extra_args = False,
     )
 
     wants_stream = bool(payload.stream)
@@ -35551,6 +35704,20 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_extra_args_sampling(model_id) -> dict:
+    """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
+    from utils.inference.inference_config import sampling_from_extra_args
+
+    backend = get_llama_cpp_backend()
+    if (
+        model_id
+        and getattr(backend, "is_loaded", False)
+        and getattr(backend, "model_identifier", None) == model_id
+    ):
+        return sampling_from_extra_args(getattr(backend, "extra_args", None))
+    return {}
+
+
 def _loaded_variant_kwargs(llama_backend) -> dict:
     """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
     variant = getattr(llama_backend, "hf_variant", None)
@@ -35571,15 +35738,27 @@ def _fill_recommended_sampling_openai(
     thinking = None,
     explicit = None,
     variant = None,
+    use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
+    extra_sampling = _loaded_extra_args_sampling(model_id) if use_extra_args else {}
+    effective = resolve_effective_sampling(
+        model_id, explicit, thinking = thinking, variant = variant, extra_sampling = extra_sampling
+    )
     for field, value in effective.items():
         setattr(payload, field, value)
+    # frequency_penalty is outside the shared resolution and always forwarded (default 0).
+    frequency = extra_sampling.get("frequency_penalty")
+    if (
+        hasattr(payload, "frequency_penalty")
+        and frequency is not None
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
+        payload.frequency_penalty = frequency
 
 
 # llama-server names it repeat_penalty; mirrors _build_passthrough_payload.
@@ -35595,7 +35774,13 @@ def _fill_recommended_sampling_completions(
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
+    effective = resolve_effective_sampling(
+        model_id,
+        explicit,
+        fill_defaults = False,
+        variant = variant,
+        extra_sampling = _loaded_extra_args_sampling(model_id),
+    )
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -36052,6 +36237,31 @@ async def openai_chat_completions(
     return response
 
 
+# Self-hosted servers may serve a smaller window than any catalogue lists.
+_MEMORY_SELF_HOSTED_PROVIDERS = _SERVED_WINDOW_PROVIDERS | {
+    "lemonade",
+    REMOTE_UNSLOTH_PROVIDER_TYPE,
+}
+
+
+def connection_memory_window(provider_type, provider_id, model) -> Optional[int]:
+    """Window memory is sized against on a connection chat sent without context_window."""
+    if not provider_type and provider_id:
+        config = providers_db.get_provider(provider_id)
+        provider_type = config["provider_type"] if config else None
+    if not provider_type or provider_type in _MEMORY_SELF_HOSTED_PROVIDERS:
+        return None
+    if model:
+        from routes.providers import cached_catalog_model_context
+        window = cached_catalog_model_context(provider_type, model)
+        if window:
+            return window
+    from core.chat_memory import MAX_BYTES
+
+    # 16 window tokens per memory byte: room for both full scopes plus their keys.
+    return 16 * 4 * MAX_BYTES
+
+
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -36133,7 +36343,16 @@ async def produce_openai_chat_completions(
                 detail = "Audio input is only supported on a local model with audio support.",
             )
         # A hosted request must not inherit an unrelated local model's window.
-        apply_to_request(payload, payload.context_window)
+        apply_to_request(
+            payload,
+            payload.context_window
+            or await asyncio.to_thread(
+                connection_memory_window,
+                payload.provider_type,
+                payload.provider_id,
+                payload.external_model or payload.model,
+            ),
+        )
         return await _proxy_to_external_provider(payload, request, current_subject)
 
     _mcp_image = await _request_mcp_image(payload, _ui_events)
@@ -36931,6 +37150,8 @@ async def produce_openai_chat_completions(
                     _audio_json_finish = "tool_calls"
                     if payload.parallel_tool_calls is False:
                         _audio_msg["tool_calls"] = _audio_msg["tool_calls"][:1]
+                    for _tc in _audio_msg["tool_calls"]:
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 _audio_calls = "; ".join(
                     f"{call['function']['name']}({call['function']['arguments']})"
                     for call in _audio_msg.get("tool_calls") or []
@@ -41107,6 +41328,8 @@ async def produce_openai_chat_completions(
                         _tcs = _msg.get("tool_calls")
                         if isinstance(_tcs, list) and len(_tcs) > 1:
                             _msg["tool_calls"] = _tcs[:1]
+                    for _tc in _msg.get("tool_calls") or ():
+                        _tc["id"] = client_tool_call_id(_tc["id"])
                 return _msg, _finish, stats_holder.get("stats")
 
             from core.inference.llama_server_args import PARALLEL_DEFAULT
@@ -41818,10 +42041,23 @@ def _openai_model_objects() -> list[dict]:
     return models
 
 
+def _add_audio_voices(
+    entry: dict,
+    options,
+    family: Optional[str] = None,
+) -> None:
+    voices = _builtin_voice_names(options)
+    if len(voices) > 1:
+        entry["audio_voices"] = voices
+        if family:
+            entry["audio_family"] = family
+
+
 def _slot_model_objects() -> list[dict]:
     """Shared by LIST and RETRIEVE so both report the same ids and shape; one per loaded local backend still answering to its advertised id"""
     from core.inference.audio_cpp_models import AUDIO_CPP_SEP_AUDIO_TYPE
     from core.inference.audio_workflows import status_audio_workflows
+    from core.inference.chat_template_helpers import tts_voice_options
 
     if (
         routed_slot.get() is None
@@ -41894,6 +42130,7 @@ def _slot_model_objects() -> list[dict]:
         ):
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
+            _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -41930,6 +42167,10 @@ def _slot_model_objects() -> list[dict]:
             entry["audio_workflows"] = model_info.get("audio_workflows") or (
                 status_audio_workflows(True, audio_type)
             )
+            if not is_sep:
+                _add_audio_voices(
+                    entry, model_info.get("audio_options"), model_info.get("audio_family")
+                )
 
         for _field in ("native_context_length", "max_context_length", "context_length_fitted"):
             _value = _positive_int_or_none(model_info.get(_field))
@@ -45853,7 +46094,7 @@ class _ResponsesStreamTranslator:
             return None
         tc = {
             "index": 1_000_000 + self.healed_tc_index,
-            "id": call["id"],
+            "id": client_tool_call_id(call["id"]),
             "type": "function",
             "function": call["function"],
         }
@@ -50649,6 +50890,7 @@ async def anthropic_messages(
     from utils.inference.inference_config import resolve_effective_sampling
 
     _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
         {
@@ -50660,6 +50902,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        extra_sampling = _anthropic_extra_sampling,
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
@@ -50668,6 +50911,8 @@ async def anthropic_messages(
     min_p = _anthropic_sampling["min_p"]
     repetition_penalty = _anthropic_sampling["repetition_penalty"]
     presence_penalty = _anthropic_sampling["presence_penalty"]
+    # Anthropic has no frequency_penalty, and the generate paths would send their 0.0 default.
+    frequency_penalty = _anthropic_extra_sampling.get("frequency_penalty", 0.0)
     stop = _normalize_stop_sequences(payload.stop_sequences)
 
     # Unset or unrecognized tool_choice falls back to "auto" after translation to OpenAI format.
@@ -51156,6 +51401,7 @@ async def anthropic_messages(
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
                 max_tokens = payload.max_tokens,
                 stop = stop,
                 seed = payload.seed,
@@ -51233,6 +51479,7 @@ async def anthropic_messages(
             min_p = min_p,
             repetition_penalty = repetition_penalty,
             presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
             max_tokens = payload.max_tokens,
             stop = stop,
             seed = payload.seed,
@@ -54650,6 +54897,8 @@ async def _openai_passthrough_non_streaming_upstream(
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"
+            for tc in msg["tool_calls"]:
+                tc["id"] = client_tool_call_id(tc["id"])
             changed = True
 
         # OpenAI requires content=null on a pure tool-call turn; llama-server emits content=''.

@@ -320,8 +320,8 @@ def _install(
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
-    # fp16 contract: the strided processor reads q / k / v from each Linear's own forward (its float32 rescale
-    # kept), so only the shared QKV quant, which calls the int8 weights directly, stays off there
+    # The generic shared QKV kernels bypass the fp16 contract. The native-default processor
+    # can share the input inside the fp32 epilogue path without bypassing any rescale.
     strided = _enabled(STRIDED_ATTN_ENV) and (not fp16_contract or fp16_strided_enabled())
     engaged = apply_attention_backend(
         pipe,

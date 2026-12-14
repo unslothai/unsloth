@@ -121,6 +121,15 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
+    )
     engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
@@ -790,6 +799,15 @@ class ValidateModelRequest(BaseModel):
         le = 0.99,
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
+    )
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
@@ -1823,6 +1841,8 @@ class _InferenceRuntimeFields(BaseModel):
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
+    engine_mtp: Literal["auto", "on", "off"] = "auto"
+    engine_parallel_requests: Optional[int] = None
     engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "
@@ -3204,6 +3224,7 @@ class ChatCompletionRequest(BaseModel):
     _website_policy: Optional[dict] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
+    _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
     _scheduled_seed: Optional[int] = PrivateAttr(default = None)
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
@@ -6993,6 +7014,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Why the loaded model cannot apply LoRA adapters on its current engine, shown on the "
         "Images page in place of the LoRA picker. Null when supports_lora is true or nothing is loaded.",
     )
+    tp_lora: bool = Field(
+        False,
+        description = "Whether the tensor-parallel denoiser runs LoRA adapters as side branches on its shards: "
+        "adapters apply per request (no load-time bake), whatever the transformer quantization.",
+    )
     supports_controlnet: bool = Field(
         False,
         description = "Whether the loaded model can apply a ControlNet (drives the ControlNet "
@@ -7454,6 +7480,9 @@ class AudioGenerateRequest(ChatCompletionRequest):
     )
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
+    )
+    voice: Optional[str] = Field(
+        None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
     )
 
 
@@ -8414,9 +8443,9 @@ class VideoGenerateRequest(BaseModel):
         None,
         gt = 0.0,
         le = 100.0,
-        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). Needs the "
-        "Diffusers engine: stable-diffusion.cpp derives the audio schedule against a hardcoded "
-        "3.0, so it has no flag to map this onto. null keeps the released value.",
+        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). A custom "
+        "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
+        "null keeps the released value.",
     )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
@@ -8728,8 +8757,7 @@ class VideoGenerationDefaults(BaseModel):
     )
     supports_audio_flow_shift: bool = Field(
         False,
-        description = "Whether the ACTIVE engine can honour audio_flow_shift; false on "
-        "stable-diffusion.cpp, which pins the audio schedule at its released value",
+        description = "Whether the active engine can honour a custom audio_flow_shift",
     )
 
 

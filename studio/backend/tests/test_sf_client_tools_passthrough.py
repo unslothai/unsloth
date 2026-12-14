@@ -513,6 +513,39 @@ def test_tool_role_follow_up_turn_preserves_history(monkeypatch):
     assert assistant.get("tool_calls")
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_each_reply_gets_its_own_healed_tool_call_id(monkeypatch, stream):
+    """The OpenAI Agents SDK aborts a run when a later turn reuses a finished call's id."""
+    backend = _ScriptedBackend(_fixed(_CALL_XML))
+
+    def reply_call(payload):
+        response = _call(payload, monkeypatch, backend)
+        if not stream:
+            (call,) = _json_body(response)["choices"][0]["message"]["tool_calls"]
+            return call
+        (call,) = [
+            tc
+            for obj in _sse_objects(_collect_sse(response))
+            for tc in obj["choices"][0]["delta"].get("tool_calls") or ()
+        ]
+        return {key: call[key] for key in ("id", "type", "function")}
+
+    call = reply_call(_request(tools = [LOOKUP_TOOL], stream = stream))
+    follow_up = _request(
+        tools = [LOOKUP_TOOL],
+        stream = stream,
+        messages = [
+            ChatMessage(role = "user", content = "hi"),
+            ChatMessage(role = "assistant", content = None, tool_calls = [call]),
+            ChatMessage(role = "tool", tool_call_id = call["id"], content = "cats are mammals"),
+        ],
+    )
+    assert reply_call(follow_up)["id"] != call["id"]
+    # The returned id replays into the next prompt unchanged.
+    sent = backend.calls[-1]["messages"]
+    assert [m.get("tool_call_id") for m in sent if m["role"] == "tool"] == [call["id"]]
+
+
 def test_dict_arguments_history_does_not_crash(monkeypatch):
     backend = _ScriptedBackend(_fixed("ok"))
     payload = _request(

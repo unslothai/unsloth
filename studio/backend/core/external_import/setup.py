@@ -193,7 +193,7 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
         return None, ""
     try:
         text = (
-            path.read_bytes()[: agents_md.MAX_AGENTS_MD_BYTES]
+            path.read_bytes()[: agents_md.max_agents_md_bytes()]
             .decode("utf-8", errors = "ignore")
             .replace("\r\n", "\n")  # as write_memory stores it, so the dedupe check matches
             .strip()

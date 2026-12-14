@@ -733,6 +733,55 @@ def test_an_oom_in_the_fused_path_is_not_masked():
     assert not getattr(holder, "_unsloth_fast_failed", False)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hipErrorOutOfMemory",
+        "HIP error: hipErrorOutOfMemory",
+        "Triton Error [HIP]:  Code: 2, Messsage: out of memory",
+    ],
+)
+def test_a_hip_allocation_refusal_in_the_fused_path_reaches_the_caller(monkeypatch, text):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    calls = []
+
+    def fast(self, x):
+        raise RuntimeError(text)
+
+    def stock(self, x):
+        calls.append("stock")
+        return x
+
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError):
+        H._guarded(fast, stock, "decoder")(holder, 1)
+    assert calls == [], "the stock decoder must not run on a card that just refused an allocation"
+    assert not getattr(
+        holder, "_unsloth_fast_failed", False
+    ), "a transient refusal must keep the fast path"
+    assert consumed == [1], "the refusal must not stay pending for the caller's single-tile retry"
+
+
+def test_a_failed_fused_launch_clears_the_pending_error_before_the_stock_path(monkeypatch):
+    from core.inference import host_pinning
+
+    order = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: order.append("consume"))
+
+    def fast(self, x):
+        raise RuntimeError("Triton Error [HIP]:  Code: 98, Messsage: invalid device function")
+
+    def stock(self, x):
+        order.append("stock")
+        return x + 1
+
+    assert H._guarded(fast, stock, "decoder")(types.SimpleNamespace(), 1) == 2
+    assert order == ["consume", "stock"]
+
+
 def test_the_fp16_encoder_falls_back_to_the_stock_encoder(monkeypatch):
     vae = _tiny_vae()
     ref_vae = copy.deepcopy(vae)
@@ -1520,3 +1569,39 @@ def test_the_fast_path_runs_on_rocm(monkeypatch):
         assert H._no_fp_fusion() == {"enable_fp_fusion": False}
     finally:
         H._hip.cache_clear()
+
+
+def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    err = RuntimeError("hipErrorOutOfMemory")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    monkeypatch.setattr(H, "_kernels", lambda: types.SimpleNamespace(add_rmsnorm = jit))
+
+    def fast(self, x):
+        return kernel.run(kernel.function)
+
+    forward = H._guarded(fast, lambda self, x: -1, "decoder")
+    holder = types.SimpleNamespace()
+    with pytest.raises(RuntimeError, match = "hipErrorOutOfMemory"):
+        forward(holder, 1)
+    assert (
+        forward(holder, 1) == 2
+    ), "the single-tile retry must reload the module, not launch function=None"
+    assert loader.call_count == 2 and not getattr(holder, "_unsloth_fast_failed", False)
+    kernel.module = None

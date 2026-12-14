@@ -215,6 +215,22 @@ test("turning Glass on sends its style with it, so another device's newer style 
   ]);
 });
 
+test("an account menu saved on the old default layout moves to the new one and syncs it back", async () => {
+  freshBrowser();
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { ...usePlusMenuPrefsStore.getInitialState().pins, computerUse: true, mcp: false };
+  account = { ...empty, saved: true, plusMenu: { pins: v1Pins, order: v1Order } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  const state = usePlusMenuPrefsStore.getState();
+  assert.equal(state.pins.mcp, true);
+  assert.equal(state.pins.computerUse, false);
+  assert.deepEqual(state.order, [...PLUS_MENU_ORDER]);
+  const sent = puts.find((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === 2);
+  assert.ok(sent, "the upgraded layout is sent to the account");
+});
+
 test("resetting the plus menu sends default pins and order even if one already matched here", async () => {
   freshBrowser();
   account = {
@@ -226,12 +242,12 @@ test("resetting the plus menu sends default pins and order even if one already m
   await settle();
   usePlusMenuPrefsStore.getState().resetMenu();
   await settle();
-  usePlusMenuPrefsStore.getState().togglePin("mcp");
+  usePlusMenuPrefsStore.getState().togglePin("computerUse");
   await settle();
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts[0], { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } });
-  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, mcp: true } } });
+  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: true } } });
   assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
 });
 
@@ -240,7 +256,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   const reversed = [...PLUS_MENU_ORDER].reverse();
   usePlusMenuPrefsStore.setState({ order: reversed });
   const defaults = usePlusMenuPrefsStore.getInitialState();
-  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, mcp: true }, order: reversed } };
+  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, computerUse: true }, order: reversed } };
   const realFetch = globalThis.fetch;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -255,7 +271,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   await settle();
   stop();
   globalThis.fetch = realFetch;
-  assert.equal(usePlusMenuPrefsStore.getState().pins.mcp, false);
+  assert.equal(usePlusMenuPrefsStore.getState().pins.computerUse, false);
   assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
 });
 

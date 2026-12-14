@@ -560,6 +560,7 @@ class _LocalShardMixin:
         p,
         raw,
         slot = None,
+        writer_rank = None,
     ):
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
@@ -567,6 +568,8 @@ class _LocalShardMixin:
         if slot is not None:
             group, gindex, pindex = slot
             self._export_aux(p, raw, self._aux_keys(group, gindex, pindex), out)
+        if writer_rank is not None:
+            out = _gather_to_cpu(out, writer_rank)
         for key in _state_keys(self):
             lead = _state_lead(self, key)
             if key in raw:
@@ -592,7 +595,13 @@ class _LocalShardMixin:
                     shape = shape,
                     stride = stride,
                 )
-            out[key] = value
+            if writer_rank is None:
+                out[key] = value
+            else:
+                # Gather each moment as soon as it is decoded (same collective order): its float32 shard
+                # is freed before the next moment or parameter is dequantized.
+                out.update(_gather_to_cpu({key: value}, writer_rank))
+                del value
         return out
 
     def state_dict(self):
@@ -611,8 +620,10 @@ class _LocalShardMixin:
             if index in packed:
                 exported[index] = self._gather_packed(*slots[index], raw, writer_rank)
                 continue
-            out = self._export_state(slots[index][0], raw, slots[index][1])
-            exported[index] = _gather_to_cpu(out, writer_rank) if to_cpu else out
+            p, slot = slots[index]
+            exported[index] = self._export_state(
+                p, raw, slot, writer_rank = writer_rank if to_cpu else None
+            )
         state_dict["state"] = exported
         return state_dict
 
@@ -632,6 +643,10 @@ class _LocalShardMixin:
         head = -(-most // 4) * 4  # float32 absmax and qmap after the codes need 4-byte alignment
         device = torch.device(mesh.device_type)
         n = local.numel()
+        # Only the writer keeps the packets, so the other ranks need not receive them.
+        writer_only = _gather_supported(
+            group, device
+        ) and writer_rank in dist.get_process_group_ranks(group)
         for key in _state_keys(self):
             index = key[-1]
             payload = torch.zeros(head + 4 * blocks + 4 * 256, dtype = torch.uint8, device = device)
@@ -641,24 +656,37 @@ class _LocalShardMixin:
                 payload[head : head + 4 * absmax.numel()] = absmax.view(torch.uint8)
                 qmap = raw[f"qmap{index}"].reshape(-1).to(device, torch.float32)
                 payload[head + 4 * blocks :] = qmap.view(torch.uint8)
-            parts = [torch.empty_like(payload) for _ in range(world)]
-            dist.all_gather(parts, payload, group = group)
+            if writer_only:
+                parts = [torch.empty_like(payload) for _ in range(world)] if keep else None
+                dist.gather(payload, gather_list = parts, dst = writer_rank, group = group)
+            else:
+                parts = [torch.empty_like(payload) for _ in range(world)]
+                dist.all_gather(parts, payload, group = group)
+            del payload
             if not keep:
+                del parts
                 out[key] = None
                 continue
             full = torch.empty(p.numel(), dtype = torch.float32)
             start = 0
+            # Decode each shard a block-aligned slice at a time straight into `full`: the float32 temporary stays
+            # at one slice instead of a whole shard (plus its host staging copy).
+            step = _CHUNK_BLOCKS * _BLOCKSIZE
+            shard = None
             for size, part in zip(sizes, parts):
-                if size:
-                    nb = -(-size // _BLOCKSIZE)
+                qmap = part[head + 4 * blocks :].view(torch.float32)
+                for lo in range(0, size, step):
+                    hi = min(lo + step, size)
                     shard = {
-                        key: part[:size],
-                        f"absmax{index}": part[head : head + 4 * nb].view(torch.float32),
-                        f"qmap{index}": part[head + 4 * blocks :].view(torch.float32),
+                        key: part[lo:hi],
+                        f"absmax{index}": part[
+                            head + 4 * (lo // _BLOCKSIZE) : head + 4 * (-(-hi // _BLOCKSIZE))
+                        ].view(torch.float32),
+                        f"qmap{index}": qmap,
                     }
-                    full[start : start + size] = _dequantize(shard, key, device).cpu()
+                    full[start + lo : start + hi].copy_(_dequantize(shard, key, device))
                 start += size
-            del parts
+            del parts, part, qmap, shard
             out[key] = full.view(p.shape)
         return out
 
@@ -668,7 +696,11 @@ class _LocalShardMixin:
         self.init_state(group, p, gindex, pindex)
         raw = self.state[p]
         step = saved.get("step", 0)
-        raw["step"] = int(step.item() if torch.is_tensor(step) else step)
+        step = int(step.item() if torch.is_tensor(step) else step)
+        if torch.is_tensor(raw.get("step")):
+            raw["step"].fill_(step)  # a capturable optimizer's device counter
+        else:
+            raw["step"] = step
         adam = getattr(self, "optimizer_name", None) == "adam"
         for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)
@@ -711,6 +743,9 @@ class _LocalShardMixin:
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
+        # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
+        if not self.initialized:
+            self.check_overrides()
         slots = [
             (group, p, gindex, pindex)
             for gindex, group in enumerate(self.param_groups)
@@ -828,6 +863,16 @@ def _packed_gather_votes(optimizer, slots, state):
         dist.all_reduce(flags, op = dist.ReduceOp.MIN, group = mesh.get_group(0))
         chosen.update(i for (i, _), f in zip(entries, flags.tolist()) if f)
     return chosen
+
+
+def _gather_supported(group, device):
+    """True when `group`'s backend for `device` is one with a native gather (NCCL / RCCL on GPUs, Gloo on the CPU)."""
+    try:
+        backend = str(torch.distributed.get_backend(group))
+    except Exception:
+        return False
+    names = {part.split(":")[-1].strip().lower() for part in backend.split(",")}
+    return ("gloo" if device.type == "cpu" else "nccl") in names and device.type in ("cpu", "cuda")
 
 
 def _gather_to_cpu(entry, writer_rank = 0):
