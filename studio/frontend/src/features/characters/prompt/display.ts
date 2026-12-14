@@ -70,7 +70,6 @@ export function cleanReplyText(text: string, cleanup: ReplyCleanup): string {
   return out;
 }
 
-/** The start of `text`, at most `max` characters, cut at a word when one ends near there and never inside an emoji. */
 export function clipWords(text: string, max: number): string {
   const graphemes =
     typeof Intl.Segmenter === "function"
@@ -78,7 +77,6 @@ export function clipWords(text: string, max: number): string {
       : Array.from(text);
   if (graphemes.length <= max) return text;
   const head = graphemes.slice(0, max);
-  // A word that ends right at the limit stays whole.
   const space = /\s/.test(graphemes[max]) ? max : head.lastIndexOf(" ");
   return `${head.slice(0, space > max / 2 ? space : max).join("").trimEnd()}…`;
 }

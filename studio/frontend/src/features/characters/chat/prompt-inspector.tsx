@@ -44,7 +44,6 @@ async function instructionParts(threadId: string): Promise<InstructionParts> {
 
 type Section = { label: string; text: string; source?: PromptSource };
 
-/** Where a section is set, as the editors name it, e.g. "Character card › Scenario". */
 function sourceText(source: PromptSource, t: ReturnType<typeof useT>, locale: string): string {
   const card = (field: string) => `${t("characters.panel.sourceCard")} › ${field}`;
   switch (source) {

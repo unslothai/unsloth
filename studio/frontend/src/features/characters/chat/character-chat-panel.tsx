@@ -49,12 +49,10 @@ const PROFILE_PERSONA = "__profile__";
 
 const SCENARIO_PREVIEW_CHARS = 140;
 
-/** The start of each scenario the cast's cards give this chat when it sets none, names filled in as the prompt fills them. */
 function cardScenario(thread: ThreadScene): string {
   const scenarios = thread.cast
     .map((member) => applyNameMacros(member.scenario, member.name, thread.persona.name).trim())
     .filter((value, index, all) => value && all.indexOf(value) === index);
-  // View prompt has the whole text; a few lines each are enough to show what is in use.
   const max = Math.max(60, Math.floor(SCENARIO_PREVIEW_CHARS / Math.max(1, scenarios.length)));
   return scenarios.map((text) => clipWords(text, max)).join("\n\n");
 }
@@ -208,7 +206,6 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         <SavedTextarea
           label={t("characters.panel.scene")}
           hint={inherited ? t("characters.panel.sceneHint") : t("characters.panel.sceneHintNone")}
-          // Left empty, the cards' scenario is what the model gets, so show it rather than an empty box.
           placeholder={inherited || t("characters.panel.scenePlaceholder")}
           value={settings.scenario ?? ""}
           onSave={(scenario) => setSettings({ scenario: scenario || null })}

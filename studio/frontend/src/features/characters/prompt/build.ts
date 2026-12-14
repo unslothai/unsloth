@@ -59,7 +59,6 @@ export interface BuildInput {
   options?: CharacterPromptOptions;
 }
 
-/** Where a section's text is set, so View prompt can point to its editor. */
 export type PromptSource =
   | "builtIn"
   | "cardInstructions"
