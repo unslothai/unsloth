@@ -86,7 +86,11 @@ function put(tree: Tree, path: string[], value: string | Tree): void {
   for (const segment of path.slice(0, -1)) {
     node = (node[segment] ??= {}) as Tree;
   }
-  node[path[path.length - 1] as string] = value;
+  const last = path[path.length - 1] as string;
+  if (Object.hasOwn(node, last)) {
+    throw new Error(`LAZY_SURFACES keeps "${path.join(".")}" after a path inside it; list the outer path only.`);
+  }
+  node[last] = value;
 }
 
 /** Splits the complete English catalog into the startup part and the lazy-surface part. */
