@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useId, useRef, useState } from "react";
-import { toast } from "sonner";
 import { InfoHint } from "@/components/ui/info-hint";
 import { usePlatformStore } from "@/config/env";
 import { translate, useT } from "@/i18n";
@@ -14,6 +12,9 @@ import {
   vramFractionToPercent,
   vramPercentToFraction,
 } from "@/features/model-picker/model-config/per-model-config";
+import { useGpuDevices } from "@/hooks/use-gpu-info";
+import { useEffect, useId, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   type VramBudgetSettings,
   flushVramBudgetSave,
@@ -23,6 +24,7 @@ import {
   stageVramBudgetSave,
   subscribeVramBudgetLock,
   subscribeVramBudgetSettings,
+  updateVramBudgetPerGpu,
   updateVramBudgetSettings,
 } from "../api/vram-budget";
 
@@ -33,6 +35,7 @@ export function VramBudgetControl({
   const t = useT();
   // macOS sizes Metal from _APPLE_UNIFIED_MEMORY_FRACTION and ignores this budget.
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
+  const devices = useGpuDevices();
   const [settings, setSettings] = useState<VramBudgetSettings | null>(null);
   const [percent, setPercent] = useState<number | null>(null);
   const [draftPercent, setDraftPercent] = useState<number | null>(null);
@@ -161,6 +164,18 @@ export function VramBudgetControl({
         });
     }, 400);
   };
+  // Not debounced; the API merges queued edits, so two cards edited back to back both keep theirs.
+  const setGpuOverride = (index: number, fraction: number | null) => {
+    updateVramBudgetPerGpu(index, fraction, settings.perGpu)
+      .then(setSettings)
+      .catch((error: unknown) => {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Failed to save per-GPU VRAM budget",
+        );
+      });
+  };
 
   return (
     <div className="space-y-1">
@@ -181,6 +196,44 @@ export function VramBudgetControl({
           </div>
         }
       />
+      {/* Diffusers reads only the global budget; image models run on one card. */}
+      {!image && devices.length > 1 && (
+        <div className="space-y-2">
+          <p className="text-ui-11 text-muted-foreground">
+            Overrides the budget for this GPU. GPUs without an override use the
+            global budget.
+          </p>
+          {devices.map((device) => {
+            const override = settings.perGpu[device.index];
+            return (
+              <div key={device.index} className="space-y-1">
+                <AdvancedGpuSlider
+                  label={`GPU ${device.index}: ${device.name}`}
+                  value={vramFractionToPercent(override ?? settings.fraction)}
+                  min={vramFractionToPercent(settings.minFraction)}
+                  max={vramFractionToPercent(settings.maxFraction)}
+                  step={VRAM_BUDGET_PERCENT_STEP}
+                  format={(v) => `${v}%`}
+                  onChange={(v) =>
+                    setGpuOverride(device.index, vramPercentToFraction(v))
+                  }
+                  disabled={locked || modelLoading}
+                />
+                {override !== undefined && (
+                  <button
+                    type="button"
+                    disabled={locked || modelLoading}
+                    onClick={() => setGpuOverride(device.index, null)}
+                    className="text-ui-11 text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >
+                    Use global budget
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {image && (
         <p className="text-ui-11 text-muted-foreground">
           {t("modelConfigPage.vramBudget.imageNote")}

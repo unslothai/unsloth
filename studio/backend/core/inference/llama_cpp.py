@@ -5378,13 +5378,36 @@ def _model_memory_settings_or_none() -> Optional[tuple[bool, bool]]:
 
 
 def _active_vram_fraction() -> float:
-    """User VRAM budget, or _CTX_FIT_VRAM_FRACTION if unset; settings clamp it so no NaN or past 1.0. Read per call, so no restart is needed."""
+    """User VRAM budget, or _CTX_FIT_VRAM_FRACTION if unset; settings clamp it so no NaN or past 1.0. A per-GPU override can only lower it. Read per call, so no restart is needed."""
     try:
-        from utils.vram_budget_settings import get_vram_budget_fraction
-        return get_vram_budget_fraction()
+        from utils.vram_budget_settings import (
+            get_vram_budget_fraction,
+            get_vram_budget_fractions_by_gpu,
+        )
+        return min([get_vram_budget_fraction(), *get_vram_budget_fractions_by_gpu().values()])
     except Exception:
         # Settings are a convenience; a load must never fail because of them.
         return _CTX_FIT_VRAM_FRACTION
+
+
+def _active_vram_fraction_parts() -> tuple[float, dict[int, float]]:
+    """(global budget, per-GPU overrides) as one read, so a load sizes each card from the same settings snapshot."""
+    try:
+        from utils.vram_budget_settings import (
+            get_vram_budget_fraction,
+            get_vram_budget_fractions_by_gpu,
+        )
+        return get_vram_budget_fraction(), get_vram_budget_fractions_by_gpu()
+    except Exception:
+        return _CTX_FIT_VRAM_FRACTION, {}
+
+
+def _vram_fraction_for_gpus(gpu_ids: Optional[Iterable[int]]) -> float:
+    """Budget for a model on ``gpu_ids``: the global one, lowered only by those cards' overrides; None or empty (card unknown) keeps every override, as _active_vram_fraction."""
+    if not gpu_ids:
+        return _active_vram_fraction()
+    global_frac, by_gpu = _active_vram_fraction_parts()
+    return min([global_frac, *(by_gpu[int(i)] for i in gpu_ids if int(i) in by_gpu)])
 
 
 def _kv_bytes_per_elem(cache_type: Optional[str]) -> float:
@@ -6279,17 +6302,23 @@ def _diffusion_auto_ngl(
     total_mib: float,
     *,
     sysmem_fallback: bool = False,
+    vram_fraction: Optional[float] = None,
 ) -> Optional[int]:
     """GPU layers for an Auto-mode diffusion load, or None to keep every layer on the GPU.
 
     Only a GGUF that cannot fit moves: all layers die in cudaMalloc, or on Windows spill into
     shared system memory until RAM and the page file run out (#6456). The split leaves room
     for the compute buffer (measured 1.75x the [n_head, N, N] fp32 scores) and the 8% of VRAM
-    the runner's context probe keeps free (diffusion-gemma-visual-server.cpp)."""
+    the runner's context probe keeps free (diffusion-gemma-visual-server.cpp).
+
+    ``vram_fraction`` is the runner card's budget; None counts every per-GPU override."""
     if not file_bytes or not n_layers or n_layers <= 0 or (free_mib <= 0 and total_mib <= 0):
         return None
     usable = _vram_usable_mib(
-        free_mib, total_mib, _active_vram_fraction(), sysmem_fallback = sysmem_fallback
+        free_mib,
+        total_mib,
+        _active_vram_fraction() if vram_fraction is None else vram_fraction,
+        sysmem_fallback = sysmem_fallback,
     )
     usable -= _DIFFUSION_RUNNER_OVERHEAD_MIB
     file_mib = file_bytes / (1024 * 1024)
@@ -11892,8 +11921,12 @@ class LlamaCppBackend:
         self._slots_cut_for_host_ram: bool = False
         # Budget the child was sized for; None before any load, so no nagging on stale budgets.
         self._vram_fraction_launched: Optional[float] = None
+        # Per-GPU overrides the child was sized for; None when placement never priced the budget.
+        self._vram_fraction_by_gpu_launched: Optional[tuple[float, dict[int, float]]] = None
         # Budget a load has committed but not published, from planning to Popen, as _memory_pending_launch.
         self._vram_fraction_pending: Optional[float] = None
+        # Per-GPU identity the pending load was planned against; paired with _vram_fraction_pending.
+        self._vram_fraction_by_gpu_pending: Optional[tuple[float, dict[int, float]]] = None
         # --batch-size / --ubatch-size the last load asked for; none = defaults or extras / env
         self._requested_n_batch: Optional[int] = None
         self._requested_n_ubatch: Optional[int] = None
@@ -19790,6 +19823,7 @@ class LlamaCppBackend:
         model_path: Optional[str],
         extra_args: Optional[list[str]],
         binary: Optional[str] = None,
+        vram_fraction: Optional[float] = None,
     ) -> list[tuple[int, int, int]]:
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
         if not discrete or len(discrete) == len(gpus) or not model_path:
@@ -19822,7 +19856,8 @@ class LlamaCppBackend:
             return discrete
         integrated = max(candidates, key = lambda gpu: gpu[1])
         backed = self._igpu_backed_usable_mib(integrated[1])
-        if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
+        frac = vram_fraction if vram_fraction is not None else _active_vram_fraction()
+        if weights <= _vram_usable_mib(backed, 0, frac) * 1024**2:
             return [(integrated[0], backed, 0)]
         return discrete
 
@@ -26547,10 +26582,16 @@ class LlamaCppBackend:
             return None
         overhead = int(_DIFFUSION_RUNNER_OVERHEAD_MIB * 1024 * 1024)
         need = model_size_bytes + overhead
-        if cls._select_gpus(need, first, total_by_idx = total_by_idx)[0]:
+        # Same budget as _diffusion_fit_ngl for the first card; the pool counts only the selected cards' overrides.
+        first_frac = _vram_fraction_for_gpus([int(gpu)] if gpu_ids else None)
+        if cls._select_gpus(need, first, usable_fraction = first_frac, total_by_idx = total_by_idx)[0]:
             return None
         picked, _ = cls._select_gpus(
-            need, gpus, total_by_idx = total_by_idx, per_device_overhead_bytes = overhead
+            need,
+            gpus,
+            usable_fraction = _vram_fraction_for_gpus(gpu_ids),
+            total_by_idx = total_by_idx,
+            per_device_overhead_bytes = overhead,
         )
         if not picked or sorted(picked) == [int(gpu)]:
             return None
@@ -26575,14 +26616,14 @@ class LlamaCppBackend:
             logger.debug(f"DiffusionGemma layer fit skipped: {e}")
             return None
         row = next((r for r in rows if r[0] == int(gpu)), None)
+        # Pinned, only the runner's card's override applies; unpinned the card is a guess, so every override counts.
+        frac = _vram_fraction_for_gpus([int(gpu)] if pinned else None)
         # Unpinned, the child's 0 is CUDA's fastest-first device unless PCI order is set, not
         # nvidia-smi's index 0; size against the roomiest card so no load that fits today is cut.
         if not pinned and len(rows) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
             row = max(
                 rows,
-                key = lambda r: _vram_usable_mib(
-                    r[1], r[2], _active_vram_fraction(), sysmem_fallback = sysmem_fallback
-                ),
+                key = lambda r: _vram_usable_mib(r[1], r[2], frac, sysmem_fallback = sysmem_fallback),
             )
         if row is None:
             return None
@@ -26594,6 +26635,7 @@ class LlamaCppBackend:
             row[1],
             row[2],
             sysmem_fallback = sysmem_fallback,
+            vram_fraction = frac,
         )
 
     def _start_diffusion_server(
@@ -31092,6 +31134,7 @@ class LlamaCppBackend:
                 yield
             finally:
                 self._vram_fraction_pending = None
+                self._vram_fraction_by_gpu_pending = None
                 self._binary_revision_pending = None
                 # Cleared here, or a finished load could blank a queued load's marker.
                 self._memory_pending_launch = None
@@ -31287,6 +31330,29 @@ class LlamaCppBackend:
 
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
+            _vram_frac_global, _vram_frac_by_gpu = _active_vram_fraction_parts()
+            # The settings identity the reload check compares, kept whole even when overrides are ignored below.
+            _vram_budget_parts = (_vram_frac_global, dict(_vram_frac_by_gpu))
+            # Per-GPU overrides are a text-LLM setting: a codec TTS keeps the global budget.
+            if intent.audio_codec_path is not None:
+                _vram_frac, _vram_frac_by_gpu = _vram_frac_global, {}
+
+            def _frac_of(i):
+                return _vram_frac_by_gpu.get(int(i), _vram_frac_global)
+
+            if gpu_ids:
+                # Unselected cards never host the model, so their overrides must not shrink the plan.
+                _vram_frac = min(
+                    [
+                        _vram_frac_global,
+                        *(
+                            _vram_frac_by_gpu[int(i)]
+                            for i in gpu_ids
+                            if int(i) in _vram_frac_by_gpu
+                        ),
+                    ]
+                )
+
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -31321,6 +31387,7 @@ class LlamaCppBackend:
 
             # Armed before the duplicate check so a racing save sees the pending value.
             self._vram_fraction_pending = _vram_frac
+            self._vram_fraction_by_gpu_pending = _vram_budget_parts
             # _vram_fraction_launched is committed at the launch site, not here.
             if self.adopt_load_intent_if_matched(intent):
                 logger.info(
@@ -32028,6 +32095,7 @@ class LlamaCppBackend:
                 # Returns before the launch block; diffusion ignores the budget, so a previous
                 # llama-server's fraction would relaunch a healthy diffusion server on every Apply.
                 self._vram_fraction_launched = None
+                self._vram_fraction_by_gpu_launched = None
                 # Outside the lock; Auto fit reads VRAM a killed runner holds until reclaimed.
                 self._wait_for_vram_settle(
                     since_kill = self._last_kill_monotonic,
@@ -32603,6 +32671,7 @@ class LlamaCppBackend:
                             None if tensor_parallel or n_cpu_moe else model_path,
                             extra_args,
                             binary,
+                            vram_fraction = _vram_frac,
                         )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.
@@ -32810,13 +32879,12 @@ class LlamaCppBackend:
                     # default (untouched = no change); per-card margins where CUDA PCI order is
                     # provable (a broadcast value can overshoot a small card), else lowering scales
                     # by largest, raising by smallest (Vulkan, ROCm, UUID/MIG, --device/--rpc).
-                    if _vram_frac != _CTX_FIT_VRAM_FRACTION and gpus:
+                    if gpus and any(_frac_of(_i) != _CTX_FIT_VRAM_FRACTION for _i, _f in gpus):
                         # Free stands in for an unreported total (MIG/vGPU); deriving from a zero total would silently drop the budget where headroom is hardest to see.
-                        _scales = [total_by_idx.get(_idx) or _free for _idx, _free in gpus]
-                        _scale = (
-                            max(_scales) if _vram_frac < _CTX_FIT_VRAM_FRACTION else min(_scales)
+                        _fit_target_delta_mib = max(
+                            (_CTX_FIT_VRAM_FRACTION - _frac_of(_i)) * (total_by_idx.get(_i) or _f)
+                            for _i, _f in gpus
                         )
-                        _fit_target_delta_mib = (_CTX_FIT_VRAM_FRACTION - _vram_frac) * _scale
                         # Where llama.cpp's order is provable, each card gets its own margin
                         # (_per_device_fit_target_argv); an unpinned child sees all probed rows.
                         if self._fit_target_per_device_ok(
@@ -32825,7 +32893,7 @@ class LlamaCppBackend:
                             env = os.environ,
                         ):
                             _fit_target_delta_by_idx = {
-                                int(_idx): (_CTX_FIT_VRAM_FRACTION - _vram_frac)
+                                int(_idx): (_CTX_FIT_VRAM_FRACTION - _frac_of(_idx))
                                 * (_total if _total and _total > 0 else _free)
                                 for _idx, _free, _total in _gpu_mem
                             }
@@ -32856,7 +32924,7 @@ class LlamaCppBackend:
                                 if _idx in _integrated_gpus or _idx in _shared_pool_gpus
                                 # Free stands in for an unreported total, as for the slider.
                                 else _auto_fit_target_trim_mib(
-                                    total_by_idx.get(_idx) or _free, _vram_frac
+                                    total_by_idx.get(_idx) or _free, _frac_of(_idx)
                                 )
                             )
                             for _idx, _free in gpus
@@ -38174,6 +38242,19 @@ class LlamaCppBackend:
                             "Pass-through --fit-target %s: keeping --fit on so llama.cpp honours it",
                             fit_target_margin_in(extra_args, None),
                         )
+                    elif (
+                        not use_fit
+                        and not _metal_full_offload_pinned
+                        and not tensor_parallel
+                        and _vram_frac_by_gpu
+                        and _fit_target_delta_by_idx
+                        and len(set(_fit_target_delta_by_idx.values())) > 1
+                    ):
+                        # The cards' margins differ, so --fit must stay on to apply them per card.
+                        use_fit = _user_margin_fit = True
+                        logger.info(
+                            "Per-GPU VRAM budget: keeping --fit on so each card keeps its own margin"
+                        )
                     # Separate GPU drafter is a second model; None once CPU-offloaded (_mtp_draft_for_budget nulled).
                     _spill_inputs = {
                         "model_size": model_size,
@@ -43189,6 +43270,7 @@ class LlamaCppBackend:
                     # No child will carry this budget; left set, the route reads it
                     # ahead of is_active and asks for a reload with nothing loaded.
                     self._vram_fraction_pending = None
+                    self._vram_fraction_by_gpu_pending = None
                     raise RuntimeError(detail)
 
                 def _vulkan_stall_pending() -> bool:
@@ -43205,6 +43287,7 @@ class LlamaCppBackend:
                     self._unload_audio_codec()
                     self._healthy = False
                     self._vram_fraction_pending = None
+                    self._vram_fraction_by_gpu_pending = None
 
                 def _finish_cancelled_health_wait(message: str) -> bool:
                     if not getattr(self, "_health_wait_cancelled", False):
@@ -43290,6 +43373,7 @@ class LlamaCppBackend:
                             LlamaCppBackend._record_sched_reserve_abort(binary, _abort_memo_model)
                         self._cleanup_failed_cpu_fallback()
                         self._vram_fraction_pending = None
+                        self._vram_fraction_by_gpu_pending = None
                         raise RuntimeError(detail)
 
                     # The replay dropped the fit's --load-mode none, so a record taken
@@ -44910,9 +44994,13 @@ class LlamaCppBackend:
                 # Only a launch that gets this far replaces the runtime, so a rejected preflight
                 # keeps the old marker; diffusion returns early without llama-server capability.
                 self._capability_probe_inconclusive = _launch_probe_inconclusive
+                self._vram_fraction_by_gpu_pending = None
                 # Budget this child was sized against, committed with the known-good state so a
                 # duplicate or failed load keeps the previous marker and the route keeps asking for
                 # reload; None when placement never used it (_budget_priced_placement).
+                self._vram_fraction_by_gpu_launched = (
+                    _vram_budget_parts if _budget_priced_placement() is not None else None
+                )
                 self._vram_fraction_launched = _budget_priced_placement()
                 self._vram_fraction_pending = None
                 self._requested_n_batch = intent.n_batch
@@ -45750,7 +45838,14 @@ class LlamaCppBackend:
         # keeps the signature callers and test doubles use.
         _pending_frac = self._vram_fraction_pending
         _active_frac = _pending_frac if _pending_frac is not None else _active_vram_fraction()
-        if _launched_frac is not None and float(_launched_frac) != _active_frac:
+        _launched_by_gpu = self._vram_fraction_by_gpu_launched
+        _active_parts = _active_vram_fraction_parts()
+        # With overrides the launched scalar is scoped to the GPU selection, so the parts are the identity.
+        if _launched_by_gpu is not None and (_launched_by_gpu[1] or _active_parts[1]):
+            if _launched_by_gpu != _active_parts:
+                logger.info("Per-GPU VRAM budget changed since launch; forcing a reload")
+                return False
+        elif _launched_frac is not None and float(_launched_frac) != _active_frac:
             logger.info("VRAM budget changed since launch; forcing a reload")
             return False
         if self._hand_added_projector_since_launch(candidate_extra_args):
@@ -46017,6 +46112,7 @@ class LlamaCppBackend:
             self._memory_mlock_applicable = True
             self._memory_pending_launch = None
             self._vram_fraction_pending = None
+            self._vram_fraction_by_gpu_pending = None
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
             self._launched_batch_sizes = None

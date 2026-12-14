@@ -172,8 +172,10 @@ from utils.vram_budget_settings import (
     VRAM_FRACTION_DEFAULT,
     VRAM_FRACTION_MAX,
     VRAM_FRACTION_MIN,
+    get_vram_budget_fractions_by_gpu,
     get_vram_budget_state,
     set_vram_budget_fraction,
+    set_vram_budget_fractions_by_gpu,
 )
 from utils.openai_auto_switch_settings import (
     BATCH_SIZE_MAX,
@@ -1054,6 +1056,20 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    # Per-GPU overrides by GPU index; empty when none are set. Older frontends ignore it.
+    per_gpu: dict[int, float] = {}
+
+
+class VramBudgetPerGpuPayload(BaseModel):
+    # Required, not defaulted: None clears every override, so omission must not mean clear.
+    fractions: Optional[dict[int, float]]
+
+    @field_validator("fractions", mode = "before")
+    @classmethod
+    def _reject_bool_values(cls, value: object) -> object:
+        if isinstance(value, dict) and any(isinstance(v, bool) for v in value.values()):
+            raise ValueError("fractions must be numbers, not booleans")
+        return value
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1516,7 +1532,9 @@ def _model_memory_response() -> ModelMemoryResponse:
     )
 
 
-def _vram_budget_reload_required(fraction: float) -> bool:
+def _vram_budget_reload_required(
+    fraction: float, parts: Optional[tuple[float, dict[int, float]]] = None
+) -> bool:
     """True when a child is running that was sized against a different budget. Compares against the fraction the
     child actually launched with, so re-saving the same value does not nag for a reload. Exact equality is
     fine: both sides come from the same clamp."""
@@ -1524,6 +1542,17 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         from routes.inference import get_llama_cpp_backend
 
         backend = get_llama_cpp_backend()
+        launched_by_gpu = getattr(backend, "_vram_fraction_by_gpu_launched", None)
+        # With overrides the launched scalar is scoped to the GPU selection, so the parts are the identity.
+        if parts is not None and (parts[1] or (launched_by_gpu is not None and launched_by_gpu[1])):
+            if backend.is_active:
+                return bool(launched_by_gpu is not None and launched_by_gpu != parts)
+            # A load that has not spawned yet is compared by the identity it was planned against.
+            pending_scalar = getattr(backend, "_vram_fraction_pending", None)
+            pending_by_gpu = getattr(backend, "_vram_fraction_by_gpu_pending", None)
+            if pending_scalar is None:
+                return False
+            return bool(pending_by_gpu is None or pending_by_gpu != parts)
         # An unspawned load has no _process yet; answer from the pending value.
         pending = getattr(backend, "_vram_fraction_pending", None)
         if pending is not None:
@@ -1541,10 +1570,14 @@ def _vram_budget_reload_required(fraction: float) -> bool:
 
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
+    per_gpu = get_vram_budget_fractions_by_gpu()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
-        reload_required = _vram_budget_reload_required(fraction),
+        per_gpu = per_gpu,
+        reload_required = _vram_budget_reload_required(
+            min([fraction, *per_gpu.values()]), (fraction, per_gpu)
+        ),
     )
 
 
@@ -2639,6 +2672,23 @@ def update_vram_budget(
             400,
             safe_error_detail(exc, fallback = "Invalid VRAM budget."),
             event = "settings.update_vram_budget_failed",
+            log = logger,
+        ) from exc
+    return _vram_budget_response()
+
+
+@_owner_settings_router.put("/vram-budget/per-gpu", response_model = VramBudgetResponse)
+def update_vram_budget_per_gpu(
+    payload: VramBudgetPerGpuPayload, current_subject: str = Depends(get_current_subject)
+) -> VramBudgetResponse:
+    try:
+        set_vram_budget_fractions_by_gpu(payload.fractions)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_error_detail(exc, fallback = "Invalid per-GPU VRAM budget."),
+            event = "settings.update_vram_budget_per_gpu_failed",
             log = logger,
         ) from exc
     return _vram_budget_response()

@@ -43,6 +43,7 @@ _GIB = 1024**3
 @pytest.fixture(autouse = True)
 def _default_budget(monkeypatch):
     monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction", lambda: 0.97)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction_parts", lambda: (0.97, {}))
 
 
 @pytest.mark.parametrize(
@@ -117,6 +118,24 @@ def test_fit_reads_the_runner_device(monkeypatch):
     # A token that is not a physical index (UUID, CPU mask) is left alone.
     assert backend._diffusion_fit_ngl("/m.gguf", "GPU-abc", 4096, pinned = False) is None
     assert backend._diffusion_fit_ngl("/m.gguf", "", 4096, pinned = False) is None
+
+
+def test_a_cap_on_another_gpu_leaves_the_runner_card_alone(monkeypatch):
+    backend = _fit_host(monkeypatch, [(0, 7_800, 8_188), (1, 7_800, 8_188)])
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction", lambda: 0.5)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction_parts", lambda: (0.97, {0: 0.5}))
+    assert backend._diffusion_fit_ngl("/m.gguf", "1", 4096, pinned = True) == 8
+    assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = True) == 1
+    # Unpinned, the runner's card is unknown: every override still counts.
+    assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = False) == 1
+
+
+def test_an_explicit_fraction_overrides_the_live_budget():
+    assert llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 4096, 7_800, 8_188) == 8
+    assert (
+        llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 4096, 7_800, 8_188, vram_fraction = 0.5)
+        == 1
+    )
 
 
 def test_fit_leaves_an_ngl_override_alone(monkeypatch):
