@@ -151,6 +151,9 @@ PLAIN_HELPERS = {
     # zoo's generate.py and ane.py read the int8 prefill check list; None (zoo's default) means no
     # prefill is collecting checks.
     "_INT8_PREFILL_CHECKS": contextvars.ContextVar("int8_prefill_checks", default = None),
+    # unsloth_zoo #3731: generate.py reads a model's kept-entered scopes under this attribute name (zoo's value);
+    # no stub model carries one, so every generation enters its scopes as before.
+    "_RESIDENT_SCOPES": "_unsloth_resident_scopes",
 }
 
 
@@ -204,6 +207,8 @@ NEUTRAL_PLAIN_HELPERS = {
     "_settled": lambda verdict, *_args, **_kwargs: verdict,
     # speculative.py's SIMD-group round width check: the stub has no Metal GPU.
     "_simd_matrix_gpu": lambda *_args, **_kwargs: False,
+    # unsloth_zoo #3731: None (no resident scopes) sends generate.py back to mlx-vlm's own wired_limit.
+    "_sized_wired_limit": _no_replay,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
