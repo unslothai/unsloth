@@ -55,6 +55,9 @@ class _Stream:
             pass
 
     def cancel(self) -> None:
+        # A second cancel (a retried Stop, logout after Stop) could interrupt the generator's teardown.
+        if self.cancelled:
+            return
         self.cancelled = True
         # Before its first step a cancelled task never runs its finally; the flag stops it instead.
         if self.task is not None and self.started and not self.done:
@@ -104,13 +107,16 @@ def release(stream_id: Optional[str]) -> None:
         stream.finish()
 
 
-async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
+async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) -> None:
     stream.started = True
     if activity is not None:
         from core.inference import llama_keepwarm
 
-        # Code in the generation asks whether its chat is counted (tool calls discount exactly it).
-        llama_keepwarm.set_current_response_scope({llama_keepwarm._TRACKED_SCOPE_KEY: True})
+        # Code in the generation asks whether its chat is counted (tool calls discount exactly it),
+        # and flags a failed reply on the request scope the middleware decides its slot claim on.
+        if not (isinstance(scope, dict) and scope.get(llama_keepwarm._TRACKED_SCOPE_KEY)):
+            scope = {llama_keepwarm._TRACKED_SCOPE_KEY: True}
+        llama_keepwarm.set_current_response_scope(scope)
     try:
         # A Stop or logout before the producer started: the finally still releases everything.
         if stream.cancelled:
@@ -179,7 +185,9 @@ def wrap(
         activity.reserve()
         activity.start_admitted()
         llama_keepwarm.transfer_request_count(scope)
-    stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
+    stream.task = asyncio.create_task(
+        _pump(stream, response.body_iterator, cleanup, activity, scope)
+    )
     response.body_iterator = _follow(stream, 0)
     return response
 

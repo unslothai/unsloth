@@ -330,3 +330,53 @@ def test_transferred_request_still_claims_the_model_slot(monkeypatch):
     asyncio.run(llama_keepwarm.LlamaKeepWarmMiddleware(app)(scope, _receive, _send))
     assert claims == [1]
     assert (llama_keepwarm._pending, llama_keepwarm._inflight) == before
+
+
+def test_a_repeated_stop_does_not_interrupt_the_generators_teardown():
+    async def run():
+        log = []
+
+        async def body():
+            try:
+                yield "data: a\n\n"
+                await asyncio.Event().wait()
+            finally:
+                # Teardown that awaits, like the SF stream closing its watcher before releasing trackers.
+                await asyncio.sleep(0.05)
+                log.append("released")
+
+        sid = _id("r")
+        assert resumable_streams.reserve(sid, OWNER)
+        _attach(sid, body())
+        stream = resumable_streams._STREAMS[sid]
+        while not stream.data:
+            await asyncio.sleep(0)
+        assert resumable_streams.cancel(sid, OWNER)
+        await asyncio.sleep(0.01)
+        resumable_streams.cancel(sid, OWNER)  # a retried DELETE, or logout after Stop
+        await asyncio.gather(stream.task, return_exceptions = True)
+        return log
+
+    assert asyncio.run(run()) == ["released"]
+
+
+def test_a_failed_reply_marks_the_request_scope_the_middleware_reads():
+    from core.inference import llama_keepwarm
+
+    async def run():
+        async def body():
+            llama_keepwarm.mark_current_response_failed()
+            yield "data: error\n\n"
+
+        scope = {llama_keepwarm._TRACKED_SCOPE_KEY: True, "path": "/v1/chat/completions"}
+        llama_keepwarm._note_pending()
+        llama_keepwarm._note_start()
+        sid = _id("f")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(body()), scope)
+        await resumable_streams._STREAMS[sid].task
+        return scope
+
+    scope = asyncio.run(run())
+    # Else the 200 SSE end claims the slot and clears preview ownership after a failed turn.
+    assert scope.get(llama_keepwarm._RESPONSE_FAILED_SCOPE_KEY)
