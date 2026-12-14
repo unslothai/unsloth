@@ -6,16 +6,17 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use tauri::Manager;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 const SOURCE: &str = "https://easylist.to/easylist/easylist.txt";
 // EasyList's own `Expires`.
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
-// How long a page waits for the first list, so a first launch blocks from its first request.
+// How long pages wait for the first list after launch, so a first launch blocks from its first request.
 const FIRST_LIST_WAIT: Duration = Duration::from_secs(10);
 // Fewer means the download was not EasyList (a captive portal, say).
 const MIN_HOSTS: usize = 10_000;
@@ -39,6 +40,7 @@ struct Lists {
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static LISTS: RwLock<Option<Lists>> = RwLock::new(None);
+static FIRST_LIST_BY: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// False while `start` is still getting the first list.
 fn settled() -> &'static watch::Sender<bool> {
@@ -100,7 +102,10 @@ pub(crate) async fn blocks(host: &str) -> bool {
         return false;
     }
     let mut ready = settled().subscribe();
-    let _ = tokio::time::timeout(FIRST_LIST_WAIT, ready.wait_for(|ready| *ready)).await;
+    let deadline = *FIRST_LIST_BY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(deadline) = deadline {
+        let _ = tokio::time::timeout_at(deadline, ready.wait_for(|ready| *ready)).await;
+    }
     let lists = LISTS.read().unwrap_or_else(|e| e.into_inner());
     lists.as_ref().is_some_and(|lists| listed(lists, host))
 }
@@ -127,30 +132,39 @@ async fn fetch() -> Result<String, reqwest::Error> {
     response.text().await
 }
 
-/// Blocks from the cached list at once, then replaces it when it is missing or stale.
+fn await_first_list() {
+    *FIRST_LIST_BY.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Instant::now() + FIRST_LIST_WAIT);
+    settled().send_replace(false);
+}
+
+/// Blocks from the cached list at once, then replaces it whenever it is missing or stale.
 pub fn start(app: &tauri::AppHandle) {
     let Ok(dir) = app.path().app_cache_dir() else {
         return;
     };
-    settled().send_replace(false);
+    await_first_list();
     tauri::async_runtime::spawn(async move {
         let path = dir.join("easylist.txt");
-        let cached = tokio::fs::read_to_string(&path)
+        let mut have = tokio::fs::read_to_string(&path)
             .await
             .is_ok_and(|text| load(&text));
-        let age = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok());
-        if cached {
+        if have {
             settled().send_replace(true);
-            if age.is_some_and(|age| age < MAX_AGE) {
-                return;
-            }
         }
         loop {
+            let fresh_for = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .and_then(|age| MAX_AGE.checked_sub(age));
+            if let Some(left) = fresh_for.filter(|left| have && !left.is_zero()) {
+                tokio::time::sleep(left).await;
+                continue;
+            }
             match fetch().await {
                 Ok(text) if load(&text) => {
+                    have = true;
                     settled().send_replace(true);
                     // Renamed into place, so a cut-off write is never read as the list.
                     let partial = dir.join("easylist.txt.part");
@@ -158,7 +172,8 @@ pub fn start(app: &tauri::AppHandle) {
                     if tokio::fs::write(&partial, text).await.is_ok() {
                         let _ = tokio::fs::rename(&partial, &path).await;
                     }
-                    return;
+                    tokio::time::sleep(MAX_AGE).await;
+                    continue;
                 }
                 Ok(_) => log::warn!("Ad block list from {SOURCE} was not usable"),
                 Err(error) => log::warn!("Ad block list download failed: {error}"),
@@ -213,14 +228,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_page_waits_for_the_first_list_but_not_forever() {
-        settled().send_replace(false);
-        let waiting = tokio::spawn(blocks("ads.example"));
+    async fn pages_share_one_wait_for_the_first_list() {
+        await_first_list();
+        let first = tokio::spawn(blocks("ads.example"));
         tokio::time::sleep(FIRST_LIST_WAIT / 2).await;
-        assert!(!waiting.is_finished());
-        tokio::time::sleep(FIRST_LIST_WAIT).await;
-        assert!(waiting.is_finished());
+        assert!(!first.is_finished());
+        let later = tokio::spawn(blocks("ads.example"));
+        tokio::time::sleep(FIRST_LIST_WAIT / 2 + Duration::from_millis(1)).await;
+        assert!(first.is_finished());
+        assert!(later.is_finished());
+        let after = tokio::spawn(blocks("ads.example"));
+        tokio::task::yield_now().await;
+        assert!(after.is_finished());
         settled().send_replace(true);
+        *FIRST_LIST_BY.lock().unwrap() = None;
     }
 
     #[test]
