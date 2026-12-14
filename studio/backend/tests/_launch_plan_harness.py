@@ -87,6 +87,8 @@ PROFILES = {
         "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
+    # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
+    "igpu": {"igpu": True},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -172,6 +174,9 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
         add("cuda-linux", model, 8, 4, 64, "x8")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
+    for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        for vram in (16, 24):
+            add("vulkan-linux", model, vram, 4, 32, "igpu")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
@@ -658,9 +663,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             dict(
                 index = 0,
                 free_mib = free,
-                is_igpu = False,
+                is_igpu = bool(PROFILES[cell["profile"]].get("igpu")),
                 total_mib = total,
-                name = AMD_CARDS[cell["vram_gb"]],
+                name = "AMD Radeon 780M Graphics"
+                if PROFILES[cell["profile"]].get("igpu")
+                else AMD_CARDS[cell["vram_gb"]],
                 type_known = True,
                 pci_id = "",
             )
