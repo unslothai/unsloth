@@ -103,6 +103,7 @@ def test_a_measured_token_rate_is_normalised():
     # Seen flipping 81.0 / 81.1 between two runs of one build on the paced stream.
     assert sig(message_timing_badge("81.0")) == sig(message_timing_badge("81.1"))
     assert sig(message_timing_badge("1,234")) == sig(message_timing_badge("987"))
+    assert sig(message_timing_badge("1,234.5")) == sig(message_timing_badge("12"))
 
 
 def test_a_token_rate_split_across_text_nodes_is_normalised():
@@ -127,3 +128,12 @@ def test_a_token_count_is_not_a_rate():
         return {"tag": "span", "children": [n + " tokens"]}
 
     assert sig(count("361")) != sig(count("362"))
+
+
+def test_long_number_lists_stay_fast():
+    import time
+
+    text = ",".join(str(i) for i in range(20000))
+    t = time.perf_counter()
+    sig({"tag": "p", "children": [text]})
+    assert time.perf_counter() - t < 5
