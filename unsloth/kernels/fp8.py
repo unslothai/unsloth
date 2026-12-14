@@ -978,6 +978,9 @@ def w8a8_block_fp8_matmul_triton(
     M = A.numel() // A.shape[-1]
     C_shape = A.shape[:-1] + (N,)
     C = A.new_empty(C_shape, dtype = output_dtype)
+    A_2d = A.reshape(M, K)
+    As_2d = As.reshape(M, As.shape[-1])
+    C_2d = C.reshape(M, N)
 
     BLOCK_SIZE_M = 128
     if M < BLOCK_SIZE_M:
@@ -987,35 +990,35 @@ def w8a8_block_fp8_matmul_triton(
     def grid(META):
         return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
 
-    LONG_INDEXING = long_indexing(A, B, C)
-    with _fp8_triton_device_context(A):
-        if _fp8_tma_gemm_ok(A, B, C, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING):
+    LONG_INDEXING = long_indexing(A_2d, B, C_2d)
+    with _fp8_triton_device_context(A_2d):
+        if _fp8_tma_gemm_ok(A_2d, B, C_2d, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING):
             try:
-                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
+                _launch_fp8_tma_gemm(A_2d, B, C_2d, As_2d, Bs, M, N, K, block_n, block_k)
                 return C
             except Exception as error:
                 if _fp8_gemm_must_raise(error):
                     raise
                 _fp8_tma_gemm_disable(f"{type(error).__name__}: {error}")
         _w8a8_block_fp8_matmul[grid](
-            A,
+            A_2d,
             B,
-            C,
-            As,
+            C_2d,
+            As_2d,
             Bs,
             M,
             N,
             K,
             block_n,
             block_k,
-            A.stride(-2),
-            A.stride(-1),
+            A_2d.stride(0),
+            A_2d.stride(1),
             B.stride(1),
             B.stride(0),
-            C.stride(-2),
-            C.stride(-1),
-            As.stride(-2),
-            As.stride(-1),
+            C_2d.stride(0),
+            C_2d.stride(1),
+            As_2d.stride(0),
+            As_2d.stride(1),
             Bs.stride(1),
             Bs.stride(0),
             BLOCK_SIZE_M = BLOCK_SIZE_M,
