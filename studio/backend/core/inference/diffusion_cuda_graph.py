@@ -230,7 +230,7 @@ PACKED_SCOPE_ATTR = "_unsloth_packed_scopes"
 
 def _packed_scope(module: Any, first: Any) -> Optional[tuple]:
     table = getattr(module, PACKED_SCOPE_ATTR, None) if module is not None else None
-    if not table or not _torch().is_tensor(first) or first.dim() < 2:
+    if not table or not _torch().is_tensor(first) or len(first.shape) < 2:
         return None
     label = table.get(int(first.shape[1]))
     if label is None:
