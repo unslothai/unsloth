@@ -1096,6 +1096,10 @@ class ClawService:
                 # A conversation left with /new while the model could not write its note.
                 self._spawn(self._fold_pending(), "claw-consolidate")
         except TurnFailed as failure:
+            if failure.code == "cancelled" and not self.running:
+                # Shutdown, not /stop (before Python 3.11 it can arrive as a cancelled turn): the
+                # next start answers these messages.
+                raise asyncio.CancelledError from None
             if failure.code == "cancelled":
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
                 await self.notify("[claw] Stopped.")
@@ -1464,6 +1468,8 @@ class ClawService:
                 outcome = "unreported"
                 message = _final_text(result.content)
         except TurnFailed as failure:
+            if failure.code == "cancelled" and not self.running:
+                raise asyncio.CancelledError from None  # shutdown, as below
             status, error_code, error = "failed", failure.code, failure.message
         except asyncio.CancelledError:
             # Shutting down: the run stays 'running' and the next start runs it again.

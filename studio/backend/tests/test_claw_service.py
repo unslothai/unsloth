@@ -896,6 +896,27 @@ async def _wait_status(want: list[str], timeout: float = 20.0) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_a_turn_cut_by_shutdown_stays_for_the_next_start(claw):
+    """Before Python 3.11 (no Task.cancelling) a shutdown can reach the lane as a cancelled turn;
+    it must not count as /stop, which would mark the message answered."""
+    service, script, fake = claw
+
+    def reply(messages, context, thread):
+        service.running = False  # stop() has begun
+        return TurnFailed("cancelled")
+
+    script.reply = reply
+    fake.inject_text("question")
+    assert await _wait_status(["running"]) == ["running"]
+    await asyncio.sleep(0.3)
+    assert await _wait_status(["running"]) == ["running"]
+    assert not [m for m in fake.sent if m["method"] != "sendChatAction"]
+    service.running = True  # let the fixture stop it for real
+    await service.stop()
+    assert store.requeue_running() == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_second_chunk_does_not_repeat_the_first(claw, monkeypatch):
     from core.claw.channels.telegram import TelegramError
 
