@@ -2603,6 +2603,18 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+def _prepends_bos(tokenizer):
+    """Does a plain encode start with BOS? Asks the tokenizer, not add_bos_token: the post-processor decides."""
+    bos_token_id = getattr(tokenizer, "bos_token_id", None)
+    if bos_token_id is None:
+        return False
+    try:
+        input_ids = tokenizer("A")["input_ids"]
+    except Exception:
+        return bool(getattr(tokenizer, "add_bos_token", False))
+    return bool(input_ids) and input_ids[0] == bos_token_id
+
+
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
 def _escape_jinja_literal(text):
