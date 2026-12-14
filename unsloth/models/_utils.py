@@ -14005,7 +14005,7 @@ class _AutoCheckpointSkip:
         held = self._kept_calls(base) * per_layer
         estimated = self._loop_free(activation_peak) - held
         s["loop_slack"] = max(0, int(room - estimated))
-        s["loop_room"] = (frozenset(base), max(0, int(room)))
+        s["loop_room"] = (frozenset(base), max(0, int(room)), (int(shape[0]), int(shape[1])))
         planned = self.count_for(*s["target"])
         if planned > self.planned:
             self.planned = planned
@@ -14375,12 +14375,16 @@ class _AutoCheckpointSkip:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         free = self._loop_free(activation_peak)
+        # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
+        room = s.get("loop_room")
+        if room is not None and (int(batch) > room[2][0] or int(seq) > room[2][1]):
+            room = None
         count = self._loop_limited(
             count,
             per_layer,
             s.get("cap"),
             free,
-            (s.get("loop_slack", 0), s.get("loop_room")),
+            (s.get("loop_slack", 0), room[:2] if room is not None else None),
         )
         return min(count, s["eligible"])
 

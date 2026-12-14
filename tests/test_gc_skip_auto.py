@@ -1764,8 +1764,8 @@ def test_auto_looped_growth_charges_each_added_layer(monkeypatch, room_gib, grow
     model(torch.zeros(1, 16, 4))
     s = planner.sizing
     assert planner._spaced(3) == [1, 3, 5] and planner._spaced(4) == [0, 2, 3, 5]
-    # The estimate fits exactly the 3 kept [1, 3, 5] (5 calls at the bound); the call-blind count allows 5.
-    planner.FRACTION = 1.0
+    # The estimate fits exactly the 3 kept [1, 3, 5] (5 calls at the bound); the call-blind count allows all 6.
+    planner.FRACTION = 2.0
     activation_peak, per_layer = planner._terms(*s["target"])
     assert per_layer == costly
     s["usable"] += int(2.5 * gib) - planner._loop_free(activation_peak)
@@ -1778,6 +1778,11 @@ def test_auto_looped_growth_charges_each_added_layer(monkeypatch, room_gib, grow
     model(torch.zeros(1, 16, 4))
     if grows:
         assert planner.planned >= 4 and len(planner.kept) == planner.planned
+        # A longer forward than the one measured spends none of the room: its kept layers and step grow too.
+        longer = planner.count_for(1, 20)
+        measured = s.pop("loop_room"), s.pop("loop_slack")
+        assert longer == planner.count_for(1, 20)
+        s["loop_room"], s["loop_slack"] = measured
     else:
         assert planner.planned == 3 and len(planner.kept) == 3
     monkeypatch.undo()
