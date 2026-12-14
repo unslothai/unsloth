@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isTrainingDownloadVariant } from "./training-downloads.ts";
+
+export function isRequiredAssetJob(job: {
+  variant?: string | null;
+  checkpoint?: boolean;
+  scopedFiles?: readonly string[];
+}): boolean {
+  if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
+  // The staging page's checkpoint tag is the only reliable answer, since the extension decides
+  // nothing and companion repos carry .safetensors too; the old guess stays for jobs persisted
+  // before the flag, so labels do not change after a restart.
+  const isModelFile =
+    job.checkpoint ??
+    job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
+  return !isModelFile;
+}
+
 export interface PlannedDownloadEntry {
   repoId: string;
   files?: string[];
@@ -40,11 +57,27 @@ export function assetLabel(
   const weights = files.filter((f) =>
     /\.(safetensors|gguf|bin|pt|pth|ckpt)$/i.test(f),
   );
-  const encoder = weights.some((f) => /text_encoder|clip|t5|qwen.*vl/i.test(f));
-  const decoder = weights.some((f) => /vae|decoder|codec/i.test(f));
-  if (encoder && decoder) return "Encoder & decoder";
-  if (encoder) return "Text encoder";
-  if (decoder) return "Decoder & configuration";
+  const encoder = /text_encoder|clip|t5|qwen.*vl/i;
+  const decoder = /vae|decoder|codec/i;
+  // Plans group files by repository. Don't attribute a denoiser's bytes to
+  // an encoder just because both are hosted in the same repository.
+  if (weights.some((file) => !encoder.test(file) && !decoder.test(file))) return fallback;
+  const hasDecoder = weights.some((file) => decoder.test(file));
+  if (weights.some((file) => encoder.test(file))) {
+    if (hasDecoder) return "Encoder & decoder";
+    // An FP8 repository can also host INT8. Only name a precision if all
+    // encoder weights explicitly identify the same format.
+    const precisions = new Set(
+      weights.map((file) =>
+        file.split("/").pop()
+          ?.match(/text_encoder(?:_\d+)?[-_.](int8|fp8|bf16|fp16)(?=[-_.])/i)?.[1]
+          ?.toUpperCase(),
+      ),
+    );
+    const [precision] = precisions;
+    return precisions.size === 1 && precision ? `Text encoder (${precision})` : "Text encoder";
+  }
+  if (hasDecoder) return "Decoder & configuration";
   return fallback;
 }
 

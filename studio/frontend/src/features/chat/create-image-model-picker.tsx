@@ -75,8 +75,8 @@ function PickerSection({ children }: { children: string }) {
 function OnDeviceDot() {
   return (
     <span
-      aria-label="On device"
-      title="On device"
+      aria-label="Model file on device. Additional files may be needed."
+      title="Model file on device. Additional files may be needed."
       className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
     />
   );
@@ -218,20 +218,13 @@ type QuantListing =
   | { status: "ready"; rows: ImageQuantRow[] }
   | { status: "error"; message: string };
 
-const quantCache = new Map<string, Promise<ImageQuantRow[]>>();
-
-function readQuants(repoId: string): Promise<ImageQuantRow[]> {
-  let rows = quantCache.get(repoId);
-  if (!rows) {
-    rows = listGgufVariants(repoId, hfApiToken(getHfToken()), {
-      preferLocalCache: true,
-    }).then((listing) =>
-      imageQuantRows(listing?.variants ?? [], listing?.default_variant),
-    );
-    rows.catch(() => quantCache.delete(repoId));
-    quantCache.set(repoId, rows);
-  }
-  return rows;
+// The inventory cache invalidates variants after downloads and deletions.
+// Keep its lifetime so reopening the picker also refreshes the on-device dots.
+async function readQuants(repoId: string): Promise<ImageQuantRow[]> {
+  const listing = await listGgufVariants(repoId, hfApiToken(getHfToken()), {
+    preferLocalCache: true,
+  });
+  return imageQuantRows(listing?.variants ?? [], listing?.default_variant);
 }
 
 async function readDownloaded(): Promise<Set<string>> {
@@ -454,7 +447,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       </div>
       {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
-      {onDevice.length > 0 ? <PickerSection>On device</PickerSection> : null}
+      {onDevice.length > 0 ? <PickerSection>Model files on device</PickerSection> : null}
       {rows(onDevice, true)}
       <PickerSection>Recommended</PickerSection>
       {rows(recommended, false)}

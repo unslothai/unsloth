@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { formatBytes } from "@/features/hub";
+import { assetLabel, formatDownloadBytes } from "@/features/hub";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import {
@@ -25,7 +25,8 @@ import {
 } from "@/features/images/api";
 import {
   diffusionStagingEntries,
-  stagedDownloadRepoId,
+  needsOnlyAssets,
+  stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import { toast } from "@/lib/toast";
 import {
@@ -177,6 +178,14 @@ export function CreateImageDownloads() {
         })
       : [];
   const bytes = stagingBytes(entries);
+  // Older servers omit checkpoint flags. A mirror alone doesn't prove a cache hit.
+  const assetsOnly =
+    plan.status === "ready" &&
+    !plan.plan.plan_failed &&
+    !plan.plan.incompatible_reason &&
+    !plan.plan.entries.some((entry) => entry.hosted_denoiser) &&
+    needsOnlyAssets(plan.plan.entries);
+  const sizeKnown = entries.every((entry) => entry.bytes > 0);
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
   const title = pending
@@ -210,7 +219,7 @@ export function CreateImageDownloads() {
       void loadPick(pending, plan.plan);
       return;
     }
-    const name = stagedDownloadRepoId(entries, pending.repoId);
+    const name = stagedDownloadLabel(entries, pending.repoId);
     const toastId = pickToast.show(name);
     staged.current = { pick: pending, plan: plan.plan, toastId };
     pickToast.setPhase(toastId, "downloading", stage(entries), name);
@@ -228,7 +237,9 @@ export function CreateImageDownloads() {
           <DialogTitle className="break-words">
             {plan.status === "ready" && entries.length === 0 && !refusal
               ? `Load ${title}?`
-              : `Download ${title}?`}
+              : assetsOnly
+                ? `Download required files for ${title}?`
+                : `Download ${title}?`}
           </DialogTitle>
           <DialogDescription className="break-words">
             {plan.status === "loading"
@@ -238,10 +249,22 @@ export function CreateImageDownloads() {
                 : refusal
                   ? refusal
                   : unverified
-                    ? `${entries.length > 0 ? `${formatBytes(bytes)} listed, but it` : "It"} couldn't list every file it needs, so more may download while it loads.`
-                  : entries.length === 0
-                    ? "Already on this device."
-                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}.`}
+                    ? "Some files could not be checked. More files may download when the model loads."
+                    : assetsOnly
+                      ? "The model file is already on this device. These additional files are needed to create images."
+                      : "Unsloth needs these files to create images."}
+            {!refusal && entries.length > 0 && (
+              <span className="mt-2 block max-h-40 overflow-auto">
+                {entries.map((entry) => (
+                  <span className="flex justify-between gap-3" key={entry.repoId}>
+                    <span title={entry.repoId}>
+                      {entry.checkpoint ? "Model files" : assetLabel(entry, "Required files")}
+                    </span>
+                    <span className="shrink-0">{formatDownloadBytes(entry.bytes)}</span>
+                  </span>
+                ))}
+              </span>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -285,7 +308,7 @@ export function CreateImageDownloads() {
           >
             {plan.status === "ready" && entries.length === 0
               ? "Load"
-              : `Download${bytes > 0 ? ` ${formatBytes(bytes)}` : ""}`}
+              : `Download${sizeKnown && bytes > 0 && !unverified ? ` ${formatDownloadBytes(bytes)}` : ""}`}
           </Button>
         </DialogFooter>
       </DialogContent>

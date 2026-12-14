@@ -363,6 +363,14 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
   assert.equal(stagingBytes([{ bytes: 5 }, { bytes: -1 }, { bytes: 7 }]), 12);
 });
 
+test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /Model files on device/);
+  assert.match(picker, /Additional files may be needed/);
+  assert.match(picker, /await listGgufVariants\(repoId,/);
+  assert.doesNotMatch(picker, /const quantCache/);
+});
+
 test("a pick asks first, with the size, then downloads with the Images toast and loads", () => {
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
