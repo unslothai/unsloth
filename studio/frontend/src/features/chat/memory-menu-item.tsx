@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   type LearnedMemory,
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
-import { Tick02Icon } from "@/lib/tick-icon";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { Brain03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -16,6 +18,7 @@ import { refreshContextUsage } from "./utils/refresh-context-usage";
 
 // Off turns "Use memory" off account-wide; on turns it on, plus this chat if Settings disabled it.
 export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
+  const t = useT();
   const incognito = useChatRuntimeStore((state) => state.incognito);
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
   const query = threadId
@@ -35,12 +38,13 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
     };
   }, [query, incognito]);
   const on = !incognito && Boolean(memory?.enabled && memory.thread_enabled);
+  const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
       disabled={incognito || !memory}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
-        if (!memory) return;
+        if (!memory || (on && toggle(on))) return;
         // Unsaved chats read thread_enabled as true, so it is never sent for one.
         const patch = on
           ? { enabled: false }
@@ -53,7 +57,7 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
             void refreshContextUsage({ invalidate: true });
           })
           .catch((error: unknown) => {
-            toast.error("Couldn't change memory", {
+            toast.error(t("chatExtras.memoryMenu.changeFailed"), {
               description:
                 error instanceof Error ? error.message : String(error),
             });
@@ -61,10 +65,16 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
       }}
     >
       <HugeiconsIcon icon={Brain03Icon} strokeWidth={2} />
-      Memory
-      {on ? (
-        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" />
-      ) : null}
+      <PlusItemText
+        label={t("settings.chat.menu.memory")}
+        description={
+          incognito
+            ? "Off in temporary chats"
+            : on
+              ? plusOffText("Memory")
+              : PLUS_ITEM_DESCRIPTIONS.memory
+        }
+      />
     </DropdownMenuItem>
   );
 }

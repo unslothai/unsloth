@@ -1639,6 +1639,49 @@ def test_retry_route_validates_and_applies_the_sent_settings(research_home):
     assert config["websitePolicy"] == {"allowedDomains": [], "blockedDomains": ["example.com"]}
 
 
+def test_retry_route_runs_on_the_model_loaded_now(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        response = client.post(
+            "/runs/run-1/retry",
+            json = {
+                "inferenceRequest": {
+                    "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                    "temperature": 0.6,
+                    "enableThinking": False,
+                }
+            },
+        )
+    assert response.status_code == 200, response.text
+    retried = research_db.get_run("run-1")
+    assert retried["config"]["model"] == "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"
+    assert retried["config"]["inferenceRequest"] == {
+        "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        "temperature": 0.6,
+        "enableThinking": False,
+    }
+    assert [step["title"] for step in retried["steps"]] == ["Saved"]
+
+
+def test_retry_route_refuses_a_bad_model_request_without_spending_a_retry(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        for request in (
+            {"model": "m", "apiKey": "sk-secret"},
+            {"model": "m", "baseUrl": "https://elsewhere.example"},
+            {"model": "m", "seed": 1},
+            {"model": "m", "temperature": 9},
+        ):
+            refused = client.post("/runs/run-1/retry", json = {"inferenceRequest": request})
+            assert refused.status_code == 400, request
+    run = research_db.get_run("run-1")
+    assert run["status"] == "failed"
+    assert run["retryCount"] == 0
+    assert run["config"]["inferenceRequest"] == {"model": "local-model"}
+
+
 def test_retry_after_a_timed_out_report_continues_without_redoing_research(
     research_home, monkeypatch
 ):
@@ -1732,6 +1775,41 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     with pytest.raises(research_db.ResearchConflictError, match = "already has"):
         _create("run-2", assistant_message_id = None)
     assert research_db.retry("run-1") == "planning"
+
+
+@pytest.mark.parametrize(
+    "model,recovers,attempts,expected_status",
+    [
+        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
+        ("Marco-DeepResearch-8B", False, 2, "failed"),
+        ("local-model", True, 1, "failed"),
+    ],
+)
+def test_planner_retries_marco_placeholder_steps(
+    research_home, monkeypatch, model, recovers, attempts, expected_status
+):
+    supervisor, _ = _shared_setup_1()
+    planning = research_db.claim_next(supervisor.worker_id)
+    planning["config"]["inferenceRequest"]["model"] = model
+    prompts = []
+
+    async def fake_completion(run, messages, **kwargs):
+        prompts.append(messages[1]["content"])
+        if len(prompts) == 2 and recovers:
+            return json.dumps(_plan()), "", "stop", None
+        return '{"title":":","steps":[{"title":":","query":":"}]}', "", "stop", None
+
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_completion)
+    asyncio.run(supervisor._process(planning))
+    planned = research_db.get_run("run-1")
+
+    assert len(prompts) == attempts
+    assert planned["status"] == expected_status
+    if attempts == 2:
+        assert prompts[1].startswith(prompts[0])
+        assert "Do not use punctuation placeholders." in prompts[1]
+    if expected_status == "awaiting_approval":
+        assert planned["plan"] == _plan()
 
 
 def test_planner_prompt_shields_untrusted_conversation(research_home, monkeypatch):

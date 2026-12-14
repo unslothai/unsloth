@@ -517,6 +517,21 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
     ):
         return torch.empty(size, dtype = dtype or torch.int64)
 
+    real_generator, real_rand, real_randn = torch.Generator, torch.rand, torch.randn
+
+    def cpu_generator(device = None):
+        return real_generator()
+
+    def cpu_draw(fn):
+        def draw(
+            *a,
+            device = None,
+            **k,
+        ):
+            return fn(*a, **k)
+
+        return draw
+
     def to_device(self, *a, **k):
         if a and isinstance(a[0], (torch.device, str)) and str(a[0]).startswith("cuda"):
             return self
@@ -567,7 +582,13 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
                 empty_cache = lambda: None,
                 device = lambda *a, **k: _contextlib.nullcontext(),
             ),
-            _pinned(torch, randint = lazy_randint),
+            _pinned(
+                torch,
+                randint = lazy_randint,
+                Generator = cpu_generator,
+                rand = cpu_draw(real_rand),
+                randn = cpu_draw(real_randn),
+            ),
             _pinned(torch.Tensor, to = to_device),
         ):
             yield sim
@@ -1050,6 +1071,8 @@ def probe_nvfp4(p: GpuProfile) -> dict:
         out["any.mxfp8.tensor_cores"] = lever(False, why = "below_sm100")
     elif why and "not CUDA" in why:
         out["any.mxfp8.tensor_cores"] = lever(False, why = _na_code(p))
+    elif why and "ROCm build" in why:
+        out["any.mxfp8.tensor_cores"] = lever(False, why = "rocm_no_mx_gemm")
     elif why:  # any other refusal is recorded, never read as passing the gate
         out["any.mxfp8.tensor_cores"] = lever(False, why = "other")
     elif p.rocm:
@@ -2705,8 +2728,7 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (compile filters per measured arch)",
     "sm1[13]0.any.sd_cpp_q8_cublas": _NEEDS.format("sm110 / sm130")
     + " (sd.cpp cuBLAS vs MMQ crossover by major)",
-    "sm1[23][01].any.vae_*": _NEEDS.format("sm121 / sm130")
-    + " (VAE strip / fold decode measured per card)",
+    "sm130.any.vae_*": _NEEDS.format("sm130") + " (VAE strip / fold decode measured per card)",
     # ROCm: tables keyed by the exact gfx ISA; gfx12 is not gfx11 with more of it.
     "gfx1250.any.int8_attn.serving.*": _NEEDS.format("gfx1250")
     + " (ROCm Triton INT8 attention tiles per gfx ISA)",
@@ -2714,7 +2736,8 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (RDNA W8A8 rows)",
     "gfx1250.any.vae_upsample_fold": _NEEDS.format("gfx1250")
     + " (MIOpen fold measured on gfx1151)",
-    "gfx1250.*.inductor_reduction_filter": _NEEDS.format("gfx1250"),
+    "gfx1250.z-image.inductor_reduction_filter": _NEEDS.format("gfx1250")
+    + " (the Z-Image W8A8 cross-process race was measured on gfx1151)",
     "gfx1250.*.rocm_weight_pitch": _NEEDS.format("gfx1250")
     + " (Linear row pitch K + 64 is gated to gfx11xx, default-on only where measured: gfx1151)",
 }
@@ -3013,8 +3036,18 @@ INT8_ATTENTION_AUTO_TABLES = {
         {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel", "ZImageTransformer2DModel"}
     ),
     "ROCM_AUTO_DITS": {
+        ("gfx1100", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1200", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
         ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
         ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1201", "linux"): frozenset(
+            {
+                "Flux3Transformer2DModel",
+                "Krea2Transformer2DModel",
+                "QwenImage21Transformer2DModel",
+                "ZImageTransformer2DModel",
+            }
+        ),
     },
     "FAMILY_RACE_TOKENS": {"MiniMaxH3Transformer3DModel": (16384, 8192)},
 }

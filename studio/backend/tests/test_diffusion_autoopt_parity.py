@@ -261,6 +261,11 @@ def legacy_entry(
         from core.inference.diffusion_mps_glue import install_for_pipe as mps_glue
 
         patches["mps_glue"] = _engaged(mps_glue(pipe, target.device, speed, None))
+        if type(getattr(pipe, "transformer", None)).__name__ == "Flux3Transformer2DModel":
+            from core.inference.diffusion_flux_convrot_fused import install_eager_rdna
+            patches["flux_convrot_fused_load"] = (
+                False if speed == "off" else _engaged(install_eager_rdna(pipe.transformer))
+            )
         applied = ds.apply_speed_optims(
             pipe,
             target,

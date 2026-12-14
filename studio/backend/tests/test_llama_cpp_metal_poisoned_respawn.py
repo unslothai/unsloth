@@ -40,6 +40,10 @@ class _Intent:
     extra_args: tuple = ()
     gpu_ids: Optional[tuple] = None
     verified_gguf: Optional[str] = None
+    n_ctx: int = 4096
+    max_seq_length_auto_derived: bool = False
+    n_parallel: int = 1
+    n_parallel_from_default: bool = False
 
 
 _OFF = _Intent(speculative_type = "off")

@@ -39,6 +39,9 @@ def _inkling2(monkeypatch):
     unsloth_models = types.ModuleType("unsloth.models")
     unsloth_utils = types.ModuleType("unsloth.models._utils")
     unsloth_utils.lora_relative_to_original_base = contextlib.nullcontext
+    unsloth_packed = types.ModuleType("unsloth.models.inkling2_packed")
+    unsloth_packed.inkling2_nf4_expert_stacks = lambda model: {}
+    unsloth_packed.inkling2_nf4_expert_dense = lambda live: live
     unsloth_save = types.ModuleType("unsloth.save")
     unsloth_save._refuse_private_push_to_public_repo = lambda *a, **kw: None
     import unsloth_zoo.saving_utils
@@ -53,6 +56,7 @@ def _inkling2(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth", unsloth_pkg)
     monkeypatch.setitem(sys.modules, "unsloth.models", unsloth_models)
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", unsloth_utils)
+    monkeypatch.setitem(sys.modules, "unsloth.models.inkling2_packed", unsloth_packed)
     monkeypatch.setitem(sys.modules, "unsloth.save", unsloth_save)
 
     spec = importlib.util.spec_from_file_location(

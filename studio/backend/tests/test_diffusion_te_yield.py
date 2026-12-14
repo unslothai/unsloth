@@ -209,7 +209,7 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
     assert (
         src.index("if kick_bg:\n", guard)
         < end
-        < src.index("elif not defer_resident_restore(state.pipe, restore_resident):")
+        < src.index("elif not defer_resident_restore(\n", end)
     )
     at = src.index('reason = "a request the guard would refuse beside them"')
     assert "int(residency.resident_mib())\n" in src[at - 600 : at]

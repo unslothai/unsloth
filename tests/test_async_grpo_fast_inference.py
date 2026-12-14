@@ -18,6 +18,7 @@ import weakref
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_grpo_vllm.py"
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
@@ -310,6 +311,40 @@ def test_concurrent_requests_all_complete(served):
         thread.join(30)
     assert not errors, errors[:5]
     assert results == [[i + 1, i + 2] for i in range(count)]
+
+
+@pytest.mark.parametrize("syncs, expected", [(None, 1), ("1", 1), ("4", 4), ("0", 1), ("x", 1)])
+def test_prefix_cache_syncs_env(monkeypatch, syncs, expected):
+    if syncs is None:
+        monkeypatch.delenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", syncs)
+    assert server_module._prefix_cache_syncs() == expected
+
+
+def test_prefix_cache_kept_for_n_syncs_when_opted_in(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "3")
+    llm = _FakeLLM()
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    try:
+        seen = _recording(llm.llm_engine)
+        salts = []
+        for version in range(1, 8):
+            name = f"trl-policy-v{version}"
+            _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": name, "lora_path": f"/tmp/v{version}"},
+            )
+            _complete(server, [1], model = name)
+            assert seen[-1][1].lora_path == f"/tmp/v{version}"
+            salts.append(seen[-1][0]["cache_salt"])
+        # Slot versions 1..7 in epochs of 3: {1, 2}, {3, 4, 5}, {6, 7}.
+        assert salts[0] == salts[1] != salts[2]
+        assert salts[2] == salts[3] == salts[4] != salts[5]
+        assert salts[5] == salts[6]
+    finally:
+        server.stop()
 
 
 @pytest.fixture
@@ -872,6 +907,8 @@ def _rollout_loop(loop_class, server, **config):
     loop._model_version_value = types.SimpleNamespace(value = 0)
     loop._counters = collections.defaultdict(int)
     loop._kv_cap = 512
+    # TRL >= 1.20 sends its EOS ids as stop_token_ids (set by __init__, which this harness skips).
+    loop.eos_token_ids = []
     return loop
 
 
@@ -1062,6 +1099,38 @@ def test_a_failed_slot_reload_puts_the_previous_version_back(served):
     seen = _recording(engine)
     _complete(server, [1], model = "trl-policy-v2")
     assert seen[-1][1].lora_path == "/tmp/v1"
+
+
+def test_a_reload_that_fails_after_registering_does_not_leave_the_new_version_in_the_slot(served):
+    server, llm = served
+    engine = llm.llm_engine
+    # Like vLLM's LRU worker manager: the id is registered before its layers are written, and adding an id
+    # that is already registered only touches the registered entry.
+    registry = {}
+    original_add, original_remove = engine.add_lora, engine.remove_lora
+
+    def add_lora(lora):
+        original_add(lora)
+        if lora.lora_int_id in registry:
+            return True
+        registry[lora.lora_int_id] = lora.lora_path
+        if lora.lora_path == "/tmp/v2":
+            raise RuntimeError("layer write failed")
+        return True
+
+    def remove_lora(lora_id):
+        original_remove(lora_id)
+        return registry.pop(lora_id, None) is not None
+
+    engine.add_lora, engine.remove_lora = add_lora, remove_lora
+    _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _post(
+            server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"}
+        )
+    assert error.value.code == 400
+    (slot,) = set(engine.added_loras)
+    assert registry == {slot: "/tmp/v1"}
 
 
 def test_unloading_the_newest_version_puts_the_previous_one_back_in_the_slot(served):
@@ -1706,6 +1775,86 @@ def test_host_snapshot_is_one_copy_per_dtype_and_keeps_order():
     assert again["a"].untyped_storage().data_ptr() != out["a"].untyped_storage().data_ptr()
 
 
+def _snapshot_reference(tensors, dtype = None):
+    import torch
+
+    out = {}
+    for name, tensor in tensors.items():
+        tensor = tensor.detach()
+        if dtype is not None and tensor.is_floating_point():
+            tensor = tensor.to(dtype)
+        out[name] = tensor.reshape(-1).to("cpu", copy = True).view(tensor.shape)
+    return out
+
+
+def _snapshot_inputs(torch, device):
+    generator = torch.Generator(device = "cpu").manual_seed(0)
+
+    def rand(*shape, dtype = torch.float32):
+        return torch.randn(*shape, generator = generator).to(dtype).to(device)
+
+    return {
+        "q.lora_A": rand(8, 64),
+        "q.lora_B": rand(64, 8).t(),
+        "empty": rand(0, 4),
+        "big.lora_A": rand(16, 300),
+        "half.lora_A": rand(8, 32, dtype = torch.bfloat16),
+        "ids": torch.arange(50, device = device),
+        "k.lora_A": rand(8, 64),
+        "k.lora_B": rand(3, 8),
+        "tail_empty": rand(0),
+    }
+
+
+@pytest.mark.parametrize("dtype", [None, "bfloat16"])
+def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    device = "cuda" if has_real_cuda() else "cpu"
+    dtype = getattr(torch, dtype) if dtype else None
+    tensors = _snapshot_inputs(torch, device)
+    expected = _snapshot_reference(tensors, dtype)
+    monkeypatch.setattr(server_module, "_SNAPSHOT_PACK_BYTES", 1024, raising = False)
+    out = server_module._host_snapshot(tensors, dtype)
+    assert list(out) == list(tensors)
+    for name, value in out.items():
+        assert value.device.type == "cpu"
+        assert value.dtype == expected[name].dtype and value.shape == expected[name].shape
+        assert torch.equal(
+            value.view(torch.uint8), expected[name].contiguous().view(torch.uint8)
+        ), name
+    # One flat host buffer per dtype, independent of the live weights.
+    assert (
+        out["q.lora_A"].untyped_storage().data_ptr() == out["k.lora_B"].untyped_storage().data_ptr()
+    )
+    tensors["q.lora_A"].add_(1)
+    assert torch.equal(out["q.lora_A"], expected["q.lora_A"])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [None, "bfloat16"])
+def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    # Repo tests (CPU) select `not server and not e2e`, so this gpu-marked test is collected there: skip, not fail.
+    if not has_real_cuda():
+        pytest.skip(
+            reason = "needs a real CUDA device: this gpu-marked test is collected on CPU-only shards"
+        )
+    dtype = getattr(torch, dtype) if dtype else None
+    tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
+    expected = _snapshot_reference(tensors, dtype)
+    pack = 16 << 20
+    monkeypatch.setattr(server_module, "_SNAPSHOT_PACK_BYTES", pack, raising = False)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    out = server_module._host_snapshot(tensors, dtype)
+    torch.cuda.synchronize()
+    staging = torch.cuda.max_memory_allocated() - before
+    for name, value in out.items():
+        assert torch.equal(value, expected[name])
+    assert staging <= pack, f"device staging peak {staging / 2**20:.1f} MiB"
+
+
 def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
     # TRL's own `_sync_weight_lora` under rl.py's sync scope, with rl.py's wrapper around TRL's
     # `save_lora_adapter`: no adapter files are written, and the load serves the snapshot taken at the save.
@@ -1849,3 +1998,47 @@ def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
             os.close(fd)
         if soft != resource.RLIM_INFINITY and soft < 1200:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+class _MergedRequest:
+    _unsloth_merged = True
+
+
+@pytest.mark.parametrize("inplace", ["1", "0"])
+def test_file_sync_of_the_live_adapter_loads_a_vllm_request(monkeypatch, inplace):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", inplace)
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_TENSOR_SYNC", "0")
+    built = []
+
+    def build(model, save_directory, load_tensors, lora_request_id):
+        built.append((model, save_directory, load_tensors))
+        return _Lora(save_directory, lora_request_id)
+
+    monkeypatch.setattr(server_module, "_tensor_request_builder", lambda: build)
+
+    class Model:
+        def load_lora(
+            self,
+            path,
+            lora_request_id = None,
+        ):
+            return _MergedRequest()
+
+    llm = _FakeLLM()
+    model = Model()
+    model.vllm_engine = llm
+    model.config = types.SimpleNamespace(_name_or_path = "org/tiny")
+    server = server_module.UnslothAsyncVLLMServer(model, sampling_params = _Sampling)
+    try:
+        for version in (1, 2):
+            status, _ = _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": f"trl-policy-v{version}", "lora_path": f"/tmp/v{version}"},
+            )
+            assert status == 200
+            assert built[-1] == (model, f"/tmp/v{version}", False)
+            _complete(server, [1], model = f"trl-policy-v{version}")
+    finally:
+        server.stop()
+    assert len(llm.llm_engine.added_loras) == 2 and None not in llm.llm_engine.added_loras

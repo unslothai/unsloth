@@ -32,10 +32,7 @@ import {
 } from "@/features/hub/lib/model-identity";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import {
-  isTranslationHeldSlot,
-  isTranslationOnlyRepo,
-} from "@/lib/translation-models";
+import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
   CUSTOM_TRANSLATE_MODEL,
@@ -46,16 +43,18 @@ import {
   type TranslateSampling,
   dedicatedTranslateModel,
   translateMessages,
+  translateModelSampling,
   translatePromptModel,
-  translationSampling,
 } from "./models";
 import { quantOnDisk } from "./quant-on-disk";
 import {
   type NameSpelling,
   annotateNames,
   findNames,
+  nameInsideName,
   nameSpelling,
   namesAreCapitalised,
+  spellingWithin,
   stripTags,
 } from "./translate-names";
 import {
@@ -98,6 +97,7 @@ export type TranslateRunOptions = {
   prompt: TranslatePromptOptions;
   modelId: TranslateModelId;
   custom: CustomTranslateModel | null;
+  sampling?: { temperature?: number; top_p?: number };
   signal: AbortSignal;
   onPhase: (phase: TranslatePhase) => void;
   onOutput: (output: string) => void;
@@ -449,12 +449,14 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
     ? await ensureLocalModel(local, signal, onPhase)
     : (custom?.id ?? (await chatModel(signal)));
   const promptModel = translatePromptModel(modelId, custom);
-  const sampling =
-    dedicated?.sampling ??
-    (custom && isTranslationOnlyRepo(custom.id)
-      ? translationSampling(custom.id)
-      : null);
-  const base = await baseRequest(sampling, requestModel);
+  const base = await baseRequest(
+    translateModelSampling(modelId, custom),
+    requestModel,
+  );
+  // Only fields already sent: some providers reject temperature.
+  for (const [key, value] of Object.entries(options.sampling ?? {})) {
+    if (key in base) Object.assign(base, { [key]: value });
+  }
 
   const complete: Complete = async (source, onText, names) => {
     let raw = "";
@@ -470,7 +472,7 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
       const choice = event.choices?.[0];
       // A later usage chunk has no finish reason; it must not erase this one.
       finishReason = choice?.finish_reason ?? finishReason;
-      const delta = deltaText(choice?.delta?.content);
+      const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
       onText?.(stripLeadingReasoning(raw).trimStart());
@@ -487,15 +489,35 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
   };
 }
 
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
+
 async function spellNames(
   text: string,
   complete: Complete,
   known: Map<string, string | null>,
   signal: AbortSignal,
-): Promise<NameSpelling[]> {
+): Promise<{ names: NameSpelling[]; unused: Map<string, string> }> {
+  const found = findNames(text);
+  // Full names first, so a surname in the same passage is checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
   const names: NameSpelling[] = [];
-  for (const source of findNames(text)) {
-    if (!known.has(source)) {
+  // Spellings of names left out of the guide: they still claim their mentions.
+  const unused = new Map<string, string>();
+  // Unaccepted answers live here, so a rejected one never becomes a longer name.
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
       let target: string | null = null;
       try {
         target = nameSpelling(source, await complete(source));
@@ -503,12 +525,31 @@ async function spellNames(
         signal.throwIfAborted();
         if (!(error instanceof TranslateRunError)) throw error;
       }
-      known.set(source, target);
+      probes.set(source, target);
     }
-    const target = known.get(source);
-    if (target) names.push({ source, target });
+    return probes.get(source) ?? null;
+  };
+  for (const source of ordered) {
+    // Any spelled longer name counts, from this passage or an earlier one.
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other) ? [target] : [],
+    );
+    const spelled = await ask(source);
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading (Way as a common word) or
+      // another referent (Jordan beside Michael Jordan): the passage decides.
+      unused.set(source, spelled);
+      continue;
+    } else {
+      known.set(source, spelled);
+    }
+    if (spelled) names.push({ source, target: spelled });
   }
-  return names;
+  return { names, unused };
 }
 
 export async function runTranslation(
@@ -528,6 +569,8 @@ export async function runTranslation(
         ),
     );
   const spellings = new Map<string, string | null>();
+  // Cues are annotated right after their batch, so its rejections apply.
+  let leftOut = new Map<string, string>();
   const annotated = new Set<string>();
   let output = "";
   if (subtitles) {
@@ -538,7 +581,12 @@ export async function runTranslation(
           source,
           undefined,
           keepNames
-            ? await spellNames(source, complete, spellings, signal)
+            ? await spellNames(source, complete, spellings, signal).then(
+                ({ names, unused }) => {
+                  leftOut = unused;
+                  return names;
+                },
+              )
             : [],
         ),
       {
@@ -551,9 +599,15 @@ export async function runTranslation(
                 cue,
                 findNames(source).flatMap((name) => {
                   const target = spellings.get(name);
-                  return target ? [{ source: name, target }] : [];
+                  return target && !leftOut.has(name)
+                    ? [{ source: name, target }]
+                    : [];
                 }),
                 annotated,
+                findNames(source).flatMap((name) => {
+                  const target = leftOut.get(name);
+                  return target ? [target] : [];
+                }),
               )
           : undefined,
       },
@@ -572,9 +626,9 @@ export async function runTranslation(
       }
       part += 1;
       onPhase({ kind: "translating", part, parts });
-      const names = keepNames
+      const { names, unused } = keepNames
         ? await spellNames(chunk.text, complete, spellings, signal)
-        : [];
+        : { names: [], unused: new Map<string, string>() };
       const translated = annotateNames(
         await complete(
           chunk.text,
@@ -583,6 +637,7 @@ export async function runTranslation(
         ),
         names,
         annotated,
+        [...unused.values()],
       );
       output = joinPassage(
         output,

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 (community port) LoRA / QLoRA load rules: grouped o_a_proj stays 16-bit, padding-free is refused."""
+"""DeepSeek-V4.1 (community port) LoRA / QLoRA load rules: grouped o_a_proj stays 16-bit, padding-free needs the per-document relayout."""
 
 import pytest
 
@@ -21,12 +21,15 @@ def test_4bit_keeps_the_grouped_output_projection_in_16bit():
     assert _architecture_skip_modules(["llama"]) == []
 
 
-def test_padding_free_is_refused_for_deepseek_v41():
+def test_padding_free_needs_the_per_document_relayout_for_deepseek_v41():
+    from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41
     from unsloth.utils.packing import packing_boundary_blocker
 
-    # Engram n-grams and the CSA2 compressor run over the whole row, ignoring packed boundaries.
+    # Engram n-grams and the CSA2 compressor run over the whole row. The native port moves each packed document
+    # to its own row first (tests/test_deepseek_v41_packing_gate.py); any other implementation stays refused.
     for model_type in ("deepseek_v41", "deepseek_v41_text"):
-        assert packing_boundary_blocker(None, (model_type,)) == model_type
+        want = model_type if transformers_has_deepseek_v41() else None
+        assert packing_boundary_blocker(None, (model_type,)) == want
 
     class DeepseekV41NgramHashState(torch.nn.Module):
         pass

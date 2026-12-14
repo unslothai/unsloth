@@ -349,8 +349,13 @@ def local_size_identity(size: int) -> str:
     return f"{_LOCAL_SIZE_IDENTITY_PREFIX}{int(size)}"
 
 
-def _repo_gguf_blob_map(repo_info, *, include_companions: bool = False) -> dict[str, set[str]]:
-    """Map each cached GGUF file's repo-relative name to the SET of its local identities across all revisions. An identity is the file's blob hash, or a size identity when the cache holds no blob (Windows without Developer Mode). BOTH old and new revision blobs are kept (a set), so the diff treats the file as current when the remote ``main`` blob is in any cached revision. Main GGUF only by default; update checks opt into companions to compare a shared mmproj/MTP blob too."""
+def _repo_gguf_blob_map(
+    repo_info,
+    *,
+    include_companions: bool = False,
+    snapshot_hashes = None,
+) -> dict[str, set[str]]:
+    """Map each cached GGUF file's repo-relative name to the SET of its local identities across all revisions. An identity is the file's blob hash; when the cache holds no blob (Windows without Developer Mode) it is the hash *snapshot_hashes* reports for the file at its snapshot commit, else a size identity. BOTH old and new revision blobs are kept (a set), so the diff treats the file as current when the remote ``main`` blob is in any cached revision. Main GGUF only by default; update checks opt into companions to compare a shared mmproj/MTP blob too."""
     blob_map: dict[str, set[str]] = {}
     repo_path = getattr(repo_info, "repo_path", None)
     for revision in repo_info.revisions:
@@ -365,6 +370,8 @@ def _repo_gguf_blob_map(repo_info, *, include_companions: bool = False) -> dict[
             if not blob_path:
                 continue
             identity = _cached_blob_hash(blob_path, repo_path)
+            if identity is None and snapshot_hashes is not None:
+                identity = snapshot_hashes(revision.commit_hash).get(name)
             if identity is None:
                 size = int(getattr(f, "size_on_disk", 0) or 0)
                 if size <= 0:

@@ -602,6 +602,48 @@ def _whole_model(config: dict, dtype):
         model = model_class(args_class.from_dict(config))
     model.set_dtype(dtype)
     model.eval()
+    return _weightless(model)
+
+
+@functools.cache
+def _weightless_class(base: type) -> type:
+    return type(f"_Weightless{base.__name__}", (base,), {})
+
+
+def _weightless(model):
+    """``model`` with each floating matrix a zero-stride broadcast of one row (one matrix per stack), so a forward
+    that evaluates anyway (a Metal kernel's first-use ``.item()``) holds activations, not a random checkpoint copy
+    (Qwen4-35B: ~107 GB). Shapes, dtypes, ``nbytes`` and integer buffers are kept. Embeddings change class so exact-type
+    fast paths (the fused n-gram gather reads shards through ``memoryview``) fall back to MLX's strided gather."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten, tree_unflatten
+
+    for _, module in model.named_modules():
+        if type(module) is nn.Embedding:
+            module.__class__ = _weightless_class(nn.Embedding)
+    shared = {}
+
+    def stand_in(shape, dtype):
+        # A matrix of a stack (experts), whose gathered matmuls bind it without a contiguous copy; else a row.
+        # Not constant, so a first-use check comparing two kernels on it is not trivially equal.
+        block = tuple(shape[-2:] if len(shape) > 2 else shape[-1:])
+        if (block, dtype) not in shared:
+            size = 1
+            for width in block:
+                size *= width
+            shared[(block, dtype)] = ((mx.arange(size) % 7 - 3) * 0.01).astype(dtype).reshape(block)
+        return mx.broadcast_to(shared[(block, dtype)], shape)
+
+    stand_ins = [
+        (name, stand_in(value.shape, value.dtype))
+        for name, value in tree_flatten(model.parameters())
+        if isinstance(value, mx.array)
+        and value.ndim >= 2
+        and mx.issubdtype(value.dtype, mx.floating)
+    ]
+    if stand_ins:
+        model.update(tree_unflatten(stand_ins))
     return model
 
 
@@ -617,7 +659,7 @@ def _probe_models(config: dict, dtype):
             model = build()
             model.set_dtype(dtype)
             model.eval()
-            return model
+            return _weightless(model)
 
         return _build
 
@@ -847,6 +889,8 @@ def _entries(cache, quantized = None) -> list:
 
 _DEFERRED_EVAL = threading.local()
 _DEFERRABLE_LOCK = threading.Lock()
+_EVALUATORS = ("eval", "async_eval")
+_DEFERRING = {"active": 0, "installed": []}
 
 
 def _deferrable(evaluate):
@@ -855,23 +899,33 @@ def _deferrable(evaluate):
             return None
         return evaluate(*args, **kwargs)
 
-    call._unsloth_deferrable = True
     return call
 
 
 @contextlib.contextmanager
 def weightless_forward():
-    """Defers mx.eval and async_eval during weightless towers, which would materialize random weights."""
+    """Defers mx.eval and async_eval in this thread, so weightless towers don't materialize random weights."""
     import mlx.core as mx
 
     with _DEFERRABLE_LOCK:
-        if not getattr(mx.eval, "_unsloth_deferrable", False):
-            mx.eval, mx.async_eval = _deferrable(mx.eval), _deferrable(mx.async_eval)
+        if not _DEFERRING["active"]:
+            originals = [(name, getattr(mx, name)) for name in _EVALUATORS]
+            _DEFERRING["installed"] = [(n, f, _deferrable(f)) for n, f in originals]
+            for name, _, wrapper in _DEFERRING["installed"]:
+                setattr(mx, name, wrapper)
+        _DEFERRING["active"] += 1
     _DEFERRED_EVAL.depth = getattr(_DEFERRED_EVAL, "depth", 0) + 1
     try:
         yield
     finally:
         _DEFERRED_EVAL.depth -= 1
+        with _DEFERRABLE_LOCK:
+            _DEFERRING["active"] -= 1
+            if not _DEFERRING["active"]:
+                for name, original, wrapper in _DEFERRING["installed"]:
+                    if getattr(mx, name) is wrapper:
+                        setattr(mx, name, original)
+                _DEFERRING["installed"] = []
 
 
 def _turboquant_runs(model, make_prompt_cache, kv_bits) -> bool:
@@ -987,10 +1041,13 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
-    built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
-    if built is None:
-        raise ValueError("no MTP splitter knows this checkpoint")
-    near, far = (_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE)
+    # Weightless like the target's own probe: a forward that evaluates as it goes (the fused Qwen4 runtime
+    # commits its first layers eagerly) would otherwise materialize the random target weights in full.
+    with weightless_forward():
+        built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
+        if built is None:
+            raise ValueError("no MTP splitter knows this checkpoint")
+        near, far = [_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE]
     if len(near) != len(far):
         raise ValueError("drafter cache probe returned no comparable entries")
     # A dflash or eagle3 prefill keeps every chunk's captured layers, then a concatenated copy.
@@ -1686,10 +1743,21 @@ def _sized(
             for tower, checkpoint in zip(facts["widths"], _config_widths(config))
         )
         chunk = prefill_chunk or loaded_chunk
-        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
     except Exception as exc:
         logger.debug(
             "MLX estimate could not size %s (%s): %s", model_dir, config.get("model_type"), exc
+        )
+        return None
+    try:
+        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
+    except Exception as exc:
+        # The load itself sized; say why its drafter goes unpriced, which auto otherwise reports as no reason.
+        logger.warning(
+            "MLX estimate could not price the drafter %s beside %s (%s): %s",
+            drafter[0],
+            model_dir,
+            config.get("model_type"),
+            exc,
         )
         return None
     return _MlxSizing(

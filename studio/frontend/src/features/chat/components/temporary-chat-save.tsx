@@ -32,10 +32,9 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
-import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { usePromptQueueUI } from "../stores/prompt-queue-ui-store";
-import { isThreadIncognito } from "../utils/chat-history-storage";
+import { saveTemporaryChat } from "../utils/save-temporary-chat";
 import {
   buildConversationMarkdown,
   contentBlocksToMarkdownBlocks,
@@ -89,17 +88,7 @@ export function TemporaryChatSaveBridge() {
         hasMessages: hasMessages && Boolean(remoteId),
         running,
         queued,
-        save: async () => {
-          const threadId = aui.threadListItem().getState().remoteId;
-          if (!threadId || !isThreadIncognito(threadId)) return;
-          await persistTemporaryThread({
-            threadId,
-            modelType: "base",
-            messages: aui.thread().export().messages,
-          });
-          useChatRuntimeStore.getState().setIncognito(false);
-          aui.threadListItem().generateTitle();
-        },
+        save: () => saveTemporaryChat(aui),
         markdown: () =>
           buildConversationMarkdown(
             aui

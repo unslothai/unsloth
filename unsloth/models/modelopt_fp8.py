@@ -52,7 +52,8 @@ def _modelopt_pattern(name) -> str:
     # ModelOpt ignore entries are fnmatch globs; as regexes `layers.16*` would also skip layers 1, 10-19.
     name = str(name)
     if any(ch in name for ch in "*?["):
-        return fnmatch.translate(name)
+        # Python 3.14 ends it with \z, which older `re` rejects when a saved config is reloaded.
+        return re.sub(r"\\z$", r"\\Z", fnmatch.translate(name))
     # transformers matches unanchored, so a bare `model.layers.1` would also skip layers 10-19.
     return r"(?:.*\.)?" + re.escape(name) + r"(?:\.|$)"
 

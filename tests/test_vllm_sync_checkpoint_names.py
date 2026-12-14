@@ -92,7 +92,9 @@ def test_trl_full_model_walk_matches_the_checkpoint_vllm_loads(tmp_path):
     _assert_same_state(streamed, expected)
 
 
-def test_models_without_renamed_weights_stream_runtime_names(tmp_path):
+def test_models_without_renamed_weights_stream_runtime_names(tmp_path, monkeypatch):
+    # vLLM >= 0.26 loads Qwen3-MoE's fused experts; older ones get per-expert names.
+    monkeypatch.setattr(R, "_unsloth_vllm_fused_experts_ok", True)
     model = _reloaded(
         transformers.Qwen3MoeConfig,
         transformers.Qwen3MoeForCausalLM,

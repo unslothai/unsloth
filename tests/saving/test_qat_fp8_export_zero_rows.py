@@ -7,6 +7,7 @@ QAT trained the row as zeros (scale 1). The export writes zeros with scale 1; ev
 from __future__ import annotations
 
 import importlib.util
+import os
 
 import pytest
 import torch
@@ -130,3 +131,56 @@ def test_the_fp8_fp8_qat_convert_writes_no_nan(monkeypatch):
     assert torch.isfinite(deq).all()
     assert (deq[7] == 0).all()
     assert torch.isfinite(model.layers[0].q_proj.weight.dequantize()).all()
+
+
+def _tiny_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {f"t{i}": i for i in range(64)}
+    vocab["<unk>"] = 64
+    tok = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(tokenizer_object = tok, unk_token = "<unk>")
+
+
+def test_the_portable_fp8_export_writes_no_nan(tmp_path, monkeypatch):
+    import unsloth.save as save
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 65,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 4,
+        num_key_value_heads = 4,
+        max_position_embeddings = 64,
+    )
+    model = LlamaForCausalLM(config).to(torch.bfloat16)
+    with torch.no_grad():
+        model.model.layers[0].mlp.down_proj.weight[5] = 0
+    tokenizer = _tiny_tokenizer()
+
+    def merged_16bit(model, tokenizer, save_directory, **kwargs):
+        model.save_pretrained(save_directory)
+        tokenizer.save_pretrained(save_directory)
+
+    monkeypatch.setattr(save, "unsloth_generic_save", merged_16bit)
+    out = save._unsloth_save_torchao(
+        model, str(tmp_path / "out"), tokenizer, kind = "fp8", suffix = "torchao-fp8"
+    )
+
+    # Read the written tensors: transformers 4.57.6 cannot reload torchao 0.18's flattened fp8 safetensors.
+    from safetensors.torch import load_file
+
+    state = load_file(os.path.join(out, "model.safetensors"))
+    prefix = "model.layers.0.mlp.down_proj."
+    down = [v for k, v in state.items() if k.startswith(prefix)]
+    qdata = next(v for v in down if v.dtype == torch.float8_e4m3fn)
+    scale = next(v for v in down if v.dtype == torch.float32)
+    deq = qdata.float() * scale.reshape(-1, 1)
+    assert torch.isfinite(deq).all(), f"row 5: {deq[5, :4]}"
+    assert (deq[5] == 0).all()
+    assert (scale.flatten()[torch.arange(scale.numel()) != 5] > 0).all()

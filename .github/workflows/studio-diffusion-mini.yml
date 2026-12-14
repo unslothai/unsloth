@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# diffusion_mini CPU tier: tiny random-weight copies of Studio image / video families rendered through Studio's own
+# backends with each lever on and off, merge base vs head, then compared. Harness: .github/scripts/diffusion_mini
+# (vendored, VENDORED.json). Require `diffusion mini verdict`: FAIL on a blocking flag, VOID (never a pass) on a
+# missing shard or family. The harness, map and shard plan come from the merge base, so a PR cannot weaken its own
+# check. No secrets: configs are fetched anonymously from pinned public revisions and sha256-checked.
+
+name: Studio diffusion mini
+
+on:
+  # No path filter: a required check must report on every PR.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Seeds the uv and config caches only.
+  push:
+    branches: [main]
+    paths:
+      - 'studio/backend/requirements/**'
+      - '.github/scripts/diffusion_mini/**'
+      - '.github/workflows/studio-diffusion-mini.yml'
+  # Nightly main vs main 24 h earlier, never cancelled: a cancelled PR run cannot hide a regression.
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      head:
+        description: 'Commit to test (full SHA)'
+        required: true
+      base:
+        description: 'Commit to compare against (full SHA; empty = merge base of head with main)'
+        required: false
+        default: ''
+      all:
+        description: 'Every vendored family (no file -> family selection)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+  HARNESS: .github/scripts/diffusion_mini
+  HF_HUB_OFFLINE: '1'
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  # The RAM preflight sizes the real checkpoint and would refuse the tiny copies on a 16 GB runner.
+  UNSLOTH_DIFFUSION_HOST_RAM_CHECK: '0'
+  DMINI_MAX_SHARDS: '4'
+  DMINI_TARGET_S: '420'
+  DMINI_GATE_ROOT: ${{ github.workspace }}/dmini_gate
+
+jobs:
+  plan:
+    name: diffusion mini plan
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      all: ${{ steps.gate.outputs.all }}
+      why: ${{ steps.gate.outputs.why }}
+      base: ${{ steps.gate.outputs.base }}
+      head: ${{ steps.gate.outputs.head }}
+      harness_from: ${{ steps.harness.outputs.from }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      plan: ${{ steps.plan.outputs.plan }}
+      cells: ${{ steps.plan.outputs.cells }}
+    steps:
+      - name: Does this change reach the suite?
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          IN_BASE: ${{ inputs.base }}
+          IN_HEAD: ${{ inputs.head }}
+          IN_ALL: ${{ inputs.all }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          : > pr_files.txt
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$DRAFT" = true ]; then
+              out run false; out why "draft PR: the suite runs when it is marked ready for review"; exit 0
+            fi
+            head="$PR_HEAD"; tip="$PR_BASE"; base=""
+            # Renames count under both names; an unreadable or capped (3000) list means relevant.
+            if gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > pr_files.txt \
+               && [ "$(wc -l < pr_files.txt)" -lt 3000 ]; then
+              re='^(studio/backend/core/inference/|studio/backend/routes/(inference|video)|studio/backend/requirements/|\.github/scripts/diffusion_mini/|\.github/workflows/studio-diffusion-mini\.yml$)'
+              if ! grep -Eq "$re" pr_files.txt; then
+                out run false
+                out why "no file under core/inference, the inference / video routes, the Studio requirement files or the suite copy changed"
+                exit 0
+              fi
+            else
+              echo "::warning::PR file list unavailable or capped: running the suite"
+            fi
+          elif [ "$EVENT" = schedule ]; then
+            head="$SHA"; tip=main; out all true
+            since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+            base="$(gh api "repos/$REPO/commits?sha=$SHA&until=$since&per_page=1" --jq '.[0].sha' || true)"
+            if [ -z "$base" ] || [ "$base" = "$head" ]; then
+              out run false; out why "no commit on main in the last 24 hours"; exit 0
+            fi
+          else
+            head="$IN_HEAD"; tip=main; base="$IN_BASE"
+            [ "$IN_ALL" = true ] && out all true
+          fi
+          case "$head" in *[!0-9a-f]*|'') echo "::error::head must be a full commit SHA, got '$head'"; exit 1;; esac
+          # The merge base, not base.sha (the base branch may have moved).
+          [ -n "$base" ] || base="$(gh api "repos/$REPO/compare/$tip...$head" --jq .merge_base_commit.sha 2>/dev/null || true)"
+          if [ -z "$base" ]; then
+            echo "compare API gave no merge base; computing it from a blob-less fetch"
+            git init -q mb && cd mb && git remote add origin "https://github.com/$REPO.git"
+            for deep in --depth=200 --depth=2000 --unshallow; do
+              git fetch -q --filter=blob:none $deep origin "$tip" "$head" || true
+              base="$(git merge-base "$tip" "$head" 2>/dev/null || git merge-base FETCH_HEAD "$head" 2>/dev/null || true)"
+              [ -n "$base" ] && break
+            done
+            cd ..
+          fi
+          case "$base" in *[!0-9a-f]*|'') echo "::error::no merge base for $head"; exit 1;; esac
+          out run true; out why "the change reaches the suite's paths"; out base "$base"; out head "$head"
+          echo "merge base $base, head $head"
+
+      - name: Check out the merge base (backend + harness)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.base }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            studio/backend
+            .github/scripts/diffusion_mini
+
+      - name: Check out the head (backend + harness)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.head }}
+          path: head
+          persist-credentials: false
+          sparse-checkout: |
+            studio/backend
+            .github/scripts/diffusion_mini
+
+      - name: Pick the harness copy
+        id: harness
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          if [ -f "base/$HARNESS/studio_regress/dmini/ci_shard.py" ]; then
+            echo "from=base" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The merge base has no $HARNESS: this PR adds the harness, so its own copy runs (bootstrap only)."
+            echo "from=head" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Select the families and plan the shards
+        id: plan
+        if: steps.gate.outputs.run == 'true'
+        env:
+          FROM: ${{ steps.harness.outputs.from }}
+          ALL: ${{ steps.gate.outputs.all }}
+        run: |
+          set -euo pipefail
+          extra=""
+          [ "$ALL" = true ] && extra="--all"
+          python -m pip install -q numpy pillow
+          python -I "$FROM/$HARNESS/studio_regress/dmini/ci_shard.py" select --base-tree base --head-tree head \
+            --pr-files pr_files.txt --max-shards "$DMINI_MAX_SHARDS" --target-s "$DMINI_TARGET_S" $extra > plan.json
+          python - <<'EOF'
+          import json, os
+          p = json.load(open("plan.json"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"matrix={json.dumps(p['shards'])}\n")
+              fh.write(f"plan={json.dumps(p)}\n")
+              fh.write(f"cells={p['cells']}\n")
+          for r in p["reasons"]:
+              print(f"selection: {r}")
+          for s in p["shards"]:
+              print(f"shard {s['shard']}: {s['families']} (~{s['cost_s']} s per side)")
+          for u in p["untested"]:
+              print(f"UNTESTED {u['family']}: {u['why']}")
+          EOF
+
+  shard:
+    name: diffusion mini shard ${{ matrix.shard }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      DMINI_ROOT: ${{ github.workspace }}/dmini_root
+      DMINI_CFG_CACHE: ${{ github.workspace }}/dmini_cfg_cache
+      UV_CACHE_DIR: ${{ github.workspace }}/.uv-cache
+      VENV: ${{ github.workspace }}/.venv-studio
+    steps:
+      - name: Check out the merge base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.base }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            studio/backend
+            /studio/*.py
+            .github/scripts/diffusion_mini
+          sparse-checkout-cone-mode: false
+
+      - name: Check out the head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: head
+          persist-credentials: false
+          sparse-checkout: |
+            studio/backend
+            /studio/*.py
+            .github/scripts/diffusion_mini
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: py
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # No venv cache: 3 GB per requirements hash, a cold build is about 30 s.
+      - name: Restore the uv download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ github.workspace }}/.uv-cache
+          key: dmini-uv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('head/studio/backend/requirements/*.txt') }}
+          restore-keys: |
+            dmini-uv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-
+
+      - name: Install Studio's inference stack (CPU torch, the head's requirement files)
+        # One env (head pins) for both sides, so only code differs; install order as Studio's installer.
+        working-directory: head
+        run: |
+          set -euo pipefail
+          python -m pip install -q uv
+          uv venv -q "$VENV" --python "$(command -v python)"
+          export VIRTUAL_ENV="$VENV"
+          uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          req=studio/backend/requirements
+          uv pip install -r $req/no-torch-runtime.txt
+          uv pip install --no-deps -r $req/extras-no-deps.txt
+          uv pip install -r $req/studio.txt
+          uv pip install -r $req/diffusers-pin.txt
+          spec="$("$VENV/bin/python" -c 'import sys, torch; sys.path.insert(0, "studio"); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          uv pip install --no-deps "$spec"
+          uv pip install pillow psutil imageio imageio-ffmpeg av tiktoken sentencepiece
+          "$VENV/bin/python" -c 'from sentencepiece import sentencepiece_model_pb2' 2>/dev/null || uv pip install -U protobuf
+          "$VENV/bin/python" -c 'import torch, diffusers, transformers, torchao; print("torch", torch.__version__, "diffusers", diffusers.__version__, "transformers", transformers.__version__, "torchao", torchao.__version__)'
+
+      - name: Restore the family configs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ github.workspace }}/dmini_cfg_cache
+          key: dmini-cfg-${{ hashFiles(format('{0}/.github/scripts/diffusion_mini/studio_regress/dmini/configs/manifest.json', needs.plan.outputs.harness_from)) }}
+
+      - name: Fetch the family configs the cache does not hold (public Hub, pinned revisions, sha256-checked)
+        # A failed download or sha256 mismatch exits 1: no shard result, verdict VOID.
+        env:
+          FAMILIES: ${{ matrix.families }}
+          FROM: ${{ needs.plan.outputs.harness_from }}
+        run: |
+          "$VENV/bin/python" -I "$FROM/$HARNESS/studio_regress/dmini/ci_shard.py" fetch-configs --families "$FAMILIES"
+
+      - name: Run the shard (merge base and head, then compare)
+        env:
+          FAMILIES: ${{ matrix.families }}
+          SHARD: ${{ matrix.shard }}
+          FROM: ${{ needs.plan.outputs.harness_from }}
+          CELLS: ${{ needs.plan.outputs.cells }}
+        run: |
+          set -o pipefail
+          "$VENV/bin/python" -I "$FROM/$HARNESS/studio_regress/dmini/ci_shard.py" run --shard "$SHARD" --families "$FAMILIES" \
+            --cells "$CELLS" --base "$GITHUB_WORKSPACE/base" --head "$GITHUB_WORKSPACE/head" --out "$RUNNER_TEMP/dmini" \
+            --python "$VENV/bin/python"
+
+      - name: Upload the shard's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dmini-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/dmini/shard_verdict.json
+            ${{ runner.temp }}/dmini/verdict.json
+            ${{ runner.temp }}/dmini/after/diff.md
+            ${{ runner.temp }}/dmini/after/diff.json
+            ${{ runner.temp }}/dmini/*/results.json
+            ${{ runner.temp }}/dmini/*/*.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  verdict:
+    name: diffusion mini verdict
+    needs: [plan, shard]
+    # Not always(): a cancelled run (a newer push, a cleared queue) has nothing to judge and must not
+    # leave a red verdict on the PR. A plan that failed or timed out still reaches the VOID step.
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: A plan that did not run is VOID
+        if: needs.plan.result != 'success'
+        run: |
+          echo "::error::VOID: the plan job did not succeed (${{ needs.plan.result }}); nothing was compared"
+          exit 2
+
+      - name: Nothing to run
+        if: needs.plan.result == 'success' && needs.plan.outputs.run != 'true'
+        env:
+          WHY: ${{ needs.plan.outputs.why }}
+        run: |
+          echo "PASS (not run): $WHY"
+          printf '## diffusion_mini CPU tier: not run\n\n%s\n' "$WHY" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the harness
+        if: needs.plan.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.harness_from == 'head' && needs.plan.outputs.head || needs.plan.outputs.base }}
+          path: h
+          persist-credentials: false
+          sparse-checkout: .github/scripts/diffusion_mini
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: needs.plan.outputs.run == 'true'
+        with:
+          pattern: dmini-shard-*
+          path: shards
+        continue-on-error: true
+
+      - name: Merge the shard verdicts
+        if: needs.plan.outputs.run == 'true'
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+        run: |
+          printf '%s' "$PLAN" > plan.json
+          mkdir -p shards
+          python3 -I "h/$HARNESS/studio_regress/dmini/ci_shard.py" aggregate --dir shards --plan plan.json \
+            --base-sha "$BASE" --head-sha "$HEAD" --out verdict.json
+
+  seed-cache:
+    name: diffusion mini seed caches
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UV_CACHE_DIR: ${{ github.workspace }}/.uv-cache
+      DMINI_CFG_CACHE: ${{ github.workspace }}/dmini_cfg_cache
+      VENV: ${{ github.workspace }}/.venv-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+          sparse-checkout: |
+            /studio/backend/
+            /studio/*.py
+            /.github/scripts/diffusion_mini/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: py
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download what the shards install
+        working-directory: head
+        run: |
+          set -euo pipefail
+          python -m pip install -q uv
+          uv venv -q "$VENV" --python "$(command -v python)"
+          export VIRTUAL_ENV="$VENV"
+          uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          req=studio/backend/requirements
+          uv pip install -r $req/no-torch-runtime.txt
+          uv pip install --no-deps -r $req/extras-no-deps.txt
+          uv pip install -r $req/studio.txt
+          uv pip install -r $req/diffusers-pin.txt
+          spec="$("$VENV/bin/python" -c 'import sys, torch; sys.path.insert(0, "studio"); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          uv pip install --no-deps "$spec"
+          uv pip install pillow psutil imageio imageio-ffmpeg av tiktoken sentencepiece
+          "$VENV/bin/python" -c 'from sentencepiece import sentencepiece_model_pb2' 2>/dev/null || uv pip install -U protobuf
+          "$VENV/bin/python" -c 'import torch, diffusers, transformers, torchao'
+      - name: Fetch every exported family's configs
+        run: |
+          fams="$("$VENV/bin/python" -I "head/$HARNESS/studio_regress/dmini/ci_shard.py" plan | python3 -c 'import json, sys; print(",".join(json.load(sys.stdin)["families"]))')"
+          "$VENV/bin/python" -I "head/$HARNESS/studio_regress/dmini/ci_shard.py" fetch-configs --families "$fams"
+      - name: Save the family configs
+        if: github.ref == 'refs/heads/main' || (github.repository != 'unslothai/unsloth' && github.ref == 'refs/heads/upstream-main')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ github.workspace }}/dmini_cfg_cache
+          key: dmini-cfg-${{ hashFiles('head/.github/scripts/diffusion_mini/studio_regress/dmini/configs/manifest.json') }}
+      - name: Save the uv download cache
+        if: github.ref == 'refs/heads/main' || (github.repository != 'unslothai/unsloth' && github.ref == 'refs/heads/upstream-main')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.uv-cache
+          key: dmini-uv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('head/studio/backend/requirements/*.txt') }}

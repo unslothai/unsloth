@@ -83,11 +83,12 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
           const tag = HTML_TAG_NAME.exec(child.value)?.[1];
           if (!tag) return;
           if (
-            isSchemaTag(tag) ||
-            (unwrapFormatting &&
-              node.type === "root" &&
-              UNWRAPPED_TAGS.has(tag.toLowerCase())) ||
-            matched.has(`${index}:${child.value.indexOf("<")}`)
+            child.value.includes(">") &&
+            (isSchemaTag(tag) ||
+              (unwrapFormatting &&
+                node.type === "root" &&
+                UNWRAPPED_TAGS.has(tag.toLowerCase())) ||
+              matched.has(`${index}:${child.value.indexOf("<")}`))
           ) {
             child.value = child.value.replace(
               INNER_TAG,
@@ -155,8 +156,15 @@ function literalTagPipeline(
 export function withLiteralUnknownTags(
   allowedTags: Record<string, string[]> = {},
   beforeHarden: Pluggable[] = [],
+  // Model cards inline icons as `data:image/svg+xml`; harden still only honors `data:image/*` on img.
+  { dataImages = false }: { dataImages?: boolean } = {},
 ): Pluggable[] {
-  return literalTagPipeline(allowedTags, [], beforeHarden, true);
+  return literalTagPipeline(
+    allowedTags,
+    dataImages ? ["data"] : [],
+    beforeHarden,
+    true,
+  );
 }
 
 export function withDataImageSupport(

@@ -276,12 +276,77 @@ def test_uninstall_restores_both_forwards():
     assert not _routed(pipe.transformer) and not _routed(pipe.transformer_2)
 
 
-def test_a_single_streamed_wan_keeps_the_doubled_batch():
+def _batch_variant_linear(monkeypatch):
+    """A GEMM whose result depends on the batch it runs in (a doubled batch picks other tiles on a GPU)."""
+    stock = torch.nn.Linear.forward
+
+    def forward(self, x):
+        out = stock(self, x)
+        return out + 1e-3 * (x.shape[0] - 1) if x.dim() == 3 else out
+
+    monkeypatch.setattr(torch.nn.Linear, "forward", forward)
+
+
+def test_a_single_streamed_wan_pairs_and_matches_serial_guidance_bit_for_bit(monkeypatch):
+    _batch_variant_linear(monkeypatch)
+    ref, ref_outs = _loop(_Pipe(_offload(_tiny())), boundary = 6)
     pipe = _Pipe(_offload(_tiny()))
-    assert cb.cfg_pair_decline(pipe, offload_policy = "group") is not None
+    assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
+    counts = _block_calls(pipe.transformer)
+    for render in range(2):
+        got, outs = _loop(pipe, boundary = 6)
+        # latents equal serial guidance whatever the routing: plain step 1, paired steps 2-6
+        assert torch.equal(got, ref) and _equal(outs, ref_outs)
+        cb.end_cfg_batch_render(pipe)
+    assert cb.router_for(pipe).paired is not None
+    assert counts == [2 * (2 + 5)] * len(counts)
+    assert cb.cfg_batch_status(pipe)["paired_steps"] == 10
+
+
+def test_the_wan_pair_switch_keeps_a_single_wan_on_the_doubled_batch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PAIR_WAN", "0")
+    pipe = _Pipe(_offload(_tiny()))
+    assert "UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0" in cb.cfg_pair_decline(pipe, offload_policy = "group")
     assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
     router = cb.router_for(pipe)
     assert isinstance(router, cb.CfgBatchRouter) and router.paired is None
+
+
+def test_a_module_walk_beside_a_paired_step_sees_every_block():
+    """T4: the cast cache writes beside the render and walks the denoiser by name; while a paired step swapped the
+    block list for the second branch's prologue it read a one-block list (``ModuleList has no attribute 11``)."""
+    import threading
+
+    from core.inference import diffusion_cast_cache as cc
+
+    model = _offload(_tiny())
+    full = [n for n, _d, _s in cc._state_names(model)]
+    g = torch.Generator().manual_seed(9)
+    x = torch.randn(1, 4, 2, 8, 8, generator = g)
+    common = dict(
+        hidden_states = x, timestep = torch.tensor([700.0]), attention_kwargs = None, return_dict = False
+    )
+    first = ((), dict(common, encoder_hidden_states = torch.randn(1, 6, 16, generator = g)))
+    second = ((), dict(common, encoder_hidden_states = torch.randn(1, 6, 16, generator = g)))
+    root = cp.root_forward(model, model.forward)
+    seen: dict = {}
+
+    def walk():
+        seen["names"] = [n for n, _d, _s in cc._state_names(model)]
+        seen["ref"] = cc._resolve_ref(model, "blocks.2.ffn.net.2.weight")
+
+    def prologue(**kw):
+        if "thread" not in seen:
+            seen["thread"] = threading.Thread(target = walk)
+            seen["thread"].start()
+            seen["thread"].join(0.3)  # the walk waits for the swap to end
+        return root(**kw)
+
+    with torch.no_grad():
+        cp.PairedForward(model).run(model, model.forward, prologue, first, second)
+    seen["thread"].join(10)
+    assert seen["names"] == full
+    assert seen["ref"] is model.blocks[2].ffn.net[2].weight
 
 
 def test_a_lora_scale_keeps_an_expert_step_plain():

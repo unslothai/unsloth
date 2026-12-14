@@ -527,6 +527,43 @@ def test_incomplete_workdir_scan_is_named_on_the_execution_record(monkeypatch, t
     assert os_sandbox.WORKDIR_SCAN_INCOMPLETE in prepared.execution_record.limitations
 
 
+def test_a_project_launch_gets_its_own_temp_dir_removed_at_cleanup(monkeypatch, tmp_path):
+    from core.inference import sandbox_windows_mxc
+
+    shared = tmp_path / "studio-temp" / "project-tool-shared"
+    shared.mkdir(parents = True)
+    host_file = tmp_path / "host.txt"
+    host_file.write_text("host")
+    os.link(host_file, shared / "alias.txt")
+    built = []
+    monkeypatch.setattr(
+        sandbox_windows_mxc.mxc_policy,
+        "build_launch_request",
+        lambda plan, **_kw: built.append(plan) or {"policyHash": "sha256:controlled"},
+    )
+    capability = os_sandbox.SandboxCapability(
+        backend = "mxc-processcontainer",
+        available = True,
+        reason = "qualified",
+        environment = "win32",
+        profile_id = mxc_runtime.PROFILE_ID,
+    )
+    plan = replace(
+        _plan(tmp_path),
+        private_temp_dir = str(shared),
+        env = {"PATH": "trusted", **{key: str(shared) for key in ("TEMP", "TMP", "TMPDIR")}},
+    )
+    prepared = sandbox_windows_mxc.prepare(plan, capability)
+    call_temp = built[0].private_temp_dir
+    assert Path(call_temp).parent == shared.parent and Path(call_temp).is_dir()
+    assert list(Path(call_temp).iterdir()) == []
+    assert {built[0].env[key] for key in ("TEMP", "TMP", "TMPDIR")} == {call_temp}
+    assert prepared.env["TEMP"] == call_temp
+    prepared.cleanup()
+    assert not os.path.exists(call_temp)
+    assert (shared / "alias.txt").exists()
+
+
 def test_registered_model_folders_are_granted_read_only(monkeypatch, tmp_path):
     from core.inference import mxc_policy
 
@@ -826,7 +863,12 @@ def test_auto_cancellation_before_dispatch_never_replays_on_host(monkeypatch, tm
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "requires Windows MXC launch routing")
-def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("stage", "may_have_started"), [("dispatch", True), ("engine", True), ("engine", False)]
+)
+def test_auto_failure_after_possible_dispatch_never_replays_on_host(
+    monkeypatch, tmp_path, stage, may_have_started
+):
     from core.inference import mxc_adapter, sandbox_windows_mxc
 
     plan = _plan(tmp_path, "auto")
@@ -849,8 +891,8 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             mxc_adapter.MxcAdapterError(
                 "WXC process state was lost",
-                stage = "dispatch",
-                may_have_started = True,
+                stage = stage,
+                may_have_started = may_have_started,
             )
         ),
     )
@@ -862,7 +904,9 @@ def test_auto_failure_after_possible_dispatch_never_replays_on_host(monkeypatch,
     prepared = os_sandbox.prepare_tool_launch(plan)
     with pytest.raises(os_sandbox.SandboxBuildError, match = "without host replay"):
         os_sandbox.spawn_prepared_launch(prepared)
-    assert prepared.execution_record.execution_status == "unknown_start"
+    assert prepared.execution_record.execution_status == (
+        "unknown_start" if may_have_started else "not_started"
+    )
 
 
 def test_uncertain_completion_is_terminal_and_invalidates_probe(monkeypatch, tmp_path):

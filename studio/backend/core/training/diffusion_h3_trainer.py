@@ -597,7 +597,7 @@ def run_h3_lora_training(
 
 
 # Bump when what a clip entry holds (or how it is encoded) changes.
-_H3_CLIP_CACHE_VERSION = "1"
+_H3_CLIP_CACHE_VERSION = "2"
 
 
 def _open_h3_cache(cfg, on_event):

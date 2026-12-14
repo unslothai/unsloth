@@ -195,6 +195,24 @@ def test_tiny_magnitude_weights_keep_finite_scales_with_search():
     assert torch.equal(W, w.float())
 
 
+def test_e2m1_signed_ties_neighbours_and_saturation():
+    mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
+    low = torch.arange(7, dtype = torch.uint8)
+    for x, expected in (
+        (mids.nextafter(torch.zeros_like(mids)), low),
+        (mids, low + low % 2),
+        (mids.nextafter(torch.full_like(mids, 9.0)), low + 1),
+    ):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            if dtype != torch.float32 and not torch.equal(x.to(dtype).float(), x):
+                continue
+            assert torch.equal(fq._round_e2m1(x.to(dtype)), expected)
+            assert torch.equal(fq._round_e2m1(-x.to(dtype)), expected + (expected != 0).byte() * 8)
+    big = torch.tensor([6.0, 7.0, 1e30, float("inf"), -0.0, 0.0])
+    assert fq._round_e2m1(big).tolist() == [7, 7, 7, 7, 0, 0]
+    assert fq._round_e2m1(-big).tolist() == [15, 15, 15, 15, 0, 0]
+
+
 def test_e2m1_magnitude_equals_the_code_round_trip():
     # Every midpoint (the ties), its fp32 neighbours, the grid, saturation and random values.
     mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])

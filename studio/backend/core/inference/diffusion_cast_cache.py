@@ -533,10 +533,17 @@ def _tied_keys(module: Any) -> set:
     return keys
 
 
+def _tree_lock() -> Any:
+    """Held while the render swaps a block list (guidance pairing); reads by module path wait for it."""
+    from .diffusion_cfg_pair import SWAP_LOCK
+    return SWAP_LOCK
+
+
 def _resolve_ref(module: Any, name: str) -> Any:
     """The Parameter / buffer itself (offload groups key host copies by it)."""
     parent_name, _, leaf = name.rpartition(".")
-    parent = module.get_submodule(parent_name) if parent_name else module
+    with _tree_lock():
+        parent = module.get_submodule(parent_name) if parent_name else module
     tensor = (
         parent._parameters.get(leaf) if leaf in parent._parameters else parent._buffers.get(leaf)
     )
@@ -574,7 +581,9 @@ def _state_names(module: Any) -> Optional[list]:
     tied = _tied_keys(module)
     seen: dict = {}
     out = []
-    for name, tensor in module.state_dict(keep_vars = True).items():
+    with _tree_lock():
+        state = module.state_dict(keep_vars = True)
+    for name, tensor in state.items():
         if type(tensor) not in (torch.Tensor, torch.nn.Parameter) or tensor.device.type == "meta":
             return None
         ident = (tensor.data_ptr(), tensor.dtype, tuple(tensor.shape), tensor.device)
@@ -597,6 +606,12 @@ def capture(
         try:
             module = getattr(pipe, cand.component, None)
             if module is None or type(module).__name__ != cand.class_name:
+                continue
+            from .diffusion_te_preload import built_short
+
+            if built_short(module):
+                # Built without its dead tail / lm_head: a cached copy would be short for every other load.
+                _log(logger, "info", f"{cand.component}: not cached (built without its dead tail)")
                 continue
             names = _state_names(module)
             if not names:
@@ -693,16 +708,16 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import device_read_outside_capture
 
-        # The write runs beside the first render: a device sync inside its CUDA graph capture would invalidate it.
-        synchronize_outside_capture(tensor.device)
-        stream = self.streams.get(tensor.device.index)
-        if stream is None:
-            stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
-        with torch.cuda.stream(stream):
-            host = tensor.to("cpu", non_blocking = False)
-        stream.synchronize()
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
+        with device_read_outside_capture(tensor.device):
+            stream = self.streams.get(tensor.device.index)
+            if stream is None:
+                stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
+            with torch.cuda.stream(stream):
+                host = tensor.to("cpu", non_blocking = False)
+            stream.synchronize()
         return host
 
 
@@ -1075,6 +1090,57 @@ def save_from_source(
     finally:
         if reader is not None:
             reader.close()
+
+
+def map_zimage_from_source(
+    cands: list,
+    *,
+    room_mib: int,
+    logger: Any = None,
+    cancel_check: Optional[Any] = None,
+) -> Any:
+    """Cold discrete ROCm load. Return the validated mapped DiT or leave the RAM refusal in force."""
+    import torch
+
+    from .diffusion_small_host import spill_capacity_mib
+
+    if not image_enabled() or room_mib < 1024:
+        return None
+    for cand in cands:
+        if (
+            cand.component != "transformer"
+            or cand.library != "diffusers"
+            or cand.class_name != "ZImageTransformer2DModel"
+            or cand.dtype != torch.bfloat16
+        ):
+            continue
+        try:
+            # Writable non-tmpfs disk only; _persist rechecks under the writer lock.
+            free = spill_capacity_mib(_cache.cache_root())
+            if free is None or (free << 20) < cand.nbytes + _cache._DISK_MARGIN_BYTES:
+                return None
+            # One <=256 MiB fp32 tensor, its half cast and the 256 MiB flush must fit the 1 GiB room.
+            for shard in cand.shards:
+                header = _shard_header(shard)
+                if not header:
+                    return None
+                for entry in header.values():
+                    start, end = entry["data_offsets"]
+                    if entry["dtype"] != "F32" or end - start > (256 << 20):
+                        return None
+        except Exception:  # noqa: BLE001 - an unreadable cache or shard is a miss
+            return None
+        if cancel_check is not None:
+            cancel_check()
+        saved = save_from_source(cand, logger = logger, check = cancel_check)
+        if cancel_check is not None:
+            cancel_check()  # save_from_source treats an interrupted write as a miss
+        if saved is not None:
+            module = read(cand, logger = logger, cancel_check = cancel_check)
+            if cancel_check is not None:
+                cancel_check()
+            return module
+    return None
 
 
 class CastWrites:

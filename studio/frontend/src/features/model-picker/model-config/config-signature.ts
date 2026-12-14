@@ -49,6 +49,8 @@ export function loadedConfigSignature(
     config.engineKvCacheDtype ?? "auto",
     config.engineSeed ?? "",
     config.engineGpuMemoryUtilization ?? "",
+    config.engineMtp ?? "auto",
+    config.engineParallelRequests ?? "",
     config.loadIn4bit === false ? "16" : "4",
     config.customContextLength ?? "",
     config.maxSeqLength ?? "",

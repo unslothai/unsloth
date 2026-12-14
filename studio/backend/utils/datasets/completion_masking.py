@@ -60,34 +60,356 @@ def truncated_drop_cause(cut, dropped, max_length):
     return cause
 
 
-def _mask_tool_responses(trainer, start_id, end_id, turn_id):
+def _text_follower(inner):
+    """follows_text(ids, i): ids[i] comes after ordinary text, not a special token or the row start."""
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
+    blank = {}
+
+    def is_blank(token):
+        if token not in blank:
+            try:
+                blank[token] = not inner.decode([token]).strip()
+            except Exception:
+                blank[token] = False
+        return blank[token]
+
+    def follows_text(ids, i):
+        k = i - 1
+        while k >= 0 and ids[k] not in specials and is_blank(ids[k]):
+            k -= 1
+        return k >= 0 and ids[k] not in specials, k
+
+    return specials, is_blank, follows_text
+
+
+_TURN_PAIRS = (("<|turn>", "<turn|>"), ("<start_of_turn>", "<end_of_turn>"))
+
+
+def _tool_block_rules(inner):
+    """(opens_block(ids, i), block_end(ids, start, limit, end_id)) for tool results rendered in the model turn."""
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials, is_blank, follows_text = _text_follower(inner)
+    pairs = [(vocab[a], vocab[b]) for a, b in _TURN_PAIRS if a in vocab and b in vocab]
+    openers = {a for a, _ in pairs}
+    closers = {b for _, b in pairs}
+    bos = getattr(inner, "bos_token_id", None)
+
+    def opens_block(ids, i):
+        if not follows_text(ids, i)[0]:
+            return True
+        # A tool result with no call before it may follow the model header or earlier reply text.
+        try:
+            return inner.decode(ids[i + 1 : i + 17]).lstrip().startswith("response:")
+        except Exception:
+            return False
+
+    def boundary(ids, start, stop):
+        """First <bos> or completed turn after start: the block was never answered."""
+        found = stop
+        if bos is not None:
+            try:
+                found = ids.index(bos, start + 1, found)
+            except ValueError:
+                pass
+        for opener in openers:
+            j = start
+            while True:
+                try:
+                    j = ids.index(opener, j + 1, found)
+                except ValueError:
+                    break
+                k = j - 1
+                while k > start and ids[k] not in specials and is_blank(ids[k]):
+                    k -= 1
+                if k == start or ids[k] in closers:
+                    found = j
+                    break
+        return found
+
+    def block_end(ids, start, limit, end_id):
+        """(index, closed): the block's closer, else where its unanswered span stops."""
+        try:
+            end = ids.index(end_id, start + 1, limit)
+        except ValueError:
+            end = limit
+        stop = boundary(ids, start, end)
+        return (end, True) if stop == end and end < limit else (stop, False)
+
+    return opens_block, block_end
+
+
+def _ints(values):
+    """A row (list, array or tensor) as a list of Python ints, so set lookups and comparisons hold."""
+    return values.tolist() if hasattr(values, "tolist") else list(values)
+
+
+def _lengths(seq_lengths):
+    """A row's packed document lengths as a list of ints (they may come as an array or tensor)."""
+    if seq_lengths is None:
+        return []
+    return [int(length) for length in _ints(seq_lengths)]
+
+
+def _batch_lengths(batch):
+    lengths = batch.get("seq_lengths")
+    return [None] * len(batch["input_ids"]) if lengths is None else list(lengths)
+
+
+def _documents(size, seq_lengths = None):
+    """(start, stop) of each document in a row; TRL packing records their lengths in seq_lengths."""
+    spans, start = [], 0
+    for length in _lengths(seq_lengths) + [size]:
+        stop = min(start + int(length), size)
+        spans.append((start, stop))
+        start = stop
+        if start >= size:
+            break
+    return spans
+
+
+def _mask_tool_responses(
+    trainer,
+    start_id,
+    end_id,
+    rules,
+    names = None,
+):
+    opens_block, block_end = rules
+
     def mask(batch):
+        lengths = _batch_lengths(batch)
         all_labels = []
-        for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+        for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
+            input_ids = _ints(input_ids)
             if start_id in input_ids:
-                input_ids, labels = list(input_ids), list(labels)
-                starts = [i for i, token in enumerate(input_ids) if token == start_id]
-                for start, limit in zip(starts, starts[1:] + [len(input_ids)]):
-                    span = input_ids[start + 1 : limit]
-                    # An unanswered tool call has no closing marker; its span ends at the next turn.
-                    if end_id in span:
-                        stop = span.index(end_id) + 1
-                    else:
-                        stop = span.index(turn_id) if turn_id in span else len(span)
-                    labels[start + 1 : start + 1 + stop] = [-100] * stop
+                labels = _ints(labels)
+                for first, last in _documents(len(input_ids), seq_lengths):
+                    # The template opens a tool result after a tool call; one after plain text is quoted.
+                    starts = [
+                        i
+                        for i in range(first, last)
+                        if input_ids[i] == start_id and opens_block(input_ids, i)
+                    ]
+                    for start, limit in zip(starts, starts[1:] + [last]):
+                        end, closed = block_end(input_ids, start, limit, end_id)
+                        stop = end - start if closed else end - start - 1
+                        labels[start + 1 : start + 1 + stop] = [-100] * stop
             all_labels.append(labels)
         return {"labels": all_labels}
 
-    for name in ("train_dataset", "eval_dataset"):
-        dataset = getattr(trainer, name, None)
-        columns = (
-            next(iter(dataset), {})
-            if is_streaming_dataset(dataset)
-            else getattr(dataset, "column_names", None)
+    return _map_labels(trainer, mask, names)
+
+
+_SPLITS = ("train_dataset", "eval_dataset")
+
+
+def _forged_marker_finder(inner, instruction, response):
+    """Return find(ids, seq_lengths) for openers in message text (after ordinary text or in a tool response), else None."""
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials, is_blank, follows_text = _text_follower(inner)
+    opens_block, block_end = _tool_block_rules(inner)
+    openers = set()
+    for marker in (instruction, response):
+        try:
+            ids = list(inner(marker, add_special_tokens = False)["input_ids"])
+        except Exception:
+            return None
+        if ids and ids[0] in specials:
+            openers.add(ids[0])
+    if not openers:
+        return None
+    tool_pairs = [
+        (vocab[a], vocab[b])
+        for a, b in (
+            ("<|tool_response>", "<tool_response|>"),
+            ("<start_function_response>", "<end_function_response>"),
         )
-        if "labels" in (columns or ()):
+        if a in vocab and b in vocab
+    ]
+
+    def find_document(ids):
+        hits = [i for i, token in enumerate(ids) if token in openers]
+        if not hits:
+            return []
+        forged = set()
+        for i in hits:
+            after_text, k = follows_text(ids, i)
+            if after_text:
+                forged.add(i)
+        for start_id, end_id in tool_pairs:
+            starts = [i for i, token in enumerate(ids) if token == start_id and opens_block(ids, i)]
+            for start, limit in zip(starts, starts[1:] + [len(ids)]):
+                end, closed = block_end(ids, start, limit, end_id)
+                if closed:
+                    forged.update(i for i in hits if start < i < end)
+        return sorted(forged)
+
+    def find(ids, seq_lengths = None):
+        # Packed rows: each document starts its own turns.
+        return [
+            start + i
+            for start, stop in _documents(len(ids), seq_lengths)
+            for i in find_document(ids[start:stop])
+        ]
+
+    return find
+
+
+def _ignore_forged_markers(train_fn, processor, inner, get_probe):
+    def wrapped(trainer, **kwargs):
+        before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
+        masked = train_fn(trainer, **kwargs)
+        after = {n: _split_columns(getattr(masked, n, None)) for n in _SPLITS}
+        # A packed split whose document lengths the masker dropped can no longer be told apart by document.
+        targets = [
+            n
+            for n in _SPLITS
+            if "labels" not in before[n]
+            and "labels" in after[n]
+            and ("seq_lengths" in after[n] or "seq_lengths" not in before[n])
+        ]
+        preset = hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part")
+        if preset:
+            pair = (inner._unsloth_input_part, inner._unsloth_output_part)
+        else:
+            pair = (kwargs.get("instruction_part"), kwargs.get("response_part"))
+        if not targets or not all(isinstance(part, str) and part for part in pair):
+            return masked
+        find = _forged_marker_finder(inner, *pair)
+        probe = get_probe()
+        # The rule must hold on a clean conversation, or this template opens turns some other way.
+        if find is None or probe is None or find(list(probe["ids"])):
+            return masked
+        filler = list(inner(".", add_special_tokens = False)["input_ids"])
+        if not filler:
+            return masked
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+
+        relabel = train_on_responses_only(
+            None,
+            tokenizer = processor,
+            return_function = True,
+            **({} if preset else {"instruction_part": pair[0], "response_part": pair[1]}),
+        )
+
+        def mask(batch):
+            lengths = _batch_lengths(batch)
+            all_labels = []
+            for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
+                input_ids = _ints(input_ids)
+                forged = find(input_ids, seq_lengths)
+                if forged:
+                    plain = list(input_ids)
+                    for i in forged:
+                        plain[i] = filler[0]
+                    row = {"input_ids": [plain]}
+                    if seq_lengths is not None:
+                        row["seq_lengths"] = [_lengths(seq_lengths)]
+                    fixed = relabel(row)["labels"][0]
+                    fixed = fixed.tolist() if hasattr(fixed, "tolist") else list(fixed)
+                    # The masker already dropped rows it left empty; one emptied here would give a NaN loss.
+                    if any(label != -100 for label in fixed[1:]):
+                        labels = [
+                            t if label != -100 else -100 for t, label in zip(input_ids, fixed)
+                        ]
+                all_labels.append(labels)
+            return {"labels": all_labels}
+
+        for name in targets:
+            setattr(masked, name, getattr(masked, name).map(mask, batched = True))
+        return masked
+
+    return wrapped
+
+
+def _split_columns(dataset):
+    if dataset is None:
+        return ()
+    columns = (
+        next(iter(dataset), {})
+        if is_streaming_dataset(dataset)
+        else getattr(dataset, "column_names", None)
+    )
+    return columns or ()
+
+
+def _map_labels(
+    trainer,
+    mask,
+    names = None,
+):
+    for name in ("train_dataset", "eval_dataset") if names is None else names:
+        dataset = getattr(trainer, name, None)
+        if "labels" in _split_columns(dataset):
             setattr(trainer, name, dataset.map(mask, batched = True))
     return trainer
+
+
+def _train_role_headers(trainer, header_ids, names):
+    """Train the response header before each trained reply: with no generation prompt the model emits it itself."""
+    width, first = len(header_ids), header_ids[0]
+
+    def mask(batch):
+        all_labels = []
+        for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+            input_ids, labels = list(input_ids), list(labels)
+            i, stop = -1, len(input_ids) - width
+            while True:
+                try:
+                    i = input_ids.index(first, i + 1, stop)
+                except ValueError:
+                    break
+                # Only a header opening a trained reply: the reply's first token (or its tag) is trained.
+                if (
+                    labels[i] == -100
+                    and input_ids[i : i + width] == header_ids
+                    and any(label != -100 for label in labels[i + 1 : i + width + 1])
+                ):
+                    labels[i : i + width] = input_ids[i : i + width]
+            all_labels.append(labels)
+        return {"labels": all_labels}
+
+    for name in names:
+        setattr(trainer, name, getattr(trainer, name).map(mask, batched = True))
+    return trainer
+
+
+def _leading_special(text, specials):
+    return next((s for s in specials if text.startswith(s)), "")
+
+
+def _emitted_header(probe, response):
+    """The part of the response marker the model writes itself, from its role token on, else ""."""
+    header = (probe or {}).get("emitted_header") or ""
+    role = _leading_special(header, probe["specials"]) if header.strip() else ""
+    if not role:
+        return ""
+    # Role-only markers stop at the role token, so thinking and tool-call replies get it too.
+    start = response.find(role) if response else -1
+    return response[start:].rstrip(" \t") if start >= 0 else header
+
+
+def _emitted_header_ids(
+    probe,
+    inner,
+    response = None,
+):
+    """Token ids of the reply header the model must generate itself, else None.
+
+    A template whose generation prompt renders nothing (Inkling 2's GGUF template) ends the
+    prompt at the user turn's end, so the model writes ``<|message_model|><|content_text|>``
+    itself; masked, a fine-tune learns only ``<|end_message|>`` -> end-of-sequence and replies
+    with an empty message.
+    """
+    header = _emitted_header(probe, response)
+    if not header:
+        return None
+    try:
+        ids = list(inner(header, add_special_tokens = False)["input_ids"])
+    except Exception:
+        return None
+    return ids or None
 
 
 _PROBE_SYSTEM = "Probe system note Kq7"
@@ -176,6 +498,7 @@ def build_marker_probe(processor, inner):
     tail = text[a2[1] :]
     eot = tail.strip()
     header = ""
+    emitted_header = ""
     try:
         prompt_off = render_tok.apply_chat_template(messages[:-1], tokenize = False)
         prompt_on = render_tok.apply_chat_template(
@@ -183,6 +506,9 @@ def build_marker_probe(processor, inner):
         )
         if prompt_on.startswith(prompt_off):
             header = prompt_on[len(prompt_off) :].strip()
+        if isinstance(prompt_on, str) and prompt_on == prompt_off and text.startswith(prompt_on):
+            # The model writes everything between the prompt and the reply text itself.
+            emitted_header = text[len(prompt_on) : a2[0]].strip(" \t")
     except Exception:
         header = ""
     return {
@@ -197,6 +523,7 @@ def build_marker_probe(processor, inner):
         "instruction_gap": text[a1[1] : u2[0]],
         "response_gap": text[u2[1] : a2[0]],
         "header": header,
+        "emitted_header": emitted_header,
         "specials": _special_texts(inner),
     }
 
@@ -279,19 +606,33 @@ def marker_problems(processor, probe, instruction, response):
     return problems
 
 
+def _only_specials(text, specials):
+    while text:
+        token = next((s for s in specials if text.startswith(s)), None)
+        if token is None:
+            return False
+        text = text[len(token) :]
+    return True
+
+
 def _role_only(instruction, response, probe):
     """Strip a content tag both markers share: the generation prompt stops at the role token."""
     header = probe["header"] if probe else ""
+    if probe and not header:
+        # No generation prompt: the role token opens the header the model writes itself.
+        header = _leading_special(probe.get("emitted_header") or "", probe["specials"])
+        start = response.find(header) if header else -1
+        if start > 0 and _only_specials(response[:start], probe["specials"]):
+            # Glued markers open with the previous turn's end, which the role-only pair leaves out.
+            response = response[start:]
+            eot = probe.get("eot") or ""
+            if eot and instruction.startswith(eot) and instruction != eot:
+                instruction = instruction[len(eot) :]
     if not header or not response.startswith(header) or response == header:
         return None
     tag = response[len(header) :]
-    specials = probe["specials"]
-    rest = tag
-    while rest:
-        token = next((s for s in specials if rest.startswith(s)), None)
-        if token is None:
-            return None
-        rest = rest[len(token) :]
+    if not _only_specials(tag, probe["specials"]):
+        return None
     if not instruction.endswith(tag) or not instruction[: -len(tag)].strip():
         return None
     return instruction[: -len(tag)], header
@@ -353,6 +694,16 @@ def apply_completion_masking(
             processor = wrapped
     inner = getattr(processor, "tokenizer", processor)
 
+    probe_cache = []
+
+    def get_probe():
+        if not probe_cache:
+            probe_cache.append(build_marker_probe(processor, inner))
+        return probe_cache[0]
+
+    if type(trainer).__name__ != "MLXTrainer":
+        train_fn = _ignore_forged_markers(train_fn, processor, inner, get_probe)
+
     # Gemma 4 puts tool results inside the model turn; MLX labels its batches inside train_fn, out of reach here.
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     tool_response = (vocab.get("<|tool_response>"), vocab.get("<tool_response|>"))
@@ -360,9 +711,16 @@ def apply_completion_masking(
         mask_responses = train_fn
 
         def train_fn(trainer, **kwargs):
-            return _mask_tool_responses(
-                mask_responses(trainer, **kwargs), *tool_response, vocab.get("<|turn>")
-            )
+            before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
+            masked = mask_responses(trainer, **kwargs)
+            # A packed split whose document lengths the masker dropped no longer shows where conversations end.
+            names = [
+                n
+                for n in _SPLITS
+                if "seq_lengths" not in before[n]
+                or "seq_lengths" in _split_columns(getattr(masked, n, None))
+            ]
+            return _mask_tool_responses(masked, *tool_response, _tool_block_rules(inner), names)
 
     if dataset_template is not None:
         markers = TEMPLATE_TO_RESPONSES_MAPPER.get(dataset_template)
@@ -403,7 +761,7 @@ def apply_completion_masking(
             template = "gpt-oss"
             instruction_part = markers["instruction"]
             response_part = markers["response"]
-    probe = build_marker_probe(processor, inner)
+    probe = get_probe()
 
     def warn_rejected(source, instruction, response, problems):
         shown = "" if instruction is None else f" ({instruction!r} / {response!r})"
@@ -426,12 +784,43 @@ def apply_completion_masking(
 
     def apply(instruction, response, message):
         notify("info", message)
-        return train_fn(
+        header_ids = _emitted_header_ids(probe, inner, response)
+        if type(trainer).__name__ == "MLXTrainer":
+            header_ids = None
+        # Labels a split brought with it stay as given: only completion masking may have hidden the header.
+        labelled = (
+            {
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if "labels" in _split_columns(getattr(trainer, name, None))
+            }
+            if header_ids
+            else set()
+        )
+        masked = train_fn(
             trainer,
             instruction_part = instruction,
             response_part = response,
             **kwargs,
-        ), True
+        )
+        # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
+        targets = (
+            [
+                name
+                for name in ("train_dataset", "eval_dataset")
+                if name not in labelled and "labels" in _split_columns(getattr(masked, name, None))
+            ]
+            if header_ids
+            else []
+        )
+        if targets:
+            masked = _train_role_headers(masked, header_ids, targets)
+            notify(
+                "info",
+                f"The chat template adds no generation prompt, so the reply header "
+                f"{_emitted_header(probe, response)!r} the model writes itself is trained too",
+            )
+        return masked, True
 
     auto_instruction = auto_response = None
     try:

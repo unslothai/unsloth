@@ -1153,13 +1153,16 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
                 argv += ["--bind-try", host_path, os.path.join(inner_cache, name)]
             argv += ["--setenv", "HF_HOME", inner_cache]
         packages = os.path.join(inner, SESSION_PACKAGES_RELPATH)
+        temp_dir = _tmpdir(plan, workdir)
+        if plan.private_temp_dir is not None:
+            argv += ["--setenv", "TEMP", temp_dir, "--setenv", "TMP", temp_dir]
         argv += [
             "--setenv",
             "HOME",
             inner,
             "--setenv",
             "TMPDIR",
-            _tmpdir(plan, workdir),
+            temp_dir,
             "--setenv",
             "PIP_PREFIX",
             packages,

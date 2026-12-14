@@ -42,6 +42,7 @@ from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import is_owner_context, via_api_key_context
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -59,6 +60,7 @@ from storage.studio_db import (
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
     record_clear_operation_reap_scope,
+    reclaim_free_space,
     unreaped_clear_operation_image_ids,
     count_chat_threads,
     count_forks_for_message,
@@ -218,6 +220,8 @@ class ChatThread(BaseModel):
     scheduledTaskId: Optional[str] = None
     # Server-set on rename, move or (un)archive.
     modifiedAt: Optional[int] = None
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
 
     @field_serializer("settings")
@@ -313,6 +317,9 @@ class ChatThreadPatch(BaseModel):
     updatedAt: Optional[SqliteInt] = None
     openaiCodeExecContainerId: Optional[str] = None
     anthropicCodeExecContainerId: Optional[str] = None
+    # Null wakes the chat.
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
     # Apply explicit edits, with fallback values for fields this chat has never saved.
@@ -462,6 +469,7 @@ class ChatSidebarRowsRequest(BaseModel):
     manualOrder: Optional[list[str]] = None
     limit: int = Field(default = 20, ge = 1, le = SIDEBAR_ROWS_MAX_LIMIT)
     cursor: Optional[str] = Field(default = None, max_length = 4096)
+    sleeping: bool = False
 
 
 class ChatSidebarRow(BaseModel):
@@ -479,6 +487,10 @@ class ChatSidebarRow(BaseModel):
     isScheduled: Optional[bool] = None
     threadTitles: Optional[list[str]] = None
     projectId: Optional[str] = None
+    sleepUntil: Optional[int] = None
+    sleepEvent: Optional[str] = None
+    # An awake row whose sleep ended and no client has cleared yet.
+    wokeAt: Optional[int] = None
 
 
 class ChatSidebarRowsResponse(BaseModel):
@@ -487,6 +499,8 @@ class ChatSidebarRowsResponse(BaseModel):
     hasMore: bool
     total: int
     threadPatchGuards: bool = False
+    # Advertised so a client hides Sleep on a server without it.
+    sleep: bool = False
 
 
 class ChatSidebarThreadRowsResponse(BaseModel):
@@ -895,10 +909,11 @@ def list_sidebar_rows(
             manual_order = payload.manualOrder,
             limit = payload.limit,
             cursor = payload.cursor,
+            sleeping = payload.sleeping,
         )
     except SidebarCursorError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
-    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS)
+    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS, sleep = True)
 
 
 _SIDEBAR_THREAD_ROWS_MAX = 500
@@ -1098,6 +1113,12 @@ def _cancel_active_generations(thread_ids: list[str]) -> None:
     if not thread_ids:
         return
     try:
+        # Before the sandbox goes: each task holds its session in flight until it exits.
+        from core.inference.tool_tasks import stop_threads
+        stop_threads(thread_ids)
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not stop background tasks of deleted chats", exc_info = True)
+    try:
         from state import active_generations
     except Exception:  # noqa: BLE001 - never block a delete on this
         return
@@ -1141,6 +1162,7 @@ async def delete_threads(
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
 
 
@@ -1448,6 +1470,7 @@ def delete_attachment(
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
     chat_originals.sweep()
+    reclaim_free_space()
     return {"ok": True}
 
 
@@ -1512,11 +1535,15 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         if payload.reuseExisting:
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
-                path, (device, inode) = working_folder
-                if existing.get("workingFolderIdentity") != f"{device}:{inode}":
+                path, identity = working_folder
+                stable_identity = project_working_folder_stable_identity(path, identity)
+                # Refresh device:inode too: the fallback for a failed stable probe compares against it.
+                if (
+                    stable_identity != existing.get("workingFolderStableIdentity")
+                    or existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
+                ):
                     existing = (
-                        set_chat_project_working_folder(existing["id"], path, (device, inode))
-                        or existing
+                        set_chat_project_working_folder(existing["id"], path, identity) or existing
                     )
                 return _project_out(existing)
         return _project_out(upsert_chat_project(project, working_folder = working_folder))
@@ -1879,6 +1906,7 @@ async def delete_project(
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
             finish_workspace_delete_when_idle,
@@ -2504,6 +2532,7 @@ async def clear_history(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
     )
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.
@@ -2684,6 +2713,7 @@ def fork_thread(
     """
     import uuid
 
+    from core.inference.tools import session_sandbox_has_files
     from hub.services.models import account_access
     from state import active_generations
 
@@ -2716,9 +2746,12 @@ def fork_thread(
     if forked is None:
         # Source can be deleted concurrently; report 404, not 500.
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} or fork message not found")
-    # Stub: v1 always starts a fresh container and surfaces the same warning for every provider.
     warning: Optional[str] = None
-    if source.get("openaiCodeExecContainerId") or source.get("anthropicCodeExecContainerId"):
+    if (
+        source.get("openaiCodeExecContainerId")
+        or source.get("anthropicCodeExecContainerId")
+        or (not source.get("projectId") and session_sandbox_has_files(thread_id))
+    ):
         warning = "Sandbox starts fresh in fork; files from parent are not carried over."
     created_before = _fork_document_cutoff(
         thread_id, forked.get("forkedFromMessageId"), payload.createdAt
@@ -2785,8 +2818,18 @@ def export_history(
 @router.get("/memory-context")
 def get_memory_context(
     thread_id: str,
-    context_length: int = Query(4096, ge = 1, le = 10000000),
+    context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
+    provider_type: Optional[str] = Query(None, max_length = 64),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
 ):
     from core.chat_memory import context
-    return context(thread_id, context_length)
+
+    # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
+    window = None
+    if provider_type or provider_id:
+        from routes.inference import connection_memory_window
+        window = connection_memory_window(provider_type, provider_id, model)
+    requested = context_length or window or 4096
+    return context(thread_id, min(requested, window) if window else requested)

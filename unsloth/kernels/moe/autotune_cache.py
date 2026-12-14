@@ -267,6 +267,14 @@ def get_or_autotune_moe_kernels(
             except Exception as e:
                 logger.warning(f"Failed to reconstruct cached configs: {e}")
 
+    if not force_autotune:
+        configs = _pretuned_moe_configs(
+            num_experts, hidden_dim, intermediate_dim, dtype, weight_dtype, device
+        )
+        if configs is not None:
+            _kernel_config_cache[cache_key] = configs
+            return configs
+
     if cache_key in _autotune_completed and not force_autotune:
         logger.info(f"Autotuning already completed for: {cache_key}")
         return _kernel_config_cache[cache_key]
@@ -315,6 +323,62 @@ def get_or_autotune_moe_kernels(
             weight_dtype = weight_dtype,
             **dev_kw,
         )
+
+
+def _pretuned_moe_configs(
+    num_experts,
+    hidden_dim,
+    intermediate_dim,
+    dtype,
+    weight_dtype,
+    device = None,
+):
+    try:
+        from .grouped_gemm.kernels.autotuning import (
+            pretuned_configs,
+            pretuned_tiles_launch_as_measured,
+        )
+        from .grouped_gemm.kernels.tuning import (
+            KernelConfigForward,
+            KernelConfigBackward_dX,
+            KernelConfigBackward_dW,
+        )
+
+        index = None if device is None else _cuda_index(device)
+        tiles = pretuned_configs(
+            num_experts, hidden_dim, intermediate_dim, dtype, weight_dtype, index = index
+        )
+        if tiles is None:
+            return None
+        configs = []
+        for cls, (m, n, k, warps, stages) in zip(
+            (KernelConfigForward, KernelConfigBackward_dX, KernelConfigBackward_dW), tiles
+        ):
+            configs.append(
+                cls(
+                    BLOCK_SIZE_M = m,
+                    BLOCK_SIZE_N = n,
+                    BLOCK_SIZE_K = k,
+                    num_warps = warps,
+                    num_stages = stages,
+                )
+            )
+        configs = _fit_configs_to_dims(tuple(configs), 2 * intermediate_dim, hidden_dim)
+        configs = _fit_configs_to_smem(
+            configs,
+            dtype,
+            weight_dtype,
+            fit_rocm = not pretuned_tiles_launch_as_measured(),
+            **_device_kwargs(device),
+        )
+        logger.info(
+            f"Using pretuned MoE kernel configs: {num_experts} experts, {hidden_dim} hidden, "
+            f"{intermediate_dim} intermediate"
+        )
+        return configs
+    except Exception as e:
+        logger.warning(f"Pretuned MoE kernel configs unavailable: {e}")
+        return None
 
 
 def _operand_cuda_device(device):
@@ -461,14 +525,71 @@ def _run_moe_autotuning(
 ) -> Tuple[Any, Any, Any]:
     """Run the actual auto-tuning for MoE kernels on `device` (default: current)."""
     if device is None:
-        return _run_moe_autotuning_on(
-            "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
-        )
+        with _cuda_stack_restored():
+            return _run_moe_autotuning_on(
+                "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
+            )
     # Tune on the operands' card: the tensors and the benchmarks both belong there.
-    with torch.cuda.device(device):
+    with torch.cuda.device(device), _cuda_stack_restored():
         return _run_moe_autotuning_on(
             device, num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
         )
+
+
+# The driver does not shrink the stack limit on its own; a grown one stays reserved for resident threads until restored.
+_CU_LIMIT_STACK_SIZE = 0
+_CUDA_DRIVER = []
+
+
+def _cuda_driver():
+    if not _CUDA_DRIVER:
+        driver = None
+        if os.environ.get("UNSLOTH_MOE_RESTORE_CUDA_STACK", "1") != "0" and not is_rocm_torch(
+            torch
+        ):
+            try:
+                import ctypes
+                import sys
+
+                driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+                driver.cuCtxGetLimit, driver.cuCtxSetLimit  # noqa: B018 (both symbols must exist)
+            except Exception:
+                driver = None
+        _CUDA_DRIVER.append(driver)
+    return _CUDA_DRIVER[0]
+
+
+def _cuda_stack_limit(driver) -> Optional[int]:
+    import ctypes
+
+    size = ctypes.c_size_t()
+    try:
+        if driver.cuCtxGetLimit(ctypes.byref(size), _CU_LIMIT_STACK_SIZE) != 0:
+            return None
+    except Exception:
+        return None
+    return size.value
+
+
+class _cuda_stack_restored:
+    def __enter__(self):
+        self.driver = _cuda_driver()
+        self.limit = None if self.driver is None else _cuda_stack_limit(self.driver)
+        return self
+
+    def __exit__(self, *exc):
+        if self.limit is None or (_cuda_stack_limit(self.driver) or 0) <= self.limit:
+            return False
+        try:
+            if torch.cuda.is_current_stream_capturing():
+                return False
+            import ctypes
+
+            torch.cuda.synchronize()
+            self.driver.cuCtxSetLimit(_CU_LIMIT_STACK_SIZE, ctypes.c_size_t(self.limit))
+        except Exception:
+            pass
+        return False
 
 
 _TUNING_SEED = 0

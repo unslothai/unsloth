@@ -22,11 +22,11 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import { authFetch } from "@/features/auth";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
+  getMemoryContext,
   type LearnedMemory,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
@@ -153,22 +153,9 @@ function MemoryEditor({
     let cancelled = false;
     setOmitted(0);
     if (threadId && memory?.enabled && memory.thread_enabled)
-      void authFetch(
-        `/api/chat/memory-context?${new URLSearchParams({
-          thread_id: threadId,
-          context_length: String(contextLength),
-        })}`,
-      )
-        .then((response) => response.json())
-        .then((body: unknown) => {
-          if (
-            !cancelled &&
-            typeof body === "object" &&
-            body !== null &&
-            "omitted" in body &&
-            typeof body.omitted === "number"
-          )
-            setOmitted(body.omitted);
+      void getMemoryContext(threadId, contextLength)
+        .then(({ omitted }) => {
+          if (!cancelled) setOmitted(omitted);
         })
         .catch(() => {});
     return () => {

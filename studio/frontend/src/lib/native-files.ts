@@ -255,6 +255,29 @@ export async function pickNativeChatImport(): Promise<NativeChatImport | null> {
   return invoke<NativeChatImport | null>("pick_native_chat_import");
 }
 
+export interface NativeChatImportBatch {
+  token: string;
+  files: { name: string; size: number }[];
+}
+
+export async function pickNativeChatImportBatch(folder: boolean): Promise<NativeChatImportBatch | null> {
+  if (!isTauri) {
+    return null;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<NativeChatImportBatch | null>("pick_native_chat_import_batch", { folder });
+}
+
+export async function openNativeChatImportBatchFile(token: string, index: number): Promise<NativeChatImport> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<NativeChatImport>("open_native_chat_import_batch_file", { token, index });
+}
+
+export async function releaseNativeChatImportBatch(token: string): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke<void>("release_native_chat_import_batch", { token });
+}
+
 export async function pickNativeTrainingConfig(): Promise<NativeImportedTextFile | null> {
   if (!isTauri) {
     return null;
