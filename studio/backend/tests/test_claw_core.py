@@ -829,6 +829,16 @@ def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
     )
 
 
+def test_notify_false_creates_a_job_that_never_delivers():
+    jobs.manage(
+        {"action": "add", "name": "quiet", "schedule": "every 1h", "goal": "g", "notify": False},
+        "UTC",
+    )
+    assert store.get_job("quiet")["deliver"] == "never"
+    jobs.manage({"action": "add", "name": "default", "schedule": "every 1h", "goal": "g"}, "UTC")
+    assert store.get_job("default")["deliver"] == "on_finding"
+
+
 def test_only_a_word_for_word_repeat_is_held_back():
     """The model decides what is news. A changed word or number can be the news ("10 GB left",
     then "1 GB left"), so only the same words again count as a repeat."""

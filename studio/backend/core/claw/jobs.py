@@ -271,7 +271,7 @@ def manage(
                 _pick(args, "name"),
                 _pick(args, "schedule"),
                 _pick(args, "goal"),
-                _pick(args, "deliver") or "on_finding",
+                _pick(args, "deliver"),
                 tz,
                 timeout_s = default_timeout_s,
                 focus = _pick(args, "focus"),
