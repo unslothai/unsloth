@@ -17493,6 +17493,14 @@ class LlamaCppBackend:
             return float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
         return used
 
+    @staticmethod
+    def _managed_allocation_requested() -> bool:
+        """Managed (GGML_CUDA_ENABLE_UNIFIED_MEMORY) allocations are host-backed, so they get no carve-out credit."""
+        return not LlamaCppBackend._unified_memory_opted_out() and (
+            "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in os.environ
+            or LlamaCppBackend._unified_memory_opted_in()
+        )
+
     # (monotonic time, residency generation, MiB): the usage read is two PowerShell spawns (~4 s).
     _WINDOWS_APU_CARVE_OUT_FREE: Optional[tuple[float, int, Optional[int]]] = None
 
@@ -17502,11 +17510,7 @@ class LlamaCppBackend:
         WDDM usage); None off Windows, under managed memory, or when either reading is missing."""
         if sys.platform != "win32":
             return None
-        # Managed (GGML_CUDA_ENABLE_UNIFIED_MEMORY) allocations are host-backed, not carve-out.
-        if not LlamaCppBackend._unified_memory_opted_out() and (
-            "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in os.environ
-            or LlamaCppBackend._unified_memory_opted_in()
-        ):
+        if LlamaCppBackend._managed_allocation_requested():
             return None
         from utils import gpu_memory_events
         from utils.hardware import gpu_query
@@ -20118,8 +20122,11 @@ class LlamaCppBackend:
                     # ROCm free is unreliable on a shared pool (Windows free==total); cap at system RAM before taking the reserve.
                     avail = LlamaCppBackend._available_system_memory_mib()
                     if avail is not None and raw_mib > avail:
-                        # Windows RAM excludes the BIOS carve-out, which HIP allocates from first.
-                        carve_out_mib = LlamaCppBackend._windows_apu_carve_out_free_mib()
+                        # Host RAM excludes the BIOS carve-out, which HIP allocates from first.
+                        carve_out_mib = (
+                            LlamaCppBackend._windows_apu_carve_out_free_mib()
+                            or LlamaCppBackend._linux_apu_carve_out_free_mib()
+                        )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
                 elif integrated:
                     commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
@@ -20526,6 +20533,38 @@ class LlamaCppBackend:
         return _host_memory.usable_mib(
             _host_memory.system_available_mib(), LlamaCppBackend._cgroup_available_memory_mib()
         )
+
+    @staticmethod
+    def _linux_apu_carve_out_free_mib(root: str = "/sys/class/drm") -> Optional[int]:
+        """Unused BIOS carve-out MiB of the host's only AMD GPU (amdgpu sysfs total less used); None off
+        bare-metal Linux, under managed memory, with more than one AMD card (no HIP-to-DRM join), or
+        when unreadable."""
+        if not sys.platform.startswith("linux") or _is_wsl():
+            return None
+        if LlamaCppBackend._managed_allocation_requested():
+            return None
+        try:
+            cards = []
+            for entry in os.listdir(root):
+                if not re.fullmatch(r"card\d+", entry):
+                    continue
+                device = os.path.join(root, entry, "device")
+                try:
+                    with open(os.path.join(device, "vendor"), encoding = "utf-8") as fh:
+                        if fh.read().strip().lower() != "0x1002":
+                            continue
+                except FileNotFoundError:
+                    continue
+                with open(os.path.join(device, "mem_info_vram_total"), encoding = "utf-8") as fh:
+                    total = int(fh.read().strip())
+                with open(os.path.join(device, "mem_info_vram_used"), encoding = "utf-8") as fh:
+                    used = int(fh.read().strip())
+                cards.append(max(0, total - used))
+        except (OSError, ValueError):
+            return None
+        if len(cards) != 1:
+            return None
+        return cards[0] // (1024 * 1024)
 
     @staticmethod
     def _total_system_memory_mib() -> Optional[int]:
