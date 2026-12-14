@@ -575,7 +575,6 @@ def test_rocm_gfx11_dequant_writes_pitched_weight_and_honors_guards(monkeypatch)
     assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
     monkeypatch.delenv(rwp.PITCH_ENV)
 
-    # Verify pitched output stride and bitwise equality on dequant_rows (chunked + Triton + int8_one_pass).
     codes = torch.randint(-127, 127, (8, 1024), dtype = torch.int8)
     scale = torch.linspace(0.25, 1.5, 8, dtype = torch.float32)
     want = (codes.float() * scale[:, None]).to(torch.bfloat16)

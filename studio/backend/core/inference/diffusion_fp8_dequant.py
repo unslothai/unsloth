@@ -69,8 +69,7 @@ def _bf16_nan(device: Any) -> int:
 
 
 def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
-    """``out[r, c] = (decode(codes[r, c]) * scale[r]).to(out.dtype)``; contiguous 2-D codes, row-major (optionally
-    row-pitched) 2-D out with ``out.stride(1) == 1``, fp32 scale."""
+    """Contiguous codes; ``out`` may be row-pitched but needs ``out.stride(1) == 1``."""
     import torch
     import triton
 
@@ -126,7 +125,7 @@ def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
                 kernel = _TRITON_STATE["kernel"] = _build_kernel()
             with torch.cuda.device(index):
                 for _index, out_dtype, fmt in todo:
-                    # same specialisation as launch_triton: uint8 codes, fp32 scale, cols % 16 == 0, out_stride % 16 == 0
+                    # same specialisation as launch_triton: cols and out_stride % 16 == 0
                     kernel.warmup(
                         torch.uint8,
                         torch.float32,
@@ -161,9 +160,7 @@ def _rocm_pitch_enabled() -> bool:
 
 
 def _rocm_out_pitch(codes: Any, dtype: Any) -> int:
-    """Row pitch P (elements) for a 16-bit dequantized weight on ROCm gfx11xx, matching ``diffusion_rocm_weight_pitch``.
-    Writes directly into an ``[N, K + P][:, :K]`` view so hipBLASLt avoids power-of-two ``lda`` channel aliasing
-    without an extra copy; returns 0 off ROCm, when disabled, for small K, or when TunableOp covers ``(N, K)``."""
+    """Row pitch (0 = none) for 16-bit ROCm gfx11xx weights, avoiding hipBLASLt power-of-two ``lda`` aliasing."""
     import torch
 
     if not _rocm_pitch_enabled():
