@@ -49,9 +49,13 @@ def _cpu_mistral():
 
 
 def _past(bsz = 1, past_len = 4):
-    torch.manual_seed(0)
+    gen = torch.Generator(device = "cpu").manual_seed(0)
     return tuple(
-        (torch.randn(bsz, 2, past_len, 8), torch.randn(bsz, 2, past_len, 8)) for _ in range(2)
+        (
+            torch.randn(bsz, 2, past_len, 8, generator = gen),
+            torch.randn(bsz, 2, past_len, 8, generator = gen),
+        )
+        for _ in range(2)
     )
 
 
@@ -62,8 +66,17 @@ def _enable_graph_spy(monkeypatch):
     monkeypatch.setattr(G, "_STUDIO_DEFAULT_OK", True)
     calls = []
 
-    def decode_step(model, fast_forward_inference, logits_fn, mask_fn, input_ids, past, *rest):
-        calls.append(fast_forward_inference)
+    def decode_step(
+        model,
+        fast_forward_inference,
+        logits_fn,
+        mask_fn,
+        input_ids,
+        past,
+        position_ids = None,
+        *rest,
+    ):
+        calls.append((fast_forward_inference, position_ids))
         logits = torch.full((input_ids.shape[0], 1, model.config.vocab_size), 3.0)
         return logits, past
 
@@ -173,3 +186,32 @@ def test_graphed_decode_bypasses_tensor_logits_to_keep(monkeypatch):
     assert calls == []
     assert empty_keep.logits.shape == (1, 0, 64)
     assert num_keep.logits.shape == (1, 1, 64)
+
+
+def test_graphed_decode_defaults_position_ids_for_llama_and_mistral(monkeypatch):
+    monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    calls = _enable_graph_spy(monkeypatch)
+    fwd = L.CausalLM_fast_forward(L.LlamaModel_fast_forward_inference)
+    llama = _cpu_llama()
+    mistral = _cpu_mistral()
+    mask = torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype = torch.long)
+
+    with G.generate_scope(), torch.no_grad():
+        fwd(llama, input_ids = torch.tensor([[5]]), past_key_values = _past(1, 4))
+        M.MistralForCausalLM_fast_forward(
+            mistral, input_ids = torch.tensor([[5]]), past_key_values = _past(1, 4)
+        )
+        M.MistralForCausalLM_fast_forward(
+            mistral,
+            input_ids = torch.tensor([[5], [7]]),
+            past_key_values = _past(2, 4),
+            attention_mask = mask,
+        )
+
+    assert len(calls) == 3
+    assert torch.equal(calls[0][1], torch.tensor([[4]]))
+    assert calls[0][1]._unsloth_position_bound == 5
+    assert torch.equal(calls[1][1], torch.tensor([[4]]))
+    assert calls[1][1]._unsloth_position_bound == 5
+    assert torch.equal(calls[2][1], torch.tensor([[2], [4]]))
+    assert calls[2][1]._unsloth_position_bound == 5
