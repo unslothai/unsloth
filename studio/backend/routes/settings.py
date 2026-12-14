@@ -5700,6 +5700,7 @@ class ChatPrefsPayload(BaseModel):
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]
 _PinnedId = Annotated[str, Field(max_length = 256)]
+_PlusMenuHeading = Annotated[str, Field(max_length = 40)]
 
 
 class PlusMenuPrefsPayload(BaseModel):
@@ -5707,8 +5708,12 @@ class PlusMenuPrefsPayload(BaseModel):
 
     pins: Optional[dict[_PlusMenuId, bool]] = Field(None, max_length = 64)
     order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
+    headingLabels: Optional[dict[_PlusMenuId, _PlusMenuHeading]] = Field(None, max_length = 32)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    showDescriptions: Optional[bool] = None
+    # Share of the composer's width; the client clamps to the same range.
+    widthPercent: Optional[int] = Field(None, ge = 40, le = 100)
     # Default-layout generation; a client upgrades a record saved on an older one.
     layout: Optional[int] = Field(None, ge = 1, le = 1000)
 

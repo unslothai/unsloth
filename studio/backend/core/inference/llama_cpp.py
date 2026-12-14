@@ -6632,8 +6632,7 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
 
 
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    """Whether a library matching ``globs`` in ``lib_dir`` carries the env switch ``name``. A build without the
-    pin lacks the string; no ``lib_dir`` fails closed."""
+    """Whether a library in ``lib_dir`` matching ``globs`` carries env name ``name``; no ``lib_dir`` fails closed."""
     return lib_dir is not None and _lib_dir_matches(
         lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
     )
@@ -7646,13 +7645,6 @@ def _extra_args_requests_dspark(
 ) -> bool:
     """True if DSpark lands in llama.cpp's accumulated spec-type vector."""
     return "draft-dspark" in _accumulated_spec_types(extra_args, env)
-
-
-def _extra_args_requests_dflash(
-    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
-) -> bool:
-    """True if DFlash lands in llama.cpp's accumulated spec-type vector."""
-    return "draft-dflash" in _accumulated_spec_types(extra_args, env)
 
 
 def _dflash_drafter_breaks_on_images(
@@ -10095,6 +10087,11 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
+# Env pins from unslothai/llama.cpp#678 (FA position mask) and #680 (fused MoE scale reduce).
+_GEMMA_FA_POS_MASK_ENV = "UNSLOTH_GEMMA_FA_POS_MASK"
+_LLAMA_FA_POS_MASK_ENV = "LLAMA_FA_POS_MASK"
+_GEMMA_MOE_SCALE_REDUCE_ENV = "UNSLOTH_GEMMA_MOE_SCALE_REDUCE"
+_CUDA_MOE_SCALE_REDUCE_ENV = "GGML_CUDA_MOE_SCALE_REDUCE"
 _INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
 _MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
 _MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
@@ -10223,8 +10220,7 @@ def _cuda_pin_env(
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
-    planned the MoE cache CPU share in cmd (the thin-cache rule or the UNSLOTH_MOE_CACHE_CPU_SHARE opt-in).
-    Pins checked with ``_lib_reads_env`` engage only when the build in ``lib_dir`` carries their env name."""
+    planned the MoE cache CPU share in cmd (thin-cache rule or UNSLOTH_MOE_CACHE_CPU_SHARE opt-in)."""
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}
@@ -10246,6 +10242,23 @@ def _cuda_pin_env(
         and _SCHED_EARLY_FA_MASK_ENV not in env
     ):
         added[_SCHED_EARLY_FA_MASK_ENV] = "1"
+    if (
+        gemma4
+        and _extra_args_n_parallel(cmd, env) == 1
+        and not _kv_unified_from_args(cmd, env = env)
+        and str(_last_flag_value(cmd, frozenset({"-fit", "--fit"})) or "").strip().lower() == "on"
+        and _moe_switch(_GEMMA_FA_POS_MASK_ENV, switch_env) != "off"
+        and _LLAMA_FA_POS_MASK_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_FA_POS_MASK_ENV)
+    ):
+        added[_LLAMA_FA_POS_MASK_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_MOE_SCALE_REDUCE_ENV, switch_env) != "off"
+        and _CUDA_MOE_SCALE_REDUCE_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MOE_SCALE_REDUCE_ENV)
+    ):
+        added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
     if (
         (qwen4 or qwen35moe)
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
@@ -43532,6 +43545,7 @@ class LlamaCppBackend:
                                             _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
                                             _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
+                                            _LLAMA_FA_POS_MASK_ENV,
                                             _LLAMA_MOE_CPU_POOL_ENV,
                                             _ALLOC_PACK_Q_ENV,
                                             _MTP_VERIFY_KV_ENV,
