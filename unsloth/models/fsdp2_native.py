@@ -5345,12 +5345,42 @@ def _match_saved_groups(
                 saved[key] = _saved_hyper(live[key], saved[key])
 
 
+def _is_adamw_bf16(optimizer):
+    # Unsloth's AdamWBF16 (bf16 weights, float32 exp_avg / exp_avg_sq plus a per-weight sr_seed)
+    return (
+        type(optimizer).__name__ == "AdamWBF16"
+        and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+    )
+
+
+def _strip_adamw_bf16_keys(optimizer, state):
+    """An AdamWBF16 checkpoint resumed into another optimizer: drop its sr_seed state and seed group key (torch's
+    flattened load refuses them) and give torch Adam a float step. Returns whether any was dropped."""
+    if _is_adamw_bf16(optimizer) or not isinstance(state, dict):
+        return False
+    stripped = False
+    torch_adam = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    for entry in (state.get("state") or {}).values():
+        if isinstance(entry, dict) and "sr_seed" in entry:
+            del entry["sr_seed"]
+            stripped = True
+            step = entry.get("step")
+            if torch_adam and torch.is_tensor(step) and not step.is_floating_point():
+                entry["step"] = step.to(torch.float32)
+    if stripped and not any("seed" in g for g in optimizer.param_groups):
+        for group in state.get("param_groups") or []:
+            if isinstance(group, dict):
+                group.pop("seed", None)
+    return stripped
+
+
 def _unsplit_adam_groups(optimizer):
     from .portable_resume import _is_bnb_adam, _torchao_low_bit
     return (
         type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
         or _torchao_low_bit(optimizer)
         or _is_bnb_adam(optimizer)
+        or _is_adamw_bf16(optimizer)
     )
 
 
@@ -5571,6 +5601,7 @@ def native_load_optimizer(
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
             or _is_bnb_adam(inner)
             or _torchao_low_bit(inner)
+            or _is_adamw_bf16(inner)
         ):
             numels = _adamw_4bit().embedding_numels(trainer.model)
         if trainer is not None and numels:
@@ -5600,10 +5631,11 @@ def native_load_optimizer(
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     packed.update(positional_packed)
-    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)):
+    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(inner):
         # AdamW4bit's full save keeps replicated weights packed: torch Adam would start them from zero.
         _decode_dcp_adamw4bit(root, state)
         _fill_amsgrad_max(state)
+    from_bf16 = _strip_adamw_bf16_keys(inner, state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     from .portable_resume import _TORCHAO_MOMENTS
@@ -5649,7 +5681,7 @@ def native_load_optimizer(
             }
             full = False
         load = _embedding_load_state(root, inner, state)
-        if isinstance(inner, _adamw_4bit().AdamW4bit):
+        if isinstance(inner, _adamw_4bit().AdamW4bit) or _is_adamw_bf16(inner) or from_bf16:
             # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
             _match_saved_groups(inner, load, root, align_keys = True)
         with _keep_torchao_float32_moments(_torchao_low_bit(inner)):
@@ -6433,6 +6465,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     with _torchao_dcp_copy_mode(optimizer):
         dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    from_bf16 = _strip_adamw_bf16_keys(optimizer, state)
     # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
     _match_saved_groups(optimizer, state)
     for index, key, value in unsaved:
@@ -6452,7 +6485,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     from .portable_resume import _torchao_low_bit
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
-    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(optimizer):
         _decode_dcp_adamw4bit(root, state)
         _fill_amsgrad_max(state)
     elif (
@@ -6466,8 +6499,13 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
     load = _embedding_load_state(root, optimizer, state)
-    if load is not state and _unsplit_adam_groups(optimizer):
-        # The saved groups replaced the live targets. Restore receiver-only options after merging.
+    if (
+        (load is not state and _unsplit_adam_groups(optimizer))
+        or _is_adamw_bf16(optimizer)
+        or from_bf16
+    ):
+        # The saved groups replaced the live targets, or come from another optimizer's group keys
+        # (AdamWBF16's seed, torch AdamW's amsgrad, ...): keep this optimizer's own options.
         _match_saved_groups(optimizer, load, root, align_keys = True)
     set_optimizer_state_dict(root, optimizer, load, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)

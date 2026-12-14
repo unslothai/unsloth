@@ -1030,8 +1030,14 @@ def rename_optimizer_state_for(optimizer, full_state):
     )
     from .portable_resume import _torchao_low_bit
 
-    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)) or _torchao_low_bit(
-        optimizer
+    to_torch = (
+        isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+        or _torchao_low_bit(optimizer)
+        # Unsloth's AdamWBF16 keeps torch's exp_avg / exp_avg_sq names (float32 moments)
+        or (
+            type(optimizer).__name__ == "AdamWBF16"
+            and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+        )
     )
     if not (to_bnb or to_torch):
         return full_state
