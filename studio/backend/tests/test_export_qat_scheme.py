@@ -124,6 +124,14 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
         seen["exports"].append(body.compressed_method)
         return types.SimpleNamespace(details = None)
 
+    async def gguf(body, subject, allow_ambient):
+        seen["exports"].append("gguf")
+        return types.SimpleNamespace(details = None)
+
+    async def lora(body, subject, allow_ambient):
+        seen["exports"].append("lora")
+        return types.SimpleNamespace(details = None)
+
     async def cleanup(subject):
         pass
 
@@ -134,6 +142,8 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
     monkeypatch.setattr(export_routes, "get_export_backend", lambda: backend)
     monkeypatch.setattr(export_routes, "load_checkpoint", load)
     monkeypatch.setattr(export_routes, "export_merged_model", merged)
+    monkeypatch.setattr(export_routes, "export_gguf", gguf)
+    monkeypatch.setattr(export_routes, "export_lora_adapter", lora)
     monkeypatch.setattr(export_routes, "cleanup_export_memory", cleanup)
     request = ExportRunRequest(
         op_id = "op",
@@ -142,12 +152,15 @@ def test_export_run_loads_16bit_and_makes_the_qat_export_last(monkeypatch):
             {"save_directory": "out", "compressed_method": "qat"},
             {"save_directory": "out"},
         ],
+        gguf = {"save_directory": "out-gguf"},
+        lora = {"save_directory": "out-lora"},
     )
 
     run, failure = asyncio.run(export_routes._drive_export_run(request, "alice", True))
 
     assert failure is None and run["phase"] == "success"
-    assert seen["exports"] == [None, "qat"]
+    # The QAT export rounds the base in place, so it runs after GGUF and adapter exports too.
+    assert seen["exports"] == [None, "gguf", "lora", "qat"]
     (load_request,) = seen["loads"]
     assert load_request.load_in_4bit is False
     assert "load_in_4bit" in load_request.model_fields_set
@@ -169,8 +182,7 @@ class _QatModel(_CASES._Model):
         (output / "model.safetensors").write_bytes(b"quantized")
 
 
-def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatch):
-    calls: list = []
+def _qat_backend(monkeypatch, calls):
     backend = _CASES._non_mlx_backend(monkeypatch, "test_export_qat_backend", calls, {})
     backend.is_peft = True
     backend.current_model = model = _QatModel()
@@ -203,6 +215,12 @@ def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatc
     monkeypatch.setitem(sys.modules, "unsloth.models", models_pkg)
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
     monkeypatch.setitem(sys.modules, "unsloth.models._qat_distill", distill)
+    return backend, model, applied
+
+
+def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatch):
+    calls: list = []
+    backend, model, applied = _qat_backend(monkeypatch, calls)
 
     success, message, output_path = backend.export_merged_model(
         str(tmp_path / "export"), compressed_method = "qat", qat_scheme = "int4", qat_distill = False
@@ -220,3 +238,31 @@ def test_backend_applies_qat_then_saves_with_the_qat_config(tmp_path, monkeypatc
         str(tmp_path / "again"), compressed_method = "qat", qat_scheme = "int4"
     )
     assert again[0] is False
+
+
+def test_qat_hub_upload_replaces_stale_remote_weights(monkeypatch):
+    calls: list = []
+    backend, _model, _applied = _qat_backend(monkeypatch, calls)
+    api = sys.modules[type(backend).__module__].HfApi
+    uploads = []
+    real_upload = api.upload_folder
+
+    def record(self, **kwargs):
+        uploads.append(kwargs)
+        return real_upload(self, **kwargs)
+
+    monkeypatch.setattr(api, "upload_folder", record)
+
+    success, message, _ = backend.export_merged_model(
+        "",
+        push_to_hub = True,
+        repo_id = "model",
+        hf_token = "hf_fake",
+        compressed_method = "qat",
+        qat_scheme = "int4",
+    )
+
+    assert success is True, message
+    (upload,) = uploads
+    # The QAT folder holds pytorch_model.bin; old safetensors weights in the repo would shadow it.
+    assert "model.safetensors" in upload["delete_patterns"]

@@ -943,19 +943,20 @@ async def _drive_export_run(
     backend = get_export_backend()
     tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
     load = request.load.model_copy(update = {"op_id": request.op_id})
-    merged = list(request.merged)
-    if any(body.compressed_method == QAT_EXPORT_METHOD for body in merged):
-        # QAT needs the 16-bit base, and re-applying it rounds the base weights in place: load in
-        # 16-bit and make the QAT exports last.
-        merged.sort(key = lambda body: body.compressed_method == QAT_EXPORT_METHOD)
-        if "load_in_4bit" not in load.model_fields_set:
-            load = load.model_copy(update = {"load_in_4bit": False})
-            load.model_fields_set.add("load_in_4bit")
-    exports = [(export_merged_model, body) for body in merged]
+    exports = [(export_merged_model, body) for body in request.merged]
     if request.gguf is not None:
         exports.append((export_gguf, request.gguf))
     if request.lora is not None:
         exports.append((export_lora_adapter, request.lora))
+    if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
+        # QAT needs the 16-bit base, and re-applying it rounds the base weights in place: load in
+        # 16-bit and run the QAT exports after every other export.
+        exports.sort(
+            key = lambda item: getattr(item[1], "compressed_method", None) == QAT_EXPORT_METHOD
+        )
+        if "load_in_4bit" not in load.model_fields_set:
+            load = load.model_copy(update = {"load_in_4bit": False})
+            load.model_fields_set.add("load_in_4bit")
     run = failure = None
     async with _export_run_lock:
         try:

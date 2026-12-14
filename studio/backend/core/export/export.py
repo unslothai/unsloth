@@ -1983,6 +1983,7 @@ class ExportBackend:
                         repo_id = repo_id,
                         repo_type = "model",
                         ignore_patterns = _HUB_UPLOAD_IGNORE,
+                        delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                     )
                     logger.info(f"Model pushed successfully to {repo_id}")
             logger.info(f"QAT export ({qat_scheme}) saved to {final_dir}")
