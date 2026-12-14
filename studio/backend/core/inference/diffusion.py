@@ -2083,7 +2083,6 @@ def _generation_chunks(
                 keys[prompt] = flux3_row_key(pipe, prompt)
             return keys[prompt]
 
-        # Keep adjacent matches first. Callers without an output permutation require ordered chunks.
         paired = []
         for chunk in chunks:
             if len(chunk) == 1 and paired and len(paired[-1]) == 1:
@@ -2099,8 +2098,7 @@ def _generation_chunks(
         ):
             return paired
 
-        # Only leftover singletons can change partners. Index by input position, since even
-        # the complete (prompt, seed) tuple can occur more than once.
+        # Index by input position: identical (prompt, seed) jobs can repeat.
         slots: list[list[int]] = []
         waiting = {}
         offset = 0
@@ -2137,8 +2135,7 @@ def _generation_chunks(
 def _append_flux3_rows(
     images: list, seeds: list, order: list[int], ready: dict, chunk: list, out: list
 ) -> None:
-    """Publish only a completed input prefix, including on a later failure. An OOM split
-    preserves execution order and consumes no positions until its smaller calls succeed."""
+    """Publish only the completed input prefix; a failed or OOM-split chunk consumes no positions."""
     if len(out) != len(chunk):
         raise RuntimeError("FLUX.3 returned a different number of images than requested")
     for image, (_, seed) in zip(out, chunk):

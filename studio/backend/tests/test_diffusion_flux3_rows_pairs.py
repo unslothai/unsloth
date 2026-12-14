@@ -144,8 +144,8 @@ def test_pair_leftover_windows_by_position(monkeypatch):
     assert plan("abcd") == [[0, 2], [1, 3]]
     assert plan("abc") == [[0, 2], [1]]
     assert plan("axbycd") == [[0, 4], [1], [2, 5], [3]]
-    assert plan("abac") == [[0], [1], [2, 3]]  # existing adjacent match wins
-    assert plan("abbc") == [[0, 3], [1, 2]]  # keep identical neighbours
+    assert plan("abac") == [[0], [1], [2, 3]]
+    assert plan("abbc") == [[0, 3], [1, 2]]
     monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER", "0")
     assert plan("abcd") == [[0], [1], [2], [3]]
     assert plan("acbd") == [[0, 1], [2, 3]]
@@ -160,8 +160,8 @@ def test_flux3_ordered_prefix_survives_split_and_duplicate_jobs():
         D._append_flux3_rows(images, seeds, order, ready, [jobs[i] for i in indices], list(indices))
 
     finish([0, 2])
-    assert (images, seeds) == ([0], [7])  # only this prefix can be salvaged on failure
-    finish([1])  # second pair split after OOM
+    assert (images, seeds) == ([0], [7])
+    finish([1])
     assert (images, seeds) == ([0, 1, 2], [7, 9, 7])
     finish([3])
     assert (images, seeds) == ([0, 1, 2, 3], [7, 9, 7, 7])
