@@ -1262,6 +1262,67 @@ async def test_a_job_that_delivers_always_repeats_its_message(claw):
 
 
 @pytest.mark.asyncio
+async def test_an_unloaded_model_comes_back_as_it_was_launched(claw, monkeypatch):
+    """A model the claw answered with comes back with the same load settings: Studio's own record
+    after an idle unload, else the launch the claw kept. Another model loads by name."""
+    import core.inference.llama_keepwarm as keepwarm
+    import routes.inference as inference_routes
+
+    service, script, fake = claw
+    service.config["model"] = "org/model-GGUF:Q4_K_M"
+    loaded = {"now": True}
+    identity = ("org/model-GGUF", "Q4_K_M", "org/model-GGUF")
+    launch = {"kwargs": {"context_length": 65536, "llama_extra_args": ["-ctk", "q8_0"]}}
+    stash, restores, by_name = [], [], []
+
+    async def state(self):
+        return {
+            "ready": loaded["now"],
+            "loading": False,
+            "model": None,
+            "context": 65536,
+            "vision": False,
+        }
+
+    async def reload_only(requested, request, subject):
+        restores.append((requested, list(stash)))
+        loaded["now"] = True
+
+    async def load_by_name(self, model):
+        by_name.append(model)
+        loaded["now"] = True
+        return True, ""
+
+    monkeypatch.setattr(claw_service.ClawService, "model_state", state)
+    monkeypatch.setattr(claw_service.ClawService, "_load_model", load_by_name)
+    monkeypatch.setattr(keepwarm, "loaded_identity", lambda: identity if loaded["now"] else None)
+    monkeypatch.setattr(
+        keepwarm, "launch_to_replay", lambda backend = None: launch if loaded["now"] else None
+    )
+    monkeypatch.setattr(
+        keepwarm, "get_last_unloaded_model", lambda: stash[-1][0] if stash else None
+    )
+    monkeypatch.setattr(
+        keepwarm, "stash_for_reload", lambda ident, intent = None: stash.append((ident, intent))
+    )
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", reload_only)
+
+    async def turn(text):
+        seq = len(fake.sent)
+        fake.inject_text(text)
+        return await _sent(fake, seq, predicate = lambda out: "ok" in _texts(out), timeout = 30)
+
+    await turn("first")
+    loaded["now"] = False  # unloaded by hand: Studio keeps no record
+    await turn("second")
+    assert restores == [(inference_routes._RELOAD_ONLY_MODEL, [(identity, launch)])] and not by_name
+    loaded["now"], stash[:] = False, []
+    service.config["model"] = "org/other-GGUF:Q8_0"
+    await turn("third")
+    assert by_name == ["org/other-GGUF:Q8_0"] and len(restores) == 1
+
+
+@pytest.mark.asyncio
 async def test_messages_are_read_while_a_model_loads(claw, monkeypatch):
     service, script, fake = claw
 

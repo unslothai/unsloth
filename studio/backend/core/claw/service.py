@@ -111,6 +111,8 @@ class ClawService:
         self._last_subscriber_at = 0.0
         self._model_notice_sent = False
         self._model_loading_task: Optional[asyncio.Task] = None
+        # (identity, launch) of the last llama.cpp model the claw answered with, as Studio launched it.
+        self._launch: Optional[tuple] = None
         self._lock = asyncio.Lock()
         self._memory_lock = asyncio.Lock()
 
@@ -798,28 +800,33 @@ class ClawService:
         notify: bool = True,
         wait_s: float = MODEL_WAIT_S,
     ) -> dict:
-        """Wait until a model can answer, loading the configured one if nothing is loaded; tells
-        the owner once per outage unless `notify` is off. Raises TurnFailed."""
+        """Wait until a model can answer, bringing back the configured one, or the one Studio
+        unloaded for being idle, if nothing is loaded; tells the owner once per outage unless
+        `notify` is off. Raises TurnFailed."""
+        from core.inference.llama_keepwarm import get_last_unloaded_model
+
         deadline = time.monotonic() + wait_s
         while True:
             state = await self.model_state()
             if state["ready"]:
                 if self._model_notice_sent:
                     self._model_notice_sent = False
+                self._keep_launch()
                 return state
             if cancel.is_set() or not self.running:
                 raise TurnFailed("cancelled")
             configured = self.config.get("model")
+            wanted = configured or get_last_unloaded_model()
             if (
                 not state["loading"]
-                and configured
+                and wanted
                 and (self._model_loading_task is None or self._model_loading_task.done())
             ):
-                self._model_loading_task = asyncio.create_task(self._load_model(configured))
+                self._model_loading_task = asyncio.create_task(self._reload_model(configured))
             if notify and not self._model_notice_sent:
                 self._model_notice_sent = True
                 name = configured or state.get("model") or "the model"
-                if state["loading"] or configured:
+                if state["loading"] or wanted:
                     await self.notify(f"[claw] {name} is loading. I will reply when it is ready.")
                 else:
                     await self.notify(
@@ -831,6 +838,62 @@ class ClawService:
                     "no_model", f"No model became available within {int(wait_s // 60)} minutes."
                 )
             await asyncio.sleep(5)
+
+    def _keep_launch(self) -> None:
+        from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+        try:
+            identity, launch = loaded_identity(), launch_to_replay()
+        except Exception:
+            logger.debug("claw: could not read the model's launch", exc_info = True)
+            return
+        if identity and launch:
+            self._launch = (identity, launch)
+
+    async def _reload_model(self, model: Optional[str]) -> tuple[bool, str]:
+        """Bring a model back as Studio launched it, with its context, KV cache and other load
+        settings: from Studio's own record after an idle unload, else from the launch the claw
+        last answered with. The configured model, when never seen loaded, is loaded by name;
+        with none configured, only Studio's record applies."""
+        from core.inference.llama_keepwarm import (
+            end_in_process_request,
+            get_last_unloaded_model,
+            stash_for_reload,
+        )
+        from routes.inference import (
+            _RELOAD_ONLY_MODEL,
+            _maybe_auto_switch_model,
+            _same_launch_target,
+            allow_model_switch_for_request,
+        )
+
+        repo, _, variant = (model or "").partition(":")
+
+        def configured(identity) -> bool:
+            return bool(identity) and (
+                not model or _same_launch_target(identity[0], identity[1], repo, variant or None)
+            )
+
+        stashed = get_last_unloaded_model()
+        if not configured(stashed):
+            if not model:
+                return False, ""
+            if not self._launch or not configured(self._launch[0]):
+                return await self._load_model(model)
+            # As scheduled tasks put back a model they swapped out.
+            stash_for_reload(*self._launch)
+        self.emit("status", f"Loading {model or 'the model'} as it was launched.")
+        request = self._internal_request("/v1/chat/completions")
+        allow_model_switch_for_request(request.scope)
+        restored = False
+        try:
+            await _maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, self.owner_subject)
+            restored = True
+        except Exception as exc:
+            return False, str(getattr(exc, "detail", None) or exc)[:400]
+        finally:
+            # No middleware ends this in-process request; its admission would block previews.
+            end_in_process_request(request.scope, answered = restored)
+        return True, ""
 
     async def _load_model(self, model: str) -> tuple[bool, str]:
         repo, _, variant = model.partition(":")
