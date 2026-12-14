@@ -10220,10 +10220,7 @@ def _kv_resident_flags(
 
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
-# beta/gate and #665 HC post-norm; #663 GDN pending rows (read by libllama's graph and the backend) and #673
-# conv replay fusion (read by the Vulkan backend) for MTP2.
-# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
-# Kill switches: UNSLOTH_QWEN4_VK_FUSIONS=0 (whole group), UNSLOTH_QWEN4_VK_CONV_REPLAY=0 (#673 only).
+# beta/gate and #665 HC post-norm.
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
 _QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
 _VK_QWEN4_FUSION_ENVS = (
@@ -10246,8 +10243,7 @@ def _vk_pin_env(
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them; #673 (GGML_VK_CONV_REPLAY)
-    is added on MTP2 only when libggml-vulkan.so also carries it so older prebuilts keep the base five."""
+    build whose libraries lack any of the base switches gets none of them."""
     name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
     if (
         _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
@@ -10277,7 +10273,6 @@ def _vk_pin_env(
         keys += (_VK_GDN_PENDING_ENV,)
     elif kinds and kinds != {"none"}:
         return None
-    # Every base switch must be in the selected build's own libraries: an older prebuilt stays unchanged.
     # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
     checks = [(("libggml-vulkan.so",), key) for key in keys]
     if _VK_GDN_PENDING_ENV in keys:
