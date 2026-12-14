@@ -4560,7 +4560,8 @@ _ADAPTER_NAME_NOISE = re.compile(r"\((?:tm|r)\)|[™®]", re.IGNORECASE)
 
 def _normalize_adapter_name(name: str) -> str:
     """A GPU name in the one spelling both sides of the join can agree on: DirectX takes its Description from the driver INF and HIP fills props.name from the ASIC record, so trademark marks and spacing differ ("AMD Radeon(TM) 780M Graphics" against "AMD Radeon 780M Graphics"). Nothing here merges two different models, and a collision that did normalize alike is caught by the count check in _attribute_adapter_useds_by_key."""
-    return " ".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
+    # Spaces dropped outright: HIP reports "AMD Radeon RX6500 XT" where DirectX says "RX 6500 XT".
+    return "".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
 
 
 def _parse_adapter_family_gfx(family: str) -> str:

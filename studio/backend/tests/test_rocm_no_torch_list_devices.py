@@ -389,3 +389,26 @@ def test_a_stale_record_of_the_same_model_does_not_take_the_card(chat_only_rocm_
     [card] = info["devices"]
     assert card["vram_used_gb"] == 4.0
     assert card["temperature_c"] == 60.0
+
+
+def test_two_different_cards_each_get_their_own_usage(chat_only_rocm_host, monkeypatch):
+    """HIP says "RX6500 XT" where DirectX says "RX 6500 XT"; one miss must not blank both cards."""
+    chat_only_rocm_host["rows"] = [
+        ("ROCm0", "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"),
+        ("ROCm1", "AMD Radeon RX6500 XT (4080 MiB, 4000 MiB free)"),
+    ]
+    gib = 1024**3
+    hw = _windows_counters(
+        monkeypatch,
+        {0x10202: {"name": "AMD Radeon RX 5700 XT"}, 0xE16E: {"name": "AMD Radeon RX 6500 XT"}},
+        [(0x10202, 3 * gib), (0xE16E, 1 * gib)],
+        util = {0x10202: 9.0, 0xE16E: 0.0},
+        temp = {0x10202: 44.0, 0xE16E: 43.0},
+    )
+
+    info = hw.get_cross_vendor_inference_gpu_info()
+
+    big, small = info["devices"]
+    assert (big["vram_used_gb"], big["gpu_utilization_pct"], big["temperature_c"]) == (3.0, 9.0, 44.0)
+    assert (small["vram_used_gb"], small["gpu_utilization_pct"], small["temperature_c"]) == (1.0, 0.0, 43.0)
+    assert info["vram_used_gb_aggregate"] == 4.0

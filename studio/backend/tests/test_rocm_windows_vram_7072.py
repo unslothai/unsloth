@@ -404,6 +404,9 @@ def test_normalize_adapter_name():
     assert hw._normalize_adapter_name("AMD Radeon RX 9070") != hw._normalize_adapter_name(
         "AMD Radeon RX 9070 XT"
     )
+    assert hw._normalize_adapter_name("AMD Radeon RX6500 XT") == hw._normalize_adapter_name(
+        "AMD Radeon RX 6500 XT"
+    )
 
 
 def test_parse_adapter_family_gfx():
