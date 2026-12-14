@@ -5616,10 +5616,14 @@ _detect_rocm_version_tag() {
     _rt_readings=$({
         _rocm_tag_from_amd_smi
         _rocm_tag_from_version_file
-        _rocm_tag_from_hipconfig
         _rocm_tag_from_dpkg
         _rocm_tag_from_rpm
     } 2>/dev/null) || _rt_readings=""
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if ! printf '%s\n' "$_rt_readings" | grep -q '^rocm[1-9][0-9][0-9]*\.'; then
+        _rt_hip=$(_rocm_tag_from_hipconfig 2>/dev/null) || _rt_hip=""
+        [ -n "$_rt_hip" ] && _rt_readings=$(printf '%s\n%s' "$_rt_readings" "$_rt_hip")
+    fi
     _rt_best=$(printf '%s\n' "$_rt_readings" | _highest_rocm_tag) || _rt_best=""
     if [ -n "$_rt_best" ]; then
         _rt_seen=$(printf '%s\n' "$_rt_readings" \

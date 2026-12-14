@@ -711,6 +711,34 @@ class TestDetectRocmVersion:
         assert stderr.count("ROCm version sources disagree") == 1
         assert "using the highest, rocm6.1" in stderr
 
+    def test_rocm10_hip_715_is_not_a_disagreement(self, tmp_path, capsys):
+        """ROCm 10 ships HIP 7.15: hipconfig no longer names the ROCm release."""
+        info_dir = tmp_path / ".info"
+        info_dir.mkdir()
+        (info_dir / "version").write_text("10.0.0-1\n", encoding = "utf-8")
+
+        def which(cmd):
+            return "/usr/bin/hipconfig" if cmd == "hipconfig" else None
+
+        hipconfig = MagicMock(returncode = 0, stdout = b"7.15.26333-0000000\n")
+        with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path)}):
+            with patch("shutil.which", side_effect = which):
+                with patch("subprocess.run", return_value = hipconfig):
+                    assert _detect_rocm_version() == (10, 0)
+        assert "ROCm version sources disagree" not in capsys.readouterr().err
+
+    def test_hipconfig_alone_still_reads_on_rocm10(self, tmp_path):
+        """With no other source, hipconfig is still the only reading there is."""
+
+        def which(cmd):
+            return "/usr/bin/hipconfig" if cmd == "hipconfig" else None
+
+        hipconfig = MagicMock(returncode = 0, stdout = b"7.15.26333-0000000\n")
+        with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
+            with patch("shutil.which", side_effect = which):
+                with patch("subprocess.run", return_value = hipconfig):
+                    assert _detect_rocm_version() == (7, 15)
+
     def test_agreeing_sources_emit_no_disagreement_warning(self, tmp_path, capsys):
         """Multiple valid sources that agree stay quiet."""
         info_dir = tmp_path / ".info"
