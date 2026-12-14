@@ -330,8 +330,7 @@ export function useNativeModelDrop(
             }
             // Hold the send gate across registration, or Enter sends the text without the attachment.
             const store = useNativeIntentStore.getState();
-            // Cancel a parked send before releasing the gates so the user
-            // can review the remaining attachments.
+            // Call before the finally releases the gates, so a parked send is cancelled.
             const failRegistration = (key?: string) => {
               if (!key) {
                 return;
