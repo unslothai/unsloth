@@ -75,7 +75,9 @@ def _write_private(path: Path, data: str) -> None:
         raise
 
 
-def load_config(home: Optional[Path] = None) -> dict:
+def load_config(home: Optional[Path] = None, *, apply_env: bool = True) -> dict:
+    """claw.json over the defaults. A config to save back loads with apply_env off, so a passing
+    UNSLOTH_CLAW_TELEGRAM_API_BASE never becomes the stored endpoint."""
     home = home or claw_home()
     path = home / CONFIG_FILE
     try:
@@ -85,7 +87,7 @@ def load_config(home: Optional[Path] = None) -> dict:
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} is not valid JSON: {exc}") from exc
     config = _merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
-    override = (os.environ.get(API_BASE_ENV) or "").strip()
+    override = (os.environ.get(API_BASE_ENV) or "").strip() if apply_env else ""
     if override:
         config["telegram"]["api_base"] = override
     config["telegram"]["api_base"] = str(config["telegram"]["api_base"] or DEFAULT_API_BASE).rstrip(

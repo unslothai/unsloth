@@ -732,6 +732,50 @@ def test_a_job_that_would_never_run_is_refused(monkeypatch):
     assert store.get_job("tea") is None
 
 
+def test_reasoning_is_replayed_with_its_tool_round():
+    """As Chat replays it: Studio forwards reasoning_content only to backends that need it
+    (DeepSeek and MiniMax answer 400 for a tool turn without it)."""
+    parts = [
+        {"type": "reasoning", "text": "List the folder first."},
+        {
+            "type": "tool-call",
+            "toolCallId": "c1",
+            "toolName": "terminal",
+            "args": {"command": "ls"},
+            "result": "a.txt",
+        },
+        {"type": "reasoning", "text": "One file."},
+        {"type": "text", "text": "There is one file."},
+    ]
+    first, tool, last = prompt._assistant_messages(parts, [0])
+    assert first["tool_calls"] and first["reasoning_content"] == "List the folder first."
+    assert tool["role"] == "tool"
+    assert last == {
+        "role": "assistant",
+        "content": "There is one file.",
+        "reasoning_content": "One file.",
+    }
+
+
+def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
+    """A passing UNSLOTH_CLAW_TELEGRAM_API_BASE applies to this run only, never to claw.json."""
+    from core.claw import service
+
+    config = claw_config.load_config()
+    config["telegram"]["api_base"] = "https://stored.example"
+    claw_config.save_config(config)
+    monkeypatch.setenv(claw_config.API_BASE_ENV, "http://127.0.0.1:9")
+    assert claw_config.load_config()["telegram"]["api_base"] == "http://127.0.0.1:9"
+    claw = service.ClawService(None)
+    claw.config = {"heartbeat": {"enabled": True, "every_minutes": 30}}
+    claw._persist_config()
+    monkeypatch.delenv(claw_config.API_BASE_ENV)
+    saved = claw_config.load_config()
+    assert (
+        saved["telegram"]["api_base"] == "https://stored.example" and saved["heartbeat"]["enabled"]
+    )
+
+
 def test_only_a_word_for_word_repeat_is_held_back():
     """The model decides what is news. A changed word or number can be the news ("10 GB left",
     then "1 GB left"), so only the same words again count as a repeat."""

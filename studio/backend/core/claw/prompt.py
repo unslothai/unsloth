@@ -191,19 +191,21 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
     """
     out: list[dict] = []
     pending_text: list[str] = []
+    reasoning: list[str] = []
     calls: list[dict] = []
     results: list[dict] = []
+
+    def message(**fields) -> dict:
+        # As Chat replays it; Studio forwards it only to backends that want it back.
+        if reasoning:
+            fields["reasoning_content"] = "\n".join(reasoning)
+            reasoning.clear()
+        return {"role": "assistant", **fields}
 
     def flush_round() -> None:
         nonlocal calls, results
         if calls:
-            out.append(
-                {
-                    "role": "assistant",
-                    "content": strip_tool_notes("\n".join(pending_text)),
-                    "tool_calls": calls,
-                }
-            )
+            out.append(message(content = strip_tool_notes("\n".join(pending_text)), tool_calls = calls))
             out.extend(results)
             pending_text.clear()
         calls, results = [], []
@@ -212,12 +214,12 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
         if not isinstance(part, dict):
             continue
         kind = part.get("type")
-        if kind == "text":
+        if kind in ("text", "reasoning"):
             if calls:
                 flush_round()
             text = str(part.get("text") or "").strip()
             if text:
-                pending_text.append(text)
+                (pending_text if kind == "text" else reasoning).append(text)
         elif kind == "tool-call":
             counter[0] += 1
             # The stored id, as Studio's chat replays it; Studio maps it back for local models.
@@ -244,7 +246,7 @@ def _assistant_messages(content: Any, counter: list[int]) -> list[dict]:
     flush_round()
     final = strip_tool_notes("\n".join(pending_text))
     if final:
-        out.append({"role": "assistant", "content": final})
+        out.append(message(content = final))
     return out
 
 

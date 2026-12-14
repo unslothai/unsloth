@@ -755,12 +755,27 @@ class ClawService:
         return Request(scope, receive)
 
     async def model_state(self) -> dict:
-        """{'ready': bool, 'loading': bool, 'model': str|None, 'context': int|None, 'vision': bool}."""
+        """The model turns name, from the status of the Studio slot that serves it:
+        {'ready': bool, 'loading': bool, 'model': str|None, 'context': int|None, 'vision': bool}."""
         from routes.inference import inference_status
 
+        configured = self.config.get("model")
+        if configured and _is_connection(configured):
+            return {
+                "ready": True,
+                "loading": False,
+                "model": configured,
+                "context": None,
+                "vision": False,
+            }
         try:
-            status = await inference_status(
-                current_subject = self.owner_subject, via_api_key = False, model = None
+            # Its own task: the slot routing this sets stays out of the caller's context.
+            status = await asyncio.create_task(
+                inference_status(
+                    current_subject = self.owner_subject,
+                    via_api_key = False,
+                    model = self._turn_model(),
+                )
             )
             data = status.model_dump() if hasattr(status, "model_dump") else dict(status)
         except Exception as exc:
@@ -772,18 +787,8 @@ class ClawService:
                 "vision": False,
                 "error": str(exc),
             }
-        configured = self.config.get("model")
-        if configured and _is_connection(configured):
-            return {
-                "ready": True,
-                "loading": False,
-                "model": configured,
-                "context": None,
-                "vision": False,
-            }
         loading = bool(data.get("loading")) or bool(data.get("load_in_flight"))
-        # The model turns name (_turn_model) answers even while the primary slot is empty.
-        active = data.get("active_model") or self._turn_model()
+        active = data.get("active_model")
         return {
             "ready": bool(active) and not loading,
             "loading": loading,
@@ -1015,7 +1020,7 @@ class ClawService:
 
     def _persist_config(self) -> None:
         try:
-            on_disk = claw_config.load_config()
+            on_disk = claw_config.load_config(apply_env = False)
             on_disk["heartbeat"] = self.config.get("heartbeat") or on_disk.get("heartbeat")
             if self.config.get("model"):
                 on_disk["model"] = self.config["model"]

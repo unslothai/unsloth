@@ -283,22 +283,29 @@ async def test_a_model_kept_alongside_answers_once_selected(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_model_held_alongside_an_empty_primary_is_ready(monkeypatch):
-    """Readiness and routing agree: the configured model answers wherever Studio holds it."""
+async def test_the_model_state_is_that_of_the_model_turns_name(monkeypatch):
+    """Readiness, window and vision come from the Studio slot serving the configured model, even
+    when it is held alongside an empty or text-only primary."""
     import routes.inference as inference_routes
     from core.scheduled_tasks import scheduler
 
-    async def status(**kwargs):
-        return {"active_model": None, "loading": [], "context_length": None}
+    asked = []
+
+    async def status(current_subject, via_api_key, model):
+        asked.append(model)
+        if model == "org/b-GGUF:Q4_K_M":
+            return {"active_model": "org/b-GGUF", "context_length": 65536, "is_vision": True}
+        return {"active_model": None, "context_length": None, "is_vision": False}
 
     monkeypatch.setattr(inference_routes, "inference_status", status)
     monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: model == "org/b-GGUF:Q4_K_M")
     service = claw_service.ClawService(None)
     service.config = {"model": "org/b-GGUF:Q4_K_M"}
     state = await service.model_state()
-    assert state["ready"] and state["model"] == "org/b-GGUF:Q4_K_M"
+    assert state["ready"] and state["vision"] and state["context"] == 65536
     service.config = {"model": "org/c-GGUF:Q4_K_M"}
     assert not (await service.model_state())["ready"]
+    assert asked == ["org/b-GGUF:Q4_K_M", None]
 
 
 @pytest.mark.asyncio

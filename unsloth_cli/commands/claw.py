@@ -264,19 +264,9 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
                     )
 
 
-def _stored_api_base(cfg) -> Optional[str]:
-    """The api_base written in claw.json, ignoring the env override load_config applies."""
+def _load_config_or_fail(cfg, apply_env: bool = True) -> dict:
     try:
-        raw = json.loads((cfg.claw_home() / cfg.CONFIG_FILE).read_text(encoding = "utf-8"))
-        value = raw["telegram"]["api_base"]
-    except Exception:
-        return None
-    return value.strip().rstrip("/") if isinstance(value, str) and value.strip() else None
-
-
-def _load_config_or_fail(cfg) -> dict:
-    try:
-        return cfg.load_config()
+        return cfg.load_config(apply_env = apply_env)
     except ValueError as exc:
         _fail(f"Couldn't read the claw config: {exc}")
 
@@ -284,18 +274,14 @@ def _load_config_or_fail(cfg) -> dict:
 def _effective_api_base(cfg, flag: Optional[str]) -> str:
     if flag:
         return flag.strip().rstrip("/")
-    env = (os.environ.get(cfg.API_BASE_ENV) or "").strip()
-    return (env or _stored_api_base(cfg) or cfg.DEFAULT_API_BASE).rstrip("/")
+    return _load_config_or_fail(cfg)["telegram"]["api_base"]
 
 
 def _save_config(cfg, updates: dict, api_base_flag: Optional[str]) -> None:
-    config = _load_config_or_fail(cfg)
-    # Persist only what claw.json said or setup was told, never a passing env override.
-    config["telegram"]["api_base"] = (
-        api_base_flag.strip().rstrip("/")
-        if api_base_flag
-        else _stored_api_base(cfg) or cfg.DEFAULT_API_BASE
-    )
+    # Without the env override: persist what claw.json said or setup was told, never a passing one.
+    config = _load_config_or_fail(cfg, apply_env = False)
+    if api_base_flag:
+        config["telegram"]["api_base"] = api_base_flag.strip().rstrip("/")
     for key, value in updates.items():
         if isinstance(value, dict):
             config.setdefault(key, {}).update(value)
