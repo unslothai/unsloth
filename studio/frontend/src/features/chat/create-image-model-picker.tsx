@@ -23,7 +23,10 @@ import {
   curatedRowLabelFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { useDenseQuantSchemes, useHostClass } from "@/hooks/use-host-class";
-import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import {
+  ChevronLeftStandardIcon,
+  ChevronRightStandardIcon,
+} from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -450,7 +453,24 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   // Children of the panel itself, not a wrapper: the sticky headings paint the panel's background.
   return (
     <>
-      <div className="plus-menu-empty" data-create-image-picker="">
+      <div
+        className="plus-menu-empty flex items-center gap-1"
+        data-create-image-picker=""
+      >
+        {/* Back to the + menu; the panel stays open. */}
+        <button
+          type="button"
+          aria-label="Back to the menu"
+          title="Back"
+          onClick={() => useCreateImagePickerStore.getState().setOpen(false)}
+          className="-my-1 -ml-1.5 flex size-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+        >
+          <HugeiconsIcon
+            icon={ChevronLeftStandardIcon}
+            strokeWidth={1.75}
+            className="size-[calc(14px*var(--ui-space-scale,1))]"
+          />
+        </button>
         Pick a model to create images
       </div>
       {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}

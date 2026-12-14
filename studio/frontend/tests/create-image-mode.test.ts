@@ -458,3 +458,13 @@ test("the pill's glyph ejects like the MCP pill's, and stays visible when pills 
     /<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/,
   );
 });
+
+test("the picker has a back button to the + menu", () => {
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /aria-label="Back to the menu"/);
+  assert.match(
+    picker,
+    /onClick=\{\(\) => useCreateImagePickerStore\.getState\(\)\.setOpen\(false\)\}/,
+  );
+  assert.match(picker, /icon=\{ChevronLeftStandardIcon\}/);
+});
