@@ -9980,10 +9980,7 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
-# unslothai/llama.cpp#654: single-token CPU MUL_MAT_ID packs each worker's Q8_K input locally without the
-# shared-activation barrier (Qwen4-35B-A3B UD-Q4_K_XL shapes, 8 routed experts). Measured bit-identical on
-# AMD hosts: EPYC 7402P +4.5% tg256 (10/10 rounds), Ryzen 9 5950X +3.0% d0. Intel is untested, so the gate
-# requires AuthenticAMD x86_64 Linux and a prebuilt whose CPU backend carries the switch string.
+# unslothai/llama.cpp#654 patch: bit-identical on measured AMD hosts; Intel is untested, hence the AMD-only gate.
 _QWEN4_CPU_MMID_LOCAL_ENV = "UNSLOTH_QWEN4_CPU_MMID_LOCAL"
 _CPU_MMID_LOCAL_ENV = "GGML_CPU_MMID_LOCAL"
 _CPU_TILED_MM_FORCE_ENV = "GGML_CPU_TILED_MM_FORCE"
@@ -9992,7 +9989,6 @@ _CPU_MMID_LOCAL_RE = re.compile(re.escape(_CPU_MMID_LOCAL_ENV.encode()) + b"\0")
 
 
 def _linux_x86_cpu_vendor(cpuinfo_path: Path = Path("/proc/cpuinfo")) -> str:
-    """CPU vendor_id on Linux x86_64 (e.g. 'AuthenticAMD'), or '' elsewhere or if unreadable."""
     if not sys.platform.startswith("linux"):
         return ""
     try:
@@ -10023,8 +10019,6 @@ def _qwen4_cpu_mmid_local_env(
     cpu_vendor: Optional[str] = None,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CPU_MMID_LOCAL=1 for a single-slot Linux CUDA AMD x86_64 Qwen4 UD-Q4_K_XL
-    CPU-expert launch (--spec-type none, no MoE cache) when the build carries #654, or None."""
     try:
         spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
     except ValueError:

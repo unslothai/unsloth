@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU single-token MUL_MAT_ID local input prep pin (#654) for AMD x86_64 Qwen4 Q4 CPU-expert launches."""
-
 from __future__ import annotations
 
 import sys
