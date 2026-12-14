@@ -199,6 +199,10 @@ def test_a_streamed_upload_is_refused():
         "/api/hub/transport-status",
         "/api/hub/cached-gguf",
         "/api/hub/download/../token",
+        "/api/inference/images/gallery/../file",
+        "/api/inference/images/gallery/../../status",
+        "/v1/audio/gallery/./file",
+        "/api/hub/download/./cancel",
     ],
 )
 def test_a_path_outside_the_allowlist_raises(path):

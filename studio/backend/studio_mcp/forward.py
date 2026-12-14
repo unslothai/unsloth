@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -36,7 +37,9 @@ ALLOWED_PREFIXES = (
 )
 
 
-def checked_path(url: httpx.URL) -> str:
+def checked_path(url: httpx.URL, raw_path: Optional[str] = None) -> str:
+    if raw_path is not None and any(s in (".", "..") for s in urlsplit(raw_path).path.split("/")):
+        raise RuntimeError(f"Unsloth Studio MCP does not forward to {raw_path!r}")
     path = url.path
     segments = path.split("/")
     if not path.startswith(ALLOWED_PREFIXES) or any(s in (".", "..") for s in segments):
@@ -89,7 +92,7 @@ async def _send(
         transport = transport, base_url = FORWARD_BASE_URL, timeout = None
     ) as client:
         request = client.build_request(method, path, headers = headers, **body)
-        checked_path(request.url)
+        checked_path(request.url, path)
         return await client.send(request)
 
 
