@@ -20204,9 +20204,7 @@ class LlamaCppBackend:
         return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
 
     @staticmethod
-    def _hip_listed_discrete_rows(
-        listed: Optional[list[tuple[str, str]]],
-    ) -> list[dict]:
+    def _hip_listed_discrete_rows(listed: Optional[list[tuple[str, str]]]) -> list[dict]:
         """Discrete ROCm rows from ``--list-devices`` output, sorted by HIP ordinal; APUs dropped."""
         from types import SimpleNamespace
 

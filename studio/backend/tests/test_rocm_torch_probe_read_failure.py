@@ -75,9 +75,7 @@ def gr33n(monkeypatch):
         "_rocm_arch_by_physical_id",
         staticmethod(lambda: {0: "gfx1201", 1: "gfx1201", 2: "gfx1036"}),
     )
-    monkeypatch.setattr(
-        hardware, "trusted_mem_get_info", lambda ordinal = 0: state["read"](ordinal)
-    )
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda ordinal = 0: state["read"](ordinal))
 
     def _rows(binary, env = None):
         state["list_calls"] += 1
@@ -115,9 +113,7 @@ def test_one_failed_read_defers_the_whole_inventory_to_list_devices(gr33n):
 def test_without_list_devices_the_cards_torch_did_read_still_count(gr33n):
     gr33n["read"] = lambda o: _hip_error(o) if o == 1 else (30000 << 20, 32624 << 20)
     gr33n["listed"] = None
-    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
-        (0, 30000, 32624)
-    ]
+    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [(0, 30000, 32624)]
 
 
 def test_list_devices_ordinals_map_through_the_mask(gr33n, monkeypatch):
@@ -125,9 +121,7 @@ def test_list_devices_ordinals_map_through_the_mask(gr33n, monkeypatch):
     gr33n["count"] = 1
     gr33n["read"] = _hip_error
     gr33n["listed"] = [("ROCm0", R9700)]
-    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
-        (1, 32472, 32624)
-    ]
+    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [(1, 32472, 32624)]
 
 
 def test_the_fallback_honours_the_list_devices_opt_out(gr33n, monkeypatch):
