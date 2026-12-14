@@ -38,6 +38,7 @@ from studio.backend.utils.coding_agents import (
     is_deepseek_harness_executable,
 )
 from unsloth_cli._inference import (
+    SpeculativeType,
     _USER_AGENT,
     _studio_token,
     ensure_studio_backend_path,
@@ -351,6 +352,81 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
         "placement and sizing to llama.cpp --fit. Omit when attaching to preserve "
         "the running model's mode."
     ),
+)
+
+
+def _check_gpus(value: Optional[str]) -> Optional[str]:
+    # Local import: unsloth_cli.commands.studio imports this module at package init.
+    from unsloth_cli.commands.studio import _parse_gpu_ids
+    try:
+        ids = _parse_gpu_ids(value)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    return ",".join(map(str, ids)) if ids else None
+
+
+# The rest of `unsloth run`'s load options, under its names and limits. Unset leaves the server's default, or the running model's value on a reload.
+_GPUS_OPTION = typer.Option(
+    None,
+    "--gpus",
+    callback = _check_gpus,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Comma-separated GPU indices to load the model on, for example 0,1. Default: "
+    "automatic selection.",
+)
+_PARALLEL_OPTION = typer.Option(
+    None,
+    "--parallel",
+    min = 1,
+    max = 64,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Parallel decode slots; they share one KV cache of the full context. Default: "
+    "the server's.",
+)
+_SPECULATIVE_TYPE_OPTION = typer.Option(
+    None,
+    "--speculative-type",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Speculative decoding mode for GGUF models. Default: unset (Unsloth auto).",
+)
+_SPEC_DRAFT_N_MAX_OPTION = typer.Option(
+    None,
+    "--spec-draft-n-max",
+    min = 1,
+    max = 16,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Maximum draft tokens per step for MTP or DSpark (1..16).",
+)
+_ENGRAM_OPTION = typer.Option(
+    None,
+    "--engram",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Engram table precision (e.g. Q8_0) for a GGUF quant of a repo that publishes "
+    "standalone tables. Needs --gguf-variant or --model repo:QUANT.",
+)
+# Claude Code and Codex take only GGUF or MLX models, so these three are left off their commands.
+_EngineChoice = Literal["auto", "vllm", "sglang"]
+_EnginePrecision = Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]
+_EngineParallelism = Literal["tensor", "pipeline", "data"]
+_ENGINE_OPTION = typer.Option(
+    None,
+    "--engine",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Serve a safetensors model with vLLM or SGLang instead of Unsloth Studio's default "
+    "backend. The engine must already be installed (Settings > Inference engines).",
+)
+_ENGINE_PRECISION_OPTION = typer.Option(
+    None,
+    "--engine-precision",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Weight precision for --engine vllm/sglang (auto keeps the checkpoint's).",
+)
+_ENGINE_PARALLELISM_OPTION = typer.Option(
+    None,
+    "--engine-parallelism",
+    rich_help_panel = _PANEL_MODEL,
+    help = "How --engine vllm/sglang uses several GPUs: tensor splits each layer, pipeline "
+    "splits the layers, data runs one replica per GPU.",
 )
 
 # Server knobs. Tool flags only configure a server `unsloth start` auto-starts (--serve); reasoning rides in the agent's own config where it can.
@@ -804,6 +880,15 @@ class LoadOptions(NamedTuple):
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = None
     # Names the user actually typed: --context-length 0 equals the declared default yet is a reset the server must hear. Appended last to keep positional callers working.
     supplied: frozenset = frozenset()
+    # `unsloth run`'s other load options. None leaves the server's default, or the running model's value on a reload.
+    gpus: Optional[str] = None
+    parallel: Optional[int] = None
+    speculative_type: Optional[str] = None
+    spec_draft_n_max: Optional[int] = None
+    engram: Optional[str] = None
+    engine: Optional[str] = None
+    engine_precision: Optional[str] = None
+    engine_parallelism: Optional[str] = None
 
     def overrides(self) -> frozenset:
         """Fields that must reach the load: typed explicitly, or differing from default."""
@@ -815,6 +900,7 @@ class LoadOptions(NamedTuple):
                 ("load_in_4bit", True),
                 ("tensor_parallel", False),
                 ("gpu_memory_mode", None),
+                *((name, None) for name in _RUN_LOAD_PARAMS),
             )
             if getattr(self, name) != default
         }
@@ -822,12 +908,24 @@ class LoadOptions(NamedTuple):
         return frozenset(differing) | frozenset(self.supplied)
 
 
+# Named like the `unsloth run` options they become when this command starts the server.
+_RUN_LOAD_PARAMS = (
+    "gpus",
+    "parallel",
+    "speculative_type",
+    "spec_draft_n_max",
+    "engram",
+    "engine",
+    "engine_precision",
+    "engine_parallelism",
+)
 _LOAD_OPTION_PARAMS = (
     "gguf_variant",
     "max_seq_length",
     "load_in_4bit",
     "tensor_parallel",
     "gpu_memory_mode",
+    *_RUN_LOAD_PARAMS,
 )
 
 
@@ -848,18 +946,12 @@ def _supplied_load_params(ctx) -> frozenset:
     return frozenset(supplied)
 
 
-def _load_options(
-    ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-) -> LoadOptions:
-    """Build LoadOptions for an agent command, recording what was typed."""
-    return LoadOptions(
-        gguf_variant,
-        max_seq_length,
-        load_in_4bit,
-        tensor_parallel,
-        gpu_memory_mode,
-        _supplied_load_params(ctx),
-    )
+def _load_options(ctx) -> LoadOptions:
+    """Build LoadOptions from an agent command's parsed options, recording what was typed. A command without an option (the engine ones on Claude Code and Codex) leaves it unset."""
+    values = {
+        name: ctx.params[name] for name in _LOAD_OPTION_PARAMS if ctx.params.get(name) is not None
+    }
+    return LoadOptions(**values, supplied = _supplied_load_params(ctx))
 
 
 class ServerOptions(NamedTuple):
@@ -1558,6 +1650,9 @@ def _start_studio_server(
         command += ["--tensor-parallel"]
     if load.gpu_memory_mode is not None:
         command += ["--gpu-memory-mode", load.gpu_memory_mode]
+    for name in _RUN_LOAD_PARAMS:
+        if getattr(load, name) is not None:
+            command += ["--" + name.replace("_", "-"), str(getattr(load, name))]
 
     log_path = Path(tempfile.gettempdir()) / f"unsloth-start-server-{os.getpid()}.log"
     typer.echo("Starting Unsloth server")
@@ -2337,6 +2432,41 @@ def _resident_reload_payload(status: dict, payload: dict) -> dict:
     return carried
 
 
+def _gpu_id_list(gpus: Optional[str]) -> Optional[list]:
+    return [int(part) for part in gpus.split(",")] if gpus else None
+
+
+def _engine_request(load: LoadOptions) -> dict:
+    """The engine fields a load asks for, as `unsloth run` sends them: precision and parallelism only beside an engine."""
+    engine = load.engine or "auto"
+    if engine == "auto":
+        return {"engine": "auto"}
+    return {
+        "engine": engine,
+        "engine_precision": load.engine_precision or "auto",
+        "engine_parallelism": load.engine_parallelism or "tensor",
+    }
+
+
+def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
+    """/api/inference/load fields for `unsloth run`'s other load options, named as run sends them. Membership decides, like the five above it: `--gpus ""` asks for automatic selection back."""
+    payload = {}
+    if "gpus" in overrides:
+        payload["gpu_ids"] = _gpu_id_list(load.gpus)
+    if "parallel" in overrides and load.parallel is not None:
+        payload["n_parallel"] = load.parallel
+    for name in ("speculative_type", "spec_draft_n_max"):
+        if name in overrides and getattr(load, name) is not None:
+            payload[name] = getattr(load, name)
+    if "engram" in overrides and load.engram:
+        payload["engram_precision"] = load.engram
+    if "engine" in overrides:
+        engine = _engine_request(load)
+        if engine["engine"] != "auto":
+            payload.update(engine)
+    return payload
+
+
 def _names_another_quant(status: dict, load: LoadOptions) -> bool:
     """Whether the load asks for a different quant than the resident runs: another checkpoint, with saved settings of its own."""
     return bool(load.gguf_variant and _resident_variant(status)) and not _resident_serves_variant(
@@ -2395,6 +2525,24 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
             # Manual to manual is a real no-op: the payload only sends the implicit gpu_layers = -1 when switching INTO manual, so a resident already pinned to a layer count keeps it through the round-trip and nothing changes.
+        elif name == "gpus":
+            if status.get("requested_gpu_ids") != _gpu_id_list(load.gpus):
+                return True
+        elif name == "parallel":
+            if status.get("requested_parallel_slots") != load.parallel:
+                return True
+        elif name in ("speculative_type", "spec_draft_n_max"):
+            # Status round-trips the requested mode and the active draft cap.
+            if status.get(name) != getattr(load, name):
+                return True
+        elif name == "engram":
+            resident = status.get("engram_precision") or ""
+            if str(resident).casefold() != str(load.engram or "").casefold():
+                return True
+        elif name in ("engine", "engine_precision", "engine_parallelism"):
+            # Status reports the serving engine of every resident, "auto" for the default backend.
+            if any(status.get(field) != value for field, value in _engine_request(load).items()):
+                return True
     return False
 
 
@@ -2681,6 +2829,7 @@ def _resolve_model(
             )
             if load.gpu_memory_mode == "manual" and not already_manual:
                 payload["gpu_layers"] = -1
+        payload.update(_run_load_payload(load, overrides))
         if (
             attach_public_id is not None
             and inferred_differs
@@ -5787,6 +5936,14 @@ def _connect(
                     f":{variant} in --model.",
                     err = True,
                 )
+    # `unsloth run`'s own rules, checked before either path: a server this command starts would only report them in its log.
+    from unsloth_cli.commands.studio import _load_option_conflict
+
+    conflict = _load_option_conflict(
+        load.engine or "auto", load.engine_parallelism or "tensor", load.gguf_variant, load.engram
+    )
+    if conflict:
+        _fail(conflict)
     base, server = _require_studio(
         model,
         load,
@@ -8634,6 +8791,11 @@ def claude(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -8753,9 +8915,7 @@ def claude(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = _before_load(
@@ -8860,6 +9020,11 @@ def codex(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -8939,9 +9104,7 @@ def codex(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = functools.partial(_attach_gguf_check, _CODEX_GGUF_AGENT),
@@ -9052,6 +9215,14 @@ def openclaw(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9096,9 +9267,7 @@ def openclaw(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9156,6 +9325,14 @@ def opencode(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9220,9 +9397,7 @@ def opencode(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = _before_load(context_check),
@@ -9401,6 +9576,14 @@ def hermes(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9443,9 +9626,7 @@ def hermes(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9488,6 +9669,14 @@ def pi(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9539,9 +9728,7 @@ def pi(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9632,6 +9819,14 @@ def dsh(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9669,9 +9864,7 @@ def dsh(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9716,6 +9909,14 @@ def antigravity(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9765,9 +9966,7 @@ def antigravity(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9856,6 +10055,14 @@ def vibe(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9913,9 +10120,7 @@ def vibe(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9955,6 +10160,14 @@ def vscode(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9989,9 +10202,7 @@ def vscode(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
