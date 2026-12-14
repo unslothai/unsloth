@@ -267,9 +267,7 @@ for _sh in sh bash; do
     fi
 done
 
-# The managed-Python repair runs its reinstall in a subshell, which a Ctrl-C reaches together with
-# the installer: the subshell must remove the shim the installer's own trap cannot see.
-_tree_pids() {  # pid -> it and every process under it
+_tree_pids() {
     _tp_all=$1
     _tp_level=$1
     while [ -n "$_tp_level" ]; do
@@ -311,7 +309,6 @@ for _sh in sh bash; do
         wait "$_signal_pid" 2>/dev/null || true
         continue
     fi
-    # A Ctrl-C signals the whole process group: the installer and every subshell under it.
     _signal_pids=$(_tree_pids "$_signal_pid")
     ( sleep 20; kill -KILL $_signal_pids 2>/dev/null ) &
     _watchdog=$!

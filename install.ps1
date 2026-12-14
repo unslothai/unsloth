@@ -7073,12 +7073,10 @@ exit 0
             }) -eq 0
             # Asked even when the install failed: a runtime installed earlier serves an offline machine.
             $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
-            # uv counts a build whose python.exe is gone as installed. Reinstall only those builds:
-            # --reinstall with a minor-version key replaces every installed patch.
+            # uv counts a build without python.exe as installed. Reinstall each one: a minor-version --reinstall replaces every patch.
             if ($installed -and -not $find.Success -and -not $find.Blocked) {
                 $store = ""
                 try { $store = "$(& $script:UvExe python dir 2>$null | Select-Object -Last 1)".Trim() } catch {}
-                # uv resolves a relative store from its working directory.
                 if ($store -and -not [System.IO.Path]::IsPathRooted($store)) {
                     $base = if ($env:UV_WORKING_DIR) { $env:UV_WORKING_DIR }
                         elseif ($env:UV_WORKING_DIRECTORY) { $env:UV_WORKING_DIRECTORY }
@@ -7086,18 +7084,17 @@ exit 0
                     $store = Join-Path $base $store
                 }
                 $pattern = if ($version -match '^\d+\.\d+$') { "cpython-$version.*-windows-$uvArch-none" } else { $key }
-                # Only standard CPython is requested; +freethreaded and +debug builds are left alone.
                 $broken = @(if ($store -and (Test-Path -LiteralPath $store -PathType Container)) {
                     Get-ChildItem -LiteralPath $store -Directory -ErrorAction SilentlyContinue | Where-Object {
                         # uv runs the interpreter from install\ when a build has one.
                         $exeDir = Join-Path $_.FullName 'install'
                         if (-not (Test-Path -LiteralPath $exeDir -PathType Container)) { $exeDir = $_.FullName }
+                        # +freethreaded and +debug builds name their interpreter differently.
                         $_.Name -like $pattern -and $_.Name -notlike '*+*' -and
                         -not (Test-Path -LiteralPath (Join-Path $exeDir 'python.exe') -PathType Leaf)
                     } | ForEach-Object { $_.Name }
                 })
-                # One build per call: uv refuses a whole batch over one it cannot resolve. A repair
-                # leaves the mirror settings and spare as it found them, for the requests that follow.
+                # One build per call: uv refuses a whole batch over one it cannot resolve.
                 $mirrorEnv = @{ _UNSLOTH_MIRROR_SPARE = $env:_UNSLOTH_MIRROR_SPARE }
                 foreach ($pair in @(-split $env:_UNSLOTH_MIRROR_SPARE | ForEach-Object { $_.Split('|') | Select-Object -Skip 1 })) {
                     $name = $pair.Split('=', 2)[0]
