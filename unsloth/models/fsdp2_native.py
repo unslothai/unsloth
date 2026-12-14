@@ -5411,10 +5411,47 @@ def _match_saved_groups(
                 saved[key] = _saved_hyper(live[key], saved[key])
 
 
+def _is_adamw_bf16(optimizer):
+    return (
+        type(optimizer).__name__ == "AdamWBF16"
+        and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+    )
+
+
+def _strip_adamw_bf16_keys(optimizer, state):
+    """Drop AdamWBF16's sr_seed state and seed key (torch's load refuses them); return whether any was dropped."""
+    if _is_adamw_bf16(optimizer) or not isinstance(state, dict):
+        return False
+    stripped = False
+    torch_adam = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    for entry in (state.get("state") or {}).values():
+        if isinstance(entry, dict) and "sr_seed" in entry:
+            del entry["sr_seed"]
+            stripped = True
+            step = entry.get("step")
+            if torch_adam and torch.is_tensor(step) and not step.is_floating_point():
+                entry["step"] = step.to(torch.float32)
+    if stripped and not any("seed" in g for g in optimizer.param_groups):
+        for group in state.get("param_groups") or []:
+            if isinstance(group, dict):
+                group.pop("seed", None)
+    return stripped
+
+
+def _unsplit_adam_groups(optimizer):
+    from .portable_resume import _is_bnb_adam, _torchao_low_bit
+    return (
+        type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
+        or _torchao_low_bit(optimizer)
+        or _is_bnb_adam(optimizer)
+        or _is_adamw_bf16(optimizer)
+    )
+
+
 def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     saved = state.get("param_groups", [])
-    if type(optimizer) in (torch.optim.Adam, torch.optim.AdamW):
+    if _unsplit_adam_groups(optimizer):
         if not _marks_32(saved) and not _dropped_empty_group(saved, optimizer.param_groups):
             return state
     else:
@@ -5546,6 +5583,46 @@ def _regroup_positional_embeddings(trainer, inner, state, numels):
     return dict(state, param_groups = groups), (origin, len(saved))
 
 
+@contextlib.contextmanager
+def _keep_torchao_float32_moments(enabled):
+    """Keep torchao's float32 moments uncast (load_state_dict casts to param.dtype: fp16 underflows, bf16 truncates)."""
+    if not enabled:
+        yield
+        return
+    from .portable_resume import _TORCHAO_MOMENTS
+
+    original = vars(torch.optim.Optimizer).get("_process_value_according_to_param_policy")
+    if not isinstance(original, staticmethod):
+        yield
+        return
+    policy = original.__func__
+
+    def _keep_fp32(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if (
+            key in _TORCHAO_MOMENTS
+            and isinstance(value, torch.Tensor)
+            and value.is_floating_point()
+            and param.is_floating_point()
+            and param.dtype in (torch.float16, torch.bfloat16)
+            and value.dtype == torch.float32
+        ):
+            stand_in = torch.empty(0, dtype = torch.float32, device = param.device)
+            return policy(stand_in, value, param_id, param_groups, key)
+        return policy(param, value, param_id, param_groups, key)
+
+    torch.optim.Optimizer._process_value_according_to_param_policy = staticmethod(_keep_fp32)
+    try:
+        yield
+    finally:
+        torch.optim.Optimizer._process_value_according_to_param_policy = original
+
+
 def native_load_optimizer(
     model,
     optimizer,
@@ -5567,7 +5644,13 @@ def native_load_optimizer(
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
     from .fsdp2_bnb_optim import rename_optimizer_state_for
-    from .portable_resume import _adamw_4bit, _is_named, as_named_state
+    from .portable_resume import (
+        _adamw_4bit,
+        _is_bnb_adam,
+        _is_named,
+        _torchao_low_bit,
+        as_named_state,
+    )
 
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
@@ -5576,7 +5659,12 @@ def native_load_optimizer(
         numels = ()
         if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
             numels = inner._embedding_numels
-        elif isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) and trainer is not None:
+        elif trainer is not None and (
+            isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_bnb_adam(inner)
+            or _torchao_low_bit(inner)
+            or _is_adamw_bf16(inner)
+        ):
             numels = _adamw_4bit().embedding_numels(trainer.model)
         if trainer is not None and numels:
             state, positional_origins = _regroup_positional_embeddings(
@@ -5605,13 +5693,14 @@ def native_load_optimizer(
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     packed.update(positional_packed)
-    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)):
+    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(inner):
         # AdamW4bit's full save keeps replicated weights packed: torch Adam would start them from zero.
         _decode_dcp_adamw4bit(root, state)
         _fill_amsgrad_max(state)
+    from_bf16 = _strip_adamw_bf16_keys(inner, state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+    from .portable_resume import _TORCHAO_MOMENTS
 
     # DCP matches flattened group keys before sharding: torchao lacks torch AdamW's maximize, foreach, ...
     _match_saved_groups(inner, state, root, align_keys = _torchao_low_bit(inner))
@@ -5654,15 +5743,16 @@ def native_load_optimizer(
             }
             full = False
         load = _embedding_load_state(root, inner, state)
-        if isinstance(inner, _adamw_4bit().AdamW4bit):
+        if isinstance(inner, _adamw_4bit().AdamW4bit) or _is_adamw_bf16(inner) or from_bf16:
             # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
             _match_saved_groups(inner, load, root, align_keys = True)
-        set_optimizer_state_dict(
-            root,
-            inner,
-            load,
-            options = StateDictOptions(full_state_dict = full),
-        )
+        with _keep_torchao_float32_moments(_torchao_low_bit(inner)):
+            set_optimizer_state_dict(
+                root,
+                inner,
+                load,
+                options = StateDictOptions(full_state_dict = full),
+            )
     finally:
         for param in unstepped:
             param.requires_grad_(True)
@@ -5679,8 +5769,14 @@ def native_load_optimizer(
                     continue
                 buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
                 if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
-                    buffer.copy_(value)
+                    buffer.copy_(value.float() if value.is_floating_point() else value)
                     entry[key] = buffer
+                elif (
+                    param.is_floating_point()
+                    and value.is_floating_point()
+                    and value.dtype != param.dtype
+                ):
+                    entry[key] = value.to(dtype = param.dtype)
     _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     if positional_origins is not None:
@@ -6319,8 +6415,8 @@ def _per_shard_load_targets(optimizer, state, directory):
 
 def _dcp_embedding_group_targets(optimizer, state, directory):
     """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
-    torch_adam = type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
-    if not torch_adam:
+    unsplit = _unsplit_adam_groups(optimizer)
+    if not unsplit:
         if not getattr(optimizer, "_embedding_numels", ()):
             return
         from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
@@ -6331,12 +6427,15 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         if not key.startswith("param_groups."):
             continue
         _, index, field = key.split(".", 2)
-        if not index.isdigit() or "." in field or hasattr(entry, "size"):
+        if not index.isdigit() or "." in field:
+            return
+        # TorchAO saves lr as a tensor; _tensor_saved_group_targets allocates it once the group count is restored.
+        if hasattr(entry, "size") and field not in ("lr", "initial_lr"):
             return
         saved.setdefault(int(index), {})[field] = None
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
         return
-    if torch_adam and not (
+    if unsplit and not (
         any("optim_bits" in g for g in saved.values())
         or _dropped_empty_group(saved, optimizer.param_groups)
     ):
@@ -6349,18 +6448,23 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
 
 
 def _torchao_dcp_copy_mode(optimizer):
-    """torchao's cross-format copy_ expects an ordinary tensor as source, so dequantize it first; its
-    quantizing copy_ also indexes the destination's qmap with the source, so move a CPU-read source over."""
+    """torchao's cross-format copy_ needs a float32 plain source: dequantize packed ones; move plain ones to the
+    destination's device (its quantizing copy_ indexes qmap / scales with them) and upcast (fp16 underflow -> NaN)."""
     from .portable_resume import _torchao_low_bit
 
     if not _torchao_low_bit(optimizer):
         return contextlib.nullcontext()
     from torch.utils._python_dispatch import TorchDispatchMode
 
-    try:
-        from torchao.optim.subclass_4bit import OptimState4bit
-        from torchao.optim.subclass_8bit import OptimState8bit
-    except ImportError:
+    from .fsdp2_torchao_optim import _STATE_CLASSES
+
+    # A state tensor's class module is loaded by the time one exists, so read the classes from sys.modules.
+    state_types = tuple(
+        cls
+        for module_name, class_name in _STATE_CLASSES
+        if isinstance(cls := getattr(sys.modules.get(module_name), class_name, None), type)
+    )
+    if not state_types:
         return contextlib.nullcontext()
 
     class _CopyMoments(TorchDispatchMode):
@@ -6373,17 +6477,15 @@ def _torchao_dcp_copy_mode(optimizer):
         ):
             if func is torch.ops.aten.copy_.default:
                 dst, src = args[:2]
-                if (type(dst), type(src)) in (
-                    (OptimState4bit, OptimState8bit),
-                    (OptimState8bit, OptimState4bit),
-                ):
-                    args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
-                elif (
-                    type(dst) in (OptimState4bit, OptimState8bit)
-                    and type(src) is torch.Tensor
-                    and src.device != dst.device
-                ):
-                    args = (dst, src.to(dst.device), *args[2:])
+                if type(dst) in state_types:
+                    if type(src) in state_types and type(src) is not type(dst):
+                        args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
+                    elif type(src) is torch.Tensor and (
+                        src.device != dst.device
+                        or (src.is_floating_point() and src.dtype != torch.float32)
+                    ):
+                        dtype = torch.float32 if src.is_floating_point() else src.dtype
+                        args = (dst, src.to(device = dst.device, dtype = dtype), *args[2:])
             return func(*args, **(kwargs or {}))
 
     return _CopyMoments()
@@ -6411,7 +6513,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     try:
         with _dcp_export(optimizer):
             state = get_optimizer_state_dict(root, optimizer, options = options)
-        unstepped = _match_saved_optimizer_keys(state, directory, root)
+        unstepped = _match_saved_optimizer_keys(state, directory, root, optimizer)
         _per_shard_load_targets(optimizer, state, directory)
         _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
@@ -6428,6 +6530,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     with _torchao_dcp_copy_mode(optimizer):
         dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    from_bf16 = _strip_adamw_bf16_keys(optimizer, state)
     # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
     _match_saved_groups(optimizer, state)
     for index, key, value in unsaved:
@@ -6447,7 +6550,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     from .portable_resume import _torchao_low_bit
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
-    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(optimizer):
         _decode_dcp_adamw4bit(root, state)
         _fill_amsgrad_max(state)
     elif (
@@ -6460,9 +6563,15 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         _decode_dcp_adamw4bit(root, state, torchao = optimizer)
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
-    set_optimizer_state_dict(
-        root, optimizer, _embedding_load_state(root, optimizer, state), options = options
-    )
+    load = _embedding_load_state(root, optimizer, state)
+    if (
+        (load is not state and _unsplit_adam_groups(optimizer))
+        or _is_adamw_bf16(optimizer)
+        or from_bf16
+    ):
+        # Saved groups replaced the live targets or carry another optimizer's keys (seed, amsgrad): align to ours.
+        _match_saved_groups(optimizer, load, root, align_keys = True)
+    set_optimizer_state_dict(root, optimizer, load, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
@@ -6521,6 +6630,7 @@ def _match_saved_optimizer_keys(
     state,
     directory,
     root = None,
+    optimizer = None,
 ):
     """dcp.load fills exactly the keys of its target, and the target comes from this optimizer's own
     (fresh) state, which get_optimizer_state_dict initialises for every trainable parameter. Match it
@@ -6550,8 +6660,24 @@ def _match_saved_optimizer_keys(
                 and tuple(value.shape) != tuple(size)
             ):
                 resized.add(f"state.{fqn}.{name}")
+    from .portable_resume import _torchao_low_bit
+
+    torchao = _torchao_low_bit(optimizer)
     for fqn in list(per_param):
         entry = per_param[fqn]
+        if torchao and "exp_avg" in entry and "exp_avg_sq" in entry:
+            # Saved float32 state1 / state2 (local-shard bnb): load torchao's exp_avg targets under those names.
+            prefix = f"state.{fqn}."
+            if (
+                all(
+                    getattr(getattr(metadata.get(prefix + key), "properties", None), "dtype", None)
+                    == torch.float32
+                    for key in ("state1", "state2")
+                )
+                and prefix + "exp_avg" not in metadata
+            ):
+                entry["state1"] = entry.pop("exp_avg")
+                entry["state2"] = entry.pop("exp_avg_sq")
         for name in [
             n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
         ]:

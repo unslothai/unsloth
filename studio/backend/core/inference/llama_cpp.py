@@ -5159,6 +5159,32 @@ def _paged_load_needs_fit_headroom() -> bool:
 _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 
+# --fit-target Auto passes on a discrete Windows CUDA card. llama.cpp's fitter reads a per-process
+# free that leaves out the VRAM the desktop and other apps hold, and WDDM moves the overrun to
+# shared memory. With 1 GiB held by another process on a 16 GB card, 1024 MiB cut Qwen4 decode
+# about 7x and 1536 by 2.7x; 2048 had no spill. Cards under 15 GiB are not measured yet and keep
+# llama.cpp's 1024 (_SMALL). UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB sets the margin in MiB on any card
+# ("0" or "off": llama.cpp's 1024 everywhere, the previous behaviour).
+_WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
+_WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
+_WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
+
+
+def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
+    """--fit-target margin for a discrete Windows CUDA card (never below llama.cpp's 1024)."""
+    raw = os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return _LLAMA_FIT_TARGET_DEFAULT_MIB
+    if raw:
+        try:
+            return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, float(raw))
+        except ValueError:
+            pass
+    if total_mib and 0 < total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+        return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB)
+    return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
+
+
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
 # Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
@@ -33551,6 +33577,57 @@ class LlamaCppBackend:
                                 env = os.environ,
                             ):
                                 _fit_target_delta_by_idx = dict(_trimmed_by_idx)
+
+                    # Where WDDM spills overruns to host RAM, a discrete card keeps more than
+                    # llama.cpp's 1024 MiB free: the fitter's free leaves out the desktop's VRAM,
+                    # and the overrun lands on hot expert-cache slots. Only the margin changes.
+                    if (
+                        gpus
+                        and not (gpu_memory_mode == "manual" and gpu_layers < 0)
+                        and self._sysmem_fallback_risk(binary)
+                        # A shared-memory GPU (Windows integrated) keeps its own commit gap below.
+                        and not self._fit_trim_host_has_shared_memory_gpu(
+                            binary,
+                            is_vulkan_backend = is_vulkan_backend,
+                            gpu_indices = [int(_idx) for _idx, _free in gpus],
+                            planner_integrated = _integrated_gpus,
+                        )
+                    ):
+                        _sysmem_delta_by_idx = {
+                            int(_idx): _windows_sysmem_fit_margin_mib(
+                                total_by_idx.get(_idx) or _free
+                            )
+                            - _LLAMA_FIT_TARGET_DEFAULT_MIB
+                            for _idx, _free in gpus
+                            if _idx not in _integrated_gpus and _idx not in _shared_pool_gpus
+                        }
+                        _base_delta_by_idx = {
+                            int(_idx): (_fit_target_delta_by_idx or {}).get(
+                                int(_idx), _fit_target_delta_mib
+                            )
+                            for _idx, _free in gpus
+                        }
+                        # Raises a margin only: a lowered slider that already keeps more stays.
+                        _raised_by_idx = {
+                            _i: max(_base, _sysmem_delta_by_idx.get(_i, _base))
+                            for _i, _base in _base_delta_by_idx.items()
+                        }
+                        if _raised_by_idx != _base_delta_by_idx:
+                            # A single broadcast value must hold every card's margin.
+                            _fit_target_delta_mib = max(_raised_by_idx.values())
+                            if _fit_target_delta_by_idx:
+                                _fit_target_delta_by_idx = {
+                                    **_fit_target_delta_by_idx,
+                                    **_raised_by_idx,
+                                }
+                            elif len(set(_raised_by_idx.values())) > 1 and (
+                                self._fit_target_per_device_ok(
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    extra_args = extra_args,
+                                    env = os.environ,
+                                )
+                            ):
+                                _fit_target_delta_by_idx = dict(_raised_by_idx)
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
