@@ -383,7 +383,7 @@ export function DoneStep({
   const name = greetingName(displayName);
   return (
     <div className="my-auto">
-      <div className="mt-2 mb-6 space-y-2.5 text-center">
+      <div className="mt-2 mb-8 space-y-2.5 text-center">
         <div className="flex items-center justify-center gap-3">
           <span className="bg-control-accent text-control-accent-foreground flex size-8 shrink-0 items-center justify-center rounded-full">
             <HugeiconsIcon
@@ -406,7 +406,7 @@ export function DoneStep({
         <AcceleratorRow summary={device} />
       </div>
       {/* The step's main next move, so it reads as a card rather than one more row. */}
-      <div className="bg-muted/40 mt-6 flex items-center gap-4 rounded-2xl px-5 py-4">
+      <div className="bg-muted/40 mt-8 flex items-center gap-4 rounded-2xl px-5 py-4">
         <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
           <HugeiconsIcon
             icon={AssistantIcon}
@@ -431,7 +431,7 @@ export function DoneStep({
         </Button>
       </div>
       <ConnectAccounts />
-      <Group className="mt-6">
+      <Group className="mt-8">
         <Row
           lead={<Tile icon={CursorInfo02Icon} />}
           label={

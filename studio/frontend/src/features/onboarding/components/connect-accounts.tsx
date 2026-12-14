@@ -38,8 +38,8 @@ export function ConnectAccounts() {
   const t = useT();
   const providers = useExternalProvidersStore((s) => s.providers);
   return (
-    <div className="mt-6">
-      <div className="mb-3">
+    <div className="mt-8">
+      <div className="mb-4">
         <div className="text-sm font-semibold">
           {t("onboarding.connect.title")}
         </div>
