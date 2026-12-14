@@ -253,12 +253,13 @@ def retire_starter(starter_id: str, name: str) -> int:
         if not claimed:
             return 0
         # Seeding stamps the row and its claim with one timestamp, so an imported copy never matches;
-        # any edit, avatar change or favorite bumps updated_at.
+        # any edit, avatar change or favorite bumps updated_at; last_chat_at outlives a deleted chat.
         ids = [
             row[0]
             for row in conn.execute(
                 "SELECT id FROM characters WHERE name = ? AND updated_at = created_at"
                 " AND created_at = (SELECT seeded_at FROM character_starters WHERE starter_id = ?)"
+                " AND last_chat_at IS NULL"
                 " AND NOT EXISTS (SELECT 1 FROM chat_cast c WHERE c.character_id = characters.id)",
                 (name, starter_id),
             )

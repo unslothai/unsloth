@@ -819,7 +819,10 @@ def test_retired_starters_leave_only_when_never_edited_or_chatted_with(client):
     edited = seed_old("vivienne-hart", "Dr. Vivienne Hart")
     client.patch(f"/api/characters/{edited['id']}", json = {"favorite": True})
     chatted = seed_old("julian-cross", "Julian Cross")
-    client.post("/api/characters/chats", json = {"characterIds": [chatted["id"]]})
+    thread = client.post("/api/characters/chats", json = {"characterIds": [chatted["id"]]})
+    # A chat deleted since still counts: the character was used.
+    studio_db.delete_chat_threads_with_active_runs([thread.json()["threadId"]])
+    assert not db.chat_index()
 
     listed = {c["id"] for c in client.get("/api/characters").json()["characters"]}
     assert untouched["id"] not in listed
