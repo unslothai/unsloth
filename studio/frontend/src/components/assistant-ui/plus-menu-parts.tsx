@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
-import { useT } from "@/i18n";
+import { type TranslationKey, useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -266,6 +266,26 @@ export function matchesPlusQuery(
     .join(" ")
     .toLowerCase();
   return words.every((word) => hay.includes(word));
+}
+
+// Rows shown under their Settings > Chat menu name, so a translated label is searchable too.
+const MENU_LABEL_KEYS = new Set([
+  "addFiles", "library", "webSearch", "tools", "deepResearch", "browserUse", "computerUse",
+  "chatWithFiles", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat",
+  "exportChat",
+]);
+
+/** The row's label in the UI language, matched alongside the English names and keywords. */
+export function usePlusSearchLabel(): (key: string) => string | undefined {
+  const t = useT();
+  return (key) => {
+    if (key === "projects") return t("chatComposer.projects");
+    if (key === "characters") return t("characters.plusMenu");
+    if (key === "assistants") return t("characters.plusMenuAssistant");
+    return MENU_LABEL_KEYS.has(key)
+      ? t(`settings.chat.menu.${key}` as TranslationKey)
+      : undefined;
+  };
 }
 
 export const PlusMenuQueryContext = createContext("");
