@@ -2546,6 +2546,24 @@ def _wrap_generate(model):
         module.generate = wrapped
 
 
+def _fsdp2_export_active():
+    from . import tp_replica
+    from .fsdp2_save import fsdp2_gather_active
+    return fsdp2_gather_active() or bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    """PEFT merge_and_unload / unload drop the PeftModel that is the FSDP2 root: refused (peft_unload_guard),
+    except inside Unsloth's gathered merged exports."""
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "native FSDP2",
+        _fsdp2_export_active,
+        advice = ", or gather the full weights with `native_full_state_dict(model)` (every rank)",
+    )
+
+
 def _all_trainable_float32(model):
     """Every trainable floating parameter is float32 (LoRA masters), none 16-bit (full FT, embeddings)."""
     trainable = [p for p in model.parameters() if p.requires_grad and _floating(p)]
@@ -3386,6 +3404,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         _wrap_generate(model)
     model._unsloth_fsdp2_mp_policy = mp_policy
     _wrap_zero_grad(model)
+    _refuse_peft_unload(model)
     model._unsloth_fsdp2_replicated = sum(1 for p in model.parameters() if p in replicated)
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh

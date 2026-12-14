@@ -3877,6 +3877,23 @@ def _tp_chain(model):
     return chain
 
 
+def _tp_export_active():
+    from . import tp_replica
+    return bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    """PEFT merge_and_unload / unload drop the PeftModel that is the tensor parallel root (and its replica):
+    refused (peft_unload_guard), except on rank 0 inside Unsloth's gathered exports (tp_collective)."""
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "tensor parallel",
+        _tp_export_active,
+        advice = ", or generate with `model.generate(...)` on the tensor parallel model directly",
+    )
+
+
 def is_tensor_parallel(model) -> bool:
     """True when apply_tensor_parallel sharded `model`, a wrapper level below it, or any module inside it."""
     if not isinstance(model, nn.Module):
@@ -5824,6 +5841,7 @@ def apply_tensor_parallel(
         if level is inner or level is decoder:
             _refuse_cached_forward(level)
     _mark_tokenizers(chain)
+    _refuse_peft_unload(model)
     if rank == 0:
         print(
             f"Unsloth: tensor parallel over {tp} ranks: {len(tp_plan.regions)} attention / MLP regions "
