@@ -1638,7 +1638,6 @@ def _mlx_inference_patch(name):
 
 
 def _mlx_serve_inference_only(model, int8_prefill, ane_prefill):
-    """False under a Zoo that cannot keep a load's scopes entered between replies."""
     serve = _mlx_inference_patch("serve_inference_only")
     if serve is None:
         return False
@@ -8133,7 +8132,7 @@ class MLXInferenceBackend:
                 _mlx_warm_inference(
                     model, self._int8_prefill["active"], self._fast_verify_decision()
                 )
-            # Before the batch warm-up, so the first reply keeps its scopes unless ANE calibration re-serves below.
+            # Before the batch warm-up, so the first reply keeps its scopes.
             self._inference_only = _mlx_serve_inference_only(
                 model, self._int8_prefill["active"], self._ane_prefill["active"]
             )

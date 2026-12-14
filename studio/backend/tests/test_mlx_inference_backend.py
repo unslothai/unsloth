@@ -408,7 +408,6 @@ def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
     assert backend.load_model(config)
     second = backend._model
     assert backend.unload_model("fake/text")
-    # A load over a held model leaves its kept scopes first, as an unload does.
     served = [e for e in events if e[0] in ("serve", "release")]
     assert served == [("serve", first), ("release", first), ("serve", second), ("release", second)]
     events[:] = [e for e in events if e not in served]
@@ -487,7 +486,6 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
         status = {"requested": True, "active": True, "reason": "", "scope": int8}
         monkeypatch.setattr(mlx_inference, "_int8_prefill_status", lambda *_: status)
     if outcome in ("ane", "ane_kept"):
-        # Calibration in the warm-up's first prepare rejects the split the static check allowed, or keeps it.
         ane = lambda model, on: (events.append(("ane", on)), contextlib.nullcontext())[1]
         kept = outcome == "ane_kept"
         reads = iter(
@@ -524,11 +522,9 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
             ("warm", True, active),
             "/int8",
             "/rng",
-            # Zoo keeps the batch warm-up's scopes for the first reply, under the load's decisions.
             *[("serve", active, outcome in ("ane", "ane_kept"))] * served,
             # The resident batch warms in its own block, unless the first warm-up lost the queue.
             *["rng", "/rng"] * (outcome != "dead_queue"),
-            # Calibration turned the Neural Engine off, so Zoo is told again.
             *[("serve", False, False)] * (outcome == "ane"),
         ]
     )
@@ -1168,7 +1164,7 @@ def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch)
     base = object()
     wrapper = SimpleNamespace(lora_a = object(), lora_b = object(), linear = base, m = object())
     model = _AdapterTree({"model.layers.0.proj": wrapper})
-    # Zoo's kept scopes are left before each swap, so no generation reuses them over other modules.
+    # Kept Zoo scopes are left before each swap, so no generation reuses them over other modules.
     seen = []
     monkeypatch.setattr(
         mlx_inference,
@@ -1183,7 +1179,7 @@ def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch)
     assert model.modules["model.layers.0.proj"] is wrapper
     assert seen == [wrapper, base]
 
-    def leave(m):  # a kept scope that fails as it is left
+    def leave(m):
         if m.modules["model.layers.0.proj"] is base:
             raise RuntimeError("scope exit failed")
 
@@ -6661,7 +6657,7 @@ def test_an_inference_only_load_skips_the_outer_decision_scopes_and_releases_on_
     backend.models["m"] = {}
     backend._int8_prefill = mlx_inference._int8_prefill_status(True, model)
     backend._inference_only = mlx_inference._mlx_serve_inference_only(model, True, False)
-    with backend._prefill_decision_scopes():  # Zoo holds both decisions
+    with backend._prefill_decision_scopes():
         pass
     backend.unload_model("m")
     assert events == [("serve", {"int8_prefill": True, "ane_prefill": False}), ("release", model)]
