@@ -5263,7 +5263,7 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
-# ROCm: q8_0 KV decoded 15-25% slower than f16 (R9700, b13121), so a resident f16 plan keeps f16 from 64K.
+# ROCm: q8_0 KV decodes slower than f16 at depth (MTP, R9700 / gfx1151, no HIP quantized-KV kernel), so a resident f16 plan keeps f16 from 64K.
 _QWEN4_KV_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
 _QWEN4_KV_ROCM_F16_ENOUGH_CTX = _QWEN4_RESIDENT_MIN_CTX
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
