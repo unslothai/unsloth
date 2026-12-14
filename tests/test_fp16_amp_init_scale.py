@@ -13,7 +13,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Loads the fp16 AMP init-scale hook via ast so these tests run on CPU without importing unsloth."""
+"""Opt-in UNSLOTH_FP16_INIT_SCALE: unset keeps torch's 2**16. Loaded via ast so it runs on CPU without unsloth."""
 
 import ast
 import math
@@ -40,9 +40,7 @@ def _load():
         if isinstance(node, ast.FunctionDef) and node.name == _NAME:
             keep.append(node)
         elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name)
-            and t.id in ("_FP16_AMP_DEFAULT_INIT_SCALE", "_TORCH_DEFAULT_INIT_SCALE")
-            for t in node.targets
+            isinstance(t, ast.Name) and t.id == "_TORCH_DEFAULT_INIT_SCALE" for t in node.targets
         ):
             keep.append(node)
     names = {n.name for n in keep if isinstance(n, ast.FunctionDef)}
@@ -74,115 +72,97 @@ def _trainer(
     return types.SimpleNamespace(accelerator = acc)
 
 
+_ENV = "UNSLOTH_FP16_INIT_SCALE"
+_DEFAULT = 2.0**16
+
+
 @pytest.fixture(autouse = True)
 def _no_env(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_FP16_INIT_SCALE", raising = False)
+    monkeypatch.delenv(_ENV, raising = False)
 
 
-def test_fp16_default_scaler_starts_lower():
-    ns = _load()
+def _cases():
+    """(trainer, scaler, guarded) for every guard: guarded=False must stay at 2**16 even with the env set."""
     sc = _scaler()
-    assert sc.get_scale() == 2.0**16
-    value = ns[_NAME](_trainer(sc))
-    assert value == ns["_FP16_AMP_DEFAULT_INIT_SCALE"]
-    assert 2.0**10 <= value < 2.0**16
-    sc.scale(torch.ones(()))
-    assert sc.get_scale() == value
-
-
-def test_runs_once_per_scaler():
-    ns = _load()
+    yield _trainer(sc), sc, True
     sc = _scaler()
-    tr = _trainer(sc)
-    assert ns[_NAME](tr) is not None
-    assert ns[_NAME](tr) is None
-
-
-def test_bf16_and_no_amp_untouched():
-    ns = _load()
+    yield _trainer(sc, dist = DistributedType.MULTI_GPU, procs = 2), sc, True
     for mp in ("bf16", "no", None):
         sc = _scaler()
-        assert ns[_NAME](_trainer(sc, mixed_precision = mp)) is None
-        assert sc._init_scale == 2.0**16
-
-
-def test_explicit_user_settings_respected():
-    ns = _load()
+        yield _trainer(sc, mixed_precision = mp), sc, False
     sc = _scaler()
-    assert ns[_NAME](_trainer(sc, handler = object())) is None
-    assert sc._init_scale == 2.0**16
-    sc = _scaler(init_scale = 2.0**20)
-    assert ns[_NAME](_trainer(sc)) is None
-    assert sc._init_scale == 2.0**20
+    yield _trainer(sc, handler = object()), sc, False
+    for dist in (DistributedType.DEEPSPEED, DistributedType.FSDP):
+        sc = _scaler()
+        yield _trainer(sc, dist = dist), sc, False
+
+    class Sharded(torch.amp.GradScaler):
+        pass
+
+    sc = Sharded("cpu")
+    yield _trainer(sc), sc, False
     sc = _scaler()
     sc.scale(torch.ones(()))
-    assert ns[_NAME](_trainer(sc)) is None
-    assert sc.get_scale() == 2.0**16
-
-
-def test_resumed_checkpoint_scale_kept():
-    ns = _load()
+    yield _trainer(sc), sc, False
     saved = _scaler()
     saved.scale(torch.ones(()))
     sc = _scaler()
     sc.load_state_dict(saved.state_dict())
     tr = _trainer(sc)
     tr.state = types.SimpleNamespace(global_step = 500)
-    assert ns[_NAME](tr) is None
+    yield tr, sc, False
+
+
+def _scale_after(sc):
     sc.scale(torch.ones(()))
-    assert sc.get_scale() == 2.0**16
+    return sc.get_scale()
+
+
+def test_default_unset_keeps_torch_scale_everywhere():
+    ns = _load()
+    for tr, sc, _ in _cases():
+        assert ns[_NAME](tr) is None
+        assert _scale_after(sc) == _DEFAULT
+
+
+@pytest.mark.parametrize("bad", ["0", "-8", "nan", "inf", "garbage", "  "])
+def test_zero_or_invalid_env_untouched(monkeypatch, bad):
+    ns = _load()
+    monkeypatch.setenv(_ENV, bad)
+    for tr, sc, _ in _cases():
+        assert ns[_NAME](tr) is None
+        assert _scale_after(sc) == _DEFAULT
+
+
+def test_env_applies_only_to_guarded_cases(monkeypatch):
+    ns = _load()
+    monkeypatch.setenv(_ENV, "8192")
+    for tr, sc, guarded in _cases():
+        if guarded:
+            assert ns[_NAME](tr) == 8192.0
+            assert _scale_after(sc) == 8192.0
+        else:
+            assert ns[_NAME](tr) is None
+            assert _scale_after(sc) == _DEFAULT
+
+
+def test_env_leaves_user_init_scale(monkeypatch):
+    ns = _load()
+    monkeypatch.setenv(_ENV, "8192")
+    sc = _scaler(init_scale = 2.0**20)
+    assert ns[_NAME](_trainer(sc)) is None
+    assert sc._init_scale == 2.0**20
+
+
+def test_env_runs_once_per_scaler(monkeypatch):
+    ns = _load()
+    monkeypatch.setenv(_ENV, "8192")
     sc = _scaler()
     tr = _trainer(sc)
-    tr.state = types.SimpleNamespace(global_step = 0)
-    assert ns[_NAME](tr) == ns["_FP16_AMP_DEFAULT_INIT_SCALE"]
-
-
-def test_deepspeed_fsdp_and_subclasses_untouched():
-    ns = _load()
-    for dist in (DistributedType.DEEPSPEED, DistributedType.FSDP):
-        sc = _scaler()
-        assert ns[_NAME](_trainer(sc, dist = dist)) is None
-        assert sc._init_scale == 2.0**16
-
-    class Sharded(torch.amp.GradScaler):
-        pass
-
-    sc = Sharded("cpu")
-    assert ns[_NAME](_trainer(sc)) is None
-    assert sc._init_scale == 2.0**16
-
-
-def test_env_switch(monkeypatch):
-    ns = _load()
-    monkeypatch.setenv("UNSLOTH_FP16_INIT_SCALE", "0")
-    sc = _scaler()
-    assert ns[_NAME](_trainer(sc)) is None
-    assert sc._init_scale == 2.0**16
-    monkeypatch.setenv("UNSLOTH_FP16_INIT_SCALE", "4096")
-    sc = _scaler()
-    assert ns[_NAME](_trainer(sc)) == 4096.0
-    assert sc._init_scale == 4096.0
-    monkeypatch.setenv("UNSLOTH_FP16_INIT_SCALE", "garbage")
-    sc = _scaler()
-    assert ns[_NAME](_trainer(sc)) is None
-    assert sc._init_scale == 2.0**16
-
-
-def test_ddp_divides_by_loss_scale_ranks(monkeypatch):
-    ns = _load()
-    import sys
-
-    fake = types.ModuleType("unsloth.models.fsdp2_native")
-    fake._loss_scale_ranks = lambda trainer: 2
-    pkg = types.ModuleType("unsloth.models")
-    pkg.__path__ = []
-    monkeypatch.setitem(sys.modules, "unsloth", types.ModuleType("unsloth"))
-    monkeypatch.setitem(sys.modules, "unsloth.models", pkg)
-    monkeypatch.setitem(sys.modules, "unsloth.models.fsdp2_native", fake)
-    ns["__package__"] = "unsloth.models"
-    sc = _scaler()
-    value = ns[_NAME](_trainer(sc, dist = DistributedType.MULTI_GPU, procs = 2))
-    assert value == ns["_FP16_AMP_DEFAULT_INIT_SCALE"] / 2
+    assert ns[_NAME](tr) == 8192.0
+    monkeypatch.setenv(_ENV, "1024")
+    assert ns[_NAME](tr) is None
+    assert sc._init_scale == 8192.0
 
 
 def test_wired_into_compute_loss_and_rl_trainers():

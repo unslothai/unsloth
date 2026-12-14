@@ -6881,12 +6881,21 @@ def _parallel_forced_scaler(trainer, init_scale):
     return accelerator.scaler
 
 
-_FP16_AMP_DEFAULT_INIT_SCALE = 2.0**13
 _TORCH_DEFAULT_INIT_SCALE = 2.0**16
 
 
 def _unsloth_fp16_amp_init_scale(trainer):
-    """Default fp16 start scale is 2**13, not torch's 2**16 (LoRA on T4 can overflow); UNSLOTH_FP16_INIT_SCALE overrides, 0 disables."""
+    """Opt-in: UNSLOTH_FP16_INIT_SCALE=<positive> starts native fp16 AMP's GradScaler there instead of torch's
+    2**16 (large MoE GGUF LoRA on T4-class GPUs overflows at 2**16, e.g. 8192). Unset leaves it at 2**16."""
+    override = os.environ.get("UNSLOTH_FP16_INIT_SCALE", "").strip()
+    if not override:
+        return None
+    try:
+        value = float(override)
+    except ValueError:
+        return None
+    if not (value > 0 and math.isfinite(value)):
+        return None
     accelerator = getattr(trainer, "accelerator", None)
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_init_checked", False):
@@ -6923,24 +6932,7 @@ def _unsloth_fp16_amp_init_scale(trainer):
             return None
     except Exception:
         return None
-    override = os.environ.get("UNSLOTH_FP16_INIT_SCALE", "").strip()
-    if override:
-        try:
-            value = float(override)
-        except ValueError:
-            return None
-        if not (value > 0 and math.isfinite(value)):
-            return None
-    else:
-        value = _FP16_AMP_DEFAULT_INIT_SCALE
-        ranks = 1
-        try:
-            if int(getattr(accelerator, "num_processes", 1) or 1) > 1:
-                from .fsdp2_native import _loss_scale_ranks
-                ranks = max(1, int(_loss_scale_ranks(trainer)))
-        except Exception:
-            ranks = 1
-        value = value / ranks
+    # The value is used as given on every rank, DDP included.
     scaler._init_scale = value
     return value
 
