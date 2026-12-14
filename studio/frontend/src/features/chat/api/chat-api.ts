@@ -2323,10 +2323,19 @@ async function resumeChatStream(
     signal.addEventListener("abort", forward, { once: true });
     const timer = setTimeout(forward, Math.max(0, window.deadline - Date.now()));
     try {
-      const response = await authFetch(
-        `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
-        { signal: attempt.signal },
-      );
+      // Raced as a whole: a token refresh inside authFetch does not see the abort.
+      const response = await Promise.race([
+        authFetch(
+          `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
+          { signal: attempt.signal },
+        ),
+        new Promise<never>((_, reject) => {
+          if (attempt.signal.aborted) reject(new DOMException("aborted", "AbortError"));
+          attempt.signal.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+      ]);
       // Stop keeps aborting the body read through `forward`; only the deadline timer ends here.
       if (response.ok && response.body) return response.body.getReader();
       signal.removeEventListener("abort", forward);
@@ -2444,7 +2453,8 @@ export async function* streamChatCompletions(
       const { done, value } = chunk;
       if (done) {
         // A proxy can cut a resumed stream as cleanly as the first; the server 404s once nothing is left.
-        if (!sawTerminalSignal && (await reattach())) {
+        // Asked even after a finish_reason: a tool loop sends one per round before the reply ends.
+        if (await reattach()) {
           continue;
         }
         // Not completed: the finally stops a producer this tab is abandoning.

@@ -362,6 +362,35 @@ test("a reattach request that stalls is abandoned at the recovery deadline", asy
   assert.deepEqual(deletes, [STREAM_ID]);
 });
 
+test("a cut after a tool round's finish_reason still reattaches for the rest of the turn", async () => {
+  const toolRound = 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+  nextResponse = (url) => (url.includes("/resume/") ? sse(REST) : sse(FIRST + toolRound));
+  deletes.length = 0;
+  assert.equal(await drainResumable(), "Hello");
+  assert.deepEqual(deletes, []);
+});
+
+test("a reply that ends on finish_reason without [DONE] completes once the server has nothing more", async () => {
+  const last = 'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}\n\n';
+  nextResponse = (url) =>
+    url.includes("/resume/") ? new Response(null, { status: 404 }) : sse(FIRST + last);
+  deletes.length = 0;
+  assert.equal(await drainResumable(), "Hello");
+  assert.deepEqual(deletes, []);
+});
+
+test("a reattach stuck refreshing its token still gives up at the recovery deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  nextResponse = (url) => {
+    if (!url.includes("/resume/")) throw new TypeError("Load failed");
+    // A refresh inside authFetch that never settles and does not see the abort.
+    return new Promise<Response>(() => {});
+  };
+  deletes.length = 0;
+  await assert.rejects(withClock(t, drainResumable()));
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 /** Advances mocked timers until `run` settles, so retry windows do not take real minutes. */
 async function withClock<T>(t: { mock: { timers: { tick: (ms: number) => void } } }, run: Promise<T>) {
   let settled = false;
