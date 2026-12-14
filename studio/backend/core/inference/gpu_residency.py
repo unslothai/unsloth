@@ -553,7 +553,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 encoder_bytes = te_root
                 try:
                     from core.inference.diffusion_precision import resolve_te_quant_request
-
                     _planned, _auto = resolve_te_quant_request(
                         getattr(request, "text_encoder_quant", None),
                         getattr(fam, "te_quant_auto", None),
