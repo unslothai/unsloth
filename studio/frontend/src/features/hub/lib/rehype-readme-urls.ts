@@ -56,8 +56,8 @@ export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
     return resolved;
   }
   if (
-    resolved.pathname === prefix ||
-    resolved.pathname.startsWith(`${prefix}/`)
+    probe.startsWith("/") &&
+    (resolved.pathname === prefix || resolved.pathname.startsWith(`${prefix}/`))
   ) {
     return resolved;
   }

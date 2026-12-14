@@ -190,4 +190,15 @@ test("already-prefixed, protocol-relative, default HF, and unsafe URLs stay well
     resolveReadmeUrl("/datasets/my-model/resolve/main/a.png", datasetsOwnerBase, true),
     "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6/datasets/my-model/resolve/main/a.png",
   );
+  // A subpath mirror whose mount name matches the repo owner still attaches the mount on relative URLs.
+  const matchingMountBase =
+    "https://mirror.example/unsloth/unsloth/Qwen3-8B/resolve/main/";
+  assert.equal(
+    resolveReadmeUrl("assets/plot.png", matchingMountBase, true),
+    "https://mirror.example/unsloth/unsloth/Qwen3-8B/resolve/main/assets/plot.png",
+  );
+  assert.equal(
+    resolveReadmeUrl("../other/plot.png", matchingMountBase, true),
+    "https://mirror.example/unsloth/unsloth/Qwen3-8B/resolve/other/plot.png",
+  );
 });
