@@ -140,6 +140,7 @@ def _bootstrap(
 ) -> bool:
     """Record, as it stands, each folder readers admit at ``previous``: readers rank refs/main's copy
     above an older entry, so the entry follows it (keeping its sequence for job ordering)."""
+    from hub.utils.inventory_scan import _CACHE_ENTRIES_TO_IGNORE
     from hub.utils.mlx_variants import admitted_main_folders
     from utils.paths.path_utils import is_appledouble_metadata
 
@@ -157,7 +158,10 @@ def _bootstrap(
             files = sorted(
                 [f"{folder}/{child.name}", child.stat().st_size, None]
                 for child in path.iterdir()
-                if child.is_file() and not is_appledouble_metadata(child)
+                if child.is_file()
+                # Finder / Explorer rewrite these, so recording them would later veto an intact folder.
+                and child.name not in _CACHE_ENTRIES_TO_IGNORE
+                and not is_appledouble_metadata(child)
             )
         except OSError:
             continue

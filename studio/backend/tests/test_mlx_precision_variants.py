@@ -1310,3 +1310,24 @@ def test_a_load_time_fetch_keeps_the_folders_refs_main_held(monkeypatch, tmp_pat
     assert v.cached_precision_folders(_REPO) == {"4-bit": old, "8-bit": new}
     fresh = ckpt(new.parent / "4-bit")  # refs/main's copy outranks the entry
     assert v.cached_precision_folder(_REPO, "4-bit") == fresh
+
+
+def test_a_finder_file_does_not_veto_a_bootstrapped_folder(monkeypatch, tmp_path):
+    from hub.utils import mlx_variants as v
+
+    old = _cached_repo(monkeypatch, tmp_path, _REPO, "4-bit")
+    new = old.parents[1] / ("b" * 40) / "8-bit"
+    for folder in (old, new):
+        folder.mkdir(parents = True, exist_ok = True)
+        for name in ("config.json", "model.safetensors"):
+            (folder / name).write_text("{}")
+    (old / ".DS_Store").write_bytes(b"x")
+
+    def move(*args, **kwargs):
+        (old.parents[2] / "refs" / "main").write_text("b" * 40)
+        return str(new.parent)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", move)
+    v.download_precision_folder(_REPO, "8-bit", None)
+    (old / ".DS_Store").write_bytes(b"rewritten by Finder")
+    assert v.cached_precision_folders(_REPO)["4-bit"] == old
