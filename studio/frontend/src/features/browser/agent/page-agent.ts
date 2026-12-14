@@ -277,12 +277,16 @@ export function installPageAgent(): PageAgent {
     const img = el.querySelector("img[alt]");
     const titled = el.querySelector("[title], [aria-label]");
     const spoken = (node: Element | null) => (node ? visibleText(node, true).trim() : "");
+    const spokenLabel = (label: Element | null): string => {
+      for (let up = label?.parentElement; up; up = up.parentElement) if (hidden(up, getComputedStyle(up))) return "";
+      return spoken(label);
+    };
     return clean(
       img?.getAttribute("alt") ||
         el.getAttribute("title") ||
         titled?.getAttribute("aria-label") ||
         titled?.getAttribute("title") ||
-        (labelledBy ?? "").split(/\s+/).map((id) => spoken(document.getElementById(id))).join(" ").trim() ||
+        (labelledBy ?? "").split(/\s+/).map((id) => spokenLabel(document.getElementById(id))).join(" ").trim() ||
         spoken(el),
       max,
     );
