@@ -584,8 +584,7 @@ def test_send_file_sends_what_was_checked_even_if_swapped_afterwards(ws, tmp_pat
 
 
 def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
-    """A message can wait days for Telegram (an outage, a blocked bot); Studio prunes its staging
-    cache after a day. The claw's own copy stays while a waiting message carries it."""
+    """Studio prunes its staging cache after a day; a file waiting for Telegram outlives it."""
     from core.claw import service
     from utils.paths.path_utils import _prune_open_staging
     from utils.paths.storage_roots import cache_root
@@ -724,8 +723,7 @@ def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
 
 
 def test_a_job_that_would_never_run_is_refused(monkeypatch):
-    """In 20 minutes from 00:50 UTC on the night Berlin falls back lands in the repeated hour; the
-    stored wall time reads as its first occurrence, already past, so it must not be confirmed."""
+    """'in 20m' into the repeated hour of a clock change has no future run: it is refused."""
     monkeypatch.setattr(store, "now_ms", lambda: 1792889400000)  # 2026-10-25 00:50 UTC
     with pytest.raises(jobs.JobError, match = "no run in the future"):
         jobs.create("tea", "in 20m", "Remind me about the tea.", "always", "Europe/Berlin")
@@ -733,8 +731,7 @@ def test_a_job_that_would_never_run_is_refused(monkeypatch):
 
 
 def test_reasoning_is_replayed_with_its_tool_round():
-    """As Chat replays it: Studio forwards reasoning_content only to backends that need it
-    (DeepSeek and MiniMax answer 400 for a tool turn without it)."""
+    """Reasoning goes back with its tool round; Studio forwards it only where a backend needs it."""
     parts = [
         {"type": "reasoning", "text": "List the folder first."},
         {
@@ -758,8 +755,7 @@ def test_reasoning_is_replayed_with_its_tool_round():
 
 
 def test_provider_replay_data_goes_back_with_its_tool_round():
-    """What Studio saved for replay returns as Chat sends it: a call's own extra_content (Gemini's
-    thought signature) and the round's native reasoning items (OpenAI Responses, Codex)."""
+    """A call's extra_content and its round's saved reasoning items go back as Chat sends them."""
     signature = {"google": {"thought_signature": "sig-1"}}
     items = [{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"}]
     parts = [
@@ -781,8 +777,7 @@ def test_provider_replay_data_goes_back_with_its_tool_round():
 
 
 def test_tool_rounds_stay_apart_when_nothing_separates_them():
-    """Two rounds in a row with no text between them replay as two assistant messages, each
-    with its own reasoning items; calls of one round stay together."""
+    """Consecutive rounds replay apart with their reasoning items; a round's calls stay together."""
 
     def call(call_id, round_id):
         return {
@@ -850,8 +845,7 @@ def test_heartbeat_tasks_are_marked_done_by_text_not_position():
 
 
 def test_only_a_word_for_word_repeat_is_held_back():
-    """The model decides what is news. A changed word or number can be the news ("10 GB left",
-    then "1 GB left"), so only the same words again count as a repeat."""
+    """Only the same words again are a repeat: a changed word or number can be the news."""
     low = "Disk space is low: only 10 GB remains on the training volume."
     assert jobs.is_repeat(low.upper().replace(":", ""), low)
     assert not jobs.is_repeat(low.replace("10 GB", "1 GB"), low)

@@ -192,7 +192,6 @@ async def test_reply_is_delivered_and_saved(claw):
     thread = store.get_state(claw_service.THREAD_STATE_KEY)
     saved = studio_db.list_chat_messages(thread)
     assert [m["role"] for m in saved] == ["user", "assistant"]
-    # Studio's file history keys the turn by both ids, so Rewind can restore what tools changed.
     assert (
         call["extra"]["thread_id"] == thread and call["extra"]["user_message_id"] == saved[0]["id"]
     )
@@ -200,8 +199,7 @@ async def test_reply_is_delivered_and_saved(claw):
 
 @pytest.mark.asyncio
 async def test_a_reply_goes_under_the_message_it_answers(claw):
-    """The same conversation open in Studio may get a message from the browser while a Telegram
-    answer is being written; the answer still belongs to the Telegram message."""
+    """A browser message added mid-turn does not take the Telegram answer."""
     from storage import studio_db
 
     service, script, fake = claw
@@ -299,8 +297,7 @@ async def test_stop_ends_a_retry_wait(claw, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_model_kept_alongside_answers_once_selected(claw, monkeypatch):
-    """/model B with B already loaded alongside the primary: turns name B, as scheduled tasks
-    route; a configured model Studio does not hold leaves the answer to what is loaded."""
+    """Turns name the configured model while Studio holds it, else leave it to what is loaded."""
     from core.scheduled_tasks import scheduler
 
     service, script, fake = claw
@@ -319,8 +316,7 @@ async def test_a_model_kept_alongside_answers_once_selected(claw, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_model_state_is_that_of_the_model_turns_name(monkeypatch):
-    """Readiness, window and vision come from the Studio slot serving the configured model, even
-    when it is held alongside an empty or text-only primary."""
+    """Readiness, window and vision come from the slot serving the configured model."""
     import routes.inference as inference_routes
     from core.scheduled_tasks import scheduler
 
@@ -345,8 +341,7 @@ async def test_the_model_state_is_that_of_the_model_turns_name(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_failed_download_is_reported_after_the_outage(claw, monkeypatch, tmp_path):
-    """The outage that breaks a download must not also lose the notice: the owner hears about
-    it once Telegram answers again, and can send the file again."""
+    """A download failure notice outlives the outage that caused it."""
     from PIL import Image
 
     from core.claw.channels.telegram import TelegramError
@@ -648,8 +643,7 @@ async def test_heartbeat_without_tasks_never_calls_the_model(claw):
 
 @pytest.mark.asyncio
 async def test_a_heartbeat_paused_by_failures_stays_paused_until_turned_on(claw):
-    """The pause survives a restart, and /heartbeat on starts the failure count again, so the
-    next outage is reported and paused like the first."""
+    """A failure pause survives a restart, and /heartbeat on starts the failure count again."""
     service, script, fake = claw
     fake.inject_text("/heartbeat on")
     await _sent(fake, 0)
@@ -897,8 +891,7 @@ async def _wait_status(want: list[str], timeout: float = 20.0) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_a_turn_cut_by_shutdown_stays_for_the_next_start(claw):
-    """Before Python 3.11 (no Task.cancelling) a shutdown can reach the lane as a cancelled turn;
-    it must not count as /stop, which would mark the message answered."""
+    """Before Python 3.11 a shutdown can arrive as a cancelled turn; it is not /stop."""
     service, script, fake = claw
 
     def reply(messages, context, thread):
@@ -1531,8 +1524,7 @@ async def test_an_unloaded_model_comes_back_as_it_was_launched(claw, monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_model_unloaded_before_the_first_turn_comes_back_as_launched(claw, monkeypatch):
-    """`unsloth claw --model M --context-length ...` starts once M is loaded; an unload by hand
-    before any turn still brings M back with those settings."""
+    """A model unloaded by hand before the first turn comes back with its launch settings."""
     import core.inference.llama_keepwarm as keepwarm
     import routes.inference as inference_routes
 

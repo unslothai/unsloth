@@ -275,8 +275,7 @@ class ClawService:
             self._jobs_wake = asyncio.Event()
             self._outbox_wake = asyncio.Event()
             self._model_notice_sent = False
-            # The model resident now is the one to bring back: unloading it by hand before the
-            # first turn leaves Studio no record of how it was launched.
+            # A hand unload before the first turn leaves Studio no record of this launch.
             self._keep_launch()
             self.running = True
             self._last_subscriber_at = time.monotonic()
@@ -712,7 +711,6 @@ class ClawService:
 
     @staticmethod
     def _branch_leaf(thread_id: str) -> Optional[str]:
-        """The last message of the branch Chat shows."""
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
@@ -754,8 +752,8 @@ class ClawService:
         return Request(scope, receive)
 
     async def model_state(self) -> dict:
-        """The model turns name, from the status of the Studio slot that serves it:
-        {'ready': bool, 'loading': bool, 'model': str|None, 'context': int|None, 'vision': bool}."""
+        """The model turns name, as the Studio slot serving it reports: ready, loading, model,
+        context, vision."""
         from routes.inference import inference_status
 
         configured = self.config.get("model")
@@ -797,9 +795,8 @@ class ClawService:
         }
 
     def _turn_model(self, job_model: Optional[str] = None) -> Optional[str]:
-        """The model a request names: a connection, or the configured local model while Studio
-        holds it (as the primary or alongside it, as scheduled tasks route); None answers with
-        what Studio has loaded."""
+        """A connection, or the configured local model while Studio holds it (primary or alongside,
+        as scheduled tasks route); None leaves the answer to what is loaded."""
         if _is_connection(job_model):
             return job_model
         configured = self.config.get("model")
@@ -1097,8 +1094,7 @@ class ClawService:
                 self._spawn(self._fold_pending(), "claw-consolidate")
         except TurnFailed as failure:
             if failure.code == "cancelled" and not self.running:
-                # Shutdown, not /stop (before Python 3.11 it can arrive as a cancelled turn): the
-                # next start answers these messages.
+                # Shutdown, not /stop (a cancelled turn before 3.11): the next start answers.
                 raise asyncio.CancelledError from None
             if failure.code == "cancelled":
                 await asyncio.to_thread(store.mark_inbound, ids, "done")

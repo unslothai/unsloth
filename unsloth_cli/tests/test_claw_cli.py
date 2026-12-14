@@ -280,8 +280,7 @@ def test_pairing_attempt_classification(text, chat_type, verdict):
 
 
 def test_pairing_asks_for_messages_whatever_polled_before(monkeypatch):
-    """getUpdates without allowed_updates keeps the previous poller's filter, which may exclude
-    messages; pairing asks for them."""
+    """Pairing asks for messages: unset, getUpdates keeps the previous poller's filter."""
     polls = []
 
     def telegram(
@@ -641,8 +640,7 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
 
 
 def test_a_connection_model_loads_nothing_in_studio(home, studio, monkeypatch):
-    """A saved connection's model answers from its provider: Studio starts without `unsloth run`,
-    and a running one is not asked to load it."""
+    """A connection model never goes to `unsloth run` or a local load."""
     config_model = "external::provider-id::gemini-3-pro"
     _write_paired_config()
     cfg = _cfg()

@@ -196,7 +196,6 @@ def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
 
 
 def thread_busy(bot_id: Optional[int], chat_id: int, thread_id: str) -> bool:
-    """Whether messages sent in this conversation are still queued or being answered."""
     with connect() as conn:
         return (
             conn.execute(

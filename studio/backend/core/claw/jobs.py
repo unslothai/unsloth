@@ -394,8 +394,7 @@ _WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+")
 
 
 def is_repeat(message: str, previous: Optional[str]) -> bool:
-    """A word-for-word repeat of the last message sent, case and punctuation aside. The model
-    decides what is news; similar wording is not held back, since a changed word or number may
-    be the news."""
+    """A word-for-word repeat of the last message sent, case and punctuation aside: the model
+    decides what is news, and a changed word or number may be it."""
     words = _WORD.findall((message or "").lower())
     return bool(words) and words == _WORD.findall((previous or "").lower())

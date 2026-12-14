@@ -66,8 +66,7 @@ claw_app = typer.Typer(
 )
 
 _DEFAULT_STUDIO_URL = "http://127.0.0.1:8888"
-# A saved connection's model ("external::<provider>::<model>"): its provider answers, so Studio
-# loads nothing for it.
+# A saved connection's model, which its provider answers: Studio loads nothing for it.
 _CONNECTION_PREFIX = "external::"
 _TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{30,}$")
 _PAIR_TTL_S = 600
@@ -280,7 +279,7 @@ def _effective_api_base(cfg, flag: Optional[str]) -> str:
 
 
 def _save_config(cfg, updates: dict, api_base_flag: Optional[str]) -> None:
-    # Without the env override: persist what claw.json said or setup was told, never a passing one.
+    # Without the env override, which applies to one run only.
     config = _load_config_or_fail(cfg, apply_env = False)
     if api_base_flag:
         config["telegram"]["api_base"] = api_base_flag.strip().rstrip("/")

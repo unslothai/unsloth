@@ -235,11 +235,9 @@ def _resolve(context: ClawContext, raw: str) -> tuple[Optional[Path], str]:
 
 
 def _stage(context: ClawContext, path: Path) -> Path:
-    """A private copy of exactly the file that passed the checks, made from one open handle that
-    refuses a symlink and is checked against the workspace (Studio's open-in-app staging). The
-    upload reads this copy, so swapping the workspace file afterwards changes nothing. It is kept
-    in the claw home, not Studio's staging cache, which is pruned after a day: a message can wait
-    longer than that for Telegram."""
+    """A private copy of exactly the file that passed the checks, from one open handle that refuses
+    a symlink and is checked against the workspace (Studio's open-in-app staging), kept in the claw
+    home: Studio prunes its staging cache after a day, and a message can wait longer to be sent."""
     import uuid
 
     from core.claw import config as claw_config

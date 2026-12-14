@@ -244,8 +244,7 @@ def _assistant_messages(
             if text:
                 (pending_text if kind == "text" else reasoning).append(text)
         elif kind == "tool-call":
-            # A changed round id starts the next round, as Chat's serializer splits them: calls
-            # made one after the other are not replayed as parallel calls.
+            # A changed round id starts a new round, as in Chat: sequential calls are not parallel.
             provenance = part.get("provenance") if isinstance(part.get("provenance"), dict) else {}
             round_id = provenance.get("round_id") if provenance.get("source") == "local" else None
             if calls and None not in (round_id, current_round) and round_id != current_round:

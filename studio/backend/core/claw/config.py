@@ -76,8 +76,7 @@ def _write_private(path: Path, data: str) -> None:
 
 
 def load_config(home: Optional[Path] = None, *, apply_env: bool = True) -> dict:
-    """claw.json over the defaults. A config to save back loads with apply_env off, so a passing
-    UNSLOTH_CLAW_TELEGRAM_API_BASE never becomes the stored endpoint."""
+    """claw.json over the defaults; saved back with apply_env off, so no env endpoint is stored."""
     home = home or claw_home()
     path = home / CONFIG_FILE
     try:
