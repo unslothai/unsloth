@@ -5039,10 +5039,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   activePersonaAvatarDataUrl: null,
   activePersonaDisplayName: "",
   setActivePersona: (avatarDataUrl, displayName) =>
-    set({
-      activePersonaAvatarDataUrl: avatarDataUrl,
-      activePersonaDisplayName: displayName,
-    }),
+    set((state) =>
+      state.activePersonaAvatarDataUrl === avatarDataUrl &&
+      state.activePersonaDisplayName === displayName
+        ? state
+        : {
+            activePersonaAvatarDataUrl: avatarDataUrl,
+            activePersonaDisplayName: displayName,
+            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+          },
+    ),
   presetEditedKeys: [],
   models: [],
   loras: [],

@@ -75,4 +75,10 @@ test("preset persona snapshots across queued runs, durable recovery, and preset 
   );
   assert.match(adapterSrc, /turnPersonaCustom/);
   assert.match(adapterSrc, /runtime\.activePersonaAvatarDataUrl/);
+
+  const storeSrc = readFileSync(
+    new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(storeSrc, /setActivePersona:[\s\S]*?queuedSettingsEpoch:\s*state\.queuedSettingsEpoch\s*\+\s*1/);
 });
