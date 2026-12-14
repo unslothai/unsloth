@@ -732,23 +732,12 @@ def test_a_job_that_would_never_run_is_refused(monkeypatch):
     assert store.get_job("tea") is None
 
 
-def test_a_lightly_reworded_long_finding_is_a_repeat():
-    """Long messages were never repeats: character matching with autojunk drops every common
-    letter past 200 characters. Words are compared instead."""
-    base = (
-        "New preprint on arXiv: a fused attention kernel for long contexts that halves memory use "
-        "on consumer GPUs, with a reference implementation checked against the unfused one "
-        "over a benchmark suite of about forty thousand cases. The authors also release the "
-        "tuning library they wrote for block sizes, and compare their kernel with the earlier "
-        "version by running both on the same eight models."
-    )
-    reworded = base.replace("about forty thousand", "roughly forty thousand")
-    assert len(base) > 300
-    assert jobs.is_repeat(reworded, base, 0.97)
-    assert not jobs.is_repeat(
-        "The price crossed 100 today; the trend reversed after a week.", base, 0.97
-    )
-    assert not jobs.is_repeat("Portfolio change: -5%", "Portfolio change: +5%", 0.85)
+def test_only_a_word_for_word_repeat_is_held_back():
+    """The model decides what is news. A changed word or number can be the news ("10 GB left",
+    then "1 GB left"), so only the same words again count as a repeat."""
     low = "Disk space is low: only 10 GB remains on the training volume."
-    assert not jobs.is_repeat(low.replace("10 GB", "1 GB"), low, 0.85)
-    assert jobs.is_repeat(low.replace("is low", "is running low"), low, 0.85)
+    assert jobs.is_repeat(low.upper().replace(":", ""), low)
+    assert not jobs.is_repeat(low.replace("10 GB", "1 GB"), low)
+    assert not jobs.is_repeat(low.replace("only", "just"), low)
+    assert not jobs.is_repeat("Portfolio change: -5%", "Portfolio change: +5%")
+    assert not jobs.is_repeat("", "") and not jobs.is_repeat(low, None)

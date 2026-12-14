@@ -1582,9 +1582,8 @@ class ClawService:
                 # that delivers always (a reminder, a daily summary) sends every run.
                 repeat = False
                 if job["deliver"] == "on_finding" and not files:
-                    threshold = 0.85 if job["kind"] == "heartbeat" else 0.97
                     last = await asyncio.to_thread(store.last_delivered_message, job["id"])
-                    repeat = await asyncio.to_thread(jobs.is_repeat, message, last, threshold)
+                    repeat = jobs.is_repeat(message, last)
                 if repeat:
                     outcome = f"{outcome}-repeat"
                 else:
