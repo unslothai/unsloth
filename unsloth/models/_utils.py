@@ -13284,6 +13284,7 @@ class _AutoCheckpointSkip:
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_bytes_min = None
+        self.plan_shape = None
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -13355,7 +13356,7 @@ class _AutoCheckpointSkip:
             cls.LIVE = weakref.WeakSet()
         cls.LIVE.add(self)
         self.device = next(iter(devices))
-        self.handles.append(model.register_forward_pre_hook(self._model_pre_hook))
+        self.handles.append(model.register_forward_pre_hook(self._model_pre_hook, with_kwargs = True))
         for i in eligible:
             layer = layers[i]
             self.handles.append(
@@ -13443,7 +13444,22 @@ class _AutoCheckpointSkip:
             return accumulated
         return getattr(getattr(fp, "_unsharded_param", None), "grad", None)
 
-    def _model_pre_hook(self, module, args):
+    @staticmethod
+    def _input_shape(args, kwargs):
+        for key in ("input_ids", "inputs_embeds"):
+            value = (kwargs or {}).get(key)
+            if torch.is_tensor(value) and value.dim() >= 2:
+                return value.shape
+        if args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
+            return args[0].shape
+        return None
+
+    def _model_pre_hook(
+        self,
+        module,
+        args,
+        kwargs = None,
+    ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
         if torch.compiler.is_compiling():
             return
@@ -13471,6 +13487,8 @@ class _AutoCheckpointSkip:
             if not self.stepped and self._pp_stage() is not None:
                 # Wait for the first step's peak: a stage holds several micro-batches before its first backward.
                 return
+            # This forward runs the plan before the resize hook sees one: its own shape owns the next peak.
+            self.plan_shape = self._input_shape(args, kwargs)
             self.plan(device)
 
     def _probe_pre_hook(self, index, module, args):
@@ -13792,7 +13810,9 @@ class _AutoCheckpointSkip:
             )
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
-            self.last_forward = ((self.layer_batch, rows), len(self.kept))
+            shape = getattr(self, "plan_shape", None)
+            shape = (self.layer_batch, rows) if shape is None else (int(shape[0]), int(shape[1]))
+            self.last_forward = (shape, len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
@@ -14470,14 +14490,7 @@ class _AutoCheckpointSkip:
         self.backward_seen = False
         self.forwards += 1
         self._fit_to_peak()
-        shape = None
-        for key in ("input_ids", "inputs_embeds"):
-            value = kwargs.get(key)
-            if torch.is_tensor(value) and value.dim() >= 2:
-                shape = value.shape
-                break
-        if shape is None and args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
-            shape = args[0].shape
+        shape = self._input_shape(args, kwargs)
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
         self.last_forward = (
             (self.sizing["target"] if shape is None else (shape[0], shape[1])),

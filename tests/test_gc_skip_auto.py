@@ -1786,3 +1786,30 @@ def test_auto_looped_growth_charges_each_added_layer(monkeypatch, room_gib, grow
     else:
         assert planner.planned == 3 and len(planner.kept) == 3
     monkeypatch.undo()
+
+
+def test_auto_first_planned_forward_owns_its_measured_room(monkeypatch):
+    """Probed at 20 tokens, the first planned forward runs 16: the room its peak leaves is measured at 16, so a
+    20-token forward plans from the estimate alone."""
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    peak = [0]
+    _fake_card(monkeypatch, 20 * gib, peak)
+    model = _FakeModel([gib // 2] * 6, memory, trainable = True)
+    model.max_seq_length = 20
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_looped_step(monkeypatch, model, 20, [0, 1] + [2, 3, 4] * 3 + [5])
+    model(torch.zeros(1, 16, 4))
+    assert planner.last_forward[0] == (1, 16)
+    s = planner.sizing
+    peak[0] = 20 * gib - s["margin"] - 3 * gib
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert s["loop_room"][2] == (1, 16)
+    longer = planner.count_for(1, 20)
+    s.pop("loop_room"), s.pop("loop_slack")
+    assert longer == planner.count_for(1, 20)
+    monkeypatch.undo()
