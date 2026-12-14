@@ -8013,7 +8013,7 @@ def test_write_hermes_config_mounts_pastes_for_docker(hermes_config, monkeypatch
     pastes = hermes_config.parent / "pastes"
     assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
         "/data:/data",
-        f"{pastes}:/root/.hermes/pastes:ro",
+        f"{pastes}:/root/.hermes/pastes",
     ]
     assert pastes.is_dir()
     before = hermes_config.read_text()

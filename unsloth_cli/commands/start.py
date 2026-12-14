@@ -7022,7 +7022,7 @@ def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
     if not isinstance(volumes, list):
         return
     pastes = home / "pastes"
-    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}:ro"
+    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}"
     if _hermes_mounts_pastes_itself():
         if ours in volumes:
             terminal["docker_volumes"] = [volume for volume in volumes if volume != ours]
