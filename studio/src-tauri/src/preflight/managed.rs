@@ -785,6 +785,10 @@ fn write_cached_capability(fingerprint: &ManagedBinFingerprint, capability: &Des
     }
 }
 
+/// A timed-out probe reads as a broken install and starts an auto-repair; a CLI start can take over
+/// 10 s on a cold disk under antivirus, and repairing then loops on every launch (#23318).
+pub(super) const MANAGED_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
     let started = Instant::now();
     let Ok(mut cmd) = crate::process::build_managed_cli_command_tokio(bin, args) else {
@@ -845,7 +849,7 @@ async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
         }
     };
 
-    let ok = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    let ok = match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) => status.success(),
         _ => {
             let _ = child.kill().await;
@@ -921,7 +925,7 @@ async fn probe_cli_capability(bin: &Path) -> Result<Option<DesktopCapability>, S
         return Ok(None);
     };
 
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => {}
         Err(_) => {
             let _ = child.kill().await;
