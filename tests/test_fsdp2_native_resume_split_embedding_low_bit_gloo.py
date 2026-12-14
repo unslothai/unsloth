@@ -347,7 +347,9 @@ def _check(results, expect):
                     # (packing a bf16 copy of the float32 moments moves the codes).
                     bound = 1e-6
                 assert r["rel_l2"] <= bound, (rank, tag, r)
-                if kind.startswith("ao"):
+                if kind.startswith("ao") and not source.endswith(kind):
+                    # Another format: exactly what torchao packs from the saved float32 moments. (The same class
+                    # keeps the saved codes, which requantizing their decoded values need not reproduce.)
                     assert r["requant_off"] == [], (rank, tag, r)
                 assert r["groups"] == expect[tag], (rank, tag, r)
 
