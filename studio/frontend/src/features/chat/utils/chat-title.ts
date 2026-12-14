@@ -521,9 +521,14 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   }
   if (!best) return fallbackTitleFromUserText(anchor.text);
   const title = best.words.join(" ");
-  return fallbackTitleFromUserText(
-    toTitleCase(title.charAt(0).toUpperCase() + title.slice(1)),
-  );
+  const firstWord = best.words[0] ?? "";
+  const firstLetter = firstWord.search(/[A-Za-z]/);
+  const preserveFirst =
+    firstLetter >= 0 && /[A-Z]/.test(firstWord.slice(firstLetter + 1));
+  const seeded = preserveFirst
+    ? title
+    : title.charAt(0).toUpperCase() + title.slice(1);
+  return fallbackTitleFromUserText(toTitleCase(seeded));
 }
 
 export function buildTitleRefreshRequest(
@@ -646,7 +651,25 @@ export function normalizeTitle(raw: string): string | null {
 }
 
 const TITLE_MINOR_WORDS = new Set([
-  "a", "an", "the", "and", "but", "or", "nor", "for", "as", "at", "by", "from", "in", "of", "on", "to", "up", "via", "per",
+  "a",
+  "an",
+  "the",
+  "and",
+  "but",
+  "or",
+  "nor",
+  "for",
+  "as",
+  "at",
+  "by",
+  "from",
+  "in",
+  "of",
+  "on",
+  "to",
+  "up",
+  "via",
+  "per",
 ]);
 
 function titleCaseSegment(segment: string): string {
@@ -663,21 +686,103 @@ function titleCaseSegment(segment: string): string {
 
 // Words that give away a non-English title written in plain ASCII letters.
 const NON_ENGLISH_TITLE_WORDS = new Set([
-  "aux", "les", "des", "une", "pour", "avec", "dans", "chez", "que", "qui", "sur", "entre", "cette", "sont", "leur", "leurs", "nous", "vous", "beaucoup",
-  "und", "der", "das", "dem", "von", "zu", "ist", "ein", "eine", "nicht", "auch", "vom", "zum", "zur", "ans", "ins", "wird", "werden", "sein", "ihre", "ihren",
-  "los", "las", "una", "unos", "unas", "con", "para", "por", "del", "es", "como", "sobre", "hasta", "desde", "donde", "cuando", "este", "esta", "esto", "ese", "esa",
-  "che", "gli", "delle", "degli", "uno", "sono", "anche", "tra", "fra", "sul", "nel", "nella", "questo", "questa", "dove", "quando",
-  "uma", "uns", "umas", "onde",
-  "het", "een", "naar", "ook", "zijn", "wordt", "worden", "heeft", "deze", "dit", "waar", "wanneer", "tussen",
-  "och", "att", "det", "som", "til", "med", "hvor", "denne", "dette",
+  "de",
+  "les",
+  "une",
+  "pour",
+  "avec",
+  "dans",
+  "chez",
+  "que",
+  "qui",
+  "sur",
+  "entre",
+  "cette",
+  "sont",
+  "leur",
+  "leurs",
+  "nous",
+  "vous",
+  "beaucoup",
+  "und",
+  "der",
+  "das",
+  "dem",
+  "zu",
+  "ist",
+  "ein",
+  "eine",
+  "nicht",
+  "auch",
+  "vom",
+  "zum",
+  "zur",
+  "wird",
+  "werden",
+  "sein",
+  "ihre",
+  "ihren",
+  "unos",
+  "unas",
+  "para",
+  "por",
+  "sobre",
+  "hasta",
+  "desde",
+  "donde",
+  "cuando",
+  "este",
+  "esta",
+  "esto",
+  "ese",
+  "esa",
+  "gli",
+  "delle",
+  "degli",
+  "uno",
+  "sono",
+  "anche",
+  "tra",
+  "fra",
+  "sul",
+  "nel",
+  "nella",
+  "questo",
+  "questa",
+  "dove",
+  "quando",
+  "uns",
+  "umas",
+  "onde",
+  "het",
+  "een",
+  "naar",
+  "ook",
+  "zijn",
+  "wordt",
+  "worden",
+  "heeft",
+  "deze",
+  "dit",
+  "waar",
+  "wanneer",
+  "tussen",
+  "och",
+  "att",
+  "det",
+  "som",
+  "hvor",
+  "denne",
+  "dette",
 ]);
 
 export function toTitleCase(title: string): string {
   // Only plain ASCII titles are reformatted, and only when no word gives away another
   // language. Other scripts and languages keep the casing the model chose.
-  if (/[\u0080-\uFFFF]/u.test(title)) return title;
+  const asciiProbe = title.replace(/[\u2018\u2019\u201C\u201D]/g, "'");
+  if (/[\u0080-\uFFFF]/u.test(asciiProbe)) return title;
   if (
-    (title.toLowerCase().match(/[a-z]+/g) ?? []).some((word) =>
+    (asciiProbe.toLowerCase().match(/[a-z]+/g) ?? []).some((word) =>
       NON_ENGLISH_TITLE_WORDS.has(word),
     )
   ) {
@@ -688,10 +793,29 @@ export function toTitleCase(title: string): string {
     .map((word, index) => {
       if (!word) return word;
       const minor = index > 0 && index < words.length - 1;
-      if (minor && !word.includes("-") && TITLE_MINOR_WORDS.has(word.toLowerCase())) {
+      const letterGrade =
+        word === "A" && index > 0 && words[index - 1]?.toLowerCase() === "an";
+      if (
+        minor &&
+        !letterGrade &&
+        !word.includes("-") &&
+        TITLE_MINOR_WORDS.has(word.toLowerCase())
+      ) {
         return word.toLowerCase();
       }
-      return word.split("-").map(titleCaseSegment).join("-");
+      return word
+        .split("-")
+        .map((segment, segIndex, parts) => {
+          if (
+            segIndex > 0 &&
+            segIndex < parts.length - 1 &&
+            TITLE_MINOR_WORDS.has(segment.toLowerCase())
+          ) {
+            return segment.toLowerCase();
+          }
+          return titleCaseSegment(segment);
+        })
+        .join("-");
     })
     .join(" ");
 }

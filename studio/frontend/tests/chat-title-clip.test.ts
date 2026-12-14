@@ -687,6 +687,12 @@ test("english titles are formatted in title case, other languages keep their cas
     ["guia de instalacion con fotos", "guia de instalacion con fotos"],
     ["front door lock repair", "Front Door Lock Repair"],
     ["why cells die under stress", "Why Cells Die Under Stress"],
+    ["los angeles travel guide", "Los Angeles Travel Guide"],
+    ["the perfect con job", "The Perfect Con Job"],
+    ["don\u2019t panic about deadlines", "Don\u2019t Panic About Deadlines"],
+    ["state-of-the-art design trends", "State-of-the-Art Design Trends"],
+    ["how to get an A in chemistry", "How to Get an A in Chemistry"],
+    ["receta de pollo al horno", "receta de pollo al horno"],
     ["привет мир", "привет мир"],
     ["行列の逆行列の求め方", "行列の逆行列の求め方"],
   ] as const) {
