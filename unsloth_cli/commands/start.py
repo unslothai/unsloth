@@ -358,11 +358,15 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
 def _check_gpus(value: Optional[str]) -> Optional[str]:
     # Local import: unsloth_cli.commands.studio imports this module at package init.
     from unsloth_cli.commands.studio import _parse_gpu_ids
+
+    if value is None:
+        return None
     try:
         ids = _parse_gpu_ids(value)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
-    return ",".join(map(str, ids)) if ids else None
+    # "" is the typed reset to automatic selection, kept so --continue replays it.
+    return ",".join(map(str, ids)) if ids else ""
 
 
 # The rest of `unsloth run`'s load options, under its names and limits. Unset leaves the server's default, or the running model's value on a reload.
@@ -2311,7 +2315,18 @@ _RESIDENT_RUNTIME_FIELDS = {
     "requested_cache_ram": "cache_ram",
     "requested_spec_draft_cache_type": "spec_draft_cache_type",
     "requested_llama_extra_args": "llama_extra_args",
+    "engram_precision": "engram_precision",
 }
+# A vLLM or SGLang resident's launch settings, which a reload on that engine keeps like the knobs above.
+_RESIDENT_ENGINE_FIELDS = (
+    "engine_precision",
+    "engine_parallelism",
+    "engine_kv_cache_dtype",
+    "engine_seed",
+    "engine_gpu_memory_utilization",
+    "engine_mtp",
+    "engine_parallel_requests",
+)
 
 
 def _resident_runtime_payload(status: dict, payload: dict) -> dict:
@@ -2331,6 +2346,12 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         requested = (offload.get(part) or {}).get("requested")
         if load_field not in payload and requested is not None:
             carried[load_field] = requested
+    engine = status.get("engine")
+    # Without the engine a reload lands on the default backend; with another one named, none of these apply.
+    if engine not in (None, "auto") and payload.get("engine", engine) == engine:
+        for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
+            if field not in payload and status.get(field) is not None:
+                carried[field] = status[field]
     return carried
 
 
@@ -2461,10 +2482,15 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
     if "engram" in overrides and load.engram:
         payload["engram_precision"] = load.engram
     if "engine" in overrides:
-        engine = _engine_request(load)
-        if engine["engine"] != "auto":
-            payload.update(engine)
+        # Sent even as auto: saved settings or the resident would otherwise supply the engine.
+        payload.update(_engine_request(load))
     return payload
+
+
+def _run_option_reload_proven(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
+    """Whether status proves an `unsloth run` load option differs. Such a load must force the reload: the server's dedupe does not compare all of them on every backend, such as the GPU pick on the default non-GGUF one."""
+    named = overrides & frozenset(_RUN_LOAD_PARAMS)
+    return bool(status and named) and _load_settings_differ(status, load, named)
 
 
 def _names_another_quant(status: dict, load: LoadOptions) -> bool:
@@ -2531,16 +2557,24 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
         elif name == "parallel":
             if status.get("requested_parallel_slots") != load.parallel:
                 return True
-        elif name in ("speculative_type", "spec_draft_n_max"):
-            # Status round-trips the requested mode and the active draft cap.
-            if status.get(name) != getattr(load, name):
+        elif name == "speculative_type":
+            if status.get(name) != load.speculative_type:
+                return True
+        elif name == "spec_draft_n_max":
+            # Like the server's own check: the cap counts only beside an MTP, DSpark or DFlash drafter. The drafter kind outlives a switch to a mode without one, so the mode decides first.
+            mode = load.speculative_type or status.get("speculative_type")
+            drafts = mode not in ("ngram", "ngram-simple", "off") and (
+                status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
+                or status.get("spec_fallback_reason") in ("runtime_error", "mtp_partial_offload")
+            )
+            if drafts and status.get(name) != load.spec_draft_n_max:
                 return True
         elif name == "engram":
             resident = status.get("engram_precision") or ""
             if str(resident).casefold() != str(load.engram or "").casefold():
                 return True
-        elif name in ("engine", "engine_precision", "engine_parallelism"):
-            # Status reports the serving engine of every resident, "auto" for the default backend.
+        elif name == "engine":
+            # Status reports the serving engine of every resident, "auto" for the default backend. Precision and parallelism without an engine are ignored, as `unsloth run` ignores them.
             if any(status.get(field) != value for field, value in _engine_request(load).items()):
                 return True
     return False
@@ -2714,6 +2748,8 @@ def _resolve_model(
                 preload_check(base, key, requested, load.gguf_variant)
         active_id = active.get("id") if active else None
         announced_switch = False
+        # A difference proven against the named resident's status, which the load must not dedupe away.
+        named_differs = False
         # Public IDs can collide and status hides paths: wait for the load result.
         switch_unknown = False
         if attach_public_id is not None:
@@ -2759,6 +2795,7 @@ def _resolve_model(
                 typer.echo(f"Applying new load settings to {active_id}.")
                 typer.echo("This unloads the current model for every attached session.")
                 announced_switch = True
+                named_differs = _run_option_reload_proven(status, load, overrides)
         elif active_id and loaded_match is not None:
             try:
                 status = _model_status(base, key, active_id)
@@ -2768,6 +2805,7 @@ def _resolve_model(
                 typer.echo(f"Applying new load settings to {active_id}.")
                 typer.echo("This unloads the current model for every attached session.")
                 announced_switch = True
+                named_differs = _run_option_reload_proven(status, load, overrides)
         elif (
             not require_idle
             and not active_id
@@ -2849,8 +2887,10 @@ def _resolve_model(
             else:
                 carried = _resident_runtime_payload(status_snapshot, payload)
             payload.update(carried)
-            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded. Say outright that this one is a reload, but only when status PROVED a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach.
-            if attach_public_id is not None and status_snapshot and inferred_differs:
+            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded; a named resident has the same gap for the `unsloth run` options (_run_option_reload_proven). Say outright that this one is a reload, as Studio's own Apply does, but only when status PROVED a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach.
+            if (attach_public_id is not None and status_snapshot and inferred_differs) or (
+                attach_public_id is None and named_differs
+            ):
                 payload["force_reload"] = True
         if not same_checkpoint or (attach_public_id is None and loaded_match is None):
             # Nothing of this checkpoint is resident to carry from; named fields still win.

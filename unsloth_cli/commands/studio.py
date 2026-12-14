@@ -3056,10 +3056,6 @@ def run(
             except RuntimeError as exc:
                 typer.echo(f"Error: {exc}", err = True)
                 raise typer.Exit(1)
-        if engine_parallelism != "tensor" and not gpu_ids:
-            # The engine otherwise gets one GPU, which makes pipeline / data a no-op.
-            from utils.hardware.hardware import resolve_requested_gpu_ids
-            gpu_ids = resolve_requested_gpu_ids(None)
         if npu_path:
             from unsloth_cli._npu import prepare_npu_model
             def _npu_request(method, path, payload, timeout):

@@ -1948,6 +1948,23 @@ def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
     assert ADAPTERS[engine].environment(size) == {**always, **multi_gpu}
 
 
+@pytest.mark.parametrize(
+    ("parallelism", "expected"), [("tensor", [0]), ("pipeline", [0, 1]), ("data", [0, 1])]
+)
+def test_an_omitted_gpu_pick_is_every_gpu_for_pipeline_and_data(monkeypatch, parallelism, expected):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("vllm")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "vllm", engine_parallelism = parallelism)
+    assert managed_engine.validate_load("vllm", request) == expected
+
+
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
 def test_multi_gpu_preflight_checks_every_device(engine, monkeypatch):
     from core.inference import managed_engine

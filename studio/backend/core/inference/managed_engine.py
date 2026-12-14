@@ -161,8 +161,13 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees.
-    gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
+    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees, or every one for pipeline or data parallelism, which one GPU would turn into a no-op.
+    if gpu_ids:
+        gpu_ids = resolve_requested_gpu_ids(gpu_ids)
+    else:
+        gpu_ids = resolve_requested_gpu_ids(None)
+        if getattr(request, "engine_parallelism", "tensor") == "tensor":
+            gpu_ids = gpu_ids[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
     from . import wsl_host
