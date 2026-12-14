@@ -21,6 +21,9 @@ PDOWN = {"LLAMA_MOE_PROMPT_DOWN_DMA": "1"}
 PUP = {"LLAMA_MOE_PROMPT_UP_DMA": "1"}
 VERIFY6 = {"GGML_CUDA_FA_Q8_VERIFY6": "1"}
 MASK = {"GGML_SCHED_EARLY_FA_MASK": "1"}
+PACK_Q = {"GGML_ALLOC_PACK_Q": "1"}
+VERIFY_KV = {"LLAMA_MTP_VERIFY_KV": "1"}
+QWEN38_SPILLED = {**PACK_Q, **VERIFY_KV}
 GEMMA = {**SPLIT_D, **MASK}
 PROMPT = {**PDOWN, **PUP}
 QWEN4 = {**DOWN, **PROMPT}
@@ -93,6 +96,29 @@ QWEN38_MTP2_CMD = [
     "q8_0",
     "--fit",
     "off",
+]
+QWEN38_SPILLED_CMD = [
+    "llama-server",
+    "-m",
+    "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+    "--spec-type",
+    "draft-mtp",
+    "--spec-draft-n-max",
+    "1",
+    "--spec-draft-n-ubatch",
+    "128",
+    "--parallel",
+    "1",
+    "-c",
+    "32768",
+    "--cache-type-k",
+    "q8_0",
+    "--cache-type-v",
+    "q8_0",
+    "--fit",
+    "on",
+    "--fit-target",
+    "512",
 ]
 
 
@@ -353,6 +379,93 @@ def test_pin_log_line_reports_early_fa_mask():
     i = src.index('"CUDA pins: %s."')
     assert "_SCHED_EARLY_FA_MASK_ENV" in src[i : i + 800]
     assert lc._SCHED_EARLY_FA_MASK_ENV == "GGML_SCHED_EARLY_FA_MASK"
+    log_filter = src[i : src.index("logger.", i + 1)]
+    assert "_ALLOC_PACK_Q_ENV" in log_filter
+    assert "_MTP_VERIFY_KV_ENV" in log_filter
+
+
+def test_qwen38_spilled_mtp_gets_pack_q_and_verify_kv():
+    env = {"A": "1"}
+    out = _pin(QWEN38_SPILLED_CMD, env, qwen38_gqa6 = True)
+    assert out == {"A": "1", **QWEN38_SPILLED}
+    assert env == {"A": "1"}
+    # Also accepts --fit-target=512 inline form and LLAMA_ARG_FIT_TARGET env.
+    cmd_eq = [*QWEN38_SPILLED_CMD[:-2], "--fit-target=512"]
+    assert _pin(cmd_eq, qwen38_gqa6 = True) == QWEN38_SPILLED
+    cmd_env = QWEN38_SPILLED_CMD[:-2]
+    assert _pin(cmd_env, {"LLAMA_ARG_FIT_TARGET": "512"}, qwen38_gqa6 = True) == {
+        "LLAMA_ARG_FIT_TARGET": "512",
+        **QWEN38_SPILLED,
+    }
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_qwen38_pack_verify_kv_kill_switches(value):
+    both = {"UNSLOTH_QWEN38_PACK_Q": value, "UNSLOTH_QWEN38_VERIFY_KV": value}
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = both) is None
+    assert (
+        _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = {"UNSLOTH_QWEN38_PACK_Q": value})
+        == VERIFY_KV
+    )
+    assert (
+        _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = {"UNSLOTH_QWEN38_VERIFY_KV": value})
+        == PACK_Q
+    )
+
+
+def test_qwen38_pack_verify_kv_kill_switches_process_env(monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            QWEN38_SPILLED_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = False,
+            qwen4 = False,
+            qwen38_gqa6 = True,
+        )
+
+    assert run() == QWEN38_SPILLED
+    monkeypatch.setenv("UNSLOTH_QWEN38_PACK_Q", "0")
+    assert run() == VERIFY_KV
+    monkeypatch.setenv("UNSLOTH_QWEN38_VERIFY_KV", "0")
+    assert run() is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_qwen38_pack_and_verify_kv_win(value):
+    assert _pin(QWEN38_SPILLED_CMD, {"GGML_ALLOC_PACK_Q": value}, qwen38_gqa6 = True) == {
+        "GGML_ALLOC_PACK_Q": value,
+        **VERIFY_KV,
+    }
+    assert _pin(QWEN38_SPILLED_CMD, {"LLAMA_MTP_VERIFY_KV": value}, qwen38_gqa6 = True) == {
+        "LLAMA_MTP_VERIFY_KV": value,
+        **PACK_Q,
+    }
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: [a if a != "on" else "off" for a in c],  # resident 24/32 GB (--fit off)
+        lambda c: c[:-2],  # unset --fit-target (Windows default 1024 MiB)
+        lambda c: [*c[:-1], "592"],  # elevated --fit-target (>512 prefetch-drop risk)
+        lambda c: [*c[:-1], "512,512"],  # multi-device target list
+        lambda c: [*c, "-md", "draft.gguf"],  # sidecar draft, not embedded draft-mtp
+        lambda c: [a if a != "draft-mtp" else "none" for a in c],  # no MTP
+        lambda c: [*c, "--parallel", "2"],  # two slots
+        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 KV
+    ],
+)
+def test_qwen38_pack_verify_kv_gates(edit):
+    assert _pin(edit(list(QWEN38_SPILLED_CMD)), qwen38_gqa6 = True) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_qwen38_pack_verify_kv_needs_single_cuda_and_qwen38_gqa6(backend):
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, backend = backend) is None
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, single = False) is None
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = False) is None
 
 
 def test_spawn_survives_gpu_selection_failure(tmp_path):
