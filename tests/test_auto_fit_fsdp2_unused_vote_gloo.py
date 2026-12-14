@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (2 gloo CPU ranks) with the optimizer stepped inside backward (UNSLOTH_AUTO_FIT_OPTIMIZER).
-
-Native FSDP2 zero-fills the gradient of a weight a rank did not use so every rank reduce-scatters the same
-tensors, and drops that gradient at the end of backward when no rank used it, so the optimizer skips the weight
-as it does on one GPU. The in-backward optimizer steps each FSDP2 group as soon as its reduce-scatter ends, which
-is before that vote: it stepped the synthetic zero gradient (weight decay, a moment update, one more Adam step),
-so a branch or expert unused for a while trained differently from standard FSDP2 AdamW once it was used again.
-
-* test_unused_branch_matches_standard_fsdp2: a toy model under fully_shard + Unsloth's zero fill.
-* test_sft_trainer_unused_experts: FastLanguageModel + SFTTrainer full finetuning under torchrun, a tiny
-  MoE whose router sends no token to some experts on any rank (transformers with per-expert modules)."""
+"""In-backward stepping must skip a weight no rank used, as standard FSDP2 does, not step its zero-filled gradient."""
 
 from __future__ import annotations
 
@@ -52,7 +42,7 @@ class _Block(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.a = torch.nn.Linear(8, 8)
-        self.b = torch.nn.Linear(8, 8)  # used only when `use_b`
+        self.b = torch.nn.Linear(8, 8)
 
     def forward(self, x, use_b):
         h = self.a(x)
@@ -71,13 +61,12 @@ class _Toy(torch.nn.Module):
 
 def _use_b(step, rank, case):
     if case == "never_then_all":
-        return step >= 2  # unused on every rank for two steps, then used
+        return step >= 2
     return step >= 2 or (step == 1 and rank == 0)  # one rank uses it at step 1: a real gradient
 
 
 def _arm(native, af, rank, mode, case, clip):
-    # clip: the clipping path runs (norms summed over the ranks in the same all-reduce as the vote) with a
-    # max_grad_norm no gradient reaches, so both arms must agree exactly
+    # clip: run the clipping path with a max_grad_norm no gradient reaches, so it changes nothing
     from torch.distributed.fsdp import fully_shard
 
     torch.manual_seed(0)
@@ -151,9 +140,7 @@ def test_unused_branch_matches_standard_fsdp2(case, clip):
     assert len(results) == 1 and "error" not in results[0], results
     r = results[0]
     print("UNUSED_VOTE", case, clip, r)
-    assert (
-        r["skipped"] > 0 or case == "one_rank"
-    ), r  # the vote really dropped a zero-filled gradient
+    assert r["skipped"] > 0 or case == "one_rank", r
     assert r["in_backward_steps"] == r["standard_steps"], r
     bad = {n: d for n, d in r["diff"].items() if d > 1e-6}
     assert not bad, r
@@ -303,9 +290,7 @@ def _sft(tmp_path, mode, family):
 
 @pytest.mark.parametrize("family", ["mixtral", "qwen3_moe"])
 def test_sft_trainer_unused_experts(tmp_path, family):
-    # mixtral: transformers' loop runs only the experts that got tokens, so the others get no gradient and are
-    # zero-filled. qwen3_moe: Unsloth's own forward runs every expert (an empty one gets a real zero gradient),
-    # so nothing is zero-filled there and both optimizers step every expert.
+    # mixtral runs only the experts that got tokens (the rest are zero-filled); qwen3_moe runs all, so none are.
     pytest.importorskip("trl")
     pytest.importorskip("transformers")
     std = _sft(tmp_path, "0", family)
@@ -314,7 +299,7 @@ def test_sft_trainer_unused_experts(tmp_path, family):
     ib = _sft(tmp_path, "in_backward", family)
     print("SFT_RESULTS", json.dumps({"std": std, "ib": ib}))
     assert std["wrapper"] is None and ib["wrapper"] == "InBackwardOptimizer", (std, ib)
-    assert ib["hook_steps"] > 0, ib  # stepped inside backward
+    assert ib["hook_steps"] > 0, ib
     assert (ib["fills"] > 0) == (family == "mixtral"), ib
     w_std, w_ib = (
         torch.load(tmp_path / "weights_0.pt"),
@@ -332,7 +317,7 @@ def test_sft_trainer_unused_experts(tmp_path, family):
     )
     never = [n for n in std["steps"] if any(f".experts.{e}." in n for e in (4, 5, 6, 7))]
     assert never
-    if family == "mixtral":  # never routed to: standard FSDP2 AdamW never steps them
+    if family == "mixtral":
         assert all(std["steps"][n] is None for n in never), std["steps"]
     bad_steps = {
         n: (std["steps"][n], ib["steps"][n])

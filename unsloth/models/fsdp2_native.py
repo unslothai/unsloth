@@ -2002,10 +2002,7 @@ def _vote_pgs(group):
 
 
 def _take_unused_pending(params):
-    """Consume pending unused-grad vote entries for `params` (used by InBackwardOptimizer before
-    stepping a batch inside backward). Returns (flags, local_unused) where `flags` has 1.0 (keep)
-    or 0.0 (locally zero-filled with no prior grad) per param, or (None, False) when voting is
-    disabled or none of `params` are tracked."""
+    """Pop unused-grad votes of `params`: flags (0.0 = unused here, else 1.0), local_unused; (None, False) if none."""
     if not _UNUSED_PENDING or not _unused_vote_enabled():
         return None, False
     by_param = {}

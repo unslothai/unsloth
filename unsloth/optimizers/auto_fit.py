@@ -868,9 +868,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             )
             previous = prev_vec.sum() if prev_vec is not None else None
             if self._fsdp:
-                # Native FSDP2 zero-fills a weight this rank did not use and drops that gradient at the end of
-                # backward when no rank used it (_finish_unused_vote), but this batch steps before then: vote here,
-                # in the same all-reduce, so a weight no rank used is skipped as by optimizer.step().
+                # This batch steps before _finish_unused_vote (end of backward), so vote here.
                 fsdp2 = sys.modules.get("unsloth.models.fsdp2_native")
                 take = getattr(fsdp2, "_take_unused_pending", None)
                 flags, local_unused = take(group) if callable(take) else (None, False)
