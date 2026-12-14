@@ -7,16 +7,25 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
 export const CREATE_IMAGE_STORAGE_KEY = "unsloth_create_image_mode";
 
+export function generatorName(repoId: string, filename?: string | null): string {
+  return filename ? `${repoId}:${filename}` : repoId;
+}
+
 export interface CreateImageState {
   enabled: boolean;
+  /** The picked model as a local chat's image_generator names it: `repo` or `repo:file.gguf`. */
+  generator: string | null;
   setEnabled: (enabled: boolean) => void;
+  setGenerator: (generator: string | null) => void;
 }
 
 export const useCreateImageStore = create<CreateImageState>()(
   persist(
     (set) => ({
       enabled: false,
+      generator: null,
       setEnabled: (enabled) => set({ enabled }),
+      setGenerator: (generator) => set({ generator }),
     }),
     { name: CREATE_IMAGE_STORAGE_KEY, version: 1 },
   ),
