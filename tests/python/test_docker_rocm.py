@@ -1049,6 +1049,11 @@ class TestRocmEntrypoint:
         assert newest("v0.1.99-beta") == (0, "newest=false")
         assert newest("") == (0, "newest=false")
         assert newest("v0.1.930-beta", GIT_FAIL = "1")[0] != 0
+        (fake / "git").write_text(
+            "#!/bin/sh\nprintf 'a\\trefs/tags/v0.1.930\\nb\\trefs/tags/v0.1.930-beta\\n'\n"
+        )
+        assert newest("v0.1.930") == (0, "newest=true")
+        assert newest("v0.1.930-beta") == (0, "newest=false")
 
     def test_the_workflow_accepts_a_gfx906_dispatch(self):
         """Dockerfile.rocm relies on ROCM_GFX=gfx906 to leave out bitsandbytes, so the

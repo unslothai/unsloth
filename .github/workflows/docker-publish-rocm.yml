@@ -287,7 +287,8 @@ jobs:
                   echo "::error::unslothai/unsloth unreachable; cannot tell whether ${TAG_NAME} is the newest release"
                   exit 1
               fi
-              TOP="$(printf '%s\n' "$LS_OUT" | sed 's#.*refs/tags/##' | sort -V | tail -n 1)"
+              # "-" -> "~" so sort -V ranks a prerelease below its final, as SemVer does.
+              TOP="$(printf '%s\n' "$LS_OUT" | sed -e 's#.*refs/tags/##' -e 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')"
               [ "$TOP" = "$TAG_NAME" ] && NEWEST=true
               echo "newest v* tag: ${TOP}"
           fi
@@ -415,7 +416,8 @@ jobs:
                   echo "::error::unslothai/unsloth unreachable; cannot tell whether ${TAG_NAME} is the newest release"
                   exit 1
               fi
-              TOP="$(printf '%s\n' "$LS_OUT" | sed 's#.*refs/tags/##' | sort -V | tail -n 1)"
+              # "-" -> "~" so sort -V ranks a prerelease below its final, as SemVer does.
+              TOP="$(printf '%s\n' "$LS_OUT" | sed -e 's#.*refs/tags/##' -e 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')"
               [ "$TOP" = "$TAG_NAME" ] && NEWEST=true
               echo "newest v* tag: ${TOP}"
           fi
