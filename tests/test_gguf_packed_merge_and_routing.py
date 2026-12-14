@@ -85,8 +85,6 @@ def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
 
 @pytest.mark.parametrize("unload", ("merge_and_unload", "merge_adapter_then_unload"))
 def test_a_second_lora_after_unload_keeps_the_merged_weights(unload):
-    # Unloaded, the merge is the model's weight: the GGUF blocks kept for unmerge must go, or a second LoRA on the
-    # merged Linear reads them as its base and its export / unmerge silently drop the first adapter.
     peft = pytest.importorskip("peft")
     block = _Block()
     base = block.q.dequantize_weight(torch.float32)

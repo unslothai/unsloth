@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Packed GGUF MoE: a merged export after merge_adapter() on expert LoRA (target_parameters) adds the delta once."""
 
 import numpy as np
 import pytest
@@ -157,7 +156,6 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
         for name, p in lora.named_parameters():
             if "lora_" in name:
                 p.normal_(0, 0.1)
-    # The reference merge: the adapter delta on the dequantized base, once (what merge_adapter() holds in memory).
     lora.merge_adapter()
     live = lora.get_base_model().get_submodule(_EXPERTS)
     while hasattr(live, "base_layer"):
@@ -166,9 +164,7 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
         n: getattr(live, n).detach().float().clone() if n in targets else bases[n] for n in bases
     }
     for n in targets:
-        assert not torch.allclose(
-            want[n], bases[n], atol = 1e-4
-        ), n  # the merge really wrote the delta in
+        assert not torch.allclose(want[n], bases[n], atol = 1e-4), n
     assert gp.is_gguf_packed_model(lora)
     out = tmp_path / "out"
     unsloth_generic_save(lora, None, str(out), save_method = "merged_16bit", dtype = torch.float32)
@@ -178,7 +174,6 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
     for n in ("gate_up_proj", "down_proj"):
         key = f"{_EXPERTS}.{n}"
         if key not in saved:
-            # Per-expert layout: rebuild the stacked view the model holds.
             pytest.fail(f"{key} not in export: {sorted(k for k in saved if 'experts' in k)[:8]}")
         got = saved[key].float()
         err = (got - want[n]).abs().max().item()

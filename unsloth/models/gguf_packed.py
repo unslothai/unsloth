@@ -5913,8 +5913,7 @@ def _merge_densified_bases(model):
 
 
 def _merge_densified_expert_params(model):
-    """{(id(experts), name): GGUF expert stack} of the stacks a PEFT ParamWrapper merge (merge_adapter) replaced by
-    their dense base + delta while the wrapper is still there; the zoo merge keeps the packed stack beside it."""
+    """{(id(experts), name): GGUF expert stack} for stacks merge_adapter() densified under a live ParamWrapper."""
     found = {}
     for module in model.modules():
         stashed = module.__dict__.get("_unsloth_mxfp4_packed")
@@ -5991,8 +5990,7 @@ def patch_peft_for_gguf_packed_linears():
         @functools.wraps(original_unload)
         def _unload_and_optionally_merge(self, *args, **kwargs):
             model = original_unload(self, *args, **kwargs)
-            # Unloaded, a merge is permanent: the GGUF blocks kept for unmerge would stay pinned, and a later LoRA
-            # on this Linear would read them as its base (exports and unmerge would drop the merged weights).
+            # Unloaded, the merge is permanent: drop the kept GGUF blocks, or a later LoRA reads them as its base.
             for module in model.modules():
                 module.__dict__.pop(_GGUF_PACKED_STATE, None)
             return model
@@ -6183,7 +6181,7 @@ def _base_state_items_of(base, dtype, resident):
             # merge_adapter() densified this base in place: the merge adds the adapter itself, so write the base.
             value = _unmerged_packed_weight(owner, dtype)
         elif (id(owner), leaf) in densified_experts:
-            # Likewise for an expert stack: the merge adds the expert adapter itself, so write the packed base.
+            # Expert stack: the merge adds the expert delta itself, so write the dequantized base.
             value = densified_experts[(id(owner), leaf)].dequantize(dtype = dtype)
         elif getattr(tensor, "packed_format", None) == "gguf":
             value = tensor.dequantize(dtype = dtype)
