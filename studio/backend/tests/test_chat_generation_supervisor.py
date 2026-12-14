@@ -221,6 +221,26 @@ async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers
     assert leftover is None or leftover.done
 
 
+@pytest.mark.asyncio
+async def test_a_public_checkpoint_preview_is_never_resumable(monkeypatch):
+    observed = []
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+        observed.append(cancel_on_disconnect)
+        return "response"
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    payload = ChatCompletionRequest(model = "local", messages = [{"role": "user", "content": "Hi"}])
+    request = SimpleNamespace(
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "b" * 32},
+        scope = {"path": "/p/some-checkpoint/v1/chat/completions"},
+    )
+    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
+    # A visitor's drop still cancels, and no detached reply can claim the previewed model.
+    assert observed == [True]
+    assert "b" * 32 not in inference.resumable_streams._STREAMS
+
+
 @pytest.mark.parametrize(
     "is_mlx,durable_run,generation_run_id,completion_tokens,expected",
     [

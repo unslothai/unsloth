@@ -36274,6 +36274,12 @@ def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> 
     """A Studio UI stream the tab can reattach to; the events header is client-set, so API keys never qualify."""
     if collect or not _ui_stream_events_enabled(request) or current_account().via_api_key:
         return None
+    # A public checkpoint preview is not a Studio turn: its visitor's drop still cancels, and its
+    # reply must not claim the model the way a Studio chat does.
+    from core.inference.llama_keepwarm import _is_preview_path
+
+    if _is_preview_path(getattr(request, "scope", {}).get("path") or ""):
+        return None
     stream_id = request.headers.get(RESUMABLE_STREAM_HEADER)
     if not resumable_streams.reserve(stream_id, (current_account_id(), subject)):
         return None
