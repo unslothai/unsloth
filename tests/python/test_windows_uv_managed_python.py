@@ -44,14 +44,14 @@ if ($args[0] -eq 'python' -and $args[1] -eq 'install') {
 }
 if ($args[0] -eq 'python' -and $args[1] -eq 'find') {
     if ($env:FAKE_UV_FIND_ERROR -and -not (Select-String -LiteralPath $env:FAKE_UV_LOG -Pattern "--reinstall --no-bin --no-registry $env:FAKE_UV_FIXED_BY" -SimpleMatch -Quiet)) {
-        # Windows PowerShell 5.1 captures a nested native's stderr only when redirected here.
-        & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ["FAKE_UV_FIND_ERROR"], file=sys.stderr)' 2>&1 | Write-Output
+        # Single quotes: Windows PowerShell 5.1 drops embedded double quotes from native arguments.
+        & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ[''FAKE_UV_FIND_ERROR''], file=sys.stderr)'
         exit 2
     }
     if ($facts -and $facts.PSObject.Properties.Name -contains $key) {
         Set-Content -LiteralPath $env:FAKE_PY_FACTS_FILE -Value $facts.$key
         Write-Output $env:FAKE_PY
-        if ($env:FAKE_UV_STDERR) { & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ["FAKE_UV_STDERR"], file=sys.stderr)' }
+        if ($env:FAKE_UV_STDERR) { & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ[''FAKE_UV_STDERR''], file=sys.stderr)' }
         exit 0
     }
     exit 2
