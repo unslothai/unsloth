@@ -182,7 +182,7 @@ def _run(case, world = 2):
             results.append(torch.load(path, weights_only = False))
     for res in results:
         if "skip" in res:
-            pytest.skip(res["skip"])
+            pytest.skip(reason = f"a rank could not import this checkout's unsloth: {res['skip']}")
         assert "fatal" not in res, res.get("fatal")
     return results
 

@@ -53,7 +53,7 @@ def refuse_peft_unload(
     for level in _levels(model):
         for name in _NAMES:
             current = getattr(level, name, None)
-            # Already guarded here, or by pipeline parallel (its own override, set first): keep it.
+            # An instance override is already there (this guard, or another Unsloth refusal): keep it.
             if not callable(current) or name in level.__dict__:
                 continue
             level.__dict__[name] = _refused(level, name, layout, allowed, advice)
