@@ -2307,7 +2307,7 @@ function newResumeWindow(): ResumeWindow {
   };
 }
 
-/** Reader for the rest of a dropped stream, "ended" once the server confirms nothing is left, else null. */
+/** Reader for the rest of a dropped stream, "ended" once the server confirms it was read to its end, else null. */
 async function resumeChatStream(
   streamId: string,
   offset: number,
@@ -2340,7 +2340,9 @@ async function resumeChatStream(
       // Stop keeps aborting the body read through `forward`; only the deadline timer ends here.
       if (response.ok && response.body) return response.body.getReader();
       signal.removeEventListener("abort", forward);
-      if (response.status === 404 && !notYetReserved) return "ended";
+      if (response.status === 204) return "ended";
+      // Expired or evicted: whatever was left unread is lost.
+      if (response.status === 404 && !notYetReserved) return null;
     } catch (error) {
       signal.removeEventListener("abort", forward);
       if (signal.aborted) throw error;

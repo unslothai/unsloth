@@ -37,6 +37,8 @@ _EVICTED_FRAME = (
 )
 _FAILED_FRAME = b'\n\ndata: {"error": {"message": "Generation failed. Please retry."}}\n\n'
 _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
+# A reply read to its end, which the route tells apart from one it no longer has (expired, evicted).
+ENDED = object()
 
 
 class _Stream:
@@ -298,15 +300,14 @@ def wrap(
     return response
 
 
-def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[AsyncIterator[bytes]]:
+def resume(stream_id: str, owner: tuple[str, str], offset: int):
     """Also follows a reservation not yet producing, for a tab that lost the first response."""
     _sweep()
     stream = _STREAMS.get(stream_id)
     if stream is None or stream.owner != owner or offset > stream.end:
         return None
-    # Finished with nothing left: a 404 tells the tab the reply really ended there.
     if stream.done and offset == stream.end:
-        return None
+        return ENDED
     return _follow(stream, offset)
 
 

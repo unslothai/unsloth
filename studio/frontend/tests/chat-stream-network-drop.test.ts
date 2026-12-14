@@ -395,10 +395,19 @@ test("a tool round cut while recovery never hears back fails the turn and stops 
   assert.deepEqual(deletes, [STREAM_ID]);
 });
 
+test("a tool round whose stream expired before the reattach reads as interrupted, not finished", async () => {
+  const toolRound = 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+  nextResponse = (url) =>
+    url.includes("/resume/") ? new Response(null, { status: 404 }) : sse(FIRST + toolRound);
+  deletes.length = 0;
+  await assert.rejects(drainResumable(), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 test("a reply that ends on finish_reason without [DONE] completes once the server has nothing more", async () => {
   const last = 'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}\n\n';
   nextResponse = (url) =>
-    url.includes("/resume/") ? new Response(null, { status: 404 }) : sse(FIRST + last);
+    url.includes("/resume/") ? new Response(null, { status: 204 }) : sse(FIRST + last);
   deletes.length = 0;
   assert.equal(await drainResumable(), "Hello");
   assert.deepEqual(deletes, []);

@@ -426,7 +426,7 @@ def untrack_current_media_request(scope) -> None:
     media_keepwarm.end_request(owner, counted = False)
 
 
-# The request's in-flight count moved to a background reservation; its completion still claims the slot.
+# The request's in-flight count and slot claim moved to a background producer.
 _COUNT_TRANSFERRED_SCOPE_KEY = "_unsloth_keepwarm_count_transferred"
 
 
@@ -871,6 +871,8 @@ class LlamaKeepWarmMiddleware:
                 and not path.endswith(_NON_LLM_SLOT_SUFFIXES)
                 and not scope.get(_RESPONSE_FAILED_SCOPE_KEY)
                 and not scope.get(_UNTRACKED_SCOPE_KEY)
+                # Claimed by the producer that took the count over, possibly long before this ends.
+                and not scope.get(_COUNT_TRANSFERRED_SCOPE_KEY)
             ):
                 _claim_non_preview_slot()
             # Balance note_admitted_inference in the finally so no exit path leaks it; before the early returns.

@@ -59,8 +59,32 @@ def test_generation_outlives_its_connection_and_resumes_from_offset():
     first, rest, log = asyncio.run(run())
     assert first + rest == b"data: a\n\ndata: b\n\ndata: [DONE]\n\n"
     # Finished with nothing left reads as gone, so a tab stops retrying.
-    assert resumable_streams.resume(_id("c"), OWNER, len(first + rest)) is None
+    assert resumable_streams.resume(_id("c"), OWNER, len(first + rest)) is resumable_streams.ENDED
     assert log == ["finished", "closed"]
+
+
+def test_the_resume_route_tells_a_reply_read_to_its_end_from_one_it_no_longer_has(monkeypatch):
+    from fastapi import HTTPException
+
+    import routes.inference as inference
+
+    monkeypatch.setattr(inference, "current_account_id", lambda: OWNER[0])
+
+    async def run():
+        sid = _id("b")
+        assert resumable_streams.reserve(sid, OWNER)
+        stream = resumable_streams._STREAMS[sid]
+        _attach(sid, _reply(["data: x\n\n"], []))
+        await stream.task
+        ended = await inference.resume_chat_completions(sid, stream.end, OWNER[1])
+        try:
+            await inference.resume_chat_completions(_id("z"), 0, OWNER[1])
+        except HTTPException as exc:
+            return ended.status_code, exc.status_code
+
+    # 204: read to its end. 404: expired or evicted, so a tool round's earlier finish_reason
+    # cannot pass for the end of the turn.
+    assert asyncio.run(run()) == (204, 404)
 
 
 def test_resume_is_scoped_to_its_owner_and_known_bytes():
@@ -318,7 +342,7 @@ def test_an_attached_generation_is_counted_once_and_stays_counted_for_its_tools(
     assert seen == [True]
 
 
-def test_transferred_request_still_claims_the_model_slot(monkeypatch):
+def test_a_transferred_request_leaves_the_slot_claim_to_its_producer(monkeypatch):
     from core.inference import llama_keepwarm
 
     claims = []
@@ -338,7 +362,8 @@ def test_transferred_request_still_claims_the_model_slot(monkeypatch):
     before = (llama_keepwarm._pending, llama_keepwarm._inflight)
     scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions"}
     asyncio.run(llama_keepwarm.LlamaKeepWarmMiddleware(app)(scope, _receive, _send))
-    assert claims == [1]
+    # A follower draining after the producer claimed must not claim again over a preview since.
+    assert claims == []
     assert (llama_keepwarm._pending, llama_keepwarm._inflight) == before
 
 

@@ -36307,6 +36307,9 @@ async def resume_chat_completions(
     body = resumable_streams.resume(stream_id, (current_account_id(), current_subject), offset)
     if body is None:
         raise HTTPException(status_code = 404, detail = "Chat stream not found")
+    # Read to its end; a 404 (expired or evicted) instead leaves the turn interrupted.
+    if body is resumable_streams.ENDED:
+        return Response(status_code = 204)
     return StreamingResponse(
         body,
         media_type = "text/event-stream",
