@@ -243,3 +243,12 @@ def test_finished_replies_expire_without_another_turn(monkeypatch):
 
     kept, resumed = asyncio.run(run())
     assert not kept and resumed is None
+
+
+def test_a_stop_that_beats_its_post_keeps_that_post_cancellable(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_STOPPED_EARLY", {})
+    sid = _id("u")
+    assert not resumable_streams.cancel(sid, OWNER)
+    assert not resumable_streams.reserve(sid, OWNER)
+    assert resumable_streams.reserve(_id("v"), OWNER)
+    resumable_streams.release(_id("v"))

@@ -60,6 +60,8 @@ class _Stream:
 
 
 _STREAMS: dict[str, _Stream] = {}
+# Stops for ids not reserved yet (the POST still queued): that POST then keeps cancel-on-disconnect.
+_STOPPED_EARLY: dict[str, tuple[tuple[str, str], float]] = {}
 
 
 def valid_id(stream_id: object) -> bool:
@@ -68,6 +70,9 @@ def valid_id(stream_id: object) -> bool:
 
 def _sweep() -> None:
     cutoff = time.monotonic() - _KEEP_AFTER_DONE_S
+    for stream_id, (_, stopped_at) in list(_STOPPED_EARLY.items()):
+        if stopped_at < cutoff:
+            del _STOPPED_EARLY[stream_id]
     finished = sorted(
         (stream.finished_at, stream_id) for stream_id, stream in _STREAMS.items() if stream.done
     )
@@ -82,7 +87,9 @@ def reserve(stream_id: object, owner: tuple[str, str]) -> bool:
     if not valid_id(stream_id):
         return False
     _sweep()
-    if stream_id in _STREAMS or sum(not s.done for s in _STREAMS.values()) >= _MAX_LIVE:
+    if stream_id in _STREAMS or stream_id in _STOPPED_EARLY:
+        return False
+    if sum(not s.done for s in _STREAMS.values()) >= _MAX_LIVE:
         return False
     _STREAMS[stream_id] = _Stream(owner)
     return True
@@ -178,7 +185,11 @@ def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[Asyn
 def cancel(stream_id: str, owner: tuple[str, str]) -> bool:
     """Explicit Stop: with logout, the only way to end a reply its tab dropped."""
     stream = _STREAMS.get(stream_id)
-    if stream is None or stream.owner != owner:
+    if stream is None:
+        if valid_id(stream_id) and len(_STOPPED_EARLY) < _MAX_KEPT:
+            _STOPPED_EARLY[stream_id] = (owner, time.monotonic())
+        return False
+    if stream.owner != owner:
         return False
     stream.cancel()
     return True
