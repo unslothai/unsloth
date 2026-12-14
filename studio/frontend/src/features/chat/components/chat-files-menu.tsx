@@ -258,6 +258,7 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
+      sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
       code: await blob.text(),
