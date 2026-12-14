@@ -4514,6 +4514,15 @@ def _auto_scheme_by_fit(
     )
 
 
+def _rocm_fp8_capable(dev: Any) -> bool:
+    """torchao's fp8 dynamic activation config runs on MI300-class ROCm cards (gfx94x / gfx95x report 9.4 / 9.5)."""
+    import torch
+    try:
+        return (9, 4) <= tuple(torch.cuda.get_device_capability(dev)) < (10, 0)
+    except Exception:
+        return False
+
+
 def resolve_dit_scheme(
     requested: Optional[str],
     *,
@@ -4561,9 +4570,14 @@ def resolve_dit_scheme(
     if req == "fp8":
         from core._torchao_stub import torch_is_rocm
 
-        if torch_is_rocm():
-            return "int8", "fp8 is not supported on ROCm: int8 instead"
+        if torch_is_rocm() and not _rocm_fp8_capable(dev):
+            return (
+                "int8",
+                "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer): int8 instead",
+            )
         cap = torch.cuda.get_device_capability(dev)
+        if torch_is_rocm():
+            return "fp8", "fp8 requested"
         if tuple(cap) < (8, 9):
             return (
                 "int8",
@@ -4823,8 +4837,9 @@ def explicit_scheme_refusal(
     if scheme == "fp8" and dev.type == "cuda":
         from core._torchao_stub import torch_is_rocm
         if torch_is_rocm():
-            return "fp8 is not supported on ROCm; int8 or bf16 runs here"
-        if torch.cuda.is_available():
+            if not _rocm_fp8_capable(dev):
+                return "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer); int8 or bf16 runs here"
+        elif torch.cuda.is_available():
             cap = tuple(torch.cuda.get_device_capability(dev))
             if cap < (8, 9):
                 return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
