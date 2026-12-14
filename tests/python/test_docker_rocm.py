@@ -1497,7 +1497,9 @@ class TestRocm10:
         "arch, hint",
         [
             ("gfx906", "ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906"),
-            ("gfx900", "Use the ROCm 7 image: bash docker/build.sh --rocm"),
+            ("gfx940", "Use the ROCm 7 image: bash docker/build.sh --rocm"),
+            ("gfx900", "No prebuilt ROCm 7 wheels carry gfx900 either"),
+            ("gfx803", "No prebuilt ROCm 7 wheels carry gfx803 either"),
         ],
     )
     def test_an_arch_whl_next_lacks_is_not_told_to_rebuild_on_rocm10(self, tmp_path, arch, hint):
@@ -1513,6 +1515,8 @@ class TestRocm10:
         assert rc == 0 and ran, err
         assert f"no device kernels for {arch}" in err and hint in err, err
         assert f"ROCM_GFX={arch} bash docker/build.sh" not in err, err
+        if arch != "gfx940":
+            assert "Use the ROCm 7 image" not in err, err
 
     def test_a_rocm7_image_keeps_its_advice(self, tmp_path):
         rc, ran, err = _entrypoint(tmp_path, python_body = self._fake_torch(tmp_path, "gfx1201"))
