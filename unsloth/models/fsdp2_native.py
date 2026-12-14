@@ -2001,6 +2001,32 @@ def _vote_pgs(group):
     return [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
 
 
+def _take_unused_pending(params):
+    """Pop unused-grad votes of `params`: flags (0.0 = unused here, else 1.0), local_unused; (None, False) if none."""
+    if not _UNUSED_PENDING or not _unused_vote_enabled():
+        return None, False
+    by_param = {}
+    for key, entry in _UNUSED_PENDING.items():
+        sharded = getattr(entry[1], "sharded_param", None)
+        if sharded is not None:
+            by_param[id(sharded)] = key
+    matched = [by_param.get(id(p)) for p in params]
+    if not any(k is not None for k in matched):
+        return None, False
+    flags = []
+    local_unused = False
+    for key in matched:
+        if key is None:
+            flags.append(1.0)
+            continue
+        _, _, used, filled, was_none = _UNUSED_PENDING.pop(key)
+        keep = bool(used or not filled or not was_none)
+        flags.append(1.0 if keep else 0.0)
+        if not keep:
+            local_unused = True
+    return flags, local_unused
+
+
 def _finish_unused_vote():
     """Drop the zero-filled grad of params no data-parallel rank used; a grad accumulated before backward stays."""
     if not _UNUSED_PENDING:
