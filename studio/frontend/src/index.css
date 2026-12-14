@@ -4193,8 +4193,8 @@ html[data-chat-font] .aui-root {
 		border-radius: 9999px;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
-		/* The composer's colour, a hair lifted: one layer up from the panel (53 read as out of place). */
-		background-color: color-mix(in srgb, var(--card) 97%, white) !important;
+		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
+		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
 		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
