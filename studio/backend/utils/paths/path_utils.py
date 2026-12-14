@@ -173,6 +173,10 @@ def host_normalize_path(path: str) -> str:
     return path
 
 
+def _raise_oserror(error: OSError) -> None:
+    raise error
+
+
 def is_unfinished_hf_local_dir(path: str) -> bool:
     """Whether a bare owner/name only names a folder an `hf download --local-dir owner/name` left
     without a single finished file (a cancelled download): then the id means the Hub repo."""
@@ -185,11 +189,12 @@ def is_unfinished_hf_local_dir(path: str) -> bool:
         or os.path.isabs(path)
     ):
         return False
-    root = Path(path)
     try:
-        if not (root / ".cache" / "huggingface").is_dir():
+        if not os.path.isdir(os.path.join(path, ".cache", "huggingface")):
             return False
-        for current, dirs, files in os.walk(root):
+        root = Path(path)
+        # An unreadable subfolder may hold a finished file: keep the folder local then.
+        for current, dirs, files in os.walk(root, onerror = _raise_oserror):
             if files:
                 return False
             if Path(current) == root:

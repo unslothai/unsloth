@@ -8,6 +8,7 @@ folder; cancelled, it holds only `.cache/huggingface/download/*.incomplete` file
 """
 
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -134,3 +135,21 @@ def test_only_a_folder_hf_left_without_a_finished_file_is_skipped(tmp_path, monk
     nested = _cancelled_local_dir_download(tmp_path, "org/a/b")
     assert nested.is_dir()
     assert is_unfinished_hf_local_dir("org/a/b") is False
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason = "needs a non-root POSIX user"
+)
+def test_an_unreadable_subfolder_keeps_the_folder_local(tmp_path, monkeypatch):
+    from utils.paths import is_unfinished_hf_local_dir
+
+    monkeypatch.chdir(tmp_path)
+    folder = _cancelled_local_dir_download(tmp_path)
+    locked = folder / "UD-Q4_K_XL"
+    locked.mkdir()
+    (locked / "model-UD-Q4_K_XL.gguf").write_bytes(b"GGUF")
+    locked.chmod(0o300)
+    try:
+        assert is_unfinished_hf_local_dir(REPO) is False
+    finally:
+        locked.chmod(0o700)
