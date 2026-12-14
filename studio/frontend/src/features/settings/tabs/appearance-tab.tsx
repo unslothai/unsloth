@@ -189,13 +189,16 @@ export function AppearanceTab() {
   }, [consumeScrollTarget, scrollTarget]);
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.appearance.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.appearance.description")}
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.appearance.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.appearance.description")}
+          </p>
+        </div>
+        <ResetCustomizationButton />
       </header>
 
       <SettingsSection title={t("settings.appearance.theme.title")}>
@@ -349,10 +352,6 @@ export function AppearanceTab() {
             <SidebarMenuCustomizer />
           </div>
         </SettingsSection>
-      </div>
-
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <ResetCustomizationButton />
       </div>
     </div>
   );

@@ -6,10 +6,10 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Share01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { type TranslationKey, useT } from "@/i18n";
 import type { ModelPickTarget } from "../components/model-selector/types";
 import type { PerModelConfig } from "../model-config/per-model-config";
 import {
-  SHARED_CONFIG_FIELDS,
   SHARED_CONFIG_KEYS,
   formatSharedConfigValue,
 } from "./fields";
@@ -38,6 +38,7 @@ export function SharedRunConfigActions({
   className: string;
   onImport: (imported: RunConfigImport) => void;
 }) {
+  const t = useT();
   const [sharing, setSharing] = useState(false);
   const pending = useSyncExternalStore(
     runConfigInbox.subscribe,
@@ -62,8 +63,8 @@ export function SharedRunConfigActions({
         size="icon-sm"
         variant="outline"
         className={className}
-        aria-label="Share"
-        title="Share"
+        aria-label={t("modelConfigPage.sharedConfig.share")}
+        title={t("modelConfigPage.sharedConfig.share")}
         disabled={!ready || disabled}
         onClick={() => setSharing(true)}
       >
@@ -84,36 +85,43 @@ export function SharedRunConfigActions({
   );
 }
 
-function reviewTitle(changed: boolean, model?: string, ggufVariant?: string) {
+function reviewTitle(
+  changed: boolean,
+  model?: string,
+  ggufVariant?: string,
+): TranslationKey {
   if (changed) {
-    return "Settings changed by link";
+    return "modelConfigPage.sharedConfig.changedByLink";
   }
   if (model) {
-    return "Model selected by link";
+    return "modelConfigPage.sharedConfig.modelByLink";
   }
   return ggufVariant
-    ? "GGUF variant selected by link"
-    : "Link settings already match this editor";
+    ? "modelConfigPage.sharedConfig.variantByLink"
+    : "modelConfigPage.sharedConfig.alreadyMatches";
 }
 
-function downloadNote(model?: string, ggufVariant?: string) {
+function downloadNote(model?: string, ggufVariant?: string): TranslationKey | null {
   if (model) {
-    return "If the model isn’t on this device, loading downloads it from Hugging Face.";
+    return "modelConfigPage.sharedConfig.downloadModel";
   }
   return ggufVariant
-    ? "If this variant isn’t on this device, loading downloads it."
+    ? "modelConfigPage.sharedConfig.downloadVariant"
     : null;
 }
 
-function savedSettingsNote(remember: boolean, hasSavedSettings: boolean) {
+function savedSettingsNote(
+  remember: boolean,
+  hasSavedSettings: boolean,
+): TranslationKey {
   if (remember) {
     return hasSavedSettings
-      ? "Loading replaces your saved settings for this model. Close without loading to keep them."
-      : "Loading saves these settings for this model.";
+      ? "modelConfigPage.sharedConfig.loadingReplaces"
+      : "modelConfigPage.sharedConfig.loadingSaves";
   }
   return hasSavedSettings
-    ? "Loading clears your saved settings for this model. Close without loading to keep them."
-    : "To keep these settings for next time, tick “Remember for this model”.";
+    ? "modelConfigPage.sharedConfig.loadingClears"
+    : "modelConfigPage.sharedConfig.tickRemember";
 }
 
 export function SharedRunConfigReview({
@@ -129,6 +137,7 @@ export function SharedRunConfigReview({
   remember?: boolean;
   hasSavedSettings?: boolean;
 }) {
+  const t = useT();
   if (!imported) {
     return null;
   }
@@ -148,7 +157,7 @@ export function SharedRunConfigReview({
       <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background [&::-webkit-details-marker]:hidden">
         <span className="flex min-h-8 min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground">
-            {reviewTitle(keys.length > 0, model, ggufVariant)}
+            {t(reviewTitle(keys.length > 0, model, ggufVariant))}
           </span>
           {keys.length > 0 && (
             <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium tabular-nums text-muted-foreground dark:bg-muted">
@@ -176,16 +185,17 @@ export function SharedRunConfigReview({
                 className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-0.5"
               >
                 <dt className="text-ui-12 text-muted-foreground">
-                  {SHARED_CONFIG_FIELDS[key].label}
+                  {t(`modelConfigPage.sharedConfig.fields.${key}` as const)}
                 </dt>
                 <dd className="min-w-0 whitespace-pre-wrap text-right text-ui-12 text-foreground [overflow-wrap:anywhere]">
-                  {formatSharedConfigValue(key, currentConfig)}
+                  {formatSharedConfigValue(key, currentConfig, t)}
                 </dd>
                 {JSON.stringify(config[key]) !==
                   JSON.stringify(currentConfig[key]) && (
                   <dd className="col-span-2 min-w-0 whitespace-pre-wrap text-ui-11 leading-relaxed text-muted-foreground/80 [overflow-wrap:anywhere]">
-                    Requested {formatSharedConfigValue(key, config)}, adjusted
-                    for this device or model.
+                    {t("modelConfigPage.sharedConfig.requested", {
+                      value: formatSharedConfigValue(key, config, t),
+                    })}
                   </dd>
                 )}
               </div>
@@ -193,8 +203,8 @@ export function SharedRunConfigReview({
           </dl>
         )}
         <div className="space-y-1 text-pretty text-ui-12 leading-relaxed text-muted-foreground">
-          {download && <p>{download}</p>}
-          <p>{savedSettingsNote(remember, hasSavedSettings)}</p>
+          {download && <p>{t(download)}</p>}
+          <p>{t(savedSettingsNote(remember, hasSavedSettings))}</p>
         </div>
       </div>
     </details>

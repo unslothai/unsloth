@@ -15,6 +15,16 @@ logger = get_logger(__name__)
 
 REMOTE_ACCESS_AUTO_START_KEY = "remote_access_auto_start"
 DEFAULT_REMOTE_ACCESS_AUTO_START = False
+REMOTE_ACCESS_ALLOW_TOOLS_KEY = "remote_access_allow_tools"
+REMOTE_ACCESS_ALLOW_MCP_KEY = "remote_access_allow_mcp"
+# Off unless the owner turns them on: a public URL runs no tool calls or local-command MCP servers by default.
+_REMOTE_ACCESS_ALLOW_KEYS = {
+    "tools": REMOTE_ACCESS_ALLOW_TOOLS_KEY,
+    "mcp": REMOTE_ACCESS_ALLOW_MCP_KEY,
+}
+# Read on every request while a tunnel is up, so each choice is read once and kept; None = not read yet.
+_allow_cache: dict[str, bool | None] = {"tools": None, "mcp": None}
+_allow_lock = threading.Lock()
 # Longest a Stop waits for a live start worker to claim settings ownership.
 _STOP_OWNERSHIP_WAIT = 5.0
 
@@ -137,6 +147,45 @@ def set_remote_access_auto_start(enabled: bool) -> bool:
     return enabled
 
 
+def _remote_access_allows(kind: str) -> bool:
+    with _allow_lock:
+        cached = _allow_cache[kind]
+        if cached is not None:
+            return cached
+        try:
+            from storage.studio_db import get_app_setting
+            stored = get_app_setting(_REMOTE_ACCESS_ALLOW_KEYS[kind], None)
+        except Exception:
+            # Retry an unreadable setting on the next check.
+            return False
+        allowed = _coerce_bool(stored) is True
+        _allow_cache[kind] = allowed
+        return allowed
+
+
+def remote_access_allows_tools() -> bool:
+    return _remote_access_allows("tools")
+
+
+def remote_access_allows_mcp() -> bool:
+    return _remote_access_allows("mcp")
+
+
+def set_remote_access_allowed(*, tools: bool | None = None, mcp: bool | None = None) -> None:
+    updates = {"tools": tools, "mcp": mcp}
+    for value in updates.values():
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("Remote access permissions must be true or false.")
+    chosen = {k: v for k, v in updates.items() if v is not None}
+    if not chosen:
+        return
+    from storage.studio_db import upsert_app_settings
+
+    with _allow_lock:
+        upsert_app_settings({_REMOTE_ACCESS_ALLOW_KEYS[k]: v for k, v in chosen.items()})
+        _allow_cache.update(chosen)
+
+
 def _admin_password_ready() -> bool:
     try:
         from auth.storage import DEFAULT_ADMIN_USERNAME, requires_password_change
@@ -170,6 +219,7 @@ def _worker_is_current(
 
 def remote_access_status(app_state) -> dict:
     from cloudflare_tunnel import get_studio_tunnel_control_token, get_studio_tunnel_status
+    from state.tool_policy import tool_calls_paused
 
     status = get_studio_tunnel_status()
     current = get_studio_tunnel_control_token()
@@ -216,6 +266,7 @@ def remote_access_status(app_state) -> dict:
         None,
         "cloudflared is unavailable",
         "cloudflared did not produce a URL",
+        "Cloudflare rate limited the request",
         "Cloudflare URL was not reachable",
         "cloudflared did not register a connection",
         "cloudflared exited",
@@ -228,6 +279,9 @@ def remote_access_status(app_state) -> dict:
         "url": status["url"],
         "error": error,
         "auto_start": get_remote_access_auto_start(),
+        "allow_tools": remote_access_allows_tools(),
+        "allow_mcp": remote_access_allows_mcp(),
+        "tool_calls_paused": tool_calls_paused(),
         "available": ready and not is_colab and intent != "disabled",
         "managed_by": owner,
         "can_start": can_start,
@@ -237,6 +291,21 @@ def remote_access_status(app_state) -> dict:
         # Quick tunnels buffer streamed GETs until close (no header fixes it); Unsloth streams use POST.
         "streaming_supported": status["url"] is None,
     }
+
+
+def _settings_tunnel_origin(app_state) -> tuple[int, str]:
+    port = getattr(app_state, "remote_access_port", None)
+    if not isinstance(port, int) or port <= 0:
+        raise RuntimeError("server_port_unavailable")
+    origin_host = getattr(app_state, "server_request_host", None)
+    if not isinstance(origin_host, str) or not origin_host:
+        raise RuntimeError("server_address_unavailable")
+    from utils.studio_tls import loopback_http_port
+
+    # cloudflared dials the origin over plain HTTP, so a TLS launch hands it the loopback self-call listener
+    if loopback_http_port(app_state) is not None:
+        return loopback_http_port(app_state), "127.0.0.1"
+    return port, origin_host
 
 
 def start_remote_access(app_state) -> dict:
@@ -259,17 +328,7 @@ def start_remote_access(app_state) -> dict:
     if not status["can_start"]:
         raise RuntimeError(status["block_reason"] or "operation_in_progress")
 
-    port = getattr(app_state, "remote_access_port", None)
-    if not isinstance(port, int) or port <= 0:
-        raise RuntimeError("server_port_unavailable")
-    origin_host = getattr(app_state, "server_request_host", None)
-    if not isinstance(origin_host, str) or not origin_host:
-        raise RuntimeError("server_address_unavailable")
-    from utils.studio_tls import loopback_http_port
-
-    # cloudflared dials the origin over plain HTTP, so a TLS launch hands it the loopback self-call listener
-    if loopback_http_port(app_state) is not None:
-        port, origin_host = loopback_http_port(app_state), "127.0.0.1"
+    port, origin_host = _settings_tunnel_origin(app_state)
     if get_studio_tunnel_control_token() != admission:
         raise RuntimeError("server_lifecycle_changed")
 
@@ -366,3 +425,24 @@ def maybe_auto_start_remote_access(app_state) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def restart_remote_access(app_state) -> dict:
+    """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
+    from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
+
+    status = remote_access_status(app_state)
+    if status["block_reason"] is not None:
+        raise RuntimeError(status["block_reason"])
+    if not (status["can_stop"] and status["state"] == "online"):
+        raise RuntimeError("not_online")
+    admission = capture_studio_tunnel_start_admission()
+    if admission is None:
+        raise RuntimeError("server_shutting_down")
+    port, origin_host = _settings_tunnel_origin(app_state)
+    _open_remote_access_stop_response_admission()
+    url = handoff_studio_tunnel(port, admission = admission, origin_host = origin_host)
+    if not url:
+        raise RuntimeError(remote_access_status(app_state)["error"] or "restart_failed")
+    logger.info("Secure link access via Cloudflare: %s", url)
+    return remote_access_status(app_state)

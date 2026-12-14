@@ -128,7 +128,6 @@ def refuse_non_finite_tensor(frames: Any) -> None:
 
 
 def _decoded_frames(output: Any) -> Any:
-    """The pixel tensor of a ``vae.decode`` result: a tensor, ``(tensor, ...)`` or a ``DecoderOutput``."""
     if isinstance(output, (tuple, list)):
         return output[0] if output else None
     sample = getattr(output, "sample", None)
@@ -183,8 +182,7 @@ _FRAME_WISE_METHODS = ("postprocess", "_denormalize_conditionally", "denormalize
 
 
 def _frame_wise_prepare(proc: Any, postprocess: Any, frames: Any, kwargs: dict) -> Any:
-    """Per-slice ``postprocess(slice, "pt")`` prepare, or None. Only diffusers' own unoverridden VaeImageProcessor
-    methods are frame-wise; a subclass or instance override may mix frames, so it keeps the whole-clip call."""
+    """Per-slice prepare, or None if a VaeImageProcessor method is overridden (may mix frames)."""
     try:
         from diffusers.image_processor import VaeImageProcessor
     except Exception:  # noqa: BLE001
@@ -237,8 +235,9 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
             or video.ndim != 5
         ):
             return original(video, output_type, **kwargs)
-        clips = []
-        for batch in range(video.shape[0]):
+        rows = video.shape[0]
+        joined = None
+        for batch in range(rows):
             # "pt" stops right after the denormalize the np / pil paths apply, on the same view they use.
             frames = video[batch].permute(1, 0, 2, 3)
             prepare = _frame_wise_prepare(proc, postprocess, frames, kwargs)
@@ -247,9 +246,18 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
             else:
                 clip = device_uint8(postprocess(frames, "pt", **kwargs))
             if clip is None:
+                del joined
                 return original(video, output_type, **kwargs)
-            clips.append(clip)
-        return clips[0].unsqueeze(0) if len(clips) == 1 else torch.stack(clips)
+            if rows == 1:
+                return clip.unsqueeze(0)
+            # Copy rows as they land (device_uint8 synced): torch.stack kept every pinned clip alive at once.
+            if joined is None:
+                joined = torch.empty((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
+            if joined.shape[1:] != clip.shape:
+                raise RuntimeError("Video clips in one batch must have the same shape")
+            joined[batch].copy_(clip)
+            del clip
+        return joined
 
     try:
         proc.postprocess_video = postprocess_video

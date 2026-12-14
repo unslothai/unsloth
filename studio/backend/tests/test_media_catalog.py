@@ -32,7 +32,7 @@ def _rows():
 def test_every_selectable_family_is_a_row_sized_from_its_registry(selectable):
     rows = _rows()
     bf16 = {i["family"]: i["estimated_resident_gb"]["bf16"] for i in family_inference_infos()}
-    images = [row for row in rows if row["kind"] == "image"]
+    images = [row for row in rows if row["kind"] == "image" and not row["low_vram"]]
     assert [row["family"] for row in images] == [f.name for f in diffusion_families._FAMILIES]
     for row in images:
         expected = bf16.get(row["family"])
@@ -50,7 +50,7 @@ def test_every_selectable_family_is_a_row_sized_from_its_registry(selectable):
 
 
 def test_video_gguf_repos_are_low_vram_rows_without_a_size(selectable):
-    ggufs = [row for row in _rows() if row["low_vram"]]
+    ggufs = [row for row in _rows() if row["low_vram"] and row["kind"] == "video"]
     expected = [(f.gguf_repo, f.name) for f in video_families._FAMILIES if f.gguf_repo]
     assert [(row["id"], row["family"]) for row in ggufs] == expected
     assert {row["size_bytes"] for row in ggufs} == {None}
@@ -76,6 +76,63 @@ def test_apple_silicon_drops_the_video_families_it_cannot_run(selectable):
     assert dropped and {(r.family, r.id) for r in on_mps if r.kind == "video"} == {
         row for row in everywhere if row[0] not in dropped
     }
+
+
+H3 = "minimax-h3-image"
+H3_GGUF = "unsloth/MiniMax-H3-Image-GGUF"
+
+
+def _h3_ids(device):
+    models = media_catalog.media_catalog_payload(device = device).models
+    return [(m.id, m.kind, m.low_vram) for m in models if m.family == H3]
+
+
+@pytest.mark.parametrize("device", ["mps", "cpu"])
+def test_where_the_h3_pipeline_cannot_load_only_its_gguf_is_listed(selectable, monkeypatch, device):
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
+    assert _h3_ids(device) == [(H3_GGUF, "image", True)]
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:1", None])
+def test_on_cuda_the_h3_pipeline_stays_and_its_gguf_joins_it(selectable, device):
+    assert _h3_ids(device) == [
+        ("MiniMaxAI/MiniMax-H3-Image", "image", False),
+        (H3_GGUF, "image", True),
+    ]
+
+
+def test_the_h3_gguf_row_survives_an_unselectable_pipeline(selectable):
+    selectable.add(H3)
+    assert _h3_ids("mps") == [(H3_GGUF, "image", True)]
+
+
+def test_only_the_cuda_only_family_changes_off_cuda(selectable):
+    def base_rows(device):
+        models = media_catalog.media_catalog_payload(device).models
+        return [r.id for r in models if r.kind == "image" and not r.low_vram]
+
+    assert set(base_rows("cuda")) - set(base_rows("mps")) == {"MiniMaxAI/MiniMax-H3-Image"}
+    image_ggufs = [
+        (r.id, r.family)
+        for r in media_catalog.media_catalog_payload("cuda").models
+        if r.kind == "image" and r.low_vram
+    ]
+    assert image_ggufs == [(H3_GGUF, H3)]
+    assert diffusion_families.detect_family_for_pick(H3_GGUF).name == H3
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:1", "mps", "cpu", "xpu", ""])
+def test_the_catalog_refusal_matches_the_loader(monkeypatch, device):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    monkeypatch.delenv(h3i.ALLOW_ANY_DEVICE_ENV, raising = False)
+    fam = next(f for f in diffusion_families._FAMILIES if f.name == H3)
+    assert fam.catalog_gguf_repo == h3i.H3_IMAGE_GGUF_REPO
+    loader_refuses = bool(h3i.h3_image_device_refusal(device))
+    # "" is an unread device: the catalog refuses nothing there, but the loader does.
+    assert diffusion_families.pipeline_device_refused(fam, device) == (
+        loader_refuses and device != ""
+    )
 
 
 def test_the_route_asks_for_the_device(client, monkeypatch):

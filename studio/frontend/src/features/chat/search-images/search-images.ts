@@ -265,8 +265,7 @@ export function placeSubjectImages(
 const LIST_ITEM_MARKER_RE = /^[ \t]*(?:\d{1,2}[.)]|[-*+•])[ \t]+/;
 const LIST_ITEM_RE =
   /^(?:\*\*|__)?[ \t\r]*([^\s*_\n][^*_\n]{0,58}?[^\s*_\n])(?:[ \t\r]*(?:\*\*|__))?[ \t\r]*(?::|[-–—][ \t\r]|\(|$)/;
-const HEADING_RE =
-  /^[ \t]*#{2,4}[ \t]+(?:\d{1,2}[.)][ \t]+)?([^\s\n#][^\n#]{0,58}?[^\s\n#])(?:[ \t\r]*#*)?[ \t\r]*$/;
+// No heading scrape (#23118): a heading is prose structure, and a bare heading word loses its context.
 const MAX_AUTO_SUBJECTS = 5;
 const STEP_VERBS = new Set([
   "add",
@@ -395,6 +394,27 @@ function isAbstractHead(name: string): boolean {
   return ABSTRACT_HEADS.has(name.toLowerCase().replace(/\s+/g, " ").trim());
 }
 
+export const EMPTY_SEARCH_IMAGES: ReadonlyMap<string, SearchImageEntry> = new Map();
+
+const SUBJECT_FILLER_WORDS = new Set(["a", "an", "and", "at", "for", "in", "of", "on", "or", "the", "to", "with"]);
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+// A guessed subject ("Smarter Group Chats") pulls whatever the engine ranks first; only a hit
+// whose page title names every word of it is about that subject (#23118).
+export function imageTitleNamesSubject(entry: SearchImageEntry): boolean {
+  const words = (entry.subject ?? "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !SUBJECT_FILLER_WORDS.has(word));
+  if (words.length === 0) return false;
+  const title = entry.title.toLowerCase();
+  return words.every((word) => {
+    const stem = word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+    if (UNSPACED_SCRIPT_RE.test(stem)) return title.includes(stem);
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(stem)}`, "u").test(title);
+  });
+}
+
 /** Text parts only: a model's reasoning must never be illustrated. */
 export function answerTextFromParts(
   parts: ReadonlyArray<{ type: string; text?: unknown }>,
@@ -427,9 +447,7 @@ export function extractListSubjects(text: string): string[] {
     offset += line.length + 1;
     if (isInRegion(at, codeRegions)) continue;
     const marker = LIST_ITEM_MARKER_RE.exec(line);
-    const match = marker
-      ? LIST_ITEM_RE.exec(line.slice(marker[0].length))
-      : HEADING_RE.exec(line);
+    const match = marker ? LIST_ITEM_RE.exec(line.slice(marker[0].length)) : null;
     if (!match) continue;
     const name = match[1].replace(/[\s:.,;!?]+$/g, "").trim();
     const words = name.split(/\s+/);

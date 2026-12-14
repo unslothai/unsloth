@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { create } from "zustand";
 
@@ -104,6 +105,7 @@ function pageOptions(
       loadingModel: null,
       modelLoading: false,
       useCallback: (callback: unknown) => callback,
+      t: enText,
       useNativeIntentStore: store,
       useNativeModelDrop: (options: DropOptions) => options,
       handleNativeModelDropAutoLoad: () => {
@@ -132,6 +134,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       baseView: view,
       projectNewThreadNonce: "draft",
       baseBackgrounded: false,
+      contextMeterHost: null,
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},
       NativeAttachmentTargetContext: { Provider: "target" },
@@ -142,7 +145,12 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       nativeModelDropState: { status: dragging ? "attach" : "idle" },
       ProjectLanding: "project",
       SingleContent: "single",
+      previewChatKey: "draft",
+      previewThreadId: undefined,
+      editorPreviewOpen: false,
+      closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
+      ChatFilesBridge: "chat-files",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},

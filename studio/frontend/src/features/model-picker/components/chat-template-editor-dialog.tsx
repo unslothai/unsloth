@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n";
 import { useRef, useState } from "react";
 import { validateChatTemplate } from "../api/templates";
 import {
@@ -39,6 +40,7 @@ export function ChatTemplateEditorDialog({
   onSave,
   readOnly = false,
 }: ChatTemplateEditorDialogProps) {
+  const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
@@ -66,7 +68,7 @@ export function ChatTemplateEditorDialog({
       return;
     }
     if (overLimit) {
-      setError("Template exceeds the size limit.");
+      setError(t("modelConfigPage.chatTemplateEditor.tooLarge"));
       return;
     }
     setValidating(true);
@@ -77,14 +79,14 @@ export function ChatTemplateEditorDialog({
         return;
       }
       if (!result.valid) {
-        setError(result.error ?? "Invalid Jinja template.");
+        setError(result.error ?? t("modelConfigPage.chatTemplateEditor.invalid"));
         return;
       }
       onSave(renderedDraft);
       handleClose();
     } catch {
       if (token === validationToken.current) {
-        setError("Could not validate the template.");
+        setError(t("modelConfigPage.chatTemplateEditor.validateFailed"));
       }
     } finally {
       if (token === validationToken.current) {
@@ -107,12 +109,12 @@ export function ChatTemplateEditorDialog({
       <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
-            {readOnly ? "Chat Template" : "Edit Chat Template"}
+            {readOnly ? t("modelConfigPage.chatTemplateEditor.viewTitle") : t("modelConfigPage.chatTemplateEditor.editTitle")}
           </DialogTitle>
           <DialogDescription>
             {readOnly
-              ? "This is the model's chat template. This model's backend cannot take a custom one, so it is view only."
-              : "Override the model's chat template with custom Jinja. The change applies when the model loads. Saving an empty template or one that matches the default clears the override."}
+              ? t("modelConfigPage.chatTemplateEditor.viewDescription")
+              : t("modelConfigPage.chatTemplateEditor.editDescription")}
           </DialogDescription>
         </DialogHeader>
         <div className="corner-squircle overflow-hidden rounded-xl">
@@ -127,7 +129,7 @@ export function ChatTemplateEditorDialog({
             className="min-h-[min(calc(20rem*var(--ui-space-scale,1)),50dvh)] max-h-[50dvh] overflow-y-auto rounded-none border-0 font-mono text-xs leading-5 focus-visible:ring-0"
             rows={14}
             spellCheck={false}
-            placeholder={defaultLoading ? "Loading model default..." : ""}
+            placeholder={defaultLoading ? t("modelConfigPage.chatTemplateEditor.loadingDefault") : ""}
           />
         </div>
         {readOnly ? null : (
@@ -135,8 +137,10 @@ export function ChatTemplateEditorDialog({
             <span
               className={overLimit ? "text-amber-500" : "text-muted-foreground"}
             >
-              {byteLength.toLocaleString()} /{" "}
-              {MAX_CHAT_TEMPLATE_BYTES.toLocaleString()} bytes
+              {t("modelConfigPage.chatTemplateEditor.bytes", {
+                count: byteLength.toLocaleString(),
+                max: MAX_CHAT_TEMPLATE_BYTES.toLocaleString(),
+              })}
             </span>
             {error ? (
               <span className="truncate text-red-500" title={error}>
@@ -149,7 +153,7 @@ export function ChatTemplateEditorDialog({
           {readOnly ? (
             <div className="flex w-full justify-end">
               <Button type="button" onClick={handleClose}>
-                Close
+                {t("common.close")}
               </Button>
             </div>
           ) : (
@@ -165,19 +169,19 @@ export function ChatTemplateEditorDialog({
                 {defaultLoading ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  "Reset to default"
+                  t("modelConfigPage.chatTemplateEditor.resetToDefault")
                 )}
               </Button>
               <div className="flex gap-2">
                 <Button type="button" variant="ghost" onClick={handleClose}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button
                   type="button"
                   onClick={handleSave}
                   disabled={validating || overLimit}
                 >
-                  {validating ? "Validating..." : "Save"}
+                  {validating ? t("modelConfigPage.chatTemplateEditor.validating") : t("common.save")}
                 </Button>
               </div>
             </>

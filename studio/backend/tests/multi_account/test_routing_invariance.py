@@ -64,6 +64,9 @@ def _vector(client, headers, path) -> dict:
     readings = []
     for _ in range(_REPEATS):
         counters.clear()
+        # #22463 pools idle auth.db readers across requests. Close them so the lookup opens (and
+        # this probe traces) a fresh connection, or its statements would go uncounted.
+        storage.close_auth_readers()
         with (
             patch.object(sqlite3, "connect", open_connection),
             patch.object(os, "mkdir", create_directory),

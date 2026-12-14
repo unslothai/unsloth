@@ -237,6 +237,20 @@ test("local paths resolve offline, before any inventory scan or Hub lookup", asy
   }
 });
 
+test("a shared local file uses its own GGUF header to decide whether it can load", async () => {
+  const filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf";
+  for (const isTable of [true, false]) {
+    const app = harness({ variants: [
+      { ...q8, filename, is_strata_ple: isTable },
+      { ...quant, filename: "Qwen4-35B-A3B-PLE-Q4.gguf", is_strata_ple: true },
+    ] });
+    const resolved = await app.resolve(pick("/models/" + filename));
+    assert.equal(resolved.meta.isStrataPle === true, isTable);
+  }
+  const id = "/models/" + filename;
+  assert.equal((await harness({ status: 503 }).resolve(pick(id))).meta.isStrataPle, undefined);
+});
+
 test("local files and Ollama references need no lookup; failed local checks never guess", async () => {
   const id = "/Users/test/Models/model.gguf";
   const file = harness({ sourceErrors: noInventory });

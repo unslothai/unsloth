@@ -4,10 +4,10 @@
 "use client";
 
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { useToolArgsStatus } from "@assistant-ui/react";
+import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { TerminalIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import {
   ToolFallbackContent,
   ToolFallbackRoot,
@@ -19,14 +19,17 @@ import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
 import { isSandboxToolResult, type SandboxFile } from "./sandbox-files";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { BackgroundTaskPanel } from "./background-task-panel";
 
 import {
+  BACKGROUND_TAIL_LINES,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
   preferSanitizedFullToolOutput,
+  useBackgroundTask,
   toolResultText,
   useToolAwaitingApproval,
-  useToolOutputFor,
-  useToolPaneScope,
+  useToolOutput,
 } from "@/features/chat";
 
 const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
@@ -54,21 +57,23 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
         : toolResultText(result);
 
   // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
-  const paneScope = useToolPaneScope();
-  const fullOutput = useToolOutputFor(
-    useChatRuntimeStore((s) => s.toolFullOutput),
-    paneScope,
-    toolCallId,
-  );
+  const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   // Compare sanitized text on both sides or the reconciliation appends a duplicate prefix.
-  const displayOutput = preferSanitizedFullToolOutput(fullOutput, output);
+  const displayOutput = useMemo(
+    () => preferSanitizedFullToolOutput(fullOutput, output),
+    [fullOutput, output],
+  );
   // The gate opens only once the call parsed, so pending approval means the command is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCommand && !awaitingApproval;
+  const taskLabel = isRunning ? null : backgroundTaskLabel(output);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
 
   return (
     // awaitingApproval overrides the preference: the trigger shows only 60 characters.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >
@@ -76,6 +81,7 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
         toolName={command ? `$ ${command.slice(0, 60)}` : "Terminal"}
         status={status}
         icon={TerminalIcon}
+        suffix={taskLabel ? backgroundLookupSummary(background.lookup) : undefined}
       />
       <ToolFallbackContent>
         {command && (
@@ -102,6 +108,12 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
               </div>
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
+          ) : taskLabel ? (
+            <BackgroundTaskPanel
+              lookup={background.lookup}
+              refresh={background.refresh}
+              resultText={output}
+            />
           ) : displayOutput ? (
             <div>
               <div className="flex items-center justify-between">

@@ -49,6 +49,7 @@ let scenario = 0;
 async function freshStore(codeOn: boolean, checkpoint = LOCAL) {
   scenario += 1;
   localStorageFake.set(CODE_KEY, String(codeOn));
+  localStorageFake.delete("unsloth_chat_pills_by_model");
   settingsHttp.settings = { codeToolsEnabled: codeOn };
   settingsHttp.puts.length = 0;
   threadRows.reset();

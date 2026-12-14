@@ -3,6 +3,7 @@
 
 import { hasAuthToken } from "@/features/auth";
 import { useHfTokenStore } from "@/features/hub";
+import { translate } from "@/i18n";
 import {
   notifyNative,
   safeNotificationLabel,
@@ -19,6 +20,7 @@ import {
   isTrainingStatusRequestCurrent,
   trainingStatusRequestKey,
 } from "../lib/training-status-request";
+import { registerTrainingStatusPoller } from "../lib/training-status-poll-owner";
 import {
   createTrainingStreamScope,
   isTrainingProgressForScope,
@@ -33,7 +35,6 @@ const METRICS_POLL_INTERVAL_MS = 5000;
 const IDLE_POLL_INTERVAL_MS = 30000;
 const STREAM_RECONNECT_DELAY_MS = 1500;
 const GENERIC_TRAINING_STREAM_ERROR = "Training stream error";
-const DEFAULT_TRAINING_ERROR_BODY = "Your training run stopped with an error.";
 
 function shouldUseLiveSync(state: TrainingRuntimeStore): boolean {
   return state.isTrainingRunning || state.phase === "training";
@@ -42,7 +43,7 @@ function shouldUseLiveSync(state: TrainingRuntimeStore): boolean {
 function getTrainingErrorBody(state: TrainingRuntimeStore): string {
   return sanitizeNotificationBody(
     state.error ?? state.message,
-    DEFAULT_TRAINING_ERROR_BODY,
+    translate("notifications.trainingFailedBody"),
   );
 }
 
@@ -84,12 +85,12 @@ function maybeNotifyTrainingTerminalTransition(
   if (after.phase === "completed" && !(sameJob && samePhase)) {
     const model = safeNotificationLabel(
       after.startModelName ?? useTrainingConfigStore.getState().selectedModel,
-      "Your training run",
+      translate("notifications.trainingRunFallback"),
     );
     notifyNative({
       key: `training-completed:${after.jobId}`,
-      title: "Training finished",
-      body: `${model} is complete.`,
+      title: translate("notifications.trainingFinished"),
+      body: translate("notifications.trainingFinishedBody", { model }),
       requestPermission: false,
     }).catch(() => undefined);
   }
@@ -97,7 +98,7 @@ function maybeNotifyTrainingTerminalTransition(
   if (shouldNotifyTrainingError(before, after)) {
     notifyNative({
       key: `training-error:${after.jobId}`,
-      title: "Training failed",
+      title: translate("notifications.trainingFailed"),
       body: getTrainingErrorBody(after),
       requestPermission: false,
     }).catch(() => undefined);
@@ -335,13 +336,18 @@ export function useTrainingRuntimeLifecycle(): void {
       return s.phase === "idle" && !s.isTrainingRunning;
     };
 
+    // Exactly when statusTimer below polls, so the completion watch can skip its own tick.
+    const pollsStatus = () => {
+      const s = runtimeStore.getState();
+      return !disposed && s.hasHydrated && !s.isHydrating && !isIdle();
+    };
+    const unregisterStatusPoller = registerTrainingStatusPoller(
+      () => pollsStatus() && hasAuthToken(),
+    );
+
     // Not gated on document.hidden: drives the native finished / failed notifications.
     const statusTimer = setInterval(() => {
-      const s = runtimeStore.getState();
-      if (!s.hasHydrated || s.isHydrating) {
-        return;
-      }
-      if (isIdle()) {
+      if (!pollsStatus()) {
         return;
       }
       void pollStatus();
@@ -385,6 +391,7 @@ export function useTrainingRuntimeLifecycle(): void {
 
     return () => {
       disposed = true;
+      unregisterStatusPoller();
       clearInterval(statusTimer);
       clearInterval(metricsTimer);
       clearInterval(idleTimer);

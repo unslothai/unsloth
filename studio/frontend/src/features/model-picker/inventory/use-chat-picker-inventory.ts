@@ -169,6 +169,7 @@ export function useChatPickerInventory(
       inventory.localRows
         .filter(
           (row) =>
+            !(row.modelFormat === "gguf" && row.partial) &&
             (PICKER_LOCAL_SOURCES.has(row.source) || cacheSnapshots.has(row)) &&
             // Skip non-chat rows (a weightless path), except generation-task rows the diffusion pickers can load.
             // toLocalModelInfo drops capabilities, so this is the only place for the guard.

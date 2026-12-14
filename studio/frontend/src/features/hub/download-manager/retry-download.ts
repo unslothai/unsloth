@@ -18,6 +18,7 @@ type RetrySubject = Pick<
   | "scopedFiles"
   | "checkpoint"
   | "downloadDir"
+  | "updateCachePath"
   | "external"
   | "state"
   | "engramPrecision"
@@ -45,6 +46,7 @@ export function retryRequestFor(job: RetrySubject): DownloadRequest {
     ...(job.checkpoint !== undefined ? { checkpoint: job.checkpoint } : {}),
     // The table is part of what the job fetched, so a retry fetches it too.
     ...(job.engramPrecision ? { engramPrecision: job.engramPrecision } : {}),
+    ...(job.updateCachePath ? { updateCachePath: job.updateCachePath } : {}),
     // Same rule as withDownloadDir: only a cancel pins its folder; a failure may have been the folder.
     ...(job.state === "cancelled" && job.downloadDir !== undefined
       ? { downloadDir: job.downloadDir }

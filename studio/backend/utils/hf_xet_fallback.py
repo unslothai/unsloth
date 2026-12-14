@@ -444,8 +444,7 @@ def _reserve_worker_budget(nbytes: int) -> None:
 
 
 def bind_worker_budget(pid: "Optional[int]") -> None:
-    """Attaches this thread's reservation to pid so it frees when the worker exits; None drops it
-    for a spawn that never produced a process."""
+    """Bind this thread's reservation to pid so it frees on exit; None drops it (spawn failed)."""
     token = getattr(_pending_reservation, "token", None)
     _pending_reservation.token = None
     if token is None:
@@ -561,6 +560,39 @@ def available_ram_bytes() -> "tuple[Optional[int], int]":
         _logging.getLogger(__name__).debug("available_ram_bytes failed: %s", exc)
         return (None, floor)
     return (available if available > 0 else None, floor)
+
+
+def xet_parallel_workers(wanted: int, cache_dir: "Optional[str]" = None) -> int:
+    """Xet downloads that may run side by side, at most ``wanted``. Each Xet child sizes its buffer from total RAM, not
+    from what its peers took, so the count keeps every child's full buffer limit plus the zoo's Xet RAM floor inside
+    free RAM net of what running downloads were promised (the ``clamp_to_available_ram`` ledger). Xet forced off
+    keeps ``wanted`` (HTTP holds no such buffers); no zoo or unmeasurable RAM answers 1."""
+    wanted = max(1, int(wanted))
+    if wanted == 1:
+        return 1
+    if (health := _env_xet_health()) is not None and not health.use_xet:
+        return wanted
+    module = _load_optional("unsloth_zoo.hf_xet_tuning")
+    overrides = getattr(module, "xet_env_overrides", None)
+    profile_of = getattr(module, "system_profile", None)
+    if overrides is None or profile_of is None:
+        return 1
+    try:
+        profile = profile_of(cache_dir)
+        available = int(getattr(profile, "available_ram_bytes", 0) or 0)
+        limit = _as_int(dict(overrides(profile, fail_fast = True)).get(_BUFFER_LIMIT_KEY, "")) or 0
+        # A value already in the environment (the user's, or one the zoo applied) reaches the child as is.
+        limit = max(limit, _as_int(os.environ.get(_BUFFER_LIMIT_KEY, "")) or 0)
+        floor = int(getattr(module, "MIN_XET_RAM_BYTES", 4_000_000_000) or 4_000_000_000)
+        if available <= 0 or limit <= 0:
+            return 1
+        with _budget_lock:
+            unclaimed = max(0, available - _live_reserved_locked())
+        return max(1, min(wanted, (unclaimed - floor) // limit))
+    except Exception as exc:  # noqa: BLE001 - a RAM probe must not break a load; serial is the safe answer
+        import logging as _logging
+        _logging.getLogger(__name__).debug("xet_parallel_workers failed: %s", exc)
+        return 1
 
 
 def free_ram_pressure_reason() -> "Optional[str]":
@@ -805,6 +837,7 @@ __all__ = [
     "clamp_to_available_ram",
     "available_ram_bytes",
     "free_ram_pressure_reason",
+    "xet_parallel_workers",
     "bind_worker_budget",
     "xet_health",
     "xet_health_is_forced",
@@ -819,8 +852,7 @@ def _studio_prepare_for_http(
     *,
     cache_dir: Optional[str] = None,
 ) -> None:
-    """Unsloth's marker-aware cache purge before an HTTP resume, keeping .transport accounting
-    consistent (unlike unsloth_zoo's generic default); a failed purge is logged, not fatal."""
+    """Marker-aware purge before HTTP resume keeps .transport; a failure is logged, not fatal."""
     try:
         from hub.utils.download_registry import prepare_cache_for_transport
         prepare_cache_for_transport(

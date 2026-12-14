@@ -20,6 +20,8 @@ interface BundleState {
 type UpdateController = {
   checkForUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
+  retryUpdate: () => Promise<void>;
+  skipAndRestart: () => Promise<void>;
 };
 
 type Listener = EventListenerOrEventListenerObject;
@@ -29,7 +31,8 @@ interface HookHarnessOptions {
   noUpdateAt?: number;
   tauri?: boolean;
   backendUpdate?: "completes" | "fails";
-  updateConfirmed?: boolean;
+  updateConfirmed?: boolean | (() => boolean);
+  engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
 }
 
@@ -239,6 +242,7 @@ function hookHarness(
     tauri = true,
     backendUpdate = "fails",
     updateConfirmed = true,
+    engineUpdateInFlight = () => false,
     bundleStates = [{ version: null, downloaded: false, downloading: false }],
   }: HookHarnessOptions = {},
 ) {
@@ -274,6 +278,7 @@ function hookHarness(
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
     react: host.react,
     "@/lib/api-base": { isTauri: tauri },
+    "@/lib/desktop-update-activity": { engineUpdateInFlight },
     "@/lib/tauri-diagnostics": {
       copySupportDiagnostics: async () => ({ copied: true }),
     },
@@ -322,7 +327,9 @@ function hookHarness(
           };
         }
         if (command === "desktop_update_cleanup_armed") return true;
-        if (command === "confirm_backend_update") return updateConfirmed;
+        if (command === "confirm_backend_update")
+          return typeof updateConfirmed === "function" ? updateConfirmed() : updateConfirmed;
+        if (command === "start_server") return undefined;
         if (command === "start_backend_update") {
           backendUpdates += 1;
           if (backendUpdate === "fails")
@@ -471,6 +478,37 @@ test("keeping training at the update prompt keeps the update on offer", async (t
   await settle();
   assert.equal(hook.backendUpdates(), 0);
   assert.deepEqual(hook.statusUpdates, ["checking", "available"]);
+});
+
+test("retries keep the engine snapshot and a fresh install takes a new one", async (t) => {
+  let confirmed = true;
+  let active = true;
+  const snapshots: boolean[] = [];
+  const hook = hookHarness(t, {
+    updateConfirmed: () => confirmed,
+    engineUpdateInFlight: () => {
+      snapshots.push(active);
+      return active;
+    },
+  });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  assert.equal(hook.statusUpdates.at(-1), "error");
+
+  active = false;
+  await hook.controller.retryUpdate();
+  confirmed = false;
+  await hook.controller.retryUpdate();
+  assert.equal(hook.backendUpdates(), 2);
+  assert.deepEqual(snapshots, [true]);
+
+  await hook.controller.skipAndRestart();
+  assert.equal(hook.statusUpdates.at(-1), "idle");
+  confirmed = true;
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  assert.equal(hook.backendUpdates(), 3);
+  assert.deepEqual(snapshots, [true, false]);
 });
 
 test("a bundle download the update did not start reports its progress", async (t) => {

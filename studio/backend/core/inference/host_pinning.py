@@ -9,7 +9,7 @@ import threading
 from typing import Any, Optional
 
 _LOCK = threading.Lock()
-_CACHE: dict[int, bool] = {}
+_CACHE: dict[int, Optional[bool]] = {}
 
 
 def _device_index(torch: Any, device: Any) -> Optional[int]:
@@ -23,38 +23,43 @@ def _device_index(torch: Any, device: Any) -> Optional[int]:
     return int(dev.index) if dev.index is not None else int(torch.cuda.current_device())
 
 
-def _classify(torch: Any, index: int) -> bool:
+def _classify(torch: Any, index: int) -> Optional[bool]:
     props = torch.cuda.get_device_properties(index)
     from .rocm_bf16 import is_rocm_torch
 
     if is_rocm_torch(torch):
         from utils.hardware.hardware import _rocm_props_unified_status
-        return _rocm_props_unified_status(props) is True
+        return _rocm_props_unified_status(props)
     from utils.hardware.hardware import _cuda_props_are_integrated
 
     return bool(_cuda_props_are_integrated(props))
 
 
-def device_is_integrated(device: Any = None) -> bool:
-    """Never raises: no GPU, a non-CUDA device or an unreadable property answers False (discrete)."""
+def device_integrated_status(device: Any = None) -> Optional[bool]:
+    """True integrated, False discrete, None unknown (no GPU, a non-CUDA device, an unreadable property). Never raises."""
     try:
         import torch
 
         if not torch.cuda.is_available():
-            return False
+            return None
         index = _device_index(torch, device)
         if index is None:
-            return False
+            return None
         with _LOCK:
-            hit = _CACHE.get(index)
-        if hit is not None:
-            return hit
-        answer = bool(_classify(torch, index))
+            if index in _CACHE:
+                return _CACHE[index]
+        answer = _classify(torch, index)
+        answer = None if answer is None else bool(answer)
         with _LOCK:
             _CACHE[index] = answer
         return answer
-    except Exception:  # noqa: BLE001 - unclassifiable: keep the discrete path
-        return False
+    except Exception:  # noqa: BLE001 - unclassifiable
+        return None
+
+
+def device_is_integrated(device: Any = None) -> bool:
+    """Never raises: no GPU, a non-CUDA device or an unreadable property answers False (discrete)."""
+    return device_integrated_status(device) is True
 
 
 def xpu_is_integrated() -> bool:
@@ -73,6 +78,34 @@ def xpu_is_integrated() -> bool:
         return False
 
 
+def cuda_is_integrated(device: Any = None) -> bool:
+    """Integrated NVIDIA GPU (DGX Spark, Jetson); False on ROCm (APUs classified apart) and on any error."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch):
+            return False
+        return device_integrated_status(device) is True
+    except Exception:  # noqa: BLE001 - unclassifiable: keep the discrete path
+        return False
+
+
+def rocm_is_integrated(device: Any = None) -> bool:
+    """ROCm integrated GPU (Strix Halo / gfx1151 and other APUs: VRAM is host RAM); False on CUDA and on any error."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch):
+            return False
+        return device_integrated_status(device) is True
+    except Exception:  # noqa: BLE001 - unclassifiable: keep the discrete path
+        return False
+
+
 def host_pinning_allowed(device: Any = None) -> bool:
     return not device_is_integrated(device)
 
@@ -83,6 +116,43 @@ def reset_cache() -> None:
 
 
 _get_last_error: Any = None
+
+
+def _loaded_windows_modules(prefix: str) -> list:
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        import os
+
+        k32 = ctypes.WinDLL("kernel32")
+        psapi = ctypes.WinDLL("psapi")
+        k32.GetCurrentProcess.restype = wt.HANDLE
+        psapi.EnumProcessModules.argtypes = [
+            wt.HANDLE,
+            ctypes.POINTER(wt.HMODULE),
+            wt.DWORD,
+            ctypes.POINTER(wt.DWORD),
+        ]
+        psapi.EnumProcessModules.restype = wt.BOOL
+        k32.GetModuleFileNameW.argtypes = [wt.HMODULE, wt.LPWSTR, wt.DWORD]
+        k32.GetModuleFileNameW.restype = wt.DWORD
+        mods = (wt.HMODULE * 4096)()
+        needed = wt.DWORD()
+        if not psapi.EnumProcessModules(
+            k32.GetCurrentProcess(), mods, ctypes.sizeof(mods), ctypes.byref(needed)
+        ):
+            return []
+        found = []
+        for i in range(min(len(mods), needed.value // ctypes.sizeof(wt.HMODULE))):
+            buf = ctypes.create_unicode_buffer(1024)
+            if not k32.GetModuleFileNameW(mods[i], buf, 1024):
+                continue
+            name = os.path.basename(buf.value).lower()
+            if name.startswith(prefix) and name.endswith(".dll") and buf.value not in found:
+                found.append(buf.value)
+        return found
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _resolve_get_last_error() -> Any:
@@ -98,20 +168,20 @@ def _resolve_get_last_error() -> Any:
         import glob
         import os
 
-        # torch's wheels ship the runtime DLL next to torch's own; loading it again returns the mapped module
+        # The mapped runtime goes first: ROCm SDK and split CUDA wheels keep it outside torch\lib.
+        prefix = "amdhip64" if hip else "cudart64_"
         pattern = "amdhip64*.dll" if hip else "cudart64_*.dll"
-        for path in sorted(
+        paths = _loaded_windows_modules(prefix) + sorted(
             glob.glob(os.path.join(os.path.dirname(torch.__file__), "lib", pattern))
-        ):
+        )
+        for path in paths:
             fn = getattr(ctypes.CDLL(path), sym, None)
             if fn is not None:
                 return fn
         return None
     import os
 
-    # The runtime torch itself links: another package (or LD_PRELOAD) can map a second libcudart, a .so.12
-    # beside torch's .so.13, and the global namespace then resolves the symbol to it, clearing nothing torch
-    # sees. A lookup through torch's own extension searches only its dependency tree.
+    # Use torch's own extension: a global lookup could hit a second libcudart or LD_PRELOAD.
     fn = getattr(ctypes.CDLL(torch._C.__file__), sym, None)
     if fn is not None:
         return fn

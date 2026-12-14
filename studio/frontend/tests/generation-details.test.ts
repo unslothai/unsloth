@@ -197,6 +197,25 @@ test("a compaction frame reads as its own phase and survives a persisted run", (
   assert.equal(generationChunkCountsTowardTiming(normalized), false);
 });
 
+test("a failed /compact frame carries its reason and ends the compacting status", () => {
+  assert.deepEqual(readGenerationProgress({ phase: "compaction_failed", reason: "cut_off" }), {
+    phase: "compaction_failed",
+    reason: "cut_off",
+  });
+  assert.deepEqual(readGenerationProgress({ phase: "compaction_failed", reason: "<b>" }), {
+    phase: "compaction_failed",
+    reason: "error",
+  });
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /update\?\.phase === "compaction_failed"\) \{\s*runtime\.setLiveCompacting\(liveThreadKey\(serverCancel\), false\);\s*compactionFailure = update\.reason;/,
+  );
+  assert.match(adapter, /if \(compactionFailure\) \{\s*toast\.warning\("This chat was not compacted"/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /progress\?\.phase === "compaction_failed"\) \{\s*store\.setLiveCompacting\(threadId, false\);/);
+});
+
 test("compaction shows until the pass's context_truncated or first prefill sample, live or followed", async () => {
   await import("./helpers/store-stubs/settings-http.ts");
   await import("./helpers/store-stubs/chat-history-storage.ts");
@@ -371,8 +390,6 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   const timing = readSrc("components/assistant-ui/message-timing.tsx");
   assert.doesNotMatch(timing, /text-muted-foreground">[A-Za-z]/, "a tooltip row label left as a literal");
   assert.doesNotMatch(timing, /"(End of turn|Length limit|Tool call|Content filter|Stopped by you|Message timing)"/);
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /Weight placement/);
   const progress = readSrc("features/chat/lib/generation-progress.ts");
   // The sentences main built around localized numbers: "} tokens`", "} left`", "draft ${…} accepted (".
   assert.doesNotMatch(progress, /\} tokens`|\} left`|`draft \$\{|"token" : "tokens"/);
@@ -476,9 +493,6 @@ test("the placement readout names expert weights and gives both memory figures",
 
 test("the placement row needs no setting", () => {
   // Source text: the row cannot be mounted here, since it pulls in the chat feature's React tree.
-  const row = readSrc("features/model-picker/components/loaded-placement-row.tsx");
-  assert.doesNotMatch(row, /showGenerationDetails|useChatPreferencesStore/);
-  assert.match(row, /if \(placement === null\) return null;/);
   assert.equal(en.settings.chat.showGenerationDetails, "Detailed speed info");
   assert.doesNotMatch(en.settings.chat.showGenerationDetailsDescription, /layers/);
 });

@@ -65,7 +65,7 @@ def _reject_checkpoint():
 @pytest.fixture
 def source_path(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     path = home / "projects" / "-Users-me-app" / "s1.jsonl"
     _write(path, [_turn("user", "u1", "first")])
     return path
@@ -160,6 +160,8 @@ def test_checkpoint_only_failure_keeps_existing_import_intact(source_path):
     before = _messages()
     assert _texts(before) == ["first"]
     assert _mark() == (1, claude._REVISION)
+    # An unchanged re-import does not rewrite an up-to-date mark; a lost one needs the write.
+    _execute("DELETE FROM external_import_sessions")
 
     with (
         _reject_checkpoint(),
@@ -168,7 +170,7 @@ def test_checkpoint_only_failure_keeps_existing_import_intact(source_path):
         run_import(claude.SOURCE)
 
     assert _messages() == before
-    assert _mark() == (1, claude._REVISION)
+    assert _mark() is None
     assert run_import(claude.SOURCE).messages == 0
     assert _messages() == before
     assert _mark() == (1, claude._REVISION)

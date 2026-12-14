@@ -26,6 +26,16 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
+test("memory starts under More, after computer use, and joins an older saved menu after skills", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.memory, false);
+  const { overflow } = splitPlusMenuItems(order, pins);
+  assert.equal(overflow[overflow.indexOf("computerUse") + 1], "memory");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("skills") + 1], "memory");
+});
+
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
   // Saved before this release: no deep research or browser use, one retired id.
   const saved = ["skills", "chatWithFiles", "retired", "mcp", "skills"];
@@ -95,7 +105,7 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
 
 test("a pinned Deep research sits right under Tools, not with the other pinned items", () => {
   const src = readSrc("components/assistant-ui/thread.tsx");
-  const tools = src.indexOf("          Tools\n");
+  const tools = src.indexOf('          {t("settings.chat.menu.tools")}\n');
   const research = src.indexOf("{deepResearchWithTools ? plusMenuNodes.deepResearch : null}");
   const separator = src.indexOf("<DropdownMenuSeparator />", tools);
   assert.ok(tools > 0 && research > tools && research < separator, "Deep research is not between Tools and the separator");
@@ -140,4 +150,37 @@ test("Reset to default greys out only while the menu is at its defaults", () => 
   assert.equal(plusMenuAtDefaults(initial.pins, initial.order), true);
   assert.equal(plusMenuAtDefaults({ ...initial.pins, mcp: !initial.pins.mcp }, initial.order), false);
   assert.equal(plusMenuAtDefaults(initial.pins, [...initial.order].reverse()), false);
+});
+
+test("Enhance prompt is a Chat menu item under More, after Memory, with an empty-draft hint", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.enhancePrompt, false);
+  assert.equal(order[order.indexOf("memory") + 1], "enhancePrompt");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "enhancePrompt");
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("memory") + 1], "enhancePrompt");
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /id: "enhancePrompt",/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /enhancePrompt: enhancePromptNode,/);
+  assert.doesNotMatch(thread, /id === "savedPrompts" \? enhancePromptNode/);
+  assert.match(thread, /!composerHasDraft\s*\?\s*t\("chatComposer\.enhanceNeedsText"\)/);
+});
+
+test("Composer settings in the + menu opens Settings at the Chat menu section", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/);
+  }
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
+});
+
+test("a + menu still on the v1 defaults moves to the new layout; changing its order or pins keeps it", async () => {
+  const { migrateV1Defaults, PLUS_MENU_ORDER } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
+  const moved = migrateV1Defaults({ pins: v1Pins, order: v1Order });
+  assert.equal(moved.pins.mcp, true);
+  assert.deepEqual(moved.order, PLUS_MENU_ORDER);
+  const reordered = ["skills", ...v1Order.filter((id) => id !== "skills")];
+  assert.deepEqual(migrateV1Defaults({ pins: v1Pins, order: reordered }).order, reordered);
+  assert.equal(migrateV1Defaults({ pins: { ...v1Pins, memory: true }, order: v1Order }).pins.mcp, false);
 });

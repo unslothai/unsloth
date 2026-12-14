@@ -13,6 +13,7 @@ import {
   CHAT_HISTORY_UPDATED_EVENT,
   batchListChatMessages,
 } from "../api/chat-api";
+import { foldSearchText } from "../../../lib/search-match.ts";
 import { splitMcpImages } from "../api/mcp-images";
 import { isMcpUiToolResult } from "../mcp-apps/mcp-ui";
 import type { MessageRecord } from "../types";
@@ -240,7 +241,12 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
   }
 
   const results: ChatSearchItem[] = [];
+  let sliceStart = performance.now();
   for (const { item, threadIds } of itemThreadIds.values()) {
+    if (performance.now() - sliceStart > 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
     const merged: MessageRecord[] = [];
     for (const tid of threadIds) {
       const arr = messagesByThread.get(tid);
@@ -254,16 +260,18 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
     }
     merged.sort((a, b) => b.createdAt - a.createdAt);
 
-    const userParts: string[] = [item.title];
-    const allParts: string[] = [item.title];
+    const title = foldSearchText(item.title);
+    const userParts: string[] = [title];
+    const allParts: string[] = [title];
     for (const m of merged) {
-      const text = extractText(m);
-      if (!text) continue;
+      const raw = extractText(m);
+      if (!raw) continue;
+      const text = foldSearchText(raw);
       allParts.push(text);
       if (m.role === "user") userParts.push(text);
     }
-    const userSearchText = userParts.join(" ").toLowerCase();
-    const searchText = allParts.join(" ").toLowerCase();
+    const userSearchText = userParts.join(" ");
+    const searchText = allParts.join(" ");
     results.push({ ...item, userSearchText, searchText });
   }
 

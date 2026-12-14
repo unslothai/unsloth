@@ -88,7 +88,7 @@ def test_cudagraphs_opt_in_flag(monkeypatch):
         _load()
 
 
-def _cap_layer_step(monkeypatch):
+def _cap_layer_step(monkeypatch, unsloth_forward = False):
     calls = []
 
     def fake_compile(fn, **kwargs):
@@ -111,16 +111,22 @@ def _cap_layer_step(monkeypatch):
         def forward(self, hidden_states, **kwargs):
             return self.proj(hidden_states)
 
+    if unsloth_forward:
+        # A legacy Unsloth block forward: packed rows with no traceable varlen kernel stay stock.
+        CapDecoderLayer.forward.__module__ = "unsloth.models.legacy"
+        monkeypatch.delitem(sys.modules, bc._DISPATCH_MODULE, raising = False)
     bc._wrap(CapDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
     layer = CapDecoderLayer().train()
 
-    def step(L):
+    def step(L, packed = False):
         calls.clear()
         x = torch.randn(2, L, 8, requires_grad = True)
-        layer(x).sum().backward()
+        kwargs = {"packed_seq_lengths": torch.tensor([L, L])} if packed else {}
+        layer(x, **kwargs).sum().backward()
         assert x.grad is not None and x.grad.shape == x.shape
         return set(calls)
 
+    step.layer = layer
     return step
 
 
@@ -224,6 +230,58 @@ def test_param_grads_are_copied_out_of_the_graph_pool(monkeypatch, micro_steps):
     for layer, grad in zip(layers, want):
         assert layer.weight.grad.data_ptr() not in ptrs
         torch.testing.assert_close(layer.weight.grad, grad)
+
+
+def test_param_grad_hook_stops_copying_once_graphs_are_off():
+    param = torch.nn.Parameter(torch.randn(4, 4))
+    hook = bc._pool_grad_hook(param)
+    grad = torch.randn(4, 4)
+    copied = hook(grad)
+    assert copied is not None and copied.data_ptr() != grad.data_ptr()
+    torch.testing.assert_close(copied, grad)
+    bc._graphs_off("shapes", "graphs off")
+    # A graphed backward may still be pending until the pool is released.
+    assert hook(grad).data_ptr() != grad.data_ptr()
+    bc._CUDAGRAPH_STATE["release"] = "done"
+    assert hook(grad) is None
+
+
+def test_graphs_off_removes_the_param_grad_hooks(monkeypatch):
+    step = _cap_layer_step(monkeypatch)
+    assert step(16) == {"graphs"}
+    assert step(24) == {"graphs"}
+    layer = step.layer
+    assert layer.__dict__.get("_unsloth_block_grad_hooks")
+    assert all(p._backward_hooks for p in layer.parameters())
+    assert step(32) == {"plain"}
+    assert "_unsloth_block_grad_hooks" not in layer.__dict__
+    assert not any(p._backward_hooks for p in layer.parameters())
+
+
+def test_packed_stock_forward_removes_the_param_grad_hooks(monkeypatch):
+    """Packed rows on a legacy Unsloth block turn graphs off on its stock forward and every later packed call
+    stays there: the pool release and the hook removal happen on that path too."""
+    step = _cap_layer_step(monkeypatch, unsloth_forward = True)
+    assert step(16) == {"graphs"}
+    layer = step.layer
+    assert all(p._backward_hooks for p in layer.parameters())
+    assert step(24, packed = True) == set()
+    assert bc._CUDAGRAPH_STATE["off"] is not None
+    assert bc._CUDAGRAPH_STATE["release"] == "done"
+    assert "_unsloth_block_grad_hooks" not in layer.__dict__
+    assert not any(p._backward_hooks for p in layer.parameters())
+
+
+def test_graphs_off_keeps_the_param_grad_hooks_while_a_backward_is_pending(monkeypatch):
+    # An earlier graphed forward whose backward has not run yet still replays into the pool.
+    step = _cap_layer_step(monkeypatch)
+    monkeypatch.setattr(bc, "_release_graph_pool", lambda: None)
+    assert step(16) == {"graphs"}
+    assert step(24) == {"graphs"}
+    assert step(32) == {"plain"}
+    layer = step.layer
+    assert layer.__dict__.get("_unsloth_block_grad_hooks")
+    assert all(p._backward_hooks for p in layer.parameters())
 
 
 def test_preallocated_grads_are_accumulated_in_place(monkeypatch):

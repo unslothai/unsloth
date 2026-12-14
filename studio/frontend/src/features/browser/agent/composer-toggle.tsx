@@ -3,6 +3,7 @@
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
+import { useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -10,17 +11,16 @@ import type { ReactNode } from "react";
 import { useBrowserPanelAvailable } from "../panel-availability";
 import { useBrowserAgentStore } from "./agent-store";
 
-/** Like MCP: the model needs Studio's tool loop, so a loaded model without tools rules it out; so
- *  does a chat with nowhere to show the panel (mobile, compare), where no browser tool is sent. */
+/** Off when the model lacks tools, as MCP is, or the chat has no panel (mobile, compare). */
 export function useBrowserAgentDisabled(): boolean {
   const noTools = useChatRuntimeStore((s) => !!s.params.checkpoint && !s.modelLoading && !s.supportsTools);
-  // Both hooks every render: `noTools || !useBrowserPanelAvailable()` skips one once a tool-less
-  // model loads, and React's changed hook order crashes the chat.
+  // Always call both hooks: short-circuit skips one, and React crashes on changed hook order.
   const panelAvailable = useBrowserPanelAvailable();
   return noTools || !panelAvailable;
 }
 
 export function BrowserAgentMenuItem() {
+  const t = useT();
   const disabled = useBrowserAgentDisabled();
   const enabled = useBrowserAgentStore((state) => state.enabled);
   const on = enabled && !disabled;
@@ -31,7 +31,7 @@ export function BrowserAgentMenuItem() {
       onSelect={() => useBrowserAgentStore.getState().setEnabled(!enabled)}
     >
       <HugeiconsIcon icon={CursorInWindowIcon} strokeWidth={2} />
-      Browser use
+      {t("settings.chat.menu.browserUse")}
       {on ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
   );
@@ -39,6 +39,7 @@ export function BrowserAgentMenuItem() {
 
 /** Shown while browser use is on; a click turns it off. `glyph` wraps the icon like the other pills. */
 export function BrowserAgentPill({ glyph }: { glyph: (icon: ReactNode) => ReactNode }) {
+  const t = useT();
   const disabled = useBrowserAgentDisabled();
   const enabled = useBrowserAgentStore((state) => state.enabled);
   if (!enabled) return null;
@@ -48,9 +49,9 @@ export function BrowserAgentPill({ glyph }: { glyph: (icon: ReactNode) => ReactN
       disabled={disabled}
       onClick={() => useBrowserAgentStore.getState().setEnabled(false)}
       className="composer-pill-btn"
-      data-pill-label="Browser"
+      data-pill-label={t("chatExtras.browserUse.pill")}
       data-active={disabled ? "false" : "true"}
-      aria-label="Disable browser use"
+      aria-label={t("chatExtras.browserUse.disable")}
     >
       {glyph(
         <HugeiconsIcon
@@ -59,7 +60,7 @@ export function BrowserAgentPill({ glyph }: { glyph: (icon: ReactNode) => ReactN
           strokeWidth={2}
         />,
       )}
-      <span>Browser</span>
+      <span>{t("chatExtras.browserUse.pill")}</span>
     </button>
   );
 }

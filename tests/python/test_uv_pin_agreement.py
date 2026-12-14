@@ -24,6 +24,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 FLOOR = (0, 13, 4)
 
@@ -55,7 +57,6 @@ def test_installers_agree_on_pin_floor_and_hashes():
         pins[name] = _one(pin_re, text, name)
         floors[name] = _one(floor_re, text, name)
         pin = pins[name]
-        # Every uv artifact the script names is the pinned release: archives, wheels, mirror probes.
         for version in re.findall(r"uv/releases/download/(\d+\.\d+\.\d+)/", text):
             assert version == pin, (name, version)
         wheels = re.findall(r"/uv-(\d+\.\d+\.\d+)-py3-none-\S+?\.whl", text)
@@ -82,9 +83,25 @@ def test_installers_agree_on_pin_floor_and_hashes():
     assert set(floors.values()) == {".".join(map(str, FLOOR))}, floors
     assert _version(next(iter(pins.values()))) >= FLOOR
 
-    # The two shell scripts and the two PowerShell scripts carry identical tables.
     assert tables["install.sh"] == tables["studio/setup.sh"]
     assert tables["install.ps1"] == tables["studio/setup.ps1"]
+
+
+@pytest.mark.parametrize("model", ["gemma4", "qwen3_6"])
+def test_standalone_mlx_bootstrap_uses_versioned_uv_payload(model):
+    main = (ROOT / "install.sh").read_text(encoding = "utf-8")
+    name = f"scripts/install_{model}_mlx.sh"
+    standalone = (ROOT / name).read_text(encoding = "utf-8")
+    for local, canonical in (
+        ("_UV_PINNED_VERSION", "UV_PINNED_VERSION"),
+        ("_UV_INSTALLER_SHA256", "UV_INSTALLER_SH_SHA256"),
+    ):
+        assert _one(rf'^{local}="([^"]+)"', standalone, name) == _one(
+            rf'^{canonical}="([^"]+)"', main, "install.sh"
+        )
+    assert re.findall(r'curl\s+[^\n]*?"(https://astral\.sh/uv/[^"]+)"', standalone) == [
+        "https://astral.sh/uv/$_UV_PINNED_VERSION/install.sh"
+    ]
 
 
 def test_wsl_guest_uv_is_at_least_the_floor():

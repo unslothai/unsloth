@@ -46,8 +46,8 @@ test("run settings uses one aligned toggle in both states", async () => {
   ]);
 
   const toggles = [
-    buttonAtMarker(page, 'aria-label="Open run settings"'),
-    buttonAtMarker(panel, 'aria-label="Close run settings"'),
+    buttonAtMarker(page, 'aria-label={t("chatPage.runSettingsButton")}'),
+    buttonAtMarker(panel, 'aria-label={t("runSettings.close")}'),
   ];
   for (const toggle of toggles) {
     const classes = buttonClasses(toggle);

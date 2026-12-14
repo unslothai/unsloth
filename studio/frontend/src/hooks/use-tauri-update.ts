@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@/lib/api-base";
+import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
 import {
   copySupportDiagnostics,
   type CopySupportDiagnosticsResult,
@@ -124,6 +125,8 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  // An engine update was already installing when this app update started.
+  const [withEngines, setWithEngines] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastFailure, setLastFailure] = useState<RetainedUpdateFailure | null>(null);
   const [updatePolicy, setUpdatePolicy] = useState<DesktopUpdatePolicy>(DEFAULT_UPDATE_POLICY);
@@ -382,7 +385,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     await downloadDesktopUpdate(version, setUpdateProgress);
   }
 
-  async function installUpdate() {
+  async function runInstall(retry: boolean) {
     if (updatingRef.current) return;
     updatingRef.current = true;
 
@@ -411,6 +414,8 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
       const { invoke } = await import("@tauri-apps/api/core");
       if (!(await invoke<boolean>("confirm_backend_update"))) return;
+      // A retry keeps the first attempt's answer: its engine install died with the backend.
+      if (!retry) setWithEngines(engineUpdateInFlight());
       setUpdatePhase("backend");
       updateStatus("updating-backend");
       replaceLogs([]);
@@ -516,9 +521,13 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     }
   }
 
+  function installUpdate() {
+    return runInstall(false);
+  }
+
   async function retryUpdate() {
     updatingRef.current = false;
-    await installUpdate();
+    await runInstall(true);
   }
 
   /** Every path that starts a child has to clear this first. */
@@ -595,6 +604,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     progress,
     logs,
     dismissed,
+    withEngines,
     error,
     phase,
     lastFailure,

@@ -4,9 +4,11 @@
 
 """Build the prebuilt int8 GEMM library, one nvcc unit per (family, tile), static CUDA runtime.
 
-  python build.py --cutlass /path/to/cutlass --out build/ [--jobs 16] [--families sm80,sm75]
+  python build.py --cutlass /path/to/cutlass --out build/ [--jobs 16] [--families sm80,sm75,sm100]
 
-SASS only (no PTX): other archs keep Studio's other paths instead of a JIT build.
+SASS only (no PTX): other archs keep Studio's other paths instead of a JIT build. Family sm100 (B200, sm_100a SASS)
+also builds ``ui8_rotq``, the fused ConvRot rotation + act quant; every build exports the symbol (it returns
+"no kernel" without that family). sm_100a needs nvcc 12.8 or newer.
 """
 
 from __future__ import annotations
@@ -68,8 +70,25 @@ FAMILIES = {
     },
 }
 
+# B200 (sm_100a SASS: tcgen05, so no other arch loads it). Tiles are (tile M, tile N, tile K, cluster M, cluster N, SMs
+# per MMA, 0, 0); the loader picks one per shape from a static table measured on B200 (diffusion_int8_sm100.py).
+FAMILIES["sm100"] = {
+    "kind": "sm100",
+    "gencode": ("100a",),
+    "out": ("cutlass::bfloat16_t",),
+    "xs": ("cutlass::bfloat16_t", "float"),
+    "ws": ("cutlass::bfloat16_t", "float"),
+    "tiles": (
+        (128, 128, 128, 1, 1, 1, 0, 0),
+        (128, 256, 128, 1, 1, 1, 0, 0),
+        (256, 128, 128, 2, 1, 2, 0, 0),
+        (256, 256, 128, 2, 1, 2, 0, 0),
+        (128, 64, 128, 1, 1, 1, 0, 0),
+    ),
+}
+
 KIND = {"float": 0, "cutlass::bfloat16_t": 1, "cutlass::half_t": 2}
-FAMILY_ID = {"sm80": 80, "sm75": 75}
+FAMILY_ID = {"sm80": 80, "sm75": 75, "sm100": 100}
 
 
 def variants(fam: dict) -> list:
@@ -87,6 +106,8 @@ def variants(fam: dict) -> list:
 
 
 def tile_tu(name: str, fam: dict, index: int) -> str:
+    if fam.get("kind") == "sm100":
+        return tile_tu_sm100(name, fam, index)
     t = fam["tiles"][index]
     lines = [
         '#include "i8gemm_impl.cuh"',
@@ -102,6 +123,59 @@ def tile_tu(name: str, fam: dict, index: int) -> str:
         )
     lines += ["  return nullptr;", "}", ""]
     return "\n".join(lines)
+
+
+def tile_tu_sm100(name: str, fam: dict, index: int) -> str:
+    t = fam["tiles"][index][:6]
+    lines = [
+        '#include "i8gemm_sm100.cuh"',
+        "namespace {",
+        f"using T = ui8s::Tile<{', '.join(str(v) for v in t)}>;",
+        "}",
+        f'extern "C" ui8s::RunFn ui8_{name}_t{index}(int out, int xs, int ws, int bias, int epi) {{',
+    ]
+    for o, x, w, b, e in variants(fam):
+        lines.append(
+            f"  if (out == {KIND[o]} && xs == {KIND[x]} && ws == {KIND[w]} && bias == {int(b)} && epi == {e}) "
+            f"return &ui8s::FusedGemm<T, {o}, {x}, {w}, {str(b).lower()}>::run;"
+        )
+    lines += ["  return nullptr;", "}", ""]
+    return "\n".join(lines)
+
+
+ROTQ_TU = """#include "i8rotq_impl.cuh"
+extern "C" int ui8_sm100_rotq(int kind, const void* x, const void* v, long long ldx, long long ldv, void* codes,
+                              void* scale, long long M, long long K, void* stream) {
+  return ui8r::launch_rotq(kind, x, v, ldx, ldv, codes, scale, M, K, static_cast<cudaStream_t>(stream));
+}
+"""
+
+
+def rotq_api() -> str:
+    """``ui8_rotq`` (every build exports it; only an sm100 build has a kernel behind it)."""
+    built = "sm100" in FAMILIES
+    decl = (
+        'extern "C" int ui8_sm100_rotq(int, const void*, const void*, long long, long long, void*, void*, long long, '
+        "long long, void*);"
+        if built
+        else ""
+    )
+    call = (
+        "return ui8_sm100_rotq(kind, x, v, ldx, ldv, codes, scale, M, K, stream);"
+        if built
+        else "return ui8::kNoKernel;"
+    )
+    return f"""{decl}
+extern "C" {{
+// ConvRot group rotation + int8 act quant (+ SwiGLU prologue when v is set) for family 100; kind 0 torchao v1, 1
+// Int8Tensor with an fp32 scale, 2 with a bf16 scale. 2 = no kernel in this build / for this family or group.
+UI8_API int ui8_rotq(int family, int kind, const void* x, const void* v, int64_t ldx, int64_t ldv, void* codes,
+                     void* scale, int64_t M, int64_t K, int group, void* stream) {{
+  if (family != 100 || group != 256) return ui8::kNoKernel;
+  {call}
+}}
+}}
+"""
 
 
 def api_tu() -> str:
@@ -188,7 +262,7 @@ UI8_API int ui8_gemm(int family, int tile, int out_kind, int xs_kind, int ws_kin
   return fn(a, w, xs, ws, bias, out, int(M), int(N), int(K), lda, ldw, ldc, static_cast<cudaStream_t>(stream));
 }}
 }}
-"""
+""" + rotq_api()
 
 
 def lib_name() -> str:
@@ -217,7 +291,8 @@ def main() -> int:
     obj = out / "obj"
     src.mkdir(parents = True, exist_ok = True)
     obj.mkdir(parents = True, exist_ok = True)
-    shutil.copy2(HERE / "i8gemm_impl.cuh", src / "i8gemm_impl.cuh")
+    for header in ("i8gemm_impl.cuh", "i8gemm_sm100.cuh", "i8rotq_impl.cuh"):
+        shutil.copy2(HERE / header, src / header)
     keep_fams = [f for f in args.families.split(",") if f]
     for name in list(FAMILIES):
         if name not in keep_fams:
@@ -268,6 +343,10 @@ def main() -> int:
             path = src / f"{name}_t{i}.cu"
             path.write_text(tile_tu(name, fam, i), encoding = "utf-8")
             units.append((path, gencode))
+    if "sm100" in FAMILIES:
+        rotq = src / "sm100_rotq.cu"
+        rotq.write_text(ROTQ_TU, encoding = "utf-8")
+        units.append((rotq, ["-gencode", "arch=compute_100a,code=sm_100a"]))
     api = src / "i8gemm_api.cu"
     api.write_text(api_tu(), encoding = "utf-8")
     all_gencode = []

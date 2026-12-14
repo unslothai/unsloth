@@ -11,7 +11,7 @@ import {
   DEFAULT_PER_MODEL_CONFIG,
   MAX_SEQ_LENGTH_MAX,
   DEFAULT_MAX_SEQ_LENGTH,
-  KV_CACHE_DTYPES,
+  STORABLE_KV_CACHE_DTYPES,
   mlxKvQuantLabel,
   normalizeMlxKvQuant,
   N_BATCH_MAX,
@@ -30,12 +30,14 @@ import {
 } from "@/features/model-picker/model-config/per-model-config";
 import {
   DRAFT_N_MAX_SPEC_TYPES,
+  DRAFTER_MODEL_SPEC_TYPES,
   SPECULATIVE_TYPES,
 } from "@/lib/speculative-modes";
 import {
   GPU_LAYERS_AUTO,
   useChatRuntimeStore,
   normalizeSpeculativeType,
+  readPersistedSpeculativeType,
 } from "../stores/chat-runtime-store";
 import { usePlatformStore } from "@/config/env";
 import { capturedContextLength } from "./preset-policy";
@@ -64,7 +66,6 @@ export type PresetLoadConfig = Pick<
   | "nCpuMoe"
 >;
 
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
 const VALID_SPECULATIVE_TYPES = new Set<string>(SPECULATIVE_TYPES);
 
 export const EMPTY_PRESET_LOAD_CONFIG: PresetLoadConfig = {
@@ -146,7 +147,7 @@ export function normalizePresetLoadConfig(
     mlxKvQuant: normalizeMlxKvQuant(partial.mlxKvQuant, partial.mlxKvBits),
     kvCacheDtype:
       typeof partial.kvCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
         ? partial.kvCacheDtype
         : null,
     speculativeType:
@@ -187,7 +188,7 @@ export function normalizePresetLoadConfig(
     loadMode: canonicalizeLoadMode(partial.loadMode),
     specDraftCacheDtype:
       typeof partial.specDraftCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
         ? partial.specDraftCacheDtype
         : null,
     ctxCheckpoints: normalizeCtxCheckpoints(partial.ctxCheckpoints),
@@ -235,7 +236,12 @@ export function capturePresetLoadConfig(): PresetLoadConfig | undefined {
     checkpoint: store.params.checkpoint,
   });
   const platform = usePlatformStore.getState();
-  const isMlx = isServedByMlx(isGguf, platform.deviceType, platform.chatOnlyReason);
+  const isMlx = isServedByMlx(
+    isGguf,
+    platform.deviceType,
+    platform.chatOnlyReason,
+    platform.mlxInference,
+  );
   const effectiveContextLength = requestableContextLength(
     capturedContextLength({
       isGguf,
@@ -309,9 +315,17 @@ export function applyPresetLoadConfig(config?: PresetLoadConfig | null): void {
     return;
   }
   const store = useChatRuntimeStore.getState();
+  const current = currentRuntimePerModelConfig();
+  const speculativeType =
+    normalizeSpeculativeType(config.speculativeType) ??
+    readPersistedSpeculativeType();
   applyPerModelConfigToRuntime(
     {
-      ...DEFAULT_PER_MODEL_CONFIG,
+      // A preset sets only its own fields, plus what its values rule out (drafter, split).
+      ...current,
+      specDraftModel: DRAFTER_MODEL_SPEC_TYPES.has(speculativeType)
+        ? current.specDraftModel
+        : null,
       maxSeqLength: normalizeMaxSeqLength(config.maxSeqLength) ?? DEFAULT_MAX_SEQ_LENGTH,
       customContextLength: config.customContextLength ?? null,
       kvCacheDtype: config.kvCacheDtype ?? null,
@@ -329,20 +343,12 @@ export function applyPresetLoadConfig(config?: PresetLoadConfig | null): void {
       reasoningBudgetMessage: config.reasoningBudgetMessage ?? "",
       tensorParallel: config.tensorParallel ?? false,
       disableVision: config.disableVision ?? false,
-      chatTemplateOverride: null,
-      // Not carried by presets: enabling it always goes through its confirmation.
-      mlxInt8Prefill: store.mlxInt8Prefill,
-      mlxAnePrefill: store.mlxAnePrefill,
-      mlxFastVerify: store.mlxFastVerify,
-      mlxPleOffload: store.mlxPleOffload,
-      mlxExpertOffload: store.mlxExpertOffload,
-      // Model specific, so a preset keeps the current table.
-      engramPrecision: store.engramPrecision,
       gpuMemoryMode: config.gpuMemoryMode,
       gpuLayers: config.gpuLayers,
       nCpuMoe: config.nCpuMoe,
-      selectedGpuIds: store.selectedGpuIds,
-      selectedGpuIndexKind: store.selectedGpuIndexKind,
+      ...(config.gpuMemoryMode === "manual" && (config.gpuLayers ?? 0) > 0
+        ? {}
+        : { tensorSplit: null }),
     },
     { isDiffusion: store.loadedIsDiffusion },
   );

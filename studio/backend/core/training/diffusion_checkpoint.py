@@ -78,6 +78,8 @@ _IDENTITY_LABELS: tuple[tuple[str, str], ...] = (
     ("enable_tf32", "TF32 matmuls"),
     # Batch, accumulation and clip norm all change the trajectory the restored moments were produced on.
     ("train_batch_size", "batch size"),
+    # Every rank draws train_batch_size images: the GPU count scales the global batch and the sampler's stream.
+    ("world_size", "GPU count"),
     ("gradient_accumulation_steps", "gradient accumulation"),
     ("max_grad_norm", "gradient clipping"),
     # Trainers crop to this before the restored sampler sees anything; a 1024 bundle could finish at 768.
@@ -86,6 +88,9 @@ _IDENTITY_LABELS: tuple[tuple[str, str], ...] = (
     ("base_precision", "base precision"),
     # Record actual base precision: fp8/mxfp8 can fall back to bf16, so the request would look clean.
     ("base_precision_effective", "resolved base precision"),
+    # int8 is the W8A8 base or torchao weight-only (UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only): different base math,
+    # one name.
+    ("base_int8_kernel", "int8 base kernel"),
     # LoRAEMA uses the INCOMING decay with restored shadows, so a change makes a hybrid EMA.
     ("ema_decay", "EMA decay"),
 )
@@ -112,16 +117,18 @@ _OPTIONAL_IDENTITY_FIELDS = frozenset(
         "bucketing",
         "enable_tf32",
         "train_batch_size",
+        "world_size",
         "gradient_accumulation_steps",
         "max_grad_norm",
         # Known only to the DiT trainer; unknown means cannot-tell, leaving route preflight and SDXL alone.
         "base_precision_effective",
+        "base_int8_kernel",
         "base_dit",
         "base_dit_revision",
     }
 )
-# Bundle side only: an incoming None is the route's unresolved pre-trainer identity ("cannot tell").
-_LEGACY_IDENTITY_DEFAULTS: dict[str, str] = {"bucketing": "off"}
+# Bundle side only: None means cannot tell; a bundle predating world_size trained on one GPU.
+_LEGACY_IDENTITY_DEFAULTS: dict[str, Any] = {"bucketing": "off", "world_size": 1}
 
 
 def _revision_is_comparable(value: Any) -> bool:
@@ -175,6 +182,8 @@ class CheckpointIdentity:
     bucketing: Optional[str] = None
     enable_tf32: Optional[str] = None
     train_batch_size: Optional[int] = None
+    # Data-parallel GPU count; set by the DiT trainer once the world is planned, None elsewhere (cannot tell).
+    world_size: Optional[int] = None
     gradient_accumulation_steps: Optional[int] = None
     # Text, so 0.0 (clipping disabled) is a value and None stays "not recorded".
     max_grad_norm: Optional[str] = None
@@ -182,6 +191,8 @@ class CheckpointIdentity:
     ema_decay: Optional[str] = None
     # Set by the DiT trainer once it knows whether fp8/mxfp8 took; None elsewhere reads as cannot-tell.
     base_precision_effective: Optional[str] = None
+    # "w8a8" or "weight-only" for an int8 base, set by the DiT trainer; None elsewhere and in older bundles.
+    base_int8_kernel: Optional[str] = None
     # Gated bases fetch from an ungated mirror with different SHAs, so record which repo.
     base_revision_repo: Optional[str] = None
     base_dit: Optional[str] = None
@@ -217,10 +228,12 @@ class CheckpointIdentity:
             "bucketing": self.bucketing,
             "enable_tf32": self.enable_tf32,
             "train_batch_size": self.train_batch_size,
+            "world_size": self.world_size,
             "gradient_accumulation_steps": self.gradient_accumulation_steps,
             "max_grad_norm": self.max_grad_norm,
             "ema_decay": self.ema_decay,
             "base_precision_effective": self.base_precision_effective,
+            "base_int8_kernel": self.base_int8_kernel,
             "precision": self.precision,
             "base_precision": self.base_precision,
             # Resolution is a hard identity: trainers crop to it, so loadable tensors alone are not a resume.
@@ -229,8 +242,7 @@ class CheckpointIdentity:
 
     @classmethod
     def from_dict(cls, data: Any) -> Optional["CheckpointIdentity"]:
-        """Rebuild an identity from a manifest. Returns None for anything unreadable, so a
-        hand-edited or truncated record reads as "no identity" instead of raising."""
+        """Rebuild identity from a manifest; None for anything unreadable instead of raising."""
         if not isinstance(data, dict):
             return None
         try:
@@ -259,10 +271,12 @@ class CheckpointIdentity:
                 bucketing = _optional_str(data.get("bucketing")),
                 enable_tf32 = _optional_str(data.get("enable_tf32")),
                 train_batch_size = _optional_int(data.get("train_batch_size")),
+                world_size = _optional_int(data.get("world_size")),
                 gradient_accumulation_steps = _optional_int(data.get("gradient_accumulation_steps")),
                 max_grad_norm = _optional_str(data.get("max_grad_norm")),
                 ema_decay = _optional_str(data.get("ema_decay")),
                 base_precision_effective = _optional_str(data.get("base_precision_effective")),
+                base_int8_kernel = _optional_str(data.get("base_int8_kernel")),
                 precision = str(data.get("precision") or ""),
                 base_precision = str(data.get("base_precision") or ""),
                 resolution = int(data.get("resolution") or 0),
@@ -291,8 +305,7 @@ class CheckpointIdentity:
                 a = _LEGACY_IDENTITY_DEFAULTS[field]
             if a in (None, "") and field == "base_dit" and b not in (None, ""):
                 a = default_base_dit(self)
-            # None / "" is "cannot tell", NOT falsiness: a lora_dropout of 0.0 is a real value and the commonest one,
-            # so truthiness would skip exactly the 0.0-against-0.15 comparison that matters.
+            # None or "" is cannot tell, not falsy: a 0.0 lora_dropout must not be skipped.
             if field in _OPTIONAL_IDENTITY_FIELDS and (a in (None, "") or b in (None, "")):
                 continue
             if field == "base_revision" and not (
@@ -331,8 +344,7 @@ def _optional_str(value: Any) -> Optional[str]:
 
 
 def _optional_float(value: Any) -> Optional[float]:
-    """A rounded float, or None for anything unreadable (including a manifest that predates the
-    field). None is the "cannot tell" the optional-field rule skips."""
+    """Rounded float, or None when unreadable or predating the field; None is cannot tell."""
     if value is None:
         return None
     try:
@@ -439,6 +451,11 @@ def with_cache_mode(identity: "CheckpointIdentity", used_cache: bool) -> "Checkp
     return replace(identity, cache_mode = "cached" if used_cache else "in-loop")
 
 
+def with_world_size(identity: "CheckpointIdentity", world: Any) -> "CheckpointIdentity":
+    """Records the data-parallel GPU count after its fallbacks; a resume at another count changes the global batch."""
+    return replace(identity, world_size = max(1, int(world or 1)))
+
+
 def with_resolved_base_precision(
     identity: "CheckpointIdentity", resolved: Any
 ) -> "CheckpointIdentity":
@@ -447,6 +464,11 @@ def with_resolved_base_precision(
     if not value:
         return identity  # nothing resolved; leave it unknown rather than asserting a value
     return replace(identity, base_precision_effective = value)
+
+
+def with_int8_kernel(identity: "CheckpointIdentity", w8a8: bool) -> "CheckpointIdentity":
+    """Records which int8 base trained: a resume must not switch W8A8 and torchao weight-only under one name."""
+    return replace(identity, base_int8_kernel = "w8a8" if w8a8 else "weight-only")
 
 
 _DEFAULT_DIT_SUBFOLDER = {"ltx-2.5": "transformer_full"}
@@ -464,8 +486,7 @@ def default_base_dit(identity: "CheckpointIdentity") -> Optional[str]:
 def with_resolved_dit(
     identity: "CheckpointIdentity", repo: Any, subfolder: Any
 ) -> "CheckpointIdentity":
-    """Records the DiT the trainer actually loaded, and its revision: a dev and a distilled DiT (or two repos) have
-    the same shapes, so only this tells an adapter trained on one from the other."""
+    """Records the loaded DiT and revision; same-shape dev/distilled DiTs differ only here."""
     from core.training.diffusion_train_extras import source_revision
 
     revision = source_revision(repo)
@@ -834,8 +855,7 @@ def optimizer_key(optimizer: Any) -> str:
 
 
 def _save_tensors(save_file: Any, state: dict[str, Any], path: Path) -> None:
-    """safetensors refuses tensors that share storage, so detach/clone every entry onto CPU (a LoRA
-    state dict is megabytes, and this runs at most once per save_steps)."""
+    """safetensors rejects shared storage, so every entry is detached and cloned onto CPU."""
     payload = {
         str(k): v.detach().to("cpu", copy = True).contiguous()
         for k, v in (state or {}).items()
@@ -1096,7 +1116,6 @@ def resumed_into_this_dir(cfg: Any, output_dir: "str | os.PathLike[str]") -> boo
         candidate = Path(str(source)).expanduser().resolve()
     except OSError:
         return False
-    # The request names either the bundle itself or the directory holding it.
     return candidate == root or candidate.parent == root
 
 
@@ -1110,12 +1129,40 @@ def retire_own_checkpoints(
     preexisting: "Iterable[Any]",
     *,
     resumed_here: bool = True,
+    keep_completed: bool = False,
 ) -> None:
-    """Drops a finished run's bundles so a later resume cannot roll back; a fresh run (resumed_here False) also drops pre-existing bundles."""
+    """Retire finished bundles, optionally keeping them outside automatic resume discovery."""
+    root = Path(output_dir).expanduser()
+    if keep_completed:
+        previous = _preexisting_checkpoint_identities(preexisting)
+        candidates = [
+            path
+            for path in list_checkpoints(root)
+            if not resumed_here or not _is_preexisting_checkpoint(path, previous)
+        ]
+        if candidates:
+            # Named like the samples folders, so archives sort by date; outside the resume scan.
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            archive = root / f"completed-checkpoints-{stamp}-{uuid.uuid4().hex[:6]}"
+            archive.mkdir()
+            moved: list[Path] = []
+            try:
+                for path in candidates:
+                    os.replace(path, archive / path.name)
+                    moved.append(path)
+            except OSError:
+                for path in reversed(moved):
+                    if not path.exists():
+                        with contextlib.suppress(OSError):
+                            os.replace(archive / path.name, path)
+                with contextlib.suppress(OSError):
+                    archive.rmdir()
+                raise
+        _retire_replaced_slots(root, restore = resumed_here)
+        return
     if resumed_here:
         clear_own_checkpoints(output_dir, preexisting)
         return
-    root = Path(output_dir).expanduser()
     for stale in list_checkpoints(root):
         shutil.rmtree(stale, ignore_errors = True)
     _retire_replaced_slots(root, restore = False)
@@ -1158,9 +1205,8 @@ def discard_named_checkpoints(paths: "Iterable[Any]") -> None:
         _retire_replaced_slots(root, restore = True)
 
 
-def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]") -> None:
-    """Removes only bundles this run wrote, identified by the pre-run snapshot, never the resume source."""
-    # Keyed by path AND identity: a periodic save can REPLACE a pre-existing bundle.
+def _preexisting_checkpoint_identities(preexisting: "Iterable[Any]") -> dict[Path, Optional[tuple]]:
+    """Map pre-run bundle paths to identities so replaced slots are treated as new writes."""
     keep: dict[Path, Optional[tuple]] = {}
     for entry in preexisting:
         # A bare path (an older caller) keeps the pathname-only behaviour for that entry.
@@ -1169,8 +1215,18 @@ def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iter
             keep[Path(path)] = identity
         else:
             keep[Path(entry)] = _bundle_identity(Path(entry))
+    return keep
+
+
+def _is_preexisting_checkpoint(path: Path, keep: dict[Path, Optional[tuple]]) -> bool:
+    return path in keep and keep[path] == _bundle_identity(path)
+
+
+def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]") -> None:
+    """Removes only bundles this run wrote, identified by the pre-run snapshot, never the resume source."""
+    keep = _preexisting_checkpoint_identities(preexisting)
     for stale in list_checkpoints(output_dir):
-        if stale in keep and keep[stale] == _bundle_identity(stale):
+        if _is_preexisting_checkpoint(stale, keep):
             continue
         shutil.rmtree(stale, ignore_errors = True)
     # Restore the displaced original: identity matching cannot keep a replacement bundle it overwrote.
@@ -1547,8 +1603,7 @@ def _assert_required_state(path: Path, manifest: dict[str, Any]) -> None:
         isinstance(saved_streams.get(name), (list, tuple)) for name in _TRAINER_RNG_STREAMS
     ):
         missing.append("the trainer's random-number streams")
-    # A CUDA bundle resumed on XPU (or reverse) leaves the generator freshly seeded. Only a KNOWN
-    # mismatch counts, so bundles predating this field still resume.
+    # CUDA/XPU swap reseeds RNG; only a known mismatch counts, so older bundles still resume.
     saved_accel = rng_manifest.get("accelerator") if isinstance(rng_manifest, dict) else None
     if isinstance(saved_accel, str) and saved_accel and saved_accel != _rng_accelerator():
         missing.append(
@@ -1633,6 +1688,44 @@ def recorded_resume_targets(path_value: Any) -> Optional[tuple[str, ...]]:
             if saved is not None and saved.lora_target_modules:
                 return tuple(saved.lora_target_modules)
     except Exception:  # noqa: BLE001 -- best effort; the preflight reports the real problem
+        pass
+    return None
+
+
+def recorded_base_precision(path_value: Any) -> tuple[bool, Optional[str]]:
+    """(found, precision): whether a resume would continue a readable bundle, and the base precision that bundle
+    actually trained on (None when it predates the field). Never raises."""
+    try:
+        root = resolve_resume_dir(str(path_value))
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        candidates = [(root, explicit)] if explicit is not None else iter_valid_checkpoints(root)
+        for _candidate, manifest in candidates:
+            saved = CheckpointIdentity.from_dict((manifest or {}).get("identity"))
+            if saved is not None:
+                return True, saved.base_precision_effective
+    except Exception:  # noqa: BLE001 -- best effort; the preflight reports the real problem
+        pass
+    return False, None
+
+
+def recorded_int8_resume_kernel(path_value: Any) -> Optional[str]:
+    """The int8 base kernel ("w8a8" / "weight-only") a resumed bundle trained on, or None when it is unreadable or
+    did not train int8. A bundle without ``base_precision_effective`` counts as int8 when it requested int8, and one
+    without ``base_int8_kernel`` trained weight-only (both records postdate weight-only int8). Never raises."""
+    try:
+        root = resolve_resume_dir(str(path_value))
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        candidates = [(root, explicit)] if explicit is not None else iter_valid_checkpoints(root)
+        for _candidate, manifest in candidates:
+            saved = CheckpointIdentity.from_dict((manifest or {}).get("identity"))
+            if saved is None:
+                continue
+            effective = (saved.base_precision_effective or "").strip().lower()
+            requested = (saved.base_precision or "").strip().lower()
+            if effective == "int8" or (not effective and requested == "int8"):
+                return saved.base_int8_kernel or "weight-only"
+            return None
+    except Exception:  # noqa: BLE001 -- best effort; the identity check reports a real mismatch
         pass
     return None
 
@@ -1750,8 +1843,7 @@ class LoadedCheckpoint:
 
     @property
     def optimizer_param_names(self) -> Optional[list[str]]:
-        """The trainable names in the order the optimizer held them, or None on a bundle from before
-        this was recorded (which skips the check rather than failing it)."""
+        """Trainable names in optimizer order; None on older bundles, which skip the check."""
         value = self.manifest.get("optimizer_param_names")
         if not isinstance(value, list) or not value:
             return None
@@ -1764,8 +1856,7 @@ class LoadedCheckpoint:
 
     @property
     def running_loss(self) -> float:
-        """The loss total accumulated up to ``step``, so a resumed run's reported average stays an
-        average over the WHOLE run rather than restarting at the resume point."""
+        """Loss total accumulated up to step, so a resumed run's average covers the whole run."""
         try:
             return float(self.progress.get("running_loss") or 0.0)
         except (TypeError, ValueError):
@@ -1801,14 +1892,31 @@ class LoadedCheckpoint:
         return load_file(str(path), device = device) if path is not None else {}
 
     def torch_state(self, role: str) -> Optional[Any]:
-        """Loads with weights_only = True: the resume path is client-supplied, so no pickled code
-        may execute."""
+        """Loads weights_only=True: resume path is client-supplied, so no pickled code may run."""
         import torch
 
         path = self._file(role)
         if path is None:
             return None
+        _refuse_pickle_on_old_torch(torch, path)
         return torch.load(str(path), map_location = "cpu", weights_only = True)
+
+
+def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
+    """Same rule as unsloth/import_fixes.py::refuse_pickle_checkpoint_on_old_torch (diffusion never
+    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True
+    (CVE-2025-32434), so a resume bundle is refused there instead of loaded."""
+    try:
+        from packaging.version import Version
+        old = Version(str(torch.__version__).split("+")[0]).release[:2] < (2, 6)
+    except Exception:  # noqa: BLE001 -- an unparsable version is a newer build, not an old one
+        return
+    if old:
+        raise ResumeError(
+            f"'{path.name}' is a pickled state file and torch {torch.__version__} can execute code "
+            "hidden in it even with weights_only = True (CVE-2025-32434). Upgrade to torch >= 2.6 "
+            "to resume this run."
+        )
 
 
 def load_checkpoint(path: str | os.PathLike[str]) -> LoadedCheckpoint:

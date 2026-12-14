@@ -19,8 +19,7 @@ type Props = {
 type State = { failed: boolean };
 
 /**
- * Inner boundary around the renderer only, so the block's copy/download controls survive.
- * The fallback element is built by the caller: React does not catch throws in a boundary's own render.
+ * Inner boundary keeps copy/download alive; caller builds fallback (React can't catch own render).
  */
 export class MarkdownRendererBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
@@ -71,7 +70,10 @@ export function MarkdownBlockFallbackView({ content }: { content: string }) {
   const fallback = markdownBlockFallback(content);
   if (fallback.fenced) {
     return (
-      <div className="my-4 w-full overflow-x-auto scroll-rounded rounded-lg border border-border bg-sidebar p-2">
+      <div
+        data-chat-snippet={/\S/.test(fallback.text) ? "" : undefined}
+        className="my-4 w-full overflow-x-auto scroll-rounded rounded-lg border border-border bg-sidebar p-2"
+      >
         {fallback.language && (
           <div className="flex h-8 items-center text-muted-foreground text-xs">
             <span className="ml-1 font-mono lowercase">
