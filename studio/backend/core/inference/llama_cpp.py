@@ -10170,17 +10170,6 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
-_LLAMA_MOE_CPU_POOL_RE = re.compile(rb"LLAMA_MOE_CPU_POOL\x00")
-
-
-def _moe_cpu_pool_wanted(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether a launch would run the CPU share on the pool: an inherited LLAMA_MOE_CPU_POOL decides as llama.cpp
-    reads it (atoi > 0), else UNSLOTH_MOE_CPU_POOL is not off."""
-    env = os.environ if env is None else env
-    if _LLAMA_MOE_CPU_POOL_ENV in env:
-        m = re.match(r"\s*[+-]?\d+", env.get(_LLAMA_MOE_CPU_POOL_ENV) or "")
-        return m is not None and int(m.group()) > 0
-    return _moe_switch(_MOE_CPU_POOL_ENV, env) != "off"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
