@@ -3535,7 +3535,9 @@ def test_cached_classification_reads_the_snapshot_the_row_loads():
     """_scan_cached_models passes only identity; snapshot_path alone made the gate a no-op."""
     src = _read_backend("hub/services/models/cache_inventory.py")
     fields = src.split("def _cache_inventory_fields", 1)[1].split("\ndef ", 1)[0]
-    assert "classify_snapshot = identity.load_snapshot or snapshot_path" in fields
+    assert (
+        "classify_snapshot = precision_folder or identity.load_snapshot or snapshot_path" in fields
+    )
     assert "_local_transformers_can_chat(classify_snapshot)" in fields
     assert fields.index("identity = _resolve_load_identity(") < fields.index("classify_snapshot =")
 

@@ -6456,20 +6456,16 @@ def _torchao_dcp_copy_mode(optimizer):
         return contextlib.nullcontext()
     from torch.utils._python_dispatch import TorchDispatchMode
 
-    states = []
-    for module_name, class_name in (
-        ("torchao.optim.subclass_4bit", "OptimState4bit"),
-        ("torchao.optim.subclass_8bit", "OptimState8bit"),
-        ("torchao.optim.subclass_fp8", "OptimStateFp8"),
-    ):
-        try:
-            cls = getattr(__import__(module_name, fromlist = [class_name]), class_name)
-        except (ImportError, AttributeError):
-            continue
-        states.append(cls)
-    if not states:
+    from .fsdp2_torchao_optim import _STATE_CLASSES
+
+    # A state tensor's class module is loaded by the time one exists, so read the classes from sys.modules.
+    state_types = tuple(
+        cls
+        for module_name, class_name in _STATE_CLASSES
+        if isinstance(cls := getattr(sys.modules.get(module_name), class_name, None), type)
+    )
+    if not state_types:
         return contextlib.nullcontext()
-    state_types = tuple(states)
 
     class _CopyMoments(TorchDispatchMode):
         def __torch_dispatch__(

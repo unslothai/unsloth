@@ -622,6 +622,22 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 return
             if reap_message:
                 logger.info(reap_message)
+        if getattr(backend, "_qat_export_applied", False) and not (
+            export_type == "merged" and cmd.get("compressed_method") == "qat"
+        ):
+            # Re-applying QAT rounded the base weights in place, so other formats need a fresh load.
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "This model was prepared for a QAT export. Load it again to export "
+                    "it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         backend._local_export_path = None
         if export_type == "merged":
             success, message, output_path = backend.export_merged_model(
@@ -633,6 +649,8 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 private = cmd.get("private", False),
                 compressed_method = cmd.get("compressed_method"),
                 install_missing_dependencies = cmd.get("install_missing_dependencies", False),
+                qat_scheme = cmd.get("qat_scheme"),
+                qat_distill = cmd.get("qat_distill"),
             )
         elif export_type == "base":
             success, message, output_path = backend.export_base_model(

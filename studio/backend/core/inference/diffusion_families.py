@@ -438,6 +438,16 @@ _LUMINA2_BF16_WHEN_RESIDENT = (
 _HIDREAM_BF16_WHEN_RESIDENT = (
     "INT8 is barely faster than compiled bf16 on a card that holds bf16 and changes image detail"
 )
+# Ideogram 4.6 conditioning, embedding and final projections stay dense under every transformer-quant scheme: about
+# halves int8 LPIPS (lettering most) for ~1% of its speed. adaln_modulation is already dense via "modulation".
+_IDEOGRAM46_QUANT_KEEP = (
+    "llm_cond_proj",
+    "input_proj",
+    "ref_latent_proj",
+    "adaln_proj",
+    "t_embedding",
+    "final_layer",
+)
 # Not SMALL_DIT_BF16_WHEN_RESIDENT: that reason also compiles from render 1; Anima's compile stays deferred.
 ANIMA_BF16_WHEN_RESIDENT = (
     "INT8 is unmeasured on Anima; it stays bf16 while it fits, as it did before its blocks compiled"
@@ -518,6 +528,7 @@ _KREA2_SD_CPP_ARCH_MARKER = "Krea2"
 # Keyed by architecture, not variant; base_model tag sets the base, so one entry covers all.
 MOSS_IMAGE_FAMILY_NAME = "moss-image"
 MINIMAX_H3_IMAGE_FAMILY_NAME = "minimax-h3-image"
+IDEOGRAM46_FAMILY_NAME = "ideogram-4.6"
 ANIMA_FAMILY_NAME = "anima"
 ANIMA_TURBO_KEY = "anima-turbo"
 # MOSS-Image keep-list: text_embedder, timestep MLP, AdaLN stay bf16 (LPIPS 0.058 vs 0.077 generic).
@@ -1570,6 +1581,52 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # Two DiTs assembled per-component, so no transformer-only single-file / GGUF load.
         pipeline_only = True,
     ),
+    # Ideogram 4.6 dev: one 34-layer DiT (the Ideogram 4 dims plus a reference-latent projection), the same Qwen3-VL-8B
+    # encoder and FLUX.2 VAE. diffusers' Ideogram46Pipeline is on main only, so diffusion_ideogram4_6 assembles it
+    # (vendored classes until a release carries them). Gated upstream, no unsloth mirror yet.
+    DiffusionFamily(
+        name = IDEOGRAM46_FAMILY_NAME,
+        label = "Ideogram 4.6",
+        profile = FamilyProfile(
+            quant_exclude_tokens = _IDEOGRAM46_QUANT_KEEP,
+            trusted_repos = ("ideogram-ai/ideogram-4.6-dev-fp8", "ideogram-ai/ideogram-4.6-dev-nf4"),
+        ),
+        pipeline_class = "Ideogram46Pipeline",
+        transformer_class = "Ideogram46Transformer2DModel",
+        base_repo = "ideogram-ai/Ideogram-4.6-dev",
+        # The bf16 encoder is Qwen-Image-2.1's, byte for byte: its hosted pre-cast files serve it.
+        te_prequant_repos = (("fp8", "text_encoder", "unsloth/Qwen-Image-2.1-FP8"),),
+        # The fp8 repo's encoder is Ideogram 4 fp8's, byte for byte: its hosted pre-cast files serve it.
+        te_prequant_variant_repos = (
+            ("ideogram-ai/ideogram-4.6-dev-fp8", "fp8", "text_encoder", "unsloth/ideogram-4-FP8"),
+        ),
+        # 12 steps without CFG (one DiT pass per step); a negative prompt is passed (and shown) only above guidance 1,
+        # where the pipeline adds a reference-free negative pass the released model was not trained for.
+        prompt_hint = (
+            "Ideogram 4.6 follows long, descriptive prompts, and text in quotes renders as lettering. For edits,"
+            " describe the one change and refer to inputs as image 1, image 2."
+        ),
+        # Text-to-image that also edits from 1+ references (reference_images=[[...]]), VAE-encoded into the DiT
+        # sequence; with no size the output takes the first reference's size.
+        reference = True,
+        reference_edit = True,
+        # The real cap is the pipeline's 20480-token reference budget (one token per 32 x 32 px tile, 20 references
+        # at 1024 x 1024); diffusion_ideogram4_6.reference_budget_error checks it before the call.
+        max_condition_images = 20,
+        # A reference joins the sequence at one token per 32 x 32 px (ref_in_channels 512 = 32 x 4 x 4), an output
+        # pixel at one per 16 x 16 (in_channels 128), so the guard charges a reference pixel a quarter.
+        condition_pixel_weight = 0.25,
+        dimension_multiple = 16,
+        # The pipeline takes sides to 8192 within 4096 x 4096 pixels; the request ceiling (MAX_REQUEST_SIDE) is 6272.
+        max_output_side = 6272,
+        max_output_pixels = 4096 * 4096,
+        aliases = ("ideogram-4.6", "ideogram4.6", "ideogram-v4.6", "ideogram-4.6-dev"),
+        # Assembled per component (the vendor fp8 / nf4 layouts need converting), so no single-file / GGUF load yet.
+        pipeline_only = True,
+        gguf_loadable = False,
+        single_file_loadable = False,
+        pipeline_cuda_only = True,
+    ),
     # MOSS-Image: remote-code repos, so the pipeline is the in-tree port in diffusion_moss_image; encoder needs transformers >= 5.3.
     DiffusionFamily(
         name = MOSS_IMAGE_FAMILY_NAME,
@@ -2482,6 +2539,9 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("hidream-i1-dev", 28, 0.0),
     ("hidream-i1-fast", 16, 0.0),
     ("hidream", 50, 5.0),
+    # Ideogram 4.6 dev: 12 steps without CFG (the V4_6_TURBO_12 preset). Must precede the Ideogram 4 key.
+    ("ideogram-4.6", 12, 1.0),
+    ("ideogram4.6", 12, 1.0),
     # Ideogram 4: an explicit 48 steps at 7 still runs the card's tapered schedule.
     ("ideogram", 20, 7.0),
     ("minimax-h3-image", 6, 1.0),
@@ -3058,6 +3118,10 @@ _IN_TREE_PIPELINES: dict[str, tuple[str, str, str]] = {
     "MOSSImagePipeline": ("models/autoencoders/autoencoder_kl_flux2.py", "5.3.0", "MOSS-Image"),
     # Transformer and VAE vendored (vendor/diffusers_minimax_h3_image) when diffusers lacks them; Qwen3-VL needs 4.57.
     "MiniMaxH3ImagePipeline": ("models/attention_dispatch.py", "4.57.0", "MiniMax-H3-Image"),
+    # diffusers main's Ideogram46Pipeline (huggingface/diffusers#15555), vendored in vendor/diffusers_ideogram4_6 and
+    # preferred from diffusers once a release exports it; Qwen3VLModel needs 4.57. No _UNRELEASED_MIN_DIFFUSERS entry:
+    # the vendored copy runs on the pinned release, and is dropped when diffusers-pin.txt reaches a release with it.
+    "Ideogram46Pipeline": ("models/autoencoders/autoencoder_kl_flux2.py", "4.57.0", "Ideogram 4.6"),
 }
 
 
@@ -3085,6 +3149,8 @@ def in_tree_pipeline_refusal(pipeline_class: str, family_name: str) -> Optional[
         encoder = (
             "Qwen3.5 text encoder (transformers.Qwen3_5Model)"
             if pipeline_class == "MOSSImagePipeline"
+            else "Qwen3-VL text encoder (transformers.Qwen3VLModel)"
+            if pipeline_class == "Ideogram46Pipeline"
             else "Qwen3-VL text encoder (transformers.Qwen3VLForConditionalGeneration)"
         )
         return (
@@ -3092,6 +3158,12 @@ def in_tree_pipeline_refusal(pipeline_class: str, family_name: str) -> Optional[
             f"environment has transformers {installed}. Update Unsloth Studio "
             f"(or run: pip install -U 'transformers>={min_transformers}') and restart it."
         )
+    if pipeline_class == "Ideogram46Pipeline":
+        import sys
+
+        # The vendored source evaluates PEP 604 annotations at import.
+        if sys.version_info < (3, 10):
+            return f"'{family_name}' ({label}) needs Python 3.10 or newer. Update Unsloth Studio and restart it."
     if pipeline_class == "MiniMaxH3ImagePipeline":
         import sys
 

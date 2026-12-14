@@ -1675,6 +1675,8 @@ REPLICA_LAYOUT_UNSPLITTABLE: dict[str, str] = {
     "HiDreamImageTransformer2DModel": "the pipeline batches both branches inside its llama states (dim 1), which no "
     "cut separates",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer",
+    "Ideogram46Transformer2DModel": "one denoiser call per step at the default guidance 1; above it the negative "
+    "branch packs its own sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair)",
     "MiniMaxH3ImageTransformer2DModel": "guidance-distilled: one denoiser call per step",
     "CosmosTransformer3DModel": "Anima's modular guider prepares the models before each branch, so the branches "
@@ -5164,7 +5166,9 @@ class CfgParallelRouter:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
         if self.replica is not None:
-            room = self._split_room_refusal(module, latent)
+            room = self._split_room_refusal(
+                module, latent, lend_for_pair = self.rows_paired and n == 2
+            )
             if room is not None:
                 return self._skip_split(room)
         try:
@@ -5327,6 +5331,7 @@ class CfgParallelRouter:
             room is not None
             and self._lend_split_room is not None
             and not edit
+            and not self.rows_paired
             and latent.shape[0] == 1
         ):
             # Only after all the other split checks passed. Never spend the card's reserve.
@@ -5413,7 +5418,13 @@ class CfgParallelRouter:
         self.stats["sequence_splits"] += 1
         return out
 
-    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
+    def _split_room_refusal(
+        self,
+        module: Any,
+        latent: Any,
+        *,
+        lend_for_pair: bool = False,
+    ) -> Optional[str]:
         """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
         else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
         is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
@@ -5435,6 +5446,9 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
+        # A paired Klein call puts one complete row on each card. Reprice after the move.
+        if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
+            return self._split_room_refusal(module, latent)
         return (
             f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
             f"{free} MiB free beside the replica (built for {admitted} tokens)"
@@ -6247,14 +6261,27 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
+# "0" restricts the loan back to square 1536 / 2048 canvases.
+FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
+_FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
+
+
+def _flux3_split_loan_canvas_ok(width: Any, height: Any) -> bool:
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        return False
+    raw = (os.environ.get(FLUX3_SPLIT_TE_LOAN_ASPECT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return height in (1536, 2048) and height == width
+    return width * height > _FLUX3_SPLIT_LOAN_MIN_PIXELS
+
+
 @contextlib.contextmanager
 def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
     """A large Klein call may borrow space from the replica card's idle encoder until this modular call ends."""
     if (
         os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
         or steps < 8
-        or kwargs.get("height") not in (1536, 2048)
-        or kwargs.get("height") != kwargs.get("width")
+        or not _flux3_split_loan_canvas_ok(kwargs.get("width"), kwargs.get("height"))
         or kwargs.get("image") is not None
         or not pipe.is_distilled
         or getattr(pipe, "_unsloth_cuda_graphs", None)
@@ -6263,7 +6290,10 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
         yield
         return
     router = _CFG_ROUTERS.get(pipe)
-    if router is None or router.replica is None or router.rows_paired or router._lend_split_room:
+    if router is None or router.replica is None or router._lend_split_room:
+        yield
+        return
+    if router.rows_paired and os.environ.get("UNSLOTH_FLUX3_PAIR_TE_LOAN") != "1":
         yield
         return
 
