@@ -9904,6 +9904,48 @@ _MOE_SHORT_CPU_MIN_BATCH = "48"
 _QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
+# unslothai/llama.cpp#655: after the weights load, --fit tries one fewer prompt pass over the host experts (a wider
+# ubatch) when the live device and host margins hold. 6 GB RTX 2060 (PCIe 3 x8), Qwen4-35B-A3B UD-IQ3_XXS with CPU
+# experts: 4 -> 3 passes at n_ubatch 704, pp8k 1.19-1.22x, pp16k 1.18-1.20x, decode flat; greedy text at 16K differs
+# (the ubatch boundaries move) with the teacher-forced KL of any other ubatch width. Builds without #655 ignore it.
+_QWEN4_IQ3_PASSES_ENV = "UNSLOTH_QWEN4_IQ3_PASSES"
+_FIT_FEWER_PASSES_ENV = "LLAMA_FIT_FEWER_PASSES"
+
+
+def _qwen4_iq3_pass_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    *,
+    iq3: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus LLAMA_FIT_FEWER_PASSES=1 for a fitted single-GPU Linux CUDA Qwen4 UD-IQ3_XXS launch with
+    --spec-type none and no named batch, ubatch or expert cache, or None; an inherited value (0 included) wins."""
+    try:
+        fit = _last_flag_value(cmd, frozenset({"-fit", "--fit"}))
+        fit_target = _last_flag_value(cmd, frozenset({"-fitt", "--fit-target"}))
+        spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
+    except ValueError:
+        return None
+    if (
+        not iq3
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_QWEN4_IQ3_PASSES_ENV, switch_env) == "off"
+        or _FIT_FEWER_PASSES_ENV in env
+        or _extra_args_set_any_flag(cmd, (*_BATCH_FLAGS, *_UBATCH_FLAGS, "--moe-cache-mib"))
+        or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or fit != "on"
+        or fit_target != "512"
+        or spec_type != "none"
+    ):
+        return None
+    return {**env, _FIT_FEWER_PASSES_ENV: "1"}
+
+
 def _moe_short_cpu_env(
     env: Mapping[str, str],
     switch_env: Optional[Mapping[str, str]] = None,
@@ -42662,6 +42704,33 @@ class LlamaCppBackend:
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
+                        if (
+                            _thin_cache_cpu_experts
+                            and not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and n_parallel == 1
+                            and _argv_loads_pinned(run_cmd, env)
+                            and (
+                                _pass_env := _qwen4_iq3_pass_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    iq3 = "ud-iq3_xxs" in os.path.basename(model_path or "").lower(),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _pass_env
+                            logger.info(
+                                "Qwen4 IQ3 CPU experts: --fit may take one fewer prompt pass after load "
+                                "(set %s=0 to keep the planned ubatch).",
+                                _QWEN4_IQ3_PASSES_ENV,
+                            )
                         _pin_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus
