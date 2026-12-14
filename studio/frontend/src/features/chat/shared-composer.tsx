@@ -2556,9 +2556,8 @@ export function SharedComposer({
   const search = usePlusMenuSearch(plusOpen, text, setCurrentText, textareaRef, () =>
     setPlusMenuOpen(false),
   );
-  // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
+  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
@@ -2810,7 +2809,6 @@ export function SharedComposer({
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  // Rows that ride along after Add photos & files or Tools, only where the model offers them.
   const contextualRows: Record<string, { after: PlusMenuItemId; on: boolean; node: ReactNode }> = {
     uploadAudio: {
       after: "addFiles",
@@ -3104,7 +3102,6 @@ export function SharedComposer({
                   runAfterPlusPanelCloses();
                 }}
               >
-                {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {groups.map((group, index) => (

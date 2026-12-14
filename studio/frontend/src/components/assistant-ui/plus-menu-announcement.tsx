@@ -40,11 +40,10 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
 import { type FC, useRef, useState, useSyncExternalStore } from "react";
 
-// Per account, kept across sign-ins and out of Reset preferences: only the X hides it.
+// Per account, kept across sign-ins and resets: only the X hides it.
 export const PLUS_MENU_INTRO_DISMISSED_PREFIX =
   "unsloth_plus_menu_intro_dismissed:";
 
-/** Asks the composer's "+" panel to open (the composer listens; nothing happens without one). */
 export const OPEN_PLUS_MENU_EVENT = "unsloth:open-plus-menu";
 
 function dismissedKey(): string {
@@ -328,7 +327,6 @@ const HERO_ROWS = [
   },
 ] as const;
 
-/** The panel above the composer it opens from, drawn small. */
 const DialogHero: FC = () => {
   const t = useT();
   return (

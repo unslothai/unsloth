@@ -27,7 +27,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-/** Label with a muted inline description after it. */
 export function PlusItemText({
   label,
   description,
@@ -55,13 +54,11 @@ export function PlusMenuSection({ children }: { children: ReactNode }) {
 
 let afterClose: (() => void) | null = null;
 
-/** Opens a dialog from a panel row once the panel has gone. Opened at once, it loses focus: the
-    closing panel takes it back when the dialog lands under the pointer (Radix onItemLeave). */
+/** Opened at once, a dialog loses focus to the closing panel (Radix onItemLeave). */
 export function afterPlusPanelCloses(open: () => void): void {
   afterClose = open;
 }
 
-/** The panel hosts' onCloseAutoFocus: the panel has unmounted, so a queued dialog can open. */
 export function runAfterPlusPanelCloses(): void {
   const open = afterClose;
   afterClose = null;
@@ -72,17 +69,14 @@ const PLUS_SUB_CLASS =
   "unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub";
 const InPlusSub = createContext(false);
 
-/** Classes a submenu nested in a panel submenu needs to match it (its portal drops the parent's). */
+// A nested submenu's portal drops the parent's classes.
 export function usePlusNestedSubClass(): string {
   return useContext(InPlusSub) ? PLUS_SUB_CLASS : "";
 }
 
-/** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
- *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
 const PLUS_SUB_PANEL_GAP = 6;
 const PLUS_SUB_CHEVRON_GAP = 56;
 const PLUS_SUB_ROW_END = 40;
-// The scrollbar thumb sits this far in from the panel's edge.
 const PLUS_SUB_EDGE_OVERLAP = 10;
 const PLUS_SUB_WORDS_GAP = 24;
 
@@ -101,8 +95,7 @@ export function PlusSubContent({
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     let next = 0;
     if (trigger && chevron) {
-      // The drawn glyph, not its padded box: the gap past it matches the gap from the text before it.
-      // A path's box leaves out its stroke, half of which is drawn on each side.
+      // Measured from the drawn glyph plus half its stroke, not the padded box.
       const glyph = (chevron.querySelector("path") ?? chevron).getBoundingClientRect();
       const box = chevron.getBoundingClientRect();
       const viewBox = (chevron as SVGSVGElement).viewBox?.baseVal?.width || box.width;
@@ -115,16 +108,13 @@ export function PlusSubContent({
       const rowRight = trigger.getBoundingClientRect().right;
       const tight = glyph.right + halfStroke + before - rowRight;
       next = tight;
-      // From the panel's own rows it opens in the room to the right of the words it sits level with,
-      // short of the row's rounded end; when they leave no room there (smaller panels) it overlaps
-      // only the panel's outer edge. Never past the composer's right edge; nested submenus stay tight.
+      // Clear of level rows' words, short of the row's rounded end; else over the panel's outer edge.
       const panel = trigger.closest<HTMLElement>('[role="menu"]');
       if (panel?.classList.contains("composer-plus-menu")) {
         const scale = Number.parseFloat(getComputedStyle(trigger).getPropertyValue("--ui-space-scale")) || 1;
         const textRight = (el: Element) => {
           const span = document.createRange();
           span.selectNodeContents(el);
-          // A truncated description only shows up to its box.
           return Math.min(span.getBoundingClientRect().right, el.getBoundingClientRect().right);
         };
         const row = trigger.getBoundingClientRect();
@@ -147,7 +137,6 @@ export function PlusSubContent({
         const spot = (words: number) => Math.max(words + PLUS_SUB_WORDS_GAP * scale, Math.min(chevronSpot, inside));
         let wanted = spot(reach(".plus-item-text"));
         if (wanted > inside) {
-          // Over the panel's outer edge only, like a context submenu: up to the scrollbar, which stays.
           wanted = panel.getBoundingClientRect().right - PLUS_SUB_EDGE_OVERLAP * scale;
         }
         const opener = document.getElementById(panel.getAttribute("aria-labelledby") ?? "");
@@ -155,7 +144,6 @@ export function PlusSubContent({
           opener?.closest(COMPOSER_SURFACE)?.getBoundingClientRect().right ??
           window.innerWidth - PLUS_SUB_PANEL_GAP;
         const width = element.offsetWidth;
-        // No room outside either: back inside, short of the row's end, as far right as fits.
         if (wanted + width > limit && wanted > inside) {
           wanted = Math.min(inside, limit - width);
         }
@@ -167,11 +155,9 @@ export function PlusSubContent({
   return (
     <DropdownMenuSubContent
       ref={ref}
-      // Styled like the chat list's right-click menu; callers pass only a width.
       className={cn(PLUS_SUB_CLASS, className)}
       sideOffset={offset ?? 0}
       alignCenter
-      // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}
       {...props}
     >
@@ -228,7 +214,6 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   permissions: "Sandbox and approval mode",
 } as const;
 
-/** An on toggle's description: what picking it now does. */
 export function plusOffText(label: string): string {
   return `Turn ${/^[A-Z]{2,}/.test(label) ? label : label.toLowerCase()} off`;
 }
@@ -266,8 +251,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   permissions: "sandbox approve access",
 };
 
-/** Whether a row's label or keywords contain every typed word. Descriptions are left out: their
- *  incidental words ("Upload from your computer") pulled unrelated rows into short queries. */
+/** Descriptions are left out: their incidental words matched unrelated rows. */
 export function matchesPlusQuery(
   key: string,
   query: string,
@@ -281,10 +265,9 @@ export function matchesPlusQuery(
   return words.every((word) => hay.includes(word));
 }
 
-/** The panel's live query, so a toggle picked from a search turns on rather than flipping off. */
 export const PlusMenuQueryContext = createContext("");
 
-/** A toggle's next state: a search pick means "use this", so it only ever switches on. */
+/** A search pick means "use this", so it only switches on. */
 export function usePlusToggle(): (on: boolean) => boolean {
   const searching = useContext(PlusMenuQueryContext) !== "";
   return (on) => searching || !on;
@@ -295,10 +278,7 @@ const RESULT_ROWS =
   '[role="menuitem"]:not([data-disabled]):not(.plus-customize-btn)';
 const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
-/** Typing with the panel open searches it: the caret stays in the composer and the
- *  query is whatever was typed there since the panel opened. Up/Down move a highlight, Enter (or
- *  Right on a submenu row) picks it. Picking takes the query back out of the draft; closing without
- *  a pick leaves it there as typed. */
+/** Typing in the composer searches the open panel; a pick takes the query back out. */
 export function usePlusMenuSearch(
   open: boolean,
   text: string,
@@ -368,7 +348,6 @@ export function usePlusMenuSearch(
     },
   };
 
-  // After hovering a row, focus sits in the panel: letters and Backspace still go to the composer.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
       event.metaKey ||
@@ -394,8 +373,7 @@ export function usePlusMenuSearch(
     requestAnimationFrame(focusInput);
   };
 
-  // Keys typed in the composer drive the panel. A window capture listener runs before the
-  // composer's own handlers, so Enter picks a row instead of sending.
+  // Capture phase: before the composer's handlers, so Enter picks instead of sending.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -422,7 +400,6 @@ export function usePlusMenuSearch(
       ) {
         current.click();
       } else if (event.key === "Escape") {
-        // The composer has its own Escape handling, which would otherwise keep the panel up.
         onCloseRef.current();
       } else {
         return;
@@ -434,8 +411,7 @@ export function usePlusMenuSearch(
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open, query, inputRef, rows, active, setActive]);
 
-  // Item selection is a bubbling custom event, from this panel or any submenu it opened. Capture runs
-  // before the item's own onSelect, so a saved prompt inserts into the draft without the query in it.
+  // Capture runs before the item's onSelect, so the draft is restored first.
   useEffect(() => {
     if (!open) return;
     const onPick = () => {
@@ -448,8 +424,7 @@ export function usePlusMenuSearch(
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
   }, [open]);
 
-  // The best match is highlighted as you type, so Enter takes it. Rows remounting as the list
-  // refilters can take focus; typing means the caret belongs in the composer, so it goes back.
+  // Rows remounting as the list refilters can take focus; it goes back to the composer.
   useLayoutEffect(() => {
     if (!open) return;
     setActive(query ? (rows()[0] ?? null) : null);
@@ -464,17 +439,14 @@ export function usePlusMenuSearch(
       }
     };
     reclaim();
-    // Radix can move focus to a row a frame later, once the list has settled.
     const frame = requestAnimationFrame(reclaim);
     return () => cancelAnimationFrame(frame);
   }, [open, query, rows, setActive, focusInput]);
 
-  // Fade the bottom edge while rows sit below it.
   useEffect(() => {
     if (!open) return;
     let detach: (() => void) | undefined;
     let frame = 0;
-    // The portaled content mounts a frame after `open`, so wait for it.
     const attach = () => {
       const content = contentRef.current;
       const viewport = content?.querySelector<HTMLElement>(
@@ -489,12 +461,10 @@ export function usePlusMenuSearch(
           viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight >
           1;
         content.toggleAttribute("data-more-below", below);
-        // Only an overflowing list draws the scrollbar, so only then do rows make room for it.
         content.toggleAttribute(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
-        // A heading is stuck once rows have scrolled under it; only then does it cast a fade.
         const top = viewport.getBoundingClientRect().top;
         for (const heading of viewport.querySelectorAll<HTMLElement>(
           ".plus-menu-section",
@@ -532,17 +502,13 @@ const PANEL_GAP = 5;
 
 export interface PlusMenuPlacement {
   width: number;
-  /** The composer's own corner, so the two read as one family. */
   radius: string;
   sideOffset: number;
   alignOffset: number;
-  /** The side it opens on: below the composer flips above when only a sliver is left there. */
   side: "top" | "bottom";
 }
 
-// Below this much room beside the composer, the panel moves to where there is more.
 const PANEL_MIN_BELOW = 300;
-// Under this much on the side it opens to, the panel covers the composer instead.
 const PANEL_MIN_OUTSIDE = 180;
 
 function measurePlacement(
@@ -557,7 +523,7 @@ function measurePlacement(
   if (side === "bottom" && below < PANEL_MIN_BELOW && s.top > below) {
     side = "top";
   }
-  // No room on either side (an expanded composer): it opens up from the + over the composer.
+  // Expanded composer: opens up from the + over it.
   const room = side === "top" ? s.top : below;
   const overlay = room < PANEL_MIN_OUTSIDE && a.top > room;
   if (overlay) {
@@ -574,7 +540,6 @@ function measurePlacement(
   };
 }
 
-/** Spans the whole composer and clears it, anchored on the + it opens from. */
 export function usePlusMenuPlacement(
   anchorRef: RefObject<HTMLElement | null>,
   side: "top" | "bottom",
@@ -610,9 +575,6 @@ export function usePlusMenuPlacement(
   return open ? placement : null;
 }
 
-/** Composer settings on the left, key hints on the right. */
-/** A quiet hint line ending the list, then the dock pinned to the panel's bottom edge:
- *  the more-below fade and a small Customize button in the corner. */
 export function PlusMenuFooter() {
   const t = useT();
   const label = t("composerSettings.settings");

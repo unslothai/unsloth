@@ -225,7 +225,6 @@ test("an account menu saved on the old default layout moves to the new one and s
   await settle();
   stop();
   const state = usePlusMenuPrefsStore.getState();
-  // Its "More" switches no longer mean anything: every item shows again.
   assert.ok(Object.values(state.pins).every(Boolean));
   assert.deepEqual(state.order, [...PLUS_MENU_ORDER]);
   const sent = puts.find((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === PLUS_MENU_LAYOUT);

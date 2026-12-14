@@ -7446,7 +7446,6 @@ const ComposerToolsMenu: FC<{
   }, []);
 
   const [plusOpen, setPlusOpen] = useState(false);
-  // Read only while the panel is open: the menu is kept from re-rendering on every keystroke.
   const plusText = useAuiState(({ composer }) => (plusOpen ? composer.text : ""));
   const search = usePlusMenuSearch(
     plusOpen,
@@ -7455,9 +7454,8 @@ const ComposerToolsMenu: FC<{
     inputRef,
     () => setPlusMenuOpen(false),
   );
-  // A pick from a search means "use this": it switches a toggle on, never off.
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Kept here, outside the panel, so the MCP setup and Skills dialogs survive the panel closing.
+  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
@@ -7491,7 +7489,6 @@ const ComposerToolsMenu: FC<{
       finishPlusMenuHint();
     }
   }, [hintState, modelLoaded, messageCount]);
-  // The welcome card's "Open the + menu".
   useEffect(() => {
     if (!chatActive) return;
     const open = () => setPlusMenuOpen(true);
@@ -7777,7 +7774,6 @@ const ComposerToolsMenu: FC<{
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
   const headingLabels = plusHeadingLabels;
-  // Rows that ride along after Tools; they only show in the chats that offer them.
   const contextualRows: Record<string, { on: boolean; node: ReactNode }> = {
     images: {
       on: imageToolShown,
@@ -7888,7 +7884,6 @@ const ComposerToolsMenu: FC<{
         </DropdownMenuItem>
     ),
   };
-  // Switched off in Settings: gone from the menu, search included.
   const rowShown = (key: string) =>
     key in contextualRows
       ? contextualRows[key].on && shows(key)
@@ -7965,7 +7960,6 @@ const ComposerToolsMenu: FC<{
           }
         }}
       >
-        {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
         {noResults ? <PlusMenuNoResults query={query} /> : null}
         {groups.map((group, index) => (

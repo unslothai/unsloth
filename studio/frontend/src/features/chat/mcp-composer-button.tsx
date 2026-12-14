@@ -102,9 +102,7 @@ const MCP_PRESETS: readonly McpPreset[] = [
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
 
-/** The MCP dropdown's state, rows and setup dialogs, shared by the composer pill and the + panel's
- *  MCP submenu so both show the same menu. `watch` is off for the second copy: one instance
- *  refreshing after each reply (and warning about refused servers) is enough. */
+/** `watch` is off for the + panel's copy: one instance refreshing after each reply is enough. */
 function McpMoreSubContent({ children }: { children: ReactNode }) {
   const nested = usePlusNestedSubClass();
   return (
@@ -120,7 +118,6 @@ export function useMcpMenu({
   watch = true,
   openDialog = (open) => open(),
 }: { watch?: boolean; openDialog?: (open: () => void) => void } = {}) {
-  // Rows that open a dialog close the menu first; the host sets how when it renders the body.
   const closeRef = useRef<() => void>(() => {});
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,

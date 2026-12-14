@@ -20,7 +20,6 @@ const {
 } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
 
 type Order = import("../src/features/chat/stores/plus-menu-prefs-store.ts").PlusMenuEntry[];
-// The items under one heading (null: the rows before the first heading).
 const section = (order: Order, heading: string | null, opts?: { projectsLast?: boolean }) =>
   plusMenuGroups(order, opts).find((group) => group.heading === heading)?.items ?? [];
 
@@ -38,7 +37,6 @@ test("the default Tools order: files, skills, browser, MCP, research, computer",
     "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
-  // An older save without memory gains it after its default neighbour.
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
   const restored = normalizePlusMenuOrder(saved);
   assert.equal(restored[restored.indexOf("savedPrompts") + 1], "memory");
@@ -48,11 +46,9 @@ test("a saved order drops unknown ids and slots new ones after their default nei
   // Saved before this release: no deep research or browser use, one retired id.
   const saved = ["skills", "chatWithFiles", "retired", "mcp", "skills"];
   const order = normalizePlusMenuOrder(saved);
-  // Rearranged before headings joined the order: still one list under the fixed rows, no headings.
   assert.equal(order.length, PLUS_MENU_ORDER.length - 3);
   assert.ok(!order.some((id) => id.startsWith("heading:")));
   assert.deepEqual(order.slice(0, 2), ["addFiles", "library"]);
-  // The old default order, untouched, is today's default layout.
   const oldDefault = ["chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory", "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters"];
   assert.deepEqual(normalizePlusMenuOrder(oldDefault), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(oldDefault.filter((id) => id !== "memory")), PLUS_MENU_ORDER);
@@ -61,7 +57,6 @@ test("a saved order drops unknown ids and slots new ones after their default nei
   // The user's own items keep their relative order.
   const mine = order.filter((id) => ["skills", "chatWithFiles", "mcp"].includes(id));
   assert.deepEqual(mine, ["skills", "chatWithFiles", "mcp"]);
-  // A missing item follows its default neighbour: Browser use after Skills.
   const fresh = normalizePlusMenuOrder(PLUS_MENU_ORDER.filter((id) => id !== "browserUse"));
   assert.equal(fresh[fresh.indexOf("skills") + 1], "browserUse");
   assert.deepEqual(normalizePlusMenuOrder(undefined), PLUS_MENU_ORDER);
@@ -78,26 +73,22 @@ test("the panel lists every item in the saved order, cut at its headings", () =>
 test("any row moves into any section, and a heading can be renamed, removed or added", () => {
   const state = usePlusMenuPrefsStore.getState();
   state.resetMenu();
-  // Add photos & files dragged under Chat.
   const order: Order = usePlusMenuPrefsStore.getState().order.filter((id) => id !== "addFiles");
   order.splice(order.indexOf("heading:chat") + 1, 0, "addFiles");
   state.setOrder(order);
   assert.equal(section(usePlusMenuPrefsStore.getState().order, "heading:chat")[0], "addFiles");
   state.renameHeading("heading:tools", "  Agents  ");
   assert.equal(plusHeadingLabel("heading:tools", usePlusMenuPrefsStore.getState().headingLabels), "Agents");
-  // Back to its own name (or cleared) is the default again, not a custom label.
   state.renameHeading("heading:tools", "");
   assert.deepEqual(usePlusMenuPrefsStore.getState().headingLabels, {});
   state.removeHeading("heading:add");
   const removed = usePlusMenuPrefsStore.getState().order;
   assert.ok(!removed.includes("heading:add"));
-  // A removed heading stays removed through a reload; its rows lead the panel without a heading.
   assert.deepEqual(normalizePlusMenuOrder(removed), removed);
   assert.equal(plusMenuGroups(removed)[0].heading, null);
   assert.deepEqual(plusMenuGroups(removed)[0].items.slice(0, 2), ["library", "projects"]);
   state.addHeading();
   const added = usePlusMenuPrefsStore.getState();
-  // A new section starts at the top, beside the button that adds it.
   const id = added.order[0] as `heading:${string}`;
   assert.equal(plusHeadingLabel(id, added.headingLabels), "New section");
   assert.equal(plusMenuAtDefaults(added.pins, added.order, added), false);
@@ -115,7 +106,6 @@ test("an install that saved pins before ordering existed gets the default order 
   await usePlusMenuPrefsStore.persist.rehydrate();
   const state = usePlusMenuPrefsStore.getState();
   assert.deepEqual(state.order, PLUS_MENU_ORDER);
-  // Its off switch meant "under More"; switches now hide an item, so it shows again.
   assert.equal(state.pins.chatWithFiles, true);
   assert.equal(state.pins.browserUse, true);
   state.setOrder(["projects", ...PLUS_MENU_ORDER]);
@@ -179,7 +169,6 @@ test("both panels draw each heading from the saved layout, under its own name, a
 
 test("moving a row within its section leaves every other item where it was", () => {
   const order = ["chatWithFiles", "enhancePrompt", "skills", "savedPrompts", "mcp"] as const;
-  // Tools reordered (MCP to the top); the Chat items keep their slots between them.
   assert.deepEqual(reorderPlusSection([...order], ["mcp", "chatWithFiles", "skills"]), [
     "mcp",
     "enhancePrompt",
@@ -221,7 +210,6 @@ test("Enhance prompt leads the Chat section, with an empty-draft hint", () => {
 });
 
 test("Composer settings in the + menu opens Settings at the Chat menu section", () => {
-  // Both composers share the panel footer that carries it.
   assert.match(
     readSrc("components/assistant-ui/plus-menu-parts.tsx"),
     /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/,
@@ -236,7 +224,6 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /usePlusMenuPlacement\(plusRef, /);
-    // A flip would put the panel over the composer, so it never collides once placed.
     assert.match(src, /avoidCollisions=\{!placement\}/);
     assert.match(src, /\{ width: \(placement\.width \* plusWidth\) \/ 100, "--plus-radius": placement\.radius \}/);
   }
@@ -246,16 +233,12 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
 
 test("typing in the + panel searches it, and a pick takes the query back out of the draft", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
-  // The caret stays in the composer: Radix may not focus the panel, and the query is what was typed there.
   assert.match(parts, /onOpenAutoFocus: \(event: Event\) => \{\s*event\.preventDefault\(\);/);
   assert.match(parts, /const query = open \? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\) : "";/);
-  // Keys in the composer drive the panel before the composer's own handlers see them.
   assert.match(parts, /window\.addEventListener\("keydown", onKey, true\)/);
   assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
-  // The draft comes back in the capture phase, before the picked item's own onSelect runs.
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
-  // Descriptions stay out of matching; labels and keywords only.
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
@@ -264,7 +247,6 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
     assert.match(src, /onOpenChange=\{setPlusMenuOpen\} modal=\{false\}/);
     assert.match(src, /ref=\{search\.contentRef\}/);
     assert.match(src, /else search\.reset\(\);|\} else \{\s*search\.reset\(\);/);
-    // No More submenu: every item is listed, in the Tools or Chat section.
     assert.match(src, /const groups = plusMenuGroups\(plusOrder, \{ projectsLast: [^}]+\}\)/);
     assert.ok(!src.includes("plusMoreDescription"));
     assert.match(src, /<PlusMenuQueryContext\.Provider value=\{query\}>/);
@@ -272,7 +254,6 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
 });
 
 test("the hint line ends the list rather than pinning to the bottom", () => {
-  // The hint line scrolls with the list: no sticky footer.
   const css = readSrc("index.css");
   const footer = css.slice(css.indexOf(".plus-menu-footer {"), css.indexOf("}", css.indexOf(".plus-menu-footer {")));
   assert.ok(!footer.includes("sticky"), "the hint should only show at the end of the list");
@@ -288,14 +269,11 @@ test("on rows say how to turn them off instead of showing a tick", () => {
     assert.match(menu, /plusOffText\("Web search"\)/);
   }
   const css = readSrc("index.css");
-  // Headings stick while their rows scroll; only the bottom fades, and only with more below.
   assert.match(css, /\.plus-menu-section \{\s*position: sticky;/);
   assert.match(css, /\.composer-plus-menu\[data-more-below\] \.plus-menu-dock::before \{/);
   assert.match(css, /\.plus-menu-section\[data-stuck\]::after \{/);
-  // A small Customize button stays in the panel's bottom-right corner.
   assert.match(css, /\.composer-plus-menu \.plus-menu-dock \{\s*position: sticky;\s*bottom: 0;/);
   assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /className="plus-customize-btn"/);
-  // Submenus open at the chevron, and the panel takes the composer's corner.
   assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /radius: getComputedStyle\(surface\)\.borderTopLeftRadius,/);
   assert.match(css, /border-radius: calc\(var\(--plus-radius, /);
 });
@@ -318,7 +296,6 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
   assert.deepEqual(migrateV2Order({ order: v2Order }).order, PLUS_MENU_ORDER);
   const reordered = ["skills", ...v2Order.filter((id) => id !== "skills")];
   assert.deepEqual(migrateV2Order({ order: reordered }).order, reordered);
-  // A v1 menu goes straight through both steps to today's order.
   const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
@@ -384,13 +361,10 @@ test("the + panel opens above the composer when only a sliver is left below, or 
 test("from the panel's rows a submenu clears the words it sits over, else overlaps only the panel's outer edge", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /const PLUS_SUB_CHEVRON_GAP = 56;/);
-  // Only rows level with the submenu count.
   assert.match(parts, /return box\.height > 0 && box\.bottom > top && box\.top < bottom;/);
-  // Short of the row's rounded end and the scrollbar, clear of labels and descriptions.
   assert.match(parts, /const inside = rowRight - PLUS_SUB_ROW_END \* scale;/);
   assert.match(parts, /let wanted = spot\(reach\("\.plus-item-text"\)\);\s*if \(wanted > inside\) \{/);
   assert.match(parts, /wanted = panel\.getBoundingClientRect\(\)\.right - PLUS_SUB_EDGE_OVERLAP \* scale;/);
-  // Never past the composer's right edge, never closer to the chevron than the tight gap.
   assert.match(parts, /next = Math\.max\(tight, Math\.min\(wanted, limit - width\) - rowRight\);/);
 });
 
@@ -404,9 +378,7 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
     "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
   ];
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
-  // Saved before Assistants existed, still on that default: the same.
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
-  // Rearranged: kept as arranged.
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
   assert.deepEqual(normalizePlusMenuOrder(moved), moved);
 });

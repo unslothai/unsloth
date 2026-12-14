@@ -44,7 +44,6 @@ import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-/** "Dec 13, 7:33 AM"; the year only when it is not this one. */
 function fileTime(ts: number, locale: string): string {
   if (!Number.isFinite(ts)) return "";
   const date = new Date(ts);
@@ -171,7 +170,6 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
         if (!open) onClose();
       }}
     >
-      {/* An outlined search, then roomy rows: the file's type, name and date. */}
       <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add from Library</DialogTitle>
@@ -211,7 +209,6 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                   onSelect={() => {
                     void select(item);
                   }}
-                  // A hairline between rows, hidden around the highlighted one.
                   className="relative gap-3.5 rounded-xl px-3 py-2.5 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/60 last:after:hidden data-selected:after:hidden"
                 >
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/80">
