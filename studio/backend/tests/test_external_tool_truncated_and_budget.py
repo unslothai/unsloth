@@ -478,7 +478,11 @@ def test_an_intent_that_asks_for_a_go_ahead_without_a_question_mark_is_not_nudge
     transport = FakeTransport(
         [
             [
-                _sse({"content": "I'll update every stack. Let me know if you'd like me to go ahead."}),
+                _sse(
+                    {
+                        "content": "I'll update every stack. Let me know if you'd like me to go ahead."
+                    }
+                ),
                 _sse(finish = "stop"),
                 _DONE,
             ],
