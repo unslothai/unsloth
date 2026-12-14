@@ -13,9 +13,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Native fp16 AMP: Unsloth starts accelerate's GradScaler below torch's 2**16 before the first scale(),
-and leaves bf16, explicit user scalers, started scalers, and DeepSpeed / FSDP scaling alone. Loaded from
-the source with ast so the test runs on CPU without importing unsloth."""
+"""Loads the fp16 AMP init-scale hook via ast so these tests run on CPU without importing unsloth."""
 
 import ast
 import math
@@ -88,7 +86,6 @@ def test_fp16_default_scaler_starts_lower():
     value = ns[_NAME](_trainer(sc))
     assert value == ns["_FP16_AMP_DEFAULT_INIT_SCALE"]
     assert 2.0**10 <= value < 2.0**16
-    # The lazily built scale picks it up on the first scale() call.
     sc.scale(torch.ones(()))
     assert sc.get_scale() == value
 
@@ -111,15 +108,12 @@ def test_bf16_and_no_amp_untouched():
 
 def test_explicit_user_settings_respected():
     ns = _load()
-    # GradScalerKwargs passed to the Accelerator.
     sc = _scaler()
     assert ns[_NAME](_trainer(sc, handler = object())) is None
     assert sc._init_scale == 2.0**16
-    # A user scaler with its own init_scale.
     sc = _scaler(init_scale = 2.0**20)
     assert ns[_NAME](_trainer(sc)) is None
     assert sc._init_scale == 2.0**20
-    # A scaler that already ran (resume, or set up by the user).
     sc = _scaler()
     sc.scale(torch.ones(()))
     assert ns[_NAME](_trainer(sc)) is None
@@ -137,7 +131,6 @@ def test_resumed_checkpoint_scale_kept():
     assert ns[_NAME](tr) is None
     sc.scale(torch.ones(()))
     assert sc.get_scale() == 2.0**16
-    # A fresh run at step 0 still starts lower.
     sc = _scaler()
     tr = _trainer(sc)
     tr.state = types.SimpleNamespace(global_step = 0)

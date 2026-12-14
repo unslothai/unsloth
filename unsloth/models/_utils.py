@@ -6886,9 +6886,7 @@ _TORCH_DEFAULT_INIT_SCALE = 2.0**16
 
 
 def _unsloth_fp16_amp_init_scale(trainer):
-    """Native fp16 AMP starts accelerate's GradScaler at 2**16; LoRA on T4 can overflow there and skip the
-    first optimizer steps. Start lower before the first scale() instead. UNSLOTH_FP16_INIT_SCALE=0 disables,
-    a positive value overrides. An explicit GradScalerKwargs / own scaler / started scaler is left alone."""
+    """Start fp16 GradScaler below torch's 2**16 (LoRA on T4 can overflow); UNSLOTH_FP16_INIT_SCALE overrides, 0 disables."""
     accelerator = getattr(trainer, "accelerator", None)
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_init_checked", False):
@@ -6907,14 +6905,14 @@ def _unsloth_fp16_amp_init_scale(trainer):
         )
         if isinstance(t, type)
     )
-    # Exact types: FSDP's ShardedGradScaler and Unsloth's tp / pp scalers are subclasses with their own setup.
+    # Exact type only: subclasses (FSDP's ShardedGradScaler, Unsloth's tp / pp scalers) have their own setup.
     if type(scaler) not in scaler_types:
         return None
     if getattr(accelerator, "scaler_handler", None) is not None:
         return None
     if getattr(scaler, "_scale", None) is not None or not getattr(scaler, "_enabled", True):
         return None
-    # Resumed run: _load_scaler already restored the checkpoint's scale, which may itself be 2**16.
+    # Resumed: _load_scaler already restored the checkpoint's scale, which may itself be 2**16.
     if int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0) > 0:
         return None
     if float(getattr(scaler, "_init_scale", 0.0)) != _TORCH_DEFAULT_INIT_SCALE:
