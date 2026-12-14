@@ -41026,23 +41026,25 @@ class LlamaCppBackend:
                 ):
                     _spec_split_gpus = 1
                 _spec_args = [*cmd, *(_spec_placement_extras or [])]
+                _spec_target_spilled = bool(
+                    self._partially_offloads_layers(
+                        _spec_args,
+                        _spec_placement_env,
+                        fit_implies_partial = (
+                            gpu_memory_mode != "manual" and _placement_verdict_partial
+                        ),
+                    )
+                    or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                    or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
+                )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
-                    spilled = bool(
-                        self._partially_offloads_layers(
-                            _spec_args,
-                            _spec_placement_env,
-                            fit_implies_partial = (
-                                gpu_memory_mode != "manual" and _placement_verdict_partial
-                            ),
-                        )
-                        or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
-                        or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
-                        or _extra_args_draft_offloaded_to_cpu(
-                            _spec_placement_extras, env = _spec_placement_env
-                        )
+                    spilled = _spec_target_spilled
+                    or _extra_args_draft_offloaded_to_cpu(
+                        _spec_placement_extras, env = _spec_placement_env
                     ),
+                    target_spilled = _spec_target_spilled,
                     speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -46091,6 +46093,7 @@ class LlamaCppBackend:
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
         spilled: bool = False,
+        target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
@@ -46452,8 +46455,12 @@ class LlamaCppBackend:
             spec_value = mtp_token
             ngram_knobs: list[str] = []
             if chain_ngram:
+                # Only target weights on the host cost expert reads; a CPU drafter alone does not.
+                experts_spilled = spilled if target_spilled is None else target_spilled
                 ngram_cap = (
-                    _spilled_moe_ngram_n_max() if spilled and self.n_moe_layers > 0 else None
+                    _spilled_moe_ngram_n_max()
+                    if experts_spilled and self.n_moe_layers > 0
+                    else None
                 )
                 if ngram_cap is None:
                     ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)

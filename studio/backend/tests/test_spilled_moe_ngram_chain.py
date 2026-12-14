@@ -70,6 +70,14 @@ def test_a_resident_or_dense_launch_keeps_ngram_mods_draft(monkeypatch, spilled,
     assert _value(flags, "--spec-ngram-mod-n-min") == 48, flags
 
 
+def test_a_cpu_drafter_alone_keeps_ngram_mods_draft(monkeypatch):
+    # --spec-draft-device cpu sets spilled for the drafter's budget, but the target's experts stay resident.
+    monkeypatch.delenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raising = False)
+    flags = _flags(monkeypatch, "mtp+ngram", spilled = True, target_spilled = False)
+    assert _value(flags, "--spec-ngram-mod-n-max") == 64, flags
+    assert _value(flags, "--spec-ngram-mod-n-min") == 48, flags
+
+
 @pytest.mark.parametrize(
     "raw,expected", [("off", 64), ("16", 16), ("2", 2), ("0", 64), ("junk", None)]
 )
