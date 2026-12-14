@@ -272,7 +272,7 @@ export function matchesPlusQuery(
 const MENU_LABEL_KEYS = new Set([
   "addFiles", "library", "webSearch", "tools", "deepResearch", "browserUse", "computerUse",
   "chatWithFiles", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat",
-  "exportChat",
+  "exportChat", "createImage",
 ]);
 
 /** The row's label in the UI language, matched alongside the English names and keywords. */
