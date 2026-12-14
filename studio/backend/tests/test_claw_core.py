@@ -739,3 +739,4 @@ def test_a_lightly_reworded_long_finding_is_a_repeat():
     assert not jobs.is_repeat(
         "The price crossed 100 today; the trend reversed after a week.", base, 0.97
     )
+    assert not jobs.is_repeat("Portfolio change: -5%", "Portfolio change: +5%", 0.85)

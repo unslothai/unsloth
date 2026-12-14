@@ -67,6 +67,7 @@ class Script:
                 "kind": context.kind if context else None,
                 "extra": extra_fields or {},
                 "cancel": cancel_event,
+                "model": model,
             }
         )
         if self.gate_cancelled and cancel_event.is_set():
@@ -240,6 +241,41 @@ async def test_transient_failure_is_retried(claw, monkeypatch):
     fake.inject_text("hello")
     out = await _sent(fake, 0)
     assert _texts(out) == ["recovered"]
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_retry_wait(claw, monkeypatch):
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "RETRY_DELAYS_S", (60,))
+    script.reply = lambda messages, context, thread: TurnFailed("connection", "reset")
+    fake.inject_text("hello")
+    deadline = time.time() + 10
+    while time.time() < deadline and not script.calls:
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.3)
+    fake.inject_text("/stop")
+    out = await _sent(fake, 0, timeout = 5)
+    assert _texts(out) == ["[claw] Stopped."]
+
+
+@pytest.mark.asyncio
+async def test_a_model_kept_alongside_answers_once_selected(claw, monkeypatch):
+    """/model B with B already loaded alongside the primary: turns name B, as scheduled tasks
+    route; a configured model Studio does not hold leaves the answer to what is loaded."""
+    from core.scheduled_tasks import scheduler
+
+    service, script, fake = claw
+    held = {"org/b-GGUF:Q4_K_M"}
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: model in held)
+    service.config["model"] = "org/b-GGUF:Q4_K_M"
+    fake.inject_text("hello")
+    await _sent(fake, 0)
+    assert script.calls[-1]["model"] == "org/b-GGUF:Q4_K_M"
+    held.clear()
+    seq = len(fake.sent)
+    fake.inject_text("again")
+    await _sent(fake, seq)
+    assert script.calls[-1]["model"] is None
 
 
 @pytest.mark.asyncio

@@ -382,8 +382,12 @@ def looks_like_error(text: str) -> bool:
     return bool(text) and len(text) <= 400 and bool(_ERROR_REPLY.search(text))
 
 
+# A number keeps its sign and decimals: "-5%" and "+5%" are different findings.
+_WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+")
+
+
 def normalized(text: str) -> str:
-    return " ".join(re.sub(r"[^\w\s]", " ", (text or "").lower()).split())
+    return " ".join(_WORD.findall((text or "").lower()))
 
 
 def is_repeat(

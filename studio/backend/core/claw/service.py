@@ -787,6 +787,22 @@ class ClawService:
             "vision": bool(data.get("is_vision")),
         }
 
+    def _turn_model(self, job_model: Optional[str] = None) -> Optional[str]:
+        """The model a request names: a connection, or the configured local model while Studio
+        holds it (as the primary or alongside it, as scheduled tasks route); None answers with
+        what Studio has loaded."""
+        if _is_connection(job_model):
+            return job_model
+        configured = self.config.get("model")
+        if not configured or _is_connection(configured):
+            return configured or None
+        from core.scheduled_tasks.scheduler import _model_is_loaded
+
+        try:
+            return configured if _model_is_loaded(configured) else None
+        except Exception:
+            return None
+
     async def ensure_model(
         self,
         cancel: threading.Event,
@@ -1131,7 +1147,9 @@ class ClawService:
                     delay = RETRY_DELAYS_S[attempt]
                     attempt += 1
                     self.emit("notice", f"Turn failed ({failure.code}); retrying in {delay}s.")
-                    await asyncio.sleep(delay)
+                    until = time.monotonic() + delay
+                    while time.monotonic() < until and not self._stop_requested:
+                        await asyncio.sleep(min(1.0, until - time.monotonic()))
                     continue
                 raise
 
@@ -1170,7 +1188,7 @@ class ClawService:
                     "content": _with_images(history[-1]["content"], images, context.workspace),
                 }
         messages = [{"role": "system", "content": system}, *history]
-        model = self.config.get("model") if _is_connection(self.config.get("model")) else None
+        model = self._turn_model()
         return await run_turn(
             self.app,
             run_id = turn_id,
@@ -1261,9 +1279,7 @@ class ClawService:
                 owner_subject = self.owner_subject,
                 messages = memory.build_request(text),
                 tool_fields = {"tool_choice": "none", "enabled_tools": []},
-                model = self.config.get("model")
-                if _is_connection(self.config.get("model"))
-                else None,
+                model = self._turn_model(),
                 timezone = self.timezone,
                 cancel_event = threading.Event(),
                 timeout_s = 600,
@@ -1467,11 +1483,7 @@ class ClawService:
         while self._turn_active and waited < 300 and self.running:
             await asyncio.sleep(2)
             waited += 2
-        model = (
-            job.get("model")
-            if _is_connection(job.get("model"))
-            else (self.config.get("model") if _is_connection(self.config.get("model")) else None)
-        )
+        model = self._turn_model(job.get("model"))
         return await run_turn(
             self.app,
             run_id = run_id,
