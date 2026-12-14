@@ -3599,6 +3599,7 @@ export const ru = {
         pickerMonochromeIconsDescription: "Показывать логотипы моделей и поставщиков в выборе моделей в чёрном, белом и сером цветах.",
       },
       menu: {
+        createImage: "Создать изображение",
         library: "Добавить файлы из библиотеки",
         descriptions: "Показывать описания",
         descriptionsDescription: "Короткая строка после названия каждого пункта.",

@@ -3868,6 +3868,7 @@ export const nl = {
         pickerMonochromeIconsDescription: "Toon logo's van modellen en providers in zwart, wit en grijs in de modelkiezer.",
       },
       menu: {
+        createImage: "Afbeelding maken",
         library: "Bestanden uit de bibliotheek toevoegen",
         descriptions: "Beschrijvingen tonen",
         descriptionsDescription: "De korte regel na de naam van elk item.",

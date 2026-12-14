@@ -3691,6 +3691,7 @@ export const th = {
         pickerMonochromeIconsDescription: "แสดงโลโก้ของโมเดลและผู้ให้บริการเป็นสีดำ ขาว และเทาในตัวเลือกโมเดล",
       },
       menu: {
+        createImage: "สร้างภาพ",
         library: "เพิ่มไฟล์จากคลัง",
         descriptions: "แสดงคำอธิบาย",
         descriptionsDescription: "บรรทัดสั้น ๆ หลังชื่อของแต่ละรายการ",

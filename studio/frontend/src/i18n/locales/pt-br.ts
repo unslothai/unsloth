@@ -3600,6 +3600,7 @@ export const ptBR = {
         pickerMonochromeIconsDescription: "Mostra os logotipos de modelos e provedores em preto, branco e cinza no seletor de modelos.",
       },
       menu: {
+        createImage: "Criar imagem",
         library: "Adicionar arquivos da Biblioteca",
         descriptions: "Mostrar descrições",
         descriptionsDescription: "A linha curta após o nome de cada item.",

@@ -3628,6 +3628,7 @@ export const fr = {
         pickerMonochromeIconsDescription: "Affiche les logos des modèles et des fournisseurs en noir, blanc et gris dans le sélecteur de modèles.",
       },
       menu: {
+        createImage: "Créer une image",
         library: "Ajouter des fichiers de la bibliothèque",
         descriptions: "Afficher les descriptions",
         descriptionsDescription: "La courte ligne après le nom de chaque élément.",

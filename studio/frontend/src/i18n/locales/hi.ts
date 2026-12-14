@@ -3593,6 +3593,7 @@ export const hi = {
         pickerMonochromeIconsDescription: "मॉडल पिकर में मॉडल और प्रदाता लोगो काले, सफ़ेद और धूसर रंग में दिखाएँ।",
       },
       menu: {
+        createImage: "इमेज बनाएँ",
         library: "लाइब्रेरी फ़ाइलें जोड़ें",
         descriptions: "विवरण दिखाएँ",
         descriptionsDescription: "हर आइटम के नाम के बाद की छोटी पंक्ति।",

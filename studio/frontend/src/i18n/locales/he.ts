@@ -3658,6 +3658,7 @@ export const he = {
         pickerMonochromeIconsDescription: "הצג לוגו של מודלים וספקים בשחור, לבן ואפור בבורר המודלים.",
       },
       menu: {
+        createImage: "יצירת תמונה",
         library: "הוספת קבצים מהספרייה",
         descriptions: "הצגת תיאורים",
         descriptionsDescription: "השורה הקצרה אחרי שם כל פריט.",

@@ -3564,6 +3564,7 @@ export const ko = {
         pickerMonochromeIconsDescription: "모델 선택기에서 모델 및 제공자 로고를 검정, 흰색, 회색으로 표시합니다.",
       },
       menu: {
+        createImage: "이미지 만들기",
         library: "라이브러리 파일 추가",
         descriptions: "설명 표시",
         descriptionsDescription: "각 항목 이름 뒤에 나오는 짧은 설명입니다.",

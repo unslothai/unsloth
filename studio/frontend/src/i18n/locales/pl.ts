@@ -3866,6 +3866,7 @@ export const pl = {
         pickerMonochromeIconsDescription: "Pokazuj logo modeli i dostawców w czerni, bieli i szarości w wyborze modelu.",
       },
       menu: {
+        createImage: "Utwórz obraz",
         library: "Dodaj pliki z biblioteki",
         descriptions: "Pokaż opisy",
         descriptionsDescription: "Krótki wiersz po nazwie każdej pozycji.",

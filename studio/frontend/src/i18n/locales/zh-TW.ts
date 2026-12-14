@@ -3662,6 +3662,7 @@ export const zhTW = {
         pickerMonochromeIconsDescription: "在模型選擇器中以黑、白、灰顯示模型與供應商標誌。",
       },
       menu: {
+        createImage: "建立圖片",
         library: "新增資料庫檔案",
         descriptions: "顯示說明",
         descriptionsDescription: "每個項目名稱後的簡短說明。",

@@ -3828,6 +3828,7 @@ export const id = {
         pickerMonochromeIconsDescription: "Tampilkan logo model dan penyedia dalam hitam, putih, dan abu-abu di pemilih model.",
       },
       menu: {
+        createImage: "Buat gambar",
         library: "Tambahkan file Pustaka",
         descriptions: "Tampilkan deskripsi",
         descriptionsDescription: "Baris pendek setelah nama setiap item.",
