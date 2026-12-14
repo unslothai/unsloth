@@ -2816,7 +2816,8 @@ def export_history(
 
 
 @router.get("/memory-context")
-def get_memory_context(
+async def get_memory_context(
+    request: Request,
     thread_id: str,
     context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
     provider_type: Optional[str] = Query(None, max_length = 64),
@@ -2830,6 +2831,13 @@ def get_memory_context(
     window = None
     if provider_type or provider_id:
         from routes.inference import connection_memory_window
-        window = connection_memory_window(provider_type, provider_id, model)
+        window = await asyncio.to_thread(
+            connection_memory_window, provider_type, provider_id, model
+        )
+        if window is None and provider_id and model:
+            from routes.providers import chat_served_window
+            window = await chat_served_window(provider_id, model, thread_id, request)
     requested = context_length or window or 4096
-    return context(thread_id, min(requested, window) if window else requested)
+    return await asyncio.to_thread(
+        context, thread_id, min(requested, window) if window else requested
+    )
