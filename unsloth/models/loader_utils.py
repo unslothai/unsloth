@@ -5211,6 +5211,21 @@ def refuse_fast_inference_load_in_8bit(
     )
 
 
+def refuse_fast_inference_use_async(use_async):
+    """Refuse vLLM's async engine under fast_inference: its engine core runs in another process, so no weight sharing."""
+    if not use_async:
+        return
+    raise NotImplementedError(
+        "Unsloth: use_async = True is not supported with fast_inference = True. Unsloth's "
+        "fast_inference vLLM engine shares its weights with the training model in this process, "
+        "but vLLM's async engine runs its engine core in a separate process, so the weights "
+        "cannot be shared. Remove use_async (the synchronous engine is used). For asynchronous "
+        "RL, keep fast_inference = True and use TRL's AsyncGRPOTrainer, which Unsloth serves from "
+        "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
+        "separate vLLM server."
+    )
+
+
 def warn_if_bitsandbytes_quantized_nothing(
     model,
     quantization_config,
