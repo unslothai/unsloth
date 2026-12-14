@@ -441,7 +441,13 @@ export function installPageAgent(): PageAgent {
     };
     const flush = () => {
       const code = bufferCode;
-      const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
+      const text = bufferKeepsLines
+        ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "")
+        : buffer
+            .split("\n")
+            .map((line) => clean(line, Infinity))
+            .filter(Boolean)
+            .join("\n");
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
       if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
         // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
@@ -521,6 +527,11 @@ export function installPageAgent(): PageAgent {
       // a font-size:0 parent whose children reset it is a common inline-block layout trick.
       const unreadable = Number.parseFloat(style.fontSize) < 2;
       const keepsLines = /^(pre|break-spaces)/.test(style.whiteSpace);
+      if (tag === "br") {
+        add("\n");
+        if (keepsLines) bufferKeepsLines = true;
+        return;
+      }
       const children = el.shadowRoot ? [...Array.from(el.shadowRoot.childNodes), ...Array.from(el.childNodes)] : Array.from(el.childNodes);
       for (const node of children) {
         if (cut || overflow) return;
