@@ -28,7 +28,7 @@ function Tile({
       onClick={onClick}
       data-connector-tile={id}
       className={cn(
-        "group/tile flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-background px-4 py-3.5 text-start transition-colors hover:border-foreground/20 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group/tile flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-background px-4 py-3.5 text-start transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         workspace && "col-span-full",
       )}
     >
