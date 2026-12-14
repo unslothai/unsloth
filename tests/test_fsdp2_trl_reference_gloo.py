@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's `prepare_fsdp` under accelerate FSDP2 (unsloth/models/fsdp2.py).
-
-TRL up to 0.28 wraps the DPO / GRPO / RLOO / OnlineDPO reference model with FSDP1 even when the
-Accelerator runs FSDP2, handing FSDP1 a bool sharding strategy and FSDP2 policies. After
-`fsdp2_trainer_setup`, the reference goes through accelerate's FSDP2 wrap instead: two gloo ranks
-on CPU check that it is sharded, frozen, in eval mode, and scores like an unsharded copy. FSDP1 and
-TRL versions that already handle FSDP2 are left alone.
-"""
-
 from __future__ import annotations
 
 import os
@@ -26,7 +17,6 @@ pytest.importorskip("trl")
 
 
 def _fsdp1_only_prepare(model, accelerator):
-    """TRL <= 0.28's prepare_fsdp, reduced to what matters here: it always builds FSDP1."""
     from torch.distributed.fsdp import FSDPModule
     from torch.distributed.fsdp.fully_sharded_data_parallel import FullyShardedDataParallel as FSDP
 
@@ -44,7 +34,6 @@ def _fsdp1_only_prepare(model, accelerator):
 
 
 def _trainer_module(prepare):
-    """A trainer module that imported `prepare_fsdp` by name, like trl.trainer.dpo_trainer."""
     module = types.ModuleType("_unsloth_test_trl_trainer")
     module.prepare_fsdp = prepare
 
@@ -214,7 +203,6 @@ def test_fsdp1_reference_goes_to_trl_unchanged(trl_utils, monkeypatch):
     module = _trainer_module(recorder)
     assert fsdp2.install_fsdp2_trl_prepare_hook(module.FakeTrainer(), import_trl = True)
     assert module.prepare_fsdp is trl_utils.prepare_fsdp is not recorder
-    # Installing twice keeps one wrapper.
     wrapped = trl_utils.prepare_fsdp
     assert fsdp2.install_fsdp2_trl_prepare_hook(import_trl = True)
     assert trl_utils.prepare_fsdp is wrapped

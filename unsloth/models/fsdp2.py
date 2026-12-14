@@ -931,12 +931,7 @@ def _rebind_trl_prepare_fsdp(modules, original, wrapped):
 
 
 def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
-    """TRL up to 0.28 wraps a DPO / GRPO / RLOO / OnlineDPO reference model with FSDP1 in
-    `prepare_fsdp`, handing it accelerate's FSDP2 plugin (a bool sharding strategy, FSDP2 offload and
-    mixed precision policies), which fails. Under FSDP2 the frozen reference goes through accelerate's
-    FSDP2 wrap instead; FSDP1, and TRL versions that already handle FSDP2, are left as they are.
-    TRL trainers import `prepare_fsdp` by name, so loaded `trl` modules and the trainer's own
-    modules (the generated Unsloth trainers) are rebound too."""
+    """Patch TRL's FSDP1-only prepare_fsdp for FSDP2; TRL imports it by name, so rebind those modules too."""
     if not import_trl and "trl" not in sys.modules:
         return False
     try:
@@ -962,8 +957,7 @@ def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
             if FSDPModule is None or not isinstance(model, FSDPModule):
                 import accelerate.accelerator as accelerator_module
 
-                # The reference only runs under no_grad; frozen, accelerate >= 1.13 keeps it out of
-                # the float32 master upcast (older accelerate upcasts every parameter).
+                # Frozen first: accelerate >= 1.13 keeps frozen params out of the float32 master upcast.
                 model.requires_grad_(False)
                 model = accelerator_module.fsdp2_prepare_model(accelerator, model)
             model.eval()
