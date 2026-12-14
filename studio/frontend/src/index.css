@@ -4053,7 +4053,7 @@ html[data-chat-font] .aui-root {
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
-		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(372px * var(--plus-s)));
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(376px * var(--plus-s)));
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.1);
 	}
 	/* ChatGPT's panel sits a step darker than its composer: 70% of the way from the page to the
