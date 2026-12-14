@@ -6,10 +6,11 @@
 // itself: then the strings are registered before any of its code can ask for them.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { enStartup } from "../src/i18n/en/startup.ts";
 import { enSurfaces } from "../src/i18n/en/surfaces.ts";
@@ -148,9 +149,29 @@ test("the two English parts are disjoint and together are the whole catalog", ()
 });
 
 test("importing the surfaces part makes its strings readable", () => {
+  // A fresh process, so the live catalog is observed before en/surfaces.ts has ever loaded.
+  const english = pathToFileURL(join(SRC, "i18n", "english.ts")).href;
+  const surfaces = pathToFileURL(join(SRC, "i18n", "en", "surfaces.ts")).href;
+  const script = `
+    const count = (tree) => Object.values(tree).reduce(
+      (n, v) => n + (typeof v === "object" ? count(v) : 1), 0);
+    const { currentEnglishMessages } = await import(${JSON.stringify(english)});
+    const before = count(currentEnglishMessages());
+    await import(${JSON.stringify(surfaces)});
+    console.log(JSON.stringify({ before, after: count(currentEnglishMessages()) }));
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const { before, after } = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
+  assert.equal(before, leaves(enStartup).length);
+  assert.equal(after, leaves(en as Tree).length);
+  // Registering the same part again is a no-op, not a "both define" error.
   addEnglishMessages(enSurfaces);
-  const live = currentEnglishMessages() as Tree;
-  assert.deepEqual(new Set(leaves(live)), new Set(leaves(en as Tree)));
+  assert.equal(leaves(currentEnglishMessages() as Tree).length, after);
 });
 
 test("every module that names a surface string imports en/surfaces", () => {

@@ -14,7 +14,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as formatError from "../src/lib/format-fastapi-error.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readLocaleSrc, readSrc } from "./helpers/kit.ts";
 
 type Adapter = {
   generateStudioTtsAudio: (
@@ -361,7 +361,7 @@ test("the voice setting persists and Settings lists saved voices for the studio 
 test("no read-aloud copy names a model the user may not have", () => {
   const dir = new URL("../src/i18n/locales/", import.meta.url);
   for (const file of readdirSync(dir)) {
-    assert.doesNotMatch(readSrc(`i18n/locales/${file}`), /Orpheus/, file);
+    assert.doesNotMatch(readLocaleSrc(file), /Orpheus/, file);
   }
   assert.doesNotMatch(
     readSrc("features/chat/adapters/studio-speech-synthesis-adapter.ts"),
