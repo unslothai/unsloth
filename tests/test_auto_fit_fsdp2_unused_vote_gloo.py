@@ -295,7 +295,7 @@ def test_sft_trainer_unused_experts(tmp_path, family):
     pytest.importorskip("transformers")
     std = _sft(tmp_path, "0", family)
     if "skip" in std:
-        pytest.skip("transformers with fused experts: every expert always gets a gradient")
+        pytest.skip(reason = "transformers with fused experts: every expert always gets a gradient")
     ib = _sft(tmp_path, "in_backward", family)
     print("SFT_RESULTS", json.dumps({"std": std, "ib": ib}))
     assert std["wrapper"] is None and ib["wrapper"] == "InBackwardOptimizer", (std, ib)
