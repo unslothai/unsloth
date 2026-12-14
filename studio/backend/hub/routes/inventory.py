@@ -37,6 +37,7 @@ from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
     CachedModelsResponse,
+    CheckpointUpdateResponse,
     DeleteCachedModelResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
@@ -202,6 +203,16 @@ async def get_gguf_variants(
         ),
         via_api_key = via_api_key,
     )
+
+
+@router.get("/checkpoint-update", response_model = CheckpointUpdateResponse)
+async def get_checkpoint_update(
+    repo_id: str = Query(..., max_length = 256),
+    load_path: Optional[str] = Query(None, max_length = 4096),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+):
+    return await gguf_variants.checkpoint_update_response(repo_id, hf_token, load_path)
 
 
 @router.post("/download", response_model = DownloadStartResponse, status_code = 202)

@@ -175,6 +175,8 @@ DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
+# "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
+GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
 
@@ -1693,6 +1695,10 @@ def stream_spread_enabled() -> bool:
     return not _env_off(STREAM_SPREAD_ENV)
 
 
+def group_vae_decode_enabled() -> bool:
+    return not _env_off(GROUP_VAE_DECODE_ENV)
+
+
 def stream_inflight() -> int:
     if not pinned_stream_enabled():
         return 1
@@ -2802,6 +2808,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
         self._unsloth_h3_streamers: list = []
+        self._unsloth_h3_enter_depth: dict[str, int] = {}
         self._unsloth_h3_last_stats: dict = {}
         self._unsloth_h3_ref_posteriors: "OrderedDict[tuple, Any]" = OrderedDict()
         self._unsloth_h3_ref_stats: dict = {"hits": 0, "misses": 0}
@@ -2959,15 +2966,19 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if module is None:
             return None
         if self._placement() == PLACE_SEQUENTIAL:
-            try:
-                module.to(self._device())
-            except BaseException:
-                # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth == 0:
                 try:
-                    self._leave(name)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
-                raise
+                    module.to(self._device())
+                except BaseException:
+                    # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+                    try:
+                        self._leave(name)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
+                    raise
+            depths[name] = depth + 1
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.enter()
@@ -2979,8 +2990,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return
         placement = self._placement()
         if placement == PLACE_SEQUENTIAL:
-            module.to("cpu")
-            _empty_cache()
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth > 1:
+                depths[name] = depth - 1
+            else:
+                depths.pop(name, None)
+                module.to("cpu")
+                _empty_cache()
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.leave()
@@ -3003,6 +3020,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             streamer.remove()
             streamer._host.clear()
         self._unsloth_h3_streamers.clear()
+        self.__dict__.setdefault("_unsloth_h3_enter_depth", {}).clear()
         self._unsloth_h3_te_loader = None
         self.__dict__.get("_unsloth_h3_ref_posteriors", OrderedDict()).clear()
         owned = getattr(self, "_unsloth_h3_owned", ())
@@ -4023,11 +4041,23 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._leave("transformer")
         out = []
         shape = [len(b) for b in batches]
-        for job in jobs:
-            job["stats"]["lockstep"] = len(jobs)
-            job["stats"]["batched"] = shape
-            out_h, out_w = job.get("out_size") or (height, width)
-            out.append(self._render_finish(job, out_h, out_w, output_type))
+        group_vae = (
+            output_type != "latent"
+            and len(jobs) >= 2
+            and group_vae_decode_enabled()
+            and getattr(self, "vae", None) is not None
+        )
+        if group_vae:
+            self._enter("vae")
+        try:
+            for job in jobs:
+                job["stats"]["lockstep"] = len(jobs)
+                job["stats"]["batched"] = shape
+                out_h, out_w = job.get("out_size") or (height, width)
+                out.append(self._render_finish(job, out_h, out_w, output_type))
+        finally:
+            if group_vae:
+                self._leave("vae")
         return out
 
     def _decode(self, latents: Any, height: int, width: int, output_type: str) -> list:
@@ -4514,6 +4544,15 @@ def _auto_scheme_by_fit(
     )
 
 
+def _rocm_fp8_capable(dev: Any) -> bool:
+    """MI300-class ROCm cards (gfx94x / gfx95x) report compute capability 9.4 / 9.5."""
+    import torch
+    try:
+        return (9, 4) <= tuple(torch.cuda.get_device_capability(dev)) < (10, 0)
+    except Exception:
+        return False
+
+
 def resolve_dit_scheme(
     requested: Optional[str],
     *,
@@ -4559,7 +4598,16 @@ def resolve_dit_scheme(
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
     if req == "fp8":
+        from core._torchao_stub import torch_is_rocm
+
+        if torch_is_rocm() and not _rocm_fp8_capable(dev):
+            return (
+                "int8",
+                "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer): int8 instead",
+            )
         cap = torch.cuda.get_device_capability(dev)
+        if torch_is_rocm():
+            return "fp8", "fp8 requested"
         if tuple(cap) < (8, 9):
             return (
                 "int8",
@@ -4816,10 +4864,15 @@ def explicit_scheme_refusal(
             f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
             f"{(os.environ.get(PLACEMENT_ENV) or '').strip().lower()}"
         )
-    if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
-        cap = tuple(torch.cuda.get_device_capability(dev))
-        if cap < (8, 9):
-            return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
+    if scheme == "fp8" and dev.type == "cuda":
+        from core._torchao_stub import torch_is_rocm
+        if torch_is_rocm():
+            if not _rocm_fp8_capable(dev):
+                return "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer); int8 or bf16 runs here"
+        elif torch.cuda.is_available():
+            cap = tuple(torch.cuda.get_device_capability(dev))
+            if cap < (8, 9):
+                return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
     return None
 
 
@@ -7630,14 +7683,24 @@ def install_h3_image_vae_canvas(
     log: Any = None,
 ) -> tuple:
     """Composited-canvas tiled decode (seam-correct corners) plus, under the speed levers on CUDA, tile batching,
-    the tile-graph race and the probed fp16 decoder (``diffusion_vae_canvas``). Never raises."""
+    the tile-graph race, the probed fp16 decoder (``diffusion_vae_canvas``) and the fused ViT decoder block stack
+    (``video_minimax_h3_vae``). Never raises."""
+    levers: tuple = ()
     try:
         from .diffusion_minimax_h3_image_speed import speed_enabled
         from .diffusion_vae_canvas import install
-        return install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
+        levers = install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
     except Exception as exc:  # noqa: BLE001 - the stock tiled decode stays
         (log or logger).warning("diffusion.minimax_h3_image: VAE canvas skipped: %s", exc)
-        return ()
+    try:
+        from .diffusion_minimax_h3_image_speed import speed_enabled
+        from .video_minimax_h3_vae import install_h3_image_fast_decoder
+        levers = tuple(levers) + install_h3_image_fast_decoder(
+            vae, device, speed = speed_enabled(), logger = log or logger
+        )
+    except Exception as exc:  # noqa: BLE001 - the stock decoder stays
+        (log or logger).warning("diffusion.minimax_h3_image: fused VAE decoder skipped: %s", exc)
+    return tuple(levers)
 
 
 def _module_gb(module: Any) -> float:

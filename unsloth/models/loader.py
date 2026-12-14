@@ -77,6 +77,8 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _fp8_checkpoint_is_prequantized,
+    _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
@@ -716,7 +718,32 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _output_vocab_rows(output):
+    """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
+    if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
+        output, "_parameters", {}
+    ):
+        out_features = getattr(output, "out_features", None)
+        if isinstance(out_features, int):
+            return out_features
+    return output.weight.shape[0]
+
+
 def _resize_vocab(model, new_size):
+    try:
+        getter = getattr(model, "get_output_embeddings", None)
+        output = getter() if callable(getter) else None
+    except Exception:
+        output = None
+    if (
+        output is not None
+        and getattr(output, "_unsloth_packed_lm_head", False)
+        and new_size != getattr(output, "out_features", None)
+    ):
+        # Densify once: resize_token_embeddings reads `.weight` repeatedly.
+        densify = getattr(output, "unsloth_densify", None)
+        if callable(densify):
+            densify(reason = "resizing the vocabulary needs a dense lm_head")
     model.resize_token_embeddings(new_size)
     # resize_token_embeddings rebuilds the embedding and drops _hf_hook, so this is the last module swap of all, after every repair above.
     try:
@@ -737,15 +764,17 @@ def _resize_vocab(model, new_size):
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    if rows is None:
+        return False
     try:
         current = model.get_input_embeddings().weight.shape[0]
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
-            current = min(current, output.weight.shape[0])
+            current = min(current, _output_vocab_rows(output))
     except Exception:
         return False
-    if rows is None or rows <= current:
+    if rows <= current:
         return False
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
@@ -2007,6 +2036,7 @@ class FastLanguageModel(FastLlamaModel):
         old_model_name = model_name
         fp8_mode = None
         fp8_kept_for_int8 = False
+        fp8_prequantized_request = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -2023,6 +2053,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it.
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            fp8_prequantized_request = load_in_fp8
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -2518,7 +2560,8 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                load_in_fp8 = load_in_fp8,
+                # FastModel remaps old_model_name again: without the request an FP8 repo maps to its 16-bit copy.
+                load_in_fp8 = fp8_prequantized_request or load_in_fp8,
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
@@ -3180,6 +3223,16 @@ class FastModel(FastBaseModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
