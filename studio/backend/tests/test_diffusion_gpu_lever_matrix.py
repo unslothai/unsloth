@@ -2728,8 +2728,7 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (compile filters per measured arch)",
     "sm1[13]0.any.sd_cpp_q8_cublas": _NEEDS.format("sm110 / sm130")
     + " (sd.cpp cuBLAS vs MMQ crossover by major)",
-    "sm1[23][01].any.vae_*": _NEEDS.format("sm121 / sm130")
-    + " (VAE strip / fold decode measured per card)",
+    "sm130.any.vae_*": _NEEDS.format("sm130") + " (VAE strip / fold decode measured per card)",
     # ROCm: tables keyed by the exact gfx ISA; gfx12 is not gfx11 with more of it.
     "gfx1250.any.int8_attn.serving.*": _NEEDS.format("gfx1250")
     + " (ROCm Triton INT8 attention tiles per gfx ISA)",
