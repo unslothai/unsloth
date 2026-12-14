@@ -1638,6 +1638,7 @@ def _mlx_inference_patch(name):
 
 
 def _mlx_serve_inference_only(model, int8_prefill, ane_prefill):
+    """False under a Zoo that cannot keep a load's scopes entered between replies."""
     serve = _mlx_inference_patch("serve_inference_only")
     if serve is None:
         return False
