@@ -294,6 +294,30 @@ def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):
     assert words in page.last_error
 
 
+@pytest.mark.parametrize(
+    "where, moved, ok",
+    [
+        ("thread", am.SCROLL_PX, True),
+        ("thread", 343, False),  # a 1-turn chat: idle frames, not a scroll
+        ("thread", None, False),
+        ("dialog", 300, True),  # Settings scrolls what it has
+    ],
+)
+def test_a_thread_scroll_that_cannot_scroll_the_whole_distance_is_not_a_reading(where, moved, ok):
+    page = object.__new__(am.Page)
+    page.page, page.last_error = _FakePage(moved), ""
+    assert page.act(("scroll", where)) is ok
+    assert page.scrolled == moved
+
+
+def test_the_webkit_leg_judges_scroll_distance_itself():
+    import _webkit_leg as wk
+
+    page = object.__new__(wk.WebKitPage)
+    page.page, page.last_error = _FakePage(343), ""
+    assert page.act(("scroll", "thread")) is True and page.scrolled == 343
+
+
 class _Closed(Exception):
     pass
 
