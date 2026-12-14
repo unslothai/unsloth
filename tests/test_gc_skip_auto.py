@@ -1743,3 +1743,41 @@ def test_auto_looped_plan_grows_only_into_measured_room(monkeypatch, peak_gib, k
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == planner.planned <= 6
     monkeypatch.undo()
+
+
+@pytest.mark.parametrize("room_gib, grows", [(1.5, False), (3, True)])
+def test_auto_looped_growth_charges_each_added_layer(monkeypatch, room_gib, grows):
+    """Layers 2..4 called three times, layers 1 and 5 ten times cheaper. Every layer is sized at the costliest,
+    and growing 3 kept [1, 3, 5] to 4 [0, 2, 3, 5] swaps cheap layer 1 for costly 0 and 2: the held bound grows
+    1.5 GB, the real activations 1.95 GB. 1.5 GB of measured room must not grow it; 3 GB may."""
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    peak = [0]
+    _fake_card(monkeypatch, 20 * gib, peak)
+    cheap, costly = gib // 20, gib // 2
+    model = _FakeModel([costly, cheap, costly, costly, costly, cheap], memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_looped_step(monkeypatch, model, 16, [0, 1] + [2, 3, 4] * 3 + [5])
+    model(torch.zeros(1, 16, 4))
+    s = planner.sizing
+    assert planner._spaced(3) == [1, 3, 5] and planner._spaced(4) == [0, 2, 3, 5]
+    # The estimate fits exactly the 3 kept [1, 3, 5] (5 calls at the bound); the call-blind count allows 5.
+    planner.FRACTION = 1.0
+    activation_peak, per_layer = planner._terms(*s["target"])
+    assert per_layer == costly
+    s["usable"] += int(2.5 * gib) - planner._loop_free(activation_peak)
+    planner._apply(3)
+    planner.planned = 3
+    planner.last_forward = (s["target"], 3)
+    assert planner.count_for(*s["target"]) == 3
+    peak[0] = 20 * gib - s["margin"] - int(room_gib * gib)
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    if grows:
+        assert planner.planned >= 4 and len(planner.kept) == planner.planned
+    else:
+        assert planner.planned == 3 and len(planner.kept) == 3
+    monkeypatch.undo()

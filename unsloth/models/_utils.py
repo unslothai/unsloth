@@ -13283,6 +13283,7 @@ class _AutoCheckpointSkip:
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
+        self.layer_bytes_min = None
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -13577,6 +13578,9 @@ class _AutoCheckpointSkip:
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
+        self.layer_bytes_min = (
+            cost if self.layer_bytes_min is None else min(self.layer_bytes_min, cost)
+        )
         self.before = None
         if index in self.unchecked:
             module.__dict__.pop("_unsloth_skip_checkpoint", None)
@@ -13958,6 +13962,7 @@ class _AutoCheckpointSkip:
             self._measure_loop_slack(limit - s["margin"] - peak)
             return
         s["loop_slack"] = 0
+        s.pop("loop_room", None)
         usable = s["usable"] - shortfall / self.FRACTION
         last = getattr(self, "last_forward", None)
         if last is not None:
@@ -13996,9 +14001,11 @@ class _AutoCheckpointSkip:
         activation_peak, per_layer = self._terms(*shape)
         if per_layer <= 0:
             return
-        held = self._kept_calls(self._spaced(kept)) * per_layer
-        estimated = self._loop_free(activation_peak, slack = False) - held
+        base = self._spaced(kept)
+        held = self._kept_calls(base) * per_layer
+        estimated = self._loop_free(activation_peak) - held
         s["loop_slack"] = max(0, int(room - estimated))
+        s["loop_room"] = (frozenset(base), max(0, int(room)))
         planned = self.count_for(*s["target"])
         if planned > self.planned:
             self.planned = planned
@@ -14008,15 +14015,10 @@ class _AutoCheckpointSkip:
                     f"above the {s['margin'] / 2**30:.1f} GB margin, so it now keeps up to {planned} layers."
                 )
 
-    def _loop_free(
-        self,
-        activation_peak,
-        slack = True,
-    ):
+    def _loop_free(self, activation_peak):
         """Free VRAM a looped model's kept layers may hold: after the step, the optimizer and the margin."""
         s = self.sizing
-        free = s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
-        return free + (s.get("loop_slack", 0) if slack else 0)
+        return s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
 
     def _spaced(self, count):
         """The eligible layers _mark_checkpoint_skips keeps for `count` (evenly spaced)."""
@@ -14373,7 +14375,14 @@ class _AutoCheckpointSkip:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         free = self._loop_free(activation_peak)
-        return min(self._loop_limited(count, per_layer, s.get("cap"), free), s["eligible"])
+        count = self._loop_limited(
+            count,
+            per_layer,
+            s.get("cap"),
+            free,
+            (s.get("loop_slack", 0), s.get("loop_room")),
+        )
+        return min(count, s["eligible"])
 
     def _call_ratio(self):
         """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
@@ -14392,6 +14401,7 @@ class _AutoCheckpointSkip:
         per_layer,
         cap,
         free = None,
+        measured = None,
     ):
         """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
         than an explicit UNSLOTH_GC_KEEP_MAX_GB cap, or more than the free VRAM left after the step's activations,
@@ -14404,9 +14414,27 @@ class _AutoCheckpointSkip:
         if not limits:
             return count
         limit = min(limits)
+        slack, room = measured if measured is not None and measured[1] is not None else (0, None)
+        grown = min(x for x in (cap, None if free is None else free + slack) if x is not None)
+        cheapest = (
+            min(1.0, (self.layer_bytes_min or 0) / self.layer_bytes) if self.layer_bytes else 0.0
+        )
         for fit in range(min(count, len(self._eligible())), 0, -1):
-            if self._kept_calls(self._spaced(fit)) * per_layer <= limit:
+            chosen = self._spaced(fit)
+            held = self._kept_calls(chosen) * per_layer
+            if held <= limit:
                 return fit
+            # Past the estimate only into measured room (_measure_loop_slack). Every layer is sized at the costliest
+            # one's bytes and a larger plan can swap cheap kept layers for costly ones: charge the layers it adds at
+            # the costliest, credit the ones it drops at the cheapest.
+            if room is not None and held <= grown:
+                base, room_bytes = room
+                added = self._kept_calls([i for i in chosen if i not in base]) * per_layer
+                dropped = (
+                    self._kept_calls([i for i in base if i not in chosen]) * per_layer * cheapest
+                )
+                if added - dropped <= room_bytes:
+                    return fit
         return 0
 
     @property
