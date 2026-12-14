@@ -5599,11 +5599,18 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
 	height: calc(24px * var(--ui-space-scale, 1));
-	/* ChatGPT's: rows fade out over 17px, then a solid 7px block of panel above the edge. */
+	/* ChatGPT's: rows ease out over 20px, then a solid 4px of panel above the edge. */
 	background: linear-gradient(
 		to bottom,
-		transparent,
-		var(--plus-bg) calc(100% - 7px * var(--ui-space-scale, 1)),
+		transparent 0,
+		color-mix(in oklab, var(--plus-bg) 5%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.19),
+		color-mix(in oklab, var(--plus-bg) 15%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.34),
+		color-mix(in oklab, var(--plus-bg) 30%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.47),
+		color-mix(in oklab, var(--plus-bg) 48%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.59),
+		color-mix(in oklab, var(--plus-bg) 66%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.7),
+		color-mix(in oklab, var(--plus-bg) 81%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.8),
+		color-mix(in oklab, var(--plus-bg) 93%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.9),
+		var(--plus-bg) calc(100% - 4px * var(--ui-space-scale, 1)),
 		var(--plus-bg)
 	);
 	pointer-events: none;
