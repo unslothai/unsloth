@@ -194,7 +194,6 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
-  // content-visibility: hidden skips its contents, which have no box and no accessible name.
   const unrendered = (el: Element, style: CSSStyleDeclaration): boolean =>
     hidden(el, style) || style.contentVisibility === "hidden";
   const onScreen = (rect: DOMRect) =>
