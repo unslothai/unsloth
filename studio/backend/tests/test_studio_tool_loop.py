@@ -2359,6 +2359,39 @@ def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
     assert transport.requests[1]["tools"] == [search, ping]
 
 
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    search_call = {
+        "index": 0,
+        "id": "search",
+        "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
+    }
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
+            [
+                _sse(
+                    {
+                        "content": '<tool_call>{"name": "mcp__srv1__ping", "arguments": {}}</tool_call>'
+                    }
+                ),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    assert [call["name"] for call in executed][-1] == "mcp__srv1__ping"
+
+
 def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):
     """Auto mode screens the code once: each run gets the handoff its own approval check used."""
     from core.inference import tools as tools_mod

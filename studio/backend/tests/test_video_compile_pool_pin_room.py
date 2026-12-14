@@ -156,6 +156,46 @@ def test_integrated_gpu_keeps_the_host_reserve_sizing(monkeypatch):
     assert H.cap_compile_workers(_Pipe(dict(WAN)), _Log()) == 3
 
 
+def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
+    """Before: the pin gate's reserve asked host_pinning_allowed() with no device, i.e. the current CUDA device; on a
+    mixed integrated + discrete host that priced the target's pins with the other card's policy."""
+    import core.inference.host_pinning as host_pinning
+
+    _patch(monkeypatch, total = 32 * GIB, available = 12_524)
+    asked = []
+
+    def integrated_current_discrete_target(device = None):
+        asked.append(device)
+        return device == "cuda:1"
+
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", integrated_current_discrete_target)
+    log = _Log()
+    assert H.cap_compile_workers(_Pipe(dict(WAN)), log, device = "cuda:1") == 1
+    assert asked == ["cuda:1"] and "4915 MiB reserve" in log.infos[0]
+
+
+def test_video_load_passes_its_device_to_the_cap():
+    """The indexed placement device (``target.torch_device``, e.g. ``cuda:1``), not ``target.device``: that is the
+    bare ``cuda``, which host_pinning resolves to the current device, the other card on a mixed host."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(
+        (Path(__file__).resolve().parents[1] / "core/inference/video.py").read_text(
+            encoding = "utf-8"
+        )
+    )
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "cap_compile_workers"
+    ]
+    assert calls
+    for c in calls:
+        kw = [k.value for k in c.keywords if k.arg == "device"]
+        assert kw and isinstance(kw[0], ast.Attribute) and kw[0].attr == "torch_device"
+
+
 def test_pin_room_reserve_mib():
     f = getattr(H, "pin_room_reserve_mib")
     kw = dict(pin_reserve_mib = 4915, host_reserve_mib = 3276)

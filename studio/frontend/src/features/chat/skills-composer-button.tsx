@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Scroll01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -36,27 +37,19 @@ export function useSkillsSwitch(): [boolean, (on: boolean) => void] {
   return [skillsSwitchedOn(on, enabledCount), setOn];
 }
 
-/** Composer pill for skills, shown while the Skills switch is on. Toggles them in place. */
-export function SkillsComposerButton({
-  side = "bottom",
-}: {
-  side?: "top" | "bottom";
-} = {}) {
+/** `onEnable` lets the + panel turn Skills on along with a skill. */
+export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; onEnable?: () => void }) {
   const t = useT();
   const { skills } = useSkillsCatalog();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
-
   const usable = skills.filter((skill) => skill.valid && !skill.shadowed);
-  const enabledCount = usable.filter((skill) => skill.enabled).length;
 
   async function toggle(name: string, enabled: boolean) {
     if (pending.has(name)) return;
     setPending((current) => new Set(current).add(name));
     try {
       await setSkillEnabled(name, enabled);
+      if (enabled) onEnable?.();
     } catch (cause) {
       toast.error(t("skills.updateError"), {
         description: cause instanceof Error ? cause.message : String(cause),
@@ -69,6 +62,49 @@ export function SkillsComposerButton({
       });
     }
   }
+
+  return (
+    <>
+      <DropdownMenuLabel>{t("skills.title")}</DropdownMenuLabel>
+      <div className="max-h-[calc(280px*var(--ui-space-scale,1))] overflow-y-auto">
+        {usable.map((skill) => (
+          <DropdownMenuItem
+            key={`${skill.source}:${skill.name}`}
+            disabled={pending.has(skill.name)}
+            onSelect={(event) => {
+              event.preventDefault();
+              void toggle(skill.name, !skill.enabled);
+            }}
+            aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", {
+              name: skill.name,
+            })}
+            className={skill.enabled ? "text-primary font-medium" : undefined}
+          >
+            <span className="truncate">{skill.name}</span>
+            {skill.enabled ? (
+              <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
+      </div>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={onManage}>{t("skills.manage")}</DropdownMenuItem>
+    </>
+  );
+}
+
+/** Composer pill for skills, shown while the Skills switch is on. Toggles them in place. */
+export function SkillsComposerButton({
+  side = "bottom",
+}: {
+  side?: "top" | "bottom";
+} = {}) {
+  const t = useT();
+  const { skills } = useSkillsCatalog();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [skillsOn, setSkillsOn] = useSkillsSwitch();
+  const enabledCount = skills.filter((skill) => skill.valid && !skill.shadowed && skill.enabled).length;
 
   return (
     <>
@@ -131,37 +167,12 @@ export function SkillsComposerButton({
             avoidCollisions={true}
             className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
           >
-            <DropdownMenuLabel>{t("skills.title")}</DropdownMenuLabel>
-            <div className="max-h-[calc(280px*var(--ui-space-scale,1))] overflow-y-auto">
-              {usable.map((skill) => (
-                <DropdownMenuItem
-                  key={`${skill.source}:${skill.name}`}
-                  disabled={pending.has(skill.name)}
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    void toggle(skill.name, !skill.enabled);
-                  }}
-                  aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", {
-                    name: skill.name,
-                  })}
-                  className={skill.enabled ? "text-primary font-medium" : undefined}
-                >
-                  <span className="truncate">{skill.name}</span>
-                  {skill.enabled ? (
-                    <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-                  ) : null}
-                </DropdownMenuItem>
-              ))}
-            </div>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => {
+            <SkillsMenuBody
+              onManage={() => {
                 setMenuOpen(false);
                 setDialogOpen(true);
               }}
-            >
-              {t("skills.manage")}
-            </DropdownMenuItem>
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

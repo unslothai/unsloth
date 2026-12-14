@@ -16,6 +16,7 @@ _STUDIO_TESTS = _HERE.parents[3]
 if str(_STUDIO_TESTS) not in sys.path:
     sys.path.insert(0, str(_STUDIO_TESTS))
 
+from _en_catalog import en_string  # noqa: E402
 from studiobench.analysis import parity as P  # noqa: E402
 
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
@@ -208,16 +209,9 @@ def test_what_reading_the_queue_surface_gives_up(page):
     assert cap["queued_idle"] is True, cap
 
 
-#: The probes read the DOM in English, so the button labels live in this catalog.
-_EN_LOCALE = _THREAD_TSX.parents[2] / "i18n" / "locales" / "en.ts"
-
-
 def _en_string(key: str) -> str:
-    """Reads promptQueue.<key> from en.ts by regex; a missing key fails rather than returning empty."""
-    src = _EN_LOCALE.read_text(encoding = "utf-8")
-    match = re.search(rf"(?m)^\s*{re.escape(key)}:\s*\"((?:[^\"\\]|\\.)*)\",?\s*$", src)
-    assert match, f"the en catalog no longer defines promptQueue.{key} ({_EN_LOCALE})"
-    return match.group(1)
+    """The probes read the DOM in English; a missing promptQueue.<key> raises rather than returning empty."""
+    return en_string(f"promptQueue.{key}")
 
 
 def test_the_shipped_composer_still_renders_the_two_queue_buttons():
@@ -258,7 +252,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         f"{region_label!r}, so dom.promptQueue() finds nothing and generating() silently "
         "reads a queued-idle thread as streaming"
     )
-    assert 'aria-label="Stop queued message"' in src
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in src
 
 
 #: Overlays are walked from `document`, outside `.aui-thread-root`, so they skip the stream.

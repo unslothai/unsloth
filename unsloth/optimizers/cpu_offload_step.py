@@ -451,6 +451,61 @@ def _load_moment(moment, key, state, shape):
             q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
+class _Q8Ranges:
+    """float32 reads of a saved 8-bit moment, decoded per range: the 4-bit encoder never gets a whole float32 moment."""
+
+    __slots__ = ("codes", "absmax", "signed", "device")
+
+    def __init__(self, codes, absmax, signed):
+        self.codes, self.absmax = codes.detach().reshape(-1), absmax.detach().reshape(-1)
+        self.signed, self.device = signed, torch.device("cpu")
+
+    def numel(self):
+        return self.codes.numel()
+
+    def reshape(self, *shape):
+        return self
+
+    def detach(self):
+        return self
+
+    def to(self, *args, **kwargs):
+        return self
+
+    def __getitem__(self, index):
+        from .cpu_adamw_lowmem import BLOCK, _map
+
+        start, stop = index.start, index.stop
+        first = start // BLOCK  # a column-aligned range can start inside a 256 block
+        codes = _q8_codes(self.codes[first * BLOCK : stop])
+        absmax = _q8_absmax(self.absmax[first : -(-stop // BLOCK)])
+        out = _map(self.signed)[0].index_select(0, codes.int())
+        full = out.numel() // BLOCK * BLOCK
+        if full:
+            out[:full].view(-1, BLOCK).mul_(absmax[: full // BLOCK, None])
+        if out.numel() > full:
+            out[full:].mul_(absmax[full // BLOCK])
+        return out[start - first * BLOCK :]
+
+
+def _q8_ranges(state, n):
+    from .adamw_4bit import _CHUNK_ROWS_ELEMS
+    from .cpu_adamw_lowmem import BLOCK
+
+    # One encoder chunk: the dense decode is no larger and decodes v once, not twice.
+    if n <= _CHUNK_ROWS_ELEMS:
+        return None
+    out = []
+    for key in _MOMENTS:
+        codes, absmax = state.get(key), state.get(key + "_absmax")
+        if not (torch.is_tensor(codes) and torch.is_tensor(absmax)):
+            return None
+        if codes.numel() != n or absmax.numel() != -(-n // BLOCK):
+            return None
+        out.append(_Q8Ranges(codes, absmax, key == "exp_avg"))
+    return out
+
+
 def _load_q4(st, state, shape, eps):
     n = math.prod(shape)
     if _is_q4_entry(state) and state["m_codes"].numel() * 2 == n:
@@ -462,6 +517,8 @@ def _load_q4(st, state, shape, eps):
             return
     if _is_q4_entry(state):
         m, v = _q4_dense(state, n, eps)
+    elif (ranges := _q8_ranges(state, n)) is not None:
+        m, v = ranges
     else:
         dense = float_moments(state)
         m, v = dense.get("exp_avg"), dense.get("exp_avg_sq")

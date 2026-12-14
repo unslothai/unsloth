@@ -4,6 +4,7 @@
 import type {
   ExpressionConfig,
   LlmConfig,
+  ModelConfig,
   NodeConfig,
   SamplerConfig,
   ValidatorConfig,
@@ -43,6 +44,14 @@ export function isExpressionConfig(
   config: NodeConfig | null | undefined,
 ): config is ExpressionConfig {
   return Boolean(config && config.kind === "expression");
+}
+
+export function isImageModelConfig(
+  config: NodeConfig | null | undefined,
+): config is ModelConfig {
+  return Boolean(
+    config && config.kind === "model_config" && config.generation === "image",
+  );
 }
 
 export function isValidatorConfig(

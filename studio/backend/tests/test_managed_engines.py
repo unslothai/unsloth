@@ -940,7 +940,8 @@ def test_studio_tool_execution_refuses_a_response_format_it_cannot_honor(monkeyp
     class Backend:
         active_model_name = "m"
         models = {"m": {"engine": "vllm", "context_length": 2048, "supports_tools": True}}
-        _managed_engine = None
+        # The route reads _managed_engine before refusing, so a served vllm model needs one.
+        _managed_engine = ManagedEngine("vllm")
 
         def reset_generation_state(self, caller_cancel_event = None):
             pass
