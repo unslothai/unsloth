@@ -173,7 +173,7 @@ def test_client_cannot_supply_monitor_origin():
 async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -204,7 +204,7 @@ _STREAM_ID = "a" * 32
 async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers, expected):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -225,7 +225,7 @@ async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers
 async def test_a_public_checkpoint_preview_is_never_resumable(monkeypatch):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -324,7 +324,7 @@ async def test_background_producer_persists_chunks_and_completes(durable_run, mo
             yield f"data: {json.dumps(chunk)}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
@@ -372,7 +372,7 @@ async def test_producer_stamps_a_reported_quote_cut(
             yield f"data: {json.dumps(chunk)}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
@@ -518,7 +518,7 @@ async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, m
         yield f"data: {json.dumps({'choices': [{'delta': {'content': 'Hi'}, 'finish_reason': 'stop'}]})}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
@@ -555,7 +555,7 @@ async def test_progress_comments_hold_the_lease_but_a_stalled_stream_does_not(
         sampled["reaped"] = runs_db.reconcile_runs(stale_after_ms = 1_200_000)
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         monkeypatch.setattr(chat_generation_runs, "_renew_interval_seconds", lambda: 0.0)
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
@@ -1284,7 +1284,7 @@ async def test_shutdown_returns_even_when_a_producer_will_not_unwind(durable_run
             raise
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)

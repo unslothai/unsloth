@@ -16,6 +16,8 @@ def _fresh_registry(monkeypatch):
     # Ids repeat across tests and finished streams are kept for minutes, so each test starts empty.
     monkeypatch.setattr(resumable_streams, "_STREAMS", {})
     monkeypatch.setattr(resumable_streams, "_STOPPED_EARLY", {})
+    # These generators have no disconnect watcher, so a Stop ends them through the backstop.
+    monkeypatch.setattr(resumable_streams, "_STOP_GRACE_S", 0.0)
 
 
 def _id(ch: str) -> str:
@@ -489,7 +491,11 @@ def test_a_frame_larger_than_the_replay_cap_still_reaches_its_reader(monkeypatch
     assert asyncio.run(run()) == b"a" * 10 + b"b" * 200
 
 
-def test_a_stop_that_cuts_the_generators_teardown_short_still_releases_it():
+def test_a_stop_during_the_generators_teardown_lets_it_finish(monkeypatch):
+    # A cancel_id stop ended the generation; the DELETE sent with it must not cut its teardown
+    # (draining the worker thread, closing the generator) short.
+    monkeypatch.setattr(resumable_streams, "_STOP_GRACE_S", 5.0)
+
     async def run():
         released = []
         tearing_down = asyncio.Event()
@@ -513,10 +519,66 @@ def test_a_stop_that_cuts_the_generators_teardown_short_still_releases_it():
         resumable_streams.wrap(sid, response)
         await tearing_down.wait()
         resumable_streams.cancel(sid, OWNER)  # the DELETE arriving right after
-        await asyncio.gather(resumable_streams._STREAMS[sid].task, return_exceptions = True)
-        return released
+        task = resumable_streams._STREAMS[sid].task
+        await asyncio.gather(task, return_exceptions = True)
+        return released, task.cancelled()
 
-    assert asyncio.run(run()) == ["cleanup"]
+    assert asyncio.run(run()) == (["generator"], False)
+
+
+def test_a_stop_while_generating_ends_the_generator_at_its_next_yield(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_STOP_GRACE_S", 60.0)
+
+    async def run():
+        log = []
+        more = asyncio.Event()
+
+        async def body():
+            try:
+                yield "data: a\n\n"
+                await more.wait()
+                yield "data: b\n\n"
+                log.append("kept going")
+            except asyncio.CancelledError:
+                log.append("cancel handler")
+                raise
+
+        sid = _id("x")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(body()))
+        stream = resumable_streams._STREAMS[sid]
+        while not stream.data:
+            await asyncio.sleep(0)
+        assert not resumable_streams.stopped(sid)
+        assert resumable_streams.cancel(sid, OWNER)
+        assert resumable_streams.stopped(sid)
+        more.set()
+        await asyncio.gather(stream.task, return_exceptions = True)
+        return log, stream.task.cancelled(), stream.done
+
+    assert asyncio.run(run()) == (["cancel handler"], False, True)
+
+
+def test_a_resumable_streams_stop_reads_as_a_disconnect_to_its_generation():
+    from routes.inference import _DisconnectPolicyRequest
+
+    class Request:
+        async def is_disconnected(self):
+            return True
+
+    async def run():
+        sid = _id("y")
+        assert resumable_streams.reserve(sid, OWNER)
+        request = _DisconnectPolicyRequest(
+            Request(), cancel_on_disconnect = False, stopped = lambda: resumable_streams.stopped(sid)
+        )
+        dropped = await request.is_disconnected()
+        resumable_streams.cancel(sid, OWNER)
+        plain = _DisconnectPolicyRequest(Request(), cancel_on_disconnect = False)
+        return dropped, await request.is_disconnected(), await plain.is_disconnected()
+
+    # A dropped connection alone never stops it; Stop does, the way a disconnect stops other streams.
+    assert asyncio.run(run()) == (False, True, False)
 
 
 def test_back_to_back_oversized_frames_all_reach_an_attached_reader(monkeypatch):

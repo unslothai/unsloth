@@ -28,6 +28,9 @@ _MAX_KEPT = 256
 # 404 and the turn reads as interrupted), and finished replies together at most _MAX_KEPT_BYTES.
 _MAX_BUFFER = 8 * 1024 * 1024
 _MAX_KEPT_BYTES = 128 * 1024 * 1024
+# Stop ends a generation through its own cancel path; only one still running after this is cancelled
+# outright, which can cut its teardown short.
+_STOP_GRACE_S = 10.0
 _EVICTED_FRAME = (
     b'\n\ndata: {"error": {"message": "This reply got too far ahead of the connection to resume. '
     b'Please retry."}}\n\n'
@@ -47,6 +50,7 @@ class _Stream:
         "finished_at",
         "cancelled",
         "started",
+        "closing",
     )
 
     def __init__(self, owner: tuple[str, str]) -> None:
@@ -60,6 +64,7 @@ class _Stream:
         self.finished_at = 0.0
         self.cancelled = False
         self.started = False
+        self.closing = False
 
     @property
     def end(self) -> int:
@@ -93,12 +98,18 @@ class _Stream:
             pass
 
     def cancel(self) -> None:
-        # A second cancel (a retried Stop, logout after Stop) could interrupt the generator's teardown.
         if self.cancelled:
             return
+        # Seen by the generation's disconnect watchers and, at its next yield, by the producer.
         self.cancelled = True
+        try:
+            asyncio.get_running_loop().call_later(_STOP_GRACE_S, self._force_stop)
+        except RuntimeError:
+            pass
+
+    def _force_stop(self) -> None:
         # Before its first step a cancelled task never runs its finally; the flag stops it instead.
-        if self.task is not None and self.started and not self.done:
+        if self.task is not None and self.started and not self.closing:
             self.task.cancel()
 
 
@@ -167,6 +178,9 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             stream.append(chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8"))
             # Let woken readers copy it before a next chunk can trim it from the buffer.
             await asyncio.sleep(0)
+            if stream.cancelled:
+                interrupted = True
+                break
         completed = not stream.cancelled
     except asyncio.CancelledError:
         interrupted = True
@@ -176,8 +190,9 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
         # Not a clean end: after a tool round's finish_reason that would read as a finished reply.
         stream.append(_FAILED_FRAME)
     finally:
-        # A Stop that landed while the generator sat at a yield is delivered as the cancellation it
-        # is: its CancelledError handler (e.g. finishing the API monitor row) never sees aclose().
+        stream.closing = True
+        # A Stop is delivered at the generator's yield as the cancellation a dropped connection is
+        # there: its CancelledError handler (e.g. finishing the API monitor row) never sees aclose().
         athrow = getattr(body, "athrow", None)
         if interrupted and athrow is not None:
             try:
@@ -280,6 +295,11 @@ def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[Asyn
     if stream.done and offset == stream.end:
         return None
     return _follow(stream, offset)
+
+
+def stopped(stream_id: str) -> bool:
+    stream = _STREAMS.get(stream_id)
+    return stream is not None and stream.cancelled
 
 
 def cancel(stream_id: str, owner: tuple[str, str]) -> bool:
