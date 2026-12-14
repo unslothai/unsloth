@@ -221,7 +221,6 @@ def _gguf_model_stem(ggufs: list[str]) -> str:
     first = ggufs[0]
     try:
         from utils.gguf_names import GGUF_QUANT_RE, is_mmproj_filename
-
         first = next(
             (g for g in ggufs if not is_mmproj_filename(os.path.basename(g))),
             ggufs[0],
