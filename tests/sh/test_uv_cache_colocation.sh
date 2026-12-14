@@ -93,7 +93,7 @@ _VENV_SITE_AWK='
 function creates(text,   n) {
     if (text ~ /^[[:space:]]*#/ || text ~ /\*" uv venv "\*/) return 0
     if (text ~ /(^|[^[:alnum:]_"`])uv venv([[:space:]]|$)/) return 1
-    if (text ~ /_run_uv_guarded[[:space:]]+("[^"]*"|[^[:space:]]+)[[:space:]]+venv([[:space:]]|$)/) return 1
+    if (text ~ /(^|[^[:alnum:]_"`\047])_run_uv_guarded[[:space:]]+("[^"]*"|\047[^\047]*\047|[^[:space:]"\047]+)[[:space:]]+venv([[:space:]]|$)/) return 1
     for (n in maker) if (text ~ ("(^|[^[:alnum:]_])" n "([^[:alnum:]_]|$)")) return 1
     return 0
 }
@@ -103,7 +103,11 @@ END {
         if (line[i] !~ /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*\{/) continue
         name = line[i]; sub(/\(.*/, "", name)
         j = i
-        if (line[i] !~ /\}[[:space:]]*$/) for (j = i + 1; j < NR && line[j] !~ /^\}/; j++) ;
+        if (line[i] ~ /\{[[:space:]]*(#.*)?$/ || line[i] !~ /\}[[:space:]]*(#.*)?$/) {
+            for (j = i + 1; j < NR && line[j] !~ /^\}/ && line[j] !~ /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*\{/; j++) ;
+            # A header reaching another header first wraps the script (install.sh _unsloth_main): its body is top level.
+            if (line[j] !~ /^\}/) continue
+        }
         start[name] = i; stop[name] = j
         for (k = i; k <= j; k++) infn[k] = 1
         i = j
@@ -131,6 +135,12 @@ printf '%s\n' '# uv venv in a comment' 'case "$x" in *" uv venv "*) ;; esac' \
 assert_eq "matcher follows a wrapper chain to its call site" "10" "$(venv_creation_line "$_TMP/venv_site.sh")"
 printf '%s\n' '_make() {' '    uv venv "$@"' '}' 'echo never called' > "$_TMP/venv_site.sh"
 assert_eq "matcher ignores a definition that is never called" "" "$(venv_creation_line "$_TMP/venv_site.sh")"
+printf '%s\n' '_main() {' '_helper() {' '    :' '}' '_run_uv_guarded "early" venv "$@"' '}' '_main' > "$_TMP/venv_site.sh"
+assert_eq "matcher treats a script-wrapping function body as top level" "5" "$(venv_creation_line "$_TMP/venv_site.sh")"
+printf '%s\n' '_run_uv_guarded "repair venv python" python install' "_run_uv_guarded 'create venv' venv x" > "$_TMP/venv_site.sh"
+assert_eq "matcher reads quoted labels whole" "2" "$(venv_creation_line "$_TMP/venv_site.sh")"
+printf '%s\n' '_make() {  # uses ${VENV_DIR}' '    uv venv x' '}' '_noop() { :; }  # helper' 'uv venv y' > "$_TMP/venv_site.sh"
+assert_eq "matcher handles header comments" "5" "$(venv_creation_line "$_TMP/venv_site.sh")"
 assert_eq "found the venv creation call" "yes" "$([ -n "$_venv_line" ] && echo yes || echo no)"
 assert_eq "precedes venv creation" "yes" \
     "$([ -n "$_set_line" ] && [ -n "$_venv_line" ] && [ "$_set_line" -lt "$_venv_line" ] && echo yes || echo no)"
