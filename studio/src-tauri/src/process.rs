@@ -1554,6 +1554,24 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
+/// Retry `attempt` while the runtime gate is busy, up to `wait`; any other result returns at once.
+pub(crate) async fn retry_while_runtime_gate_busy<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match attempt() {
+            Err(error)
+                if error == STUDIO_RUNTIME_GATE_BUSY && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
 
 /// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
@@ -4377,6 +4395,48 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
     Err(format!(
         "The Unsloth server on port {port} did not stop. Stop it from the terminal that started it, then try again."
     ))
+}
+
+#[cfg(test)]
+mod runtime_gate_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_briefly_busy_gate_is_waited_out() {
+        let mut calls = 0;
+        let result = retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_gate_that_stays_busy_still_fails_and_other_errors_are_not_retried() {
+        let started = std::time::Instant::now();
+        let busy: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_millis(600), || {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            })
+            .await;
+        assert_eq!(busy, Err(STUDIO_RUNTIME_GATE_BUSY.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut calls = 0;
+        let other: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+                calls += 1;
+                Err("spawn failed".to_string())
+            })
+            .await;
+        assert_eq!(other, Err("spawn failed".to_string()));
+        assert_eq!(calls, 1);
+    }
 }
 
 #[cfg(test)]
