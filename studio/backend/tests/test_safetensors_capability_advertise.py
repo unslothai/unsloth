@@ -1276,20 +1276,28 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
 
 
 @pytest.mark.parametrize(
-    "prompt,expected",
+    "system,prompt,expected",
     [
-        (r"{{- '<|im_start|>assistant\n' }}", False),
-        (r'{{ "<|im_start|>" ~ "assistant\n" }}', False),
-        ("<|im_start|>assistant\n<think>\n", True),
-        ("<|im_start|>assistant{{ missing.prompt }}", True),
+        ("", r"{{- '<|im_start|>assistant\n' }}", False),
+        ("", r'{{ "<|im_start|>" ~ "assistant\n" }}', False),
+        ("", "<|im_start|>assistant\n<think>\n", True),
+        ("", "<|im_start|>assistant{{ missing.prompt }}", True),
+        # Default system prompt trimmed from open-r1/OpenR1-Distill-7B @ 6104419e.
+        pytest.param(
+            "<|im_start|>system\nUse the specified format: "
+            "<think> Thought section </think> Solution section.<|im_end|>\n",
+            "<|im_start|>assistant\n",
+            True,
+            id = "openr1-default-system",
+        ),
     ],
 )
-def test_qwen3_instruct_2507_history_does_not_force_thinking(prompt, expected):
+def test_qwen3_instruct_2507_history_does_not_force_thinking(system, prompt, expected):
     from core.inference.llama_cpp import detect_reasoning_flags
     from core.inference.mlx_inference import _template_reasons
 
     # Trimmed from unsloth/Qwen3-4B-Instruct-2507 @ 992063681dc2.
-    template = (
+    template = system + (
         "{% for m in messages %}{% if m.role == 'assistant' %}"
         "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
         "{% if add_generation_prompt %}" + prompt + "{% endif %}"

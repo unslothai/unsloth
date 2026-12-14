@@ -234,7 +234,11 @@ def has_plain_chatml_generation_prompt(template, model_identifier) -> bool:
         prompt = compiled.render(messages = messages, add_generation_prompt = True)
     except Exception:
         return False
-    return prompt.startswith(body) and prompt[len(body) :].strip() == "<|im_start|>assistant"
+    return (
+        prompt.startswith(body)
+        and "<think>" not in body
+        and prompt[len(body) :].strip() == "<|im_start|>assistant"
+    )
 
 
 def template_supports_tools(template) -> bool:
