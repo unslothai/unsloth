@@ -4048,7 +4048,7 @@ html[data-chat-font] .aui-root {
 	}
 	.unsloth-plus-menu.composer-plus-menu[data-slot] {
 		/* A touch under the composer's own corner. */
-		border-radius: calc(var(--plus-radius, calc(28px * var(--plus-s))) - 4px * var(--plus-s)) !important;
+		border-radius: calc(var(--plus-radius, calc(28px * var(--plus-s))) - 6px * var(--plus-s)) !important;
 		padding: 0 calc(8px * var(--plus-s));
 		/* Edge-aligned with the composer, so no start-aligned nudge. */
 		margin-inline: 0 !important;
