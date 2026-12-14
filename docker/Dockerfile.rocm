@@ -90,6 +90,7 @@ RUN set -eu; \
     10.1.0) \
         DEV="${ROCM_GFX:-gfx908 gfx90a gfx942 gfx1030 gfx1100 gfx1101 gfx1102 gfx1150 gfx1151 gfx1152 gfx1200 gfx1201}"; \
         for g in $DEV; do case "$g" in \
+            gfx1033) echo "ROCM_GFX=gfx1033: the entrypoint refuses Van Gogh (Steam Deck), which trains to NaN under ROCm" >&2; exit 1 ;; \
             gfx908|gfx90a|gfx942|gfx950|gfx101[0-2]|gfx103[0-6]|gfx110[0-3]|gfx115[0-3]|gfx1200|gfx1201|gfx1250) ;; \
             *) echo "ROCM_GFX=${g}: whl-next has no torch device extra for it on ROCm ${ROCM_VERSION} (gfx906 ended with ROCm 6.3)" >&2; exit 1 ;; \
         esac; done; \

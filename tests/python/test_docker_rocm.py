@@ -1414,6 +1414,7 @@ class TestRocm10:
             ("10.1.1", "", "no pinned torch set"),
             ("10.1.0", "gfx906", "no torch device extra"),
             ("10.1.0", "gfx1300", "no torch device extra"),
+            ("10.1.0", "gfx1033", "entrypoint refuses Van Gogh"),
         ],
     )
     def test_the_dockerfile_fails_fast_on_what_whl_next_cannot_serve(
