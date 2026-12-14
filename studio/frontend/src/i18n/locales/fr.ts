@@ -1704,10 +1704,11 @@ export const fr = {
       remove: "Supprimer le raccourci",
       sendMultilineDescription: "Entrée pour envoyer une seule ligne ou {mod} pour envoyer un message de plusieurs lignes",
       groups: {
-        composer: "Zone de saisie",
         chat: "Discussion",
+        voice: "Voix",
         navigation: "Navigation",
-        app: "Application",
+        browsers: "Navigateurs",
+        other: "Autres",
       },
       actions: {
         findInPage: {

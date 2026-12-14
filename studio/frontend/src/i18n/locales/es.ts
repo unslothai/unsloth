@@ -1700,10 +1700,11 @@ export const es = {
       remove: "Quitar atajo",
       sendMultilineDescription: "Enter para enviar una sola línea o {mod} para enviar un mensaje de varias líneas",
       groups: {
-        composer: "Redactor",
         chat: "Chat",
+        voice: "Voz",
         navigation: "Navegación",
-        app: "Aplicación",
+        browsers: "Navegadores",
+        other: "Otros",
       },
       actions: {
         findInPage: {

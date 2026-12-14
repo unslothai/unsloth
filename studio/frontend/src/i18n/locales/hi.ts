@@ -1696,10 +1696,11 @@ export const hi = {
       remove: "शॉर्टकट हटाएँ",
       sendMultilineDescription: "एक पंक्ति भेजने के लिए Enter या बहु-पंक्ति संदेश भेजने के लिए {mod}",
       groups: {
-        composer: "कंपोज़र",
         chat: "चैट",
+        voice: "आवाज़",
         navigation: "नेविगेशन",
-        app: "ऐप",
+        browsers: "ब्राउज़र",
+        other: "अन्य",
       },
       actions: {
         findInPage: {

@@ -224,6 +224,34 @@ def patch_peft_for_packed_output_head():
 
         _create_new_module._unsloth_packed_head = True
         LoraModel._create_new_module = staticmethod(_create_new_module)
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except Exception:
+        TrainableTokensWrapper = None
+    if TrainableTokensWrapper is not None:
+        tt_wrap_init = TrainableTokensWrapper.__init__
+        if not getattr(tt_wrap_init, "_unsloth_packed_head", False):
+
+            def _tt_wrap_init(self, module_to_save, *args, **kwargs):
+                densify_packed_output_head(module_to_save)
+                return tt_wrap_init(self, module_to_save, *args, **kwargs)
+
+            _tt_wrap_init._unsloth_packed_head = True
+            TrainableTokensWrapper.__init__ = _tt_wrap_init
+    try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except Exception:
+        TrainableTokensLayer = None
+    if TrainableTokensLayer is not None:
+        tt_layer_init = TrainableTokensLayer.__init__
+        if not getattr(tt_layer_init, "_unsloth_packed_head", False):
+
+            def _tt_layer_init(self, base_layer, *args, **kwargs):
+                densify_packed_output_head(base_layer)
+                return tt_layer_init(self, base_layer, *args, **kwargs)
+
+            _tt_layer_init._unsloth_packed_head = True
+            TrainableTokensLayer.__init__ = _tt_layer_init
     return True
 
 
