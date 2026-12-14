@@ -996,15 +996,22 @@ def test_local_snapshot_paths_count_under_the_repo_id(stats_db):
         "/Users/someone/.cache/huggingface/hub/models--unsloth--Qwen3-4B/snapshots/"
         "0123456789abcdef0123456789abcdef01234567"
     )
-    by_path = _metadata(100, 50)
-    by_path["contextUsage"]["modelId"] = snapshot
-    by_repo = _metadata(10, 5)
-    by_repo["contextUsage"]["modelId"] = "unsloth/Qwen3-4B"
-    gguf = _metadata(1, 1)
-    gguf["contextUsage"]["modelId"] = "/Users/someone/models/Qwen3-4B-Q4_K_M.gguf"
+    turns = []
+    for model_id, speed in (
+        (snapshot, 90.0),
+        ("unsloth/Qwen3-4B", 40.0),
+        (
+            "C:\\Users\\someone\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-4B\\snapshots\\0123",
+            40.0,
+        ),
+        ("cache/hub/models--unsloth--Qwen3-4B/snapshots/0123/", 40.0),
+    ):
+        turn = _metadata(10, 5, speed = speed)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
     conn = studio_db.get_connection()
     try:
-        _seed_thread(conn, "local", snapshot, [(now, by_path), (now, by_repo), (now, gguf)])
+        _seed_thread(conn, "local", snapshot, turns)
         conn.commit()
     finally:
         conn.close()
@@ -1012,34 +1019,44 @@ def test_local_snapshot_paths_count_under_the_repo_id(stats_db):
 
     stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
 
-    rows = {model["id"]: model for model in stats["models"]}
-    assert set(rows) == {"unsloth/Qwen3-4B", "Qwen3-4B-Q4_K_M"}
-    assert rows["unsloth/Qwen3-4B"]["label"] == "Qwen3-4B"
-    assert rows["unsloth/Qwen3-4B"]["messages"] == 3
-    assert rows["unsloth/Qwen3-4B"]["tokens"] == 215
-    assert rows["Qwen3-4B-Q4_K_M"]["label"] == "Qwen3-4B-Q4_K_M"
+    assert stats["models"] == [
+        {"id": "unsloth/Qwen3-4B", "label": "Qwen3-4B", "messages": 5, "tokens": 110}
+    ]
     assert stats["speed"]["bestTokensPerSecondModel"] == "Qwen3-4B"
 
 
-def test_hub_repo_named_like_a_gguf_file_keeps_its_id(stats_db):
-    """org/name.gguf is a valid Hub repo id, not a file path, so it must not be cut to its stem."""
+def test_paths_other_than_a_snapshot_folder_keep_their_id(stats_db):
+    """Files or subfolders inside a snapshot and local paths sharing a basename are different models."""
     now = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
-    turn = _metadata(10, 5)
-    turn["contextUsage"]["modelId"] = "someorg/Model.gguf"
+    snapshot = "/hub/models--unsloth--Qwen3-4B/snapshots/0123"
+    expected = {
+        "/Users/someone/exports/test/model.gguf": "model.gguf",
+        "/Users/someone/exports/release/model.gguf": "model.gguf",
+        f"{snapshot}/Qwen3-4B-Q4_K_M.gguf": "Qwen3-4B-Q4_K_M.gguf",
+        f"{snapshot}/merged/": "merged",
+        "hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "hf.co/bartowski/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "checkpoint-500/": "checkpoint-500",
+        "C:\\exports\\model.gguf": "model.gguf",
+    }
+    turns = []
+    for index, model_id in enumerate(expected):
+        turn = _metadata(index + 1, 0)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
     conn = studio_db.get_connection()
     try:
-        _seed_thread(conn, "local", "someorg/Model.gguf", [(now, turn)])
+        _seed_thread(conn, "local", "local-models", turns)
         conn.commit()
     finally:
         conn.close()
-    assert record_api_usage(_api_receipt("api-hub-gguf", now, model = "someorg/Model.gguf"))
 
     stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
 
-    rows = {model["id"]: model for model in stats["models"]}
-    assert set(rows) == {"someorg/Model.gguf"}
-    assert rows["someorg/Model.gguf"]["label"] == "Model.gguf"
-    assert rows["someorg/Model.gguf"]["messages"] == 2
+    rows = {model["id"]: (model["label"], model["tokens"]) for model in stats["models"]}
+    assert rows == {
+        model_id: (label, index + 1) for index, (model_id, label) in enumerate(expected.items())
+    }
 
 
 def test_recent_run_name_prefers_the_users_rename(stats_db):
