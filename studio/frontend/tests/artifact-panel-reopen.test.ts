@@ -56,8 +56,9 @@ test("the panel's resize handle opts out of the double-click reset", () => {
 test("HTML runs whole in the browser; only the source view is capped", () => {
   const view = read("../src/features/browser/file-view.tsx");
   assert.match(view, /const bytes = kind === "html" \? blob\.size : MAX_TEXT_BYTES;/);
-  assert.match(view, /embedSandboxImages\(text, origin, authFetch, signal\)/);
+  assert.match(view, /embedSandboxImages\(text, origin, authFetch, \{ signal \}\)/);
   assert.match(view, /<ArtifactHtmlFrame\s+code=\{previewHtml\}/);
+  assert.match(view, /const previewHtml = origin \? resolvedHtml : text;/);
   assert.match(view, /const preview = truncateAttachmentPreviewText\(text\)/);
   assert.match(view, /<CodeSourceView code=\{preview\.text\}/);
 });

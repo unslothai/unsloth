@@ -5,15 +5,25 @@ import type { DefaultTreeAdapterMap } from "parse5";
 import { sandboxFilePath } from "./sandbox-files.ts";
 import type { SandboxHtmlTarget } from "./sandbox-html-open.ts";
 
-// Keep the original blob for source, download and tab reuse. Only explicitly
-// opened sandbox files have an origin; never infer one from a tab key or HTML.
+// Set only for explicitly opened sandbox files; never inferred from a tab key or the page.
 export const sandboxHtmlOrigins = new WeakMap<Blob, SandboxHtmlTarget>();
 
-// Limit network work and expansion (48 MiB of image files becomes 64 MiB
-// of base64). Count repeated references even though they share one fetch.
+// 48 MiB of images is 64 MiB of base64; a repeated reference counts each time.
 const MAX_IMAGES = 256;
 const MAX_BYTES = 48 * 1024 * 1024;
-const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp|bmp|avif)$/;
+// Within the browser agent's 4 s wait for an in-app page to answer.
+const DEADLINE_MS = 3_000;
+const ascii = (bytes: Uint8Array, at: number, text: string) =>
+  [...text].every((char, i) => bytes[at + i] === char.charCodeAt(0));
+// The route types a file by its name and follows links inside the sandbox, so check the bytes too.
+const SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
+  "image/png": (b) => b[0] === 0x89 && ascii(b, 1, "PNG"),
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/gif": (b) => ascii(b, 0, "GIF8"),
+  "image/webp": (b) => ascii(b, 0, "RIFF") && ascii(b, 8, "WEBP"),
+  "image/bmp": (b) => ascii(b, 0, "BM"),
+  "image/avif": (b) => ascii(b, 4, "ftyp"),
+};
 const RASTER = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 
 function relativeImage(src: string): string | null {
@@ -38,8 +48,7 @@ function relativeImage(src: string): string | null {
 
 type Location = { startOffset: number; endOffset: number };
 
-// Parse without a DOM: parsing untrusted HTML in the app document can issue
-// requests outside the preview CSP. Patch only src, preserving scripts and markup.
+// parse5 for its source offsets: patching only src keeps every other byte of the page.
 async function imageReferences(html: string) {
   const { parse } = await import("parse5");
   const nodes: DefaultTreeAdapterMap["node"][] = [
@@ -90,9 +99,13 @@ export async function embedSandboxImages(
   html: string,
   { sessionId, file }: SandboxHtmlTarget,
   fetchFile: typeof fetch,
-  signal?: AbortSignal,
+  {
+    signal,
+    maxBytes = MAX_BYTES,
+    deadlineMs = DEADLINE_MS,
+  }: { signal?: AbortSignal; maxBytes?: number; deadlineMs?: number } = {},
 ): Promise<string> {
-  if (!/<img\s/i.test(html)) {
+  if (!/<img[\s/]/i.test(html)) {
     return html;
   }
   const folder = file.slice(0, file.lastIndexOf("/") + 1);
@@ -102,25 +115,33 @@ export async function embedSandboxImages(
   const refs = await imageReferences(html);
   const patches: Array<Location & { url: string }> = [];
   const pending = refs.entries();
-  let remaining = MAX_BYTES;
+  let remaining = Math.min(maxBytes, MAX_BYTES);
+  // A stalled image must not hold the page: what arrived by the deadline is embedded.
+  const stop = new AbortController();
+  const abort = () => stop.abort();
+  const timer = setTimeout(abort, deadlineMs);
+  signal?.addEventListener("abort", abort);
+  if (signal?.aborted) abort();
+  // A fetch can outlive its signal (authFetch's token refresh), so stop waiting at the deadline too.
+  const stopped = new Promise<void>((resolve) => stop.signal.addEventListener("abort", () => resolve()));
   async function worker() {
     for (const [path, locations] of pending) {
-      if (signal?.aborted || !remaining) {
+      if (stop.signal.aborted || remaining <= 0) {
         return;
       }
       try {
         const response = await fetchFile(
           sandboxFilePath(sessionId, `${folder}${path}`),
-          { signal },
+          { signal: stop.signal },
         );
         const mime = response.headers.get("content-type") ?? "";
         const size = Number(response.headers.get("content-length"));
         const cost = size * locations.length;
         if (
+          stop.signal.aborted ||
           !response.ok ||
-          !IMAGE_TYPE.test(mime) ||
+          !Object.hasOwn(SIGNATURES, mime) ||
           !Number.isSafeInteger(size) ||
-          size <= 0 ||
           cost > remaining
         ) {
           await response.body?.cancel();
@@ -128,7 +149,7 @@ export async function embedSandboxImages(
         }
         remaining -= cost;
         const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length !== size) {
+        if (bytes.length !== size || !SIGNATURES[mime](bytes)) {
           continue;
         }
         let binary = "";
@@ -140,11 +161,16 @@ export async function embedSandboxImages(
           patches.push({ ...loc, url });
         }
       } catch {
-        // Missing images must not prevent opening the rest of the document.
+        // A missing image keeps its original src.
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, refs.size) }, worker));
+  try {
+    await Promise.race([Promise.all(Array.from({ length: Math.min(4, refs.size) }, worker)), stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
   let result = "";
   let offset = 0;
   for (const { startOffset, endOffset, url } of patches.sort(

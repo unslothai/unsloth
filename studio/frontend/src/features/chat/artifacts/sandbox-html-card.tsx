@@ -144,12 +144,14 @@ function SandboxHtmlCard({
     void openInDefaultBrowser(async () => {
       const result = await opener.readText({ sessionId, file, maxBytes: EXTERNAL_PAGE_MAX_BYTES });
       if (result.ok) {
-        const html = await embedSandboxImages(result.text, { sessionId, file }, authFetch);
-        if (new Blob([html]).size <= EXTERNAL_PAGE_MAX_BYTES) return html;
-        failure = "too-large";
-      } else {
-        failure = result.reason;
+        // The server checks its limit after adding its prelude; base64 is 4/3 of the image bytes.
+        const limit = EXTERNAL_PAGE_MAX_BYTES - 64 * 1024;
+        const room = Math.floor(((limit - new Blob([result.text]).size) * 3) / 4);
+        const html = await embedSandboxImages(result.text, { sessionId, file }, authFetch, { maxBytes: room, deadlineMs: 10_000 }).catch(() => result.text);
+        // Images past the limit must not stop a page that fits on its own from opening.
+        return new Blob([html]).size <= limit ? html : result.text;
       }
+      failure = result.reason;
       throw new PageOpenError(failureMessage(failure, title, panelAvailable));
     }).finally(() => settle(failure, true));
   };

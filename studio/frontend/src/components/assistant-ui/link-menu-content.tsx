@@ -168,6 +168,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
           name: file.name,
           contentType: contentType || blob.type,
           key: file.sandbox ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.file}` : undefined,
+          sandbox: file.sandbox,
         }),
       )
       .catch(failed("linkMenu.openFailed"));

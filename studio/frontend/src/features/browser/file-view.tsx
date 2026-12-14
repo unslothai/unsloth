@@ -76,9 +76,8 @@ function TextFile({
   reloadNonce: number;
   diff?: string;
 }) {
-  const [content, setContent] = useState<{ blob: Blob; text: string } | null>(null);
-  const text = content?.blob === blob ? content.text : null;
-  const [resolved, setResolved] = useState<{ blob: Blob; html: string; reload: number } | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const [resolvedHtml, setResolvedHtml] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const requestEdits = useBrowserStore((state) => state.requestEdits);
   // HTML runs only once previewed, so opening to source does not run it.
@@ -91,28 +90,26 @@ function TextFile({
     let active = true;
     // HTML runs whole: a cut document breaks its scripts and closing tags.
     const bytes = kind === "html" ? blob.size : MAX_TEXT_BYTES;
-    void blob.slice(0, bytes).text().then((text) => active && setContent({ blob, text }));
+    void blob.slice(0, bytes).text().then((value) => active && setText(value));
     return () => {
       active = false;
     };
   }, [blob, kind]);
 
-  // Source-only opens don't need images. Reload can pick up changed images
-  // even when the HTML file itself is unchanged.
   const origin = kind === "html" && previewed && sandboxHtmlOrigins.get(blob);
   useEffect(() => {
     if (!origin || text === null) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void embedSandboxImages(text, origin, authFetch, signal)
+    void embedSandboxImages(text, origin, authFetch, { signal })
       .catch(() => text)
       .then((html) => {
-        if (!signal.aborted) setResolved({ blob, html, reload: reloadNonce });
+        if (!signal.aborted) setResolvedHtml(html);
       });
     return () => controller.abort();
-  }, [blob, text, origin, reloadNonce]);
-  const previewHtml = !origin ? text
-    : resolved?.blob === blob && resolved.reload === reloadNonce ? resolved.html : null;
+  }, [text, origin, reloadNonce]);
+  // A reload reruns the last page at once; changed images then rerun it with the new page.
+  const previewHtml = origin ? resolvedHtml : text;
   // Stable: the frame reports its counts from an effect that depends on these.
   const onConsoleOpenChange = useCallback(
     (consoleOpen: boolean) => tabId && useBrowserStore.getState().setFileView(tabId, { consoleOpen }),

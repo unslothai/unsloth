@@ -71,7 +71,8 @@ export function filesOpenInBrowser(): boolean {
   return browserPanelAvailable() && useBrowserPrefsStore.getState().openFilesInBrowser;
 }
 
-export function openFileInBrowser(input: OpenFileInput): void {
+export function openFileInBrowser({ sandbox, ...input }: OpenFileInput & { sandbox?: SandboxHtmlTarget }): void {
+  if (sandbox) sandboxHtmlOrigins.set(input.blob, sandbox);
   useBrowserStore.getState().openFile(input);
 }
 
