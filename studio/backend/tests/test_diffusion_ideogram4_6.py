@@ -720,3 +720,37 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
         "layers.33.attention.to_out.0",
     ):
         assert not any(t in name for t in tokens), name
+
+
+def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
+    """The 4.6 fp8 repo's text encoder is byte-identical to Ideogram 4 fp8's (all 1117 tensors, compared on Colab
+    2026-12-14), so its fp8 / int8 ConvRot pre-cast encoders are Ideogram 4's hosted files. The bf16 and nf4 repos
+    carry other bytes (dense bf16 / NF4) and get none."""
+    import types
+
+    from core.inference import diffusion_te_prequant as tpq
+
+    cuda = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
+    fam = fams.detect_family("ideogram-ai/Ideogram-4.6-dev-fp8")
+    assert tpq.te_base_equivalent("ideogram-ai/ideogram-4-fp8", "ideogram-ai/Ideogram-4.6-dev-fp8")
+    assert not tpq.te_base_equivalent("ideogram-ai/ideogram-4-fp8", "ideogram-ai/Ideogram-4.6-dev")
+    fam4 = fams.detect_family("ideogram-ai/ideogram-4-fp8")
+    for scheme in ("fp8", "int8"):
+        src = tpq.te_prequant_sources_for_base(
+            fam, "ideogram-ai/Ideogram-4.6-dev-fp8", te_quant_mode = scheme, target = cuda
+        )["text_encoder"]
+        assert (src.kind, src.location) == ("repo", "unsloth/ideogram-4-FP8"), scheme
+        # exactly the files an Ideogram 4 fp8 load resolves for the same request
+        want = tpq.te_prequant_sources_for_base(
+            fam4, "ideogram-ai/ideogram-4-fp8", te_quant_mode = scheme, target = cuda
+        )["text_encoder"]
+        assert tpq.te_candidate_filenames(src) == tpq.te_candidate_filenames(want), scheme
+    assert tpq.family_te_int8_convrot(
+        tpq.te_variant_family_view(fam, "ideogram-ai/Ideogram-4.6-dev-fp8"),
+        "text_encoder",
+        include_pending = True,
+    ) == ("unsloth/ideogram-4-FP8", "ideogram-4-text_encoder-INT8-ConvRot.safetensors")
+    for base in ("ideogram-ai/Ideogram-4.6-dev", "ideogram-ai/Ideogram-4.6-dev-nf4"):
+        assert not tpq.te_prequant_sources_for_base(
+            fam, base, te_quant_mode = "fp8", target = cuda
+        ), base

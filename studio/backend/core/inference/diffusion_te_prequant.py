@@ -162,6 +162,15 @@ TE_INT8_CONVROT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
 # model from the family base's (FLUX.2 klein 9B: Qwen3-8B, not Qwen3-4B). Looked up by the base the family view
 # carries (``te_prequant_sources_for_base`` swaps it in), so the family base keeps the table above.
 TE_INT8_CONVROT_VARIANT_FILES: dict[str, dict[str, dict[str, tuple[str, str]]]] = {
+    # The 4.6 fp8 repo's encoder is Ideogram 4 fp8's, byte for byte (_TE_EQUIVALENT_BASES).
+    "ideogram-4.6": {
+        "ideogram-ai/ideogram-4.6-dev-fp8": {
+            "text_encoder": (
+                "unsloth/ideogram-4-FP8",
+                "ideogram-4-text_encoder-INT8-ConvRot.safetensors",
+            ),
+        },
+    },
     "flux.2-klein": {
         "black-forest-labs/flux.2-klein-9b": {
             "text_encoder": (
@@ -694,6 +703,14 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "qwen/qwen-image-edit-2511",
             "qwen/qwen-image-layered",
             "hunyuanvideo-community/hunyuanimage-2.1-diffusers",
+        }
+    ),
+    # Ideogram 4 fp8 and Ideogram 4.6 dev fp8 ship the same per-row fp8 Qwen3-VL-8B encoder: all 1117 tensors
+    # byte-identical (compared 2026-12-14). The 4.6 bf16 / nf4 repos carry other bytes and stay out.
+    frozenset(
+        {
+            "ideogram-ai/ideogram-4-fp8",
+            "ideogram-ai/ideogram-4.6-dev-fp8",
         }
     ),
     # Qwen3-VL-8B: one file vs four shards, but all 750 tensors byte-identical (compared 2026-10-09).

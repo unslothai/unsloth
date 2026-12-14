@@ -1595,6 +1595,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         pipeline_class = "Ideogram46Pipeline",
         transformer_class = "Ideogram46Transformer2DModel",
         base_repo = "ideogram-ai/Ideogram-4.6-dev",
+        # The fp8 repo's encoder is Ideogram 4 fp8's, byte for byte: its hosted pre-cast files serve it.
+        te_prequant_variant_repos = (
+            ("ideogram-ai/ideogram-4.6-dev-fp8", "fp8", "text_encoder", "unsloth/ideogram-4-FP8"),
+        ),
         # 12 steps without CFG (one DiT pass per step); a negative prompt is passed (and shown) only above guidance 1,
         # where the pipeline adds a reference-free negative pass the released model was not trained for.
         prompt_hint = (
