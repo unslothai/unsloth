@@ -163,7 +163,8 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
-/** Image 1's edit size on the 32 px reference grid, mirroring diffusion_ideogram4_6.reference_snap_size. The backend reads it as "no size given". */
+/** Image 1's edit size on the pipeline's 32 px reference grid (area capped at 4096 x 4096), mirroring
+ *  diffusion_ideogram4_6.reference_snap_size. The backend reads it as "no size given". */
 export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
@@ -313,7 +314,8 @@ export function matchSizeChoosable(family: string | null | undefined): boolean {
   return !isMinimaxH3Image(family) && !isIdeogram46(family);
 }
 
-/** Ideogram 4.6 omits width/height for "Match Image 1" to get Image 1's exact size; an explicit size equal to its grid size stays as asked. */
+/** Whether "Match Image 1" sends no width / height: Ideogram 4.6 then returns Image 1's exact size, and an explicit
+ *  size that happens to equal Image 1's grid size is still rendered as asked. */
 export function matchSizeOmitted(family: string | null | undefined): boolean {
   return isIdeogram46(family);
 }
