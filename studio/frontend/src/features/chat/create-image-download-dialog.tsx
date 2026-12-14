@@ -31,7 +31,7 @@ import {
   usePickToastProgress,
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { stagingBytes } from "./create-image-mode";
 import {
   type CreateImagePick,
@@ -62,17 +62,26 @@ async function loadPick(pick: CreateImagePick): Promise<void> {
   }
 }
 
-// Two composers can be mounted; only the first one's copy acts.
-let mounted = 0;
+// Two composers can be mounted; only the oldest live copy acts, and a remount takes over.
+let owners: symbol[] = [];
+const ownerListeners = new Set<() => void>();
+const firstOwner = () => owners[0];
+const subscribeOwners = (listener: () => void) => {
+  ownerListeners.add(listener);
+  return () => ownerListeners.delete(listener);
+};
+const setOwners = (next: symbol[]) => {
+  owners = next;
+  for (const listener of ownerListeners) listener();
+};
 
 export function CreateImageDownloads() {
-  const [primary] = useState(() => mounted++ === 0);
-  useEffect(
-    () => () => {
-      mounted -= 1;
-    },
-    [],
-  );
+  const [id] = useState(() => Symbol("create-image-downloads"));
+  useEffect(() => {
+    setOwners([...owners, id]);
+    return () => setOwners(owners.filter((owner) => owner !== id));
+  }, [id]);
+  const primary = useSyncExternalStore(subscribeOwners, firstOwner) === id;
   return primary ? <DownloadsInner /> : null;
 }
 

@@ -308,10 +308,17 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     [],
   );
 
-  useEffect(
-    () => () => useCreateImagePickerStore.getState().setOpen(false),
-    [],
-  );
+  // StrictMode replays this cleanup on mount; only a real unmount closes the picker.
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      queueMicrotask(() => {
+        if (!alive.current) useCreateImagePickerStore.getState().setOpen(false);
+      });
+    };
+  }, []);
 
   const onPick = (pick: CreateImagePick) => {
     const same =

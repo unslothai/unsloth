@@ -477,3 +477,13 @@ test("the download dialog links the model's Hub page and its Cancel has no borde
   assert.match(dialog, /<DialogClose className="px-3 text-sm/);
   assert.match(dialog, /from "@\/components\/ui\/dialog"/);
 });
+
+test("the download host survives a thread-switch remount, and StrictMode does not close the picker", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  // Ownership is registered in an effect and read reactively, so the next copy takes over on unmount.
+  assert.doesNotMatch(dialog, /mounted\+\+/);
+  assert.match(dialog, /useSyncExternalStore\(subscribeOwners, firstOwner\) === id/);
+  assert.match(dialog, /return \(\) => setOwners\(owners\.filter\(\(owner\) => owner !== id\)\);/);
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /queueMicrotask\(\(\) => \{\s*if \(!alive\.current\) useCreateImagePickerStore\.getState\(\)\.setOpen\(false\);/);
+});
