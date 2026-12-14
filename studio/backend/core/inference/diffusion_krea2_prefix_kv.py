@@ -25,9 +25,12 @@ from typing import Any, Optional
 PREFIX_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV"
 # auto: only auto's cuDNN pick moves to native flash, on FLASH_FASTER_CAPABILITIES cards; explicit backends stay.
 BACKEND_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV_BACKEND"
+SHARED_ROTQ_ENV = "UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ"
 CLASS_NAME = "Krea2Transformer2DModel"
 STARTS_ATTR = "_unsloth_krea2_kv_starts"
 _INSTALLED_ATTR = "_unsloth_krea2_prefix_kv"
+_SWIGLU_SHARED_ATTR = "_unsloth_krea2_shared_rotq"
+_SWIGLU_MARK = "__unsloth_krea2_shared_rotq__"
 _OP_NAME = "unsloth_studio::krea2_prefix_attention"
 MAX_ROWS = 64
 _OFF = ("0", "off", "false", "no")
@@ -43,11 +46,33 @@ GRAPH_UNSAFE_REASON = (
     "Krea 2 prefix K/V attention with the text trim: the key start is per prompt and non-zero for nearly every "
     "prompt, so a whole-step graph would decline every call"
 )
-_STATE: dict = {"op": None, "proc_cls": None}
+_STATE: dict = {"op": None, "proc_cls": None, "swiglu_stock": None}
 
 
 def enabled() -> bool:
     return (os.environ.get(PREFIX_ENV) or "").strip().lower() not in _OFF
+
+
+def _rocm_torch() -> bool:
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        return bool(is_rocm_torch(torch))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def shared_rotq_enabled() -> bool:
+    """ROCm only: the shared rotation is measured on the RDNA W8A8 kernels; NVIDIA keeps one rotq per Linear."""
+    if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
+        return False
+    return _rocm_torch()
+
+
+def _shared_rotq_candidate(module: Any, gemm: Any) -> bool:
+    """True when ``module`` is an RDNA native W8A8 rotated Linear (never a swapped CUDA ConvRot Linear)."""
+    return bool(gemm.rdna_native_rotated(module))
 
 
 def prefix_graphs_wanted() -> bool:
@@ -332,7 +357,10 @@ def processor_cls() -> Any:
         Krea2AttnProcessor,
         apply_rotary_emb,
     )
+    from . import diffusion_int8_gemm as _gemm
+    from .diffusion_zimage_fused import _lora_base
 
+    _gemm.resolve_peft_forward()
     op = _op()
 
     class Krea2PrefixKVAttnProcessor(Krea2AttnProcessor):
@@ -354,10 +382,23 @@ def processor_cls() -> Any:
             ):
                 # the op has no autograd formula
                 return super().__call__(attn, hidden_states, attention_mask, image_rotary_emb)
-            query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
-            key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
-            value = attn.to_v(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
-            gate = attn.to_gate(hidden_states)
+            qkvg = None
+            if getattr(self, "_unsloth_shared_rotq", False) and _shared_rotq_candidate(
+                _lora_base(attn.to_q), _gemm
+            ):
+                qkvg = _gemm.shared_rotq_linears(
+                    hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
+                )
+            if qkvg is not None:
+                query = qkvg[0].unflatten(-1, (attn.num_heads, attn.head_dim))
+                key = qkvg[1].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                value = qkvg[2].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                gate = qkvg[3]
+            else:
+                query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
+                key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                value = attn.to_v(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                gate = attn.to_gate(hidden_states)
             query = attn.norm_q(query)
             key = attn.norm_k(key)
             if image_rotary_emb is not None:
@@ -380,6 +421,75 @@ def _wants_grad(attn: Any, hidden_states: Any) -> bool:
     return bool(hidden_states.requires_grad) or any(p.requires_grad for p in attn.parameters())
 
 
+def _make_swiglu_forward(stock: Any) -> Any:
+    """``Krea2SwiGLU.forward`` sharing one ConvRot rotation + act quant across ``gate`` and ``up``."""
+    import functools
+    import torch
+    import torch.nn.functional as F
+
+    from . import diffusion_int8_gemm as _gemm
+    from .diffusion_zimage_fused import _lora_base
+
+    _gemm.resolve_peft_forward()
+
+    def forward(self, hidden_states):
+        if (
+            self.__dict__.get(_SWIGLU_SHARED_ATTR, False)
+            and not torch.is_grad_enabled()
+            and _shared_rotq_candidate(_lora_base(self.gate), _gemm)
+        ):
+            pair = _gemm.shared_rotq_linears(hidden_states, (self.gate, self.up))
+            if pair is not None:
+                return self.down(F.silu(pair[0]) * pair[1])
+        return stock(self, hidden_states)
+
+    functools.update_wrapper(
+        forward, stock, assigned = ("__name__", "__qualname__", "__doc__"), updated = ()
+    )
+    setattr(forward, _SWIGLU_MARK, True)
+    return forward
+
+
+def _patch_swiglu(logger: Any = None) -> bool:
+    try:
+        from diffusers.models.transformers import transformer_krea2
+        cls = transformer_krea2.Krea2SwiGLU
+    except Exception:  # noqa: BLE001
+        return False
+    current = cls.__dict__.get("forward")
+    if getattr(current, _SWIGLU_MARK, False):
+        return True
+    from .diffusion_autoopt.patches import body_has
+
+    if not body_has(current, "self.gate(hidden_states)", "self.up(hidden_states)", "self.down("):
+        if logger is not None:
+            logger.info("diffusion.krea2: stock Krea2SwiGLU kept (forward body differs)")
+        return False
+    _STATE["swiglu_stock"] = current
+    cls.forward = _make_swiglu_forward(current)
+    return True
+
+
+def uninstall_swiglu_shared(transformer: Any = None) -> None:
+    """Restore stock ``Krea2SwiGLU.forward`` and clear per-block shared-rotq marks."""
+    stock = _STATE.get("swiglu_stock")
+    if stock is not None:
+        try:
+            from diffusers.models.transformers import transformer_krea2
+
+            cls = transformer_krea2.Krea2SwiGLU
+            if getattr(cls.__dict__.get("forward"), _SWIGLU_MARK, False):
+                cls.forward = stock
+            _STATE["swiglu_stock"] = None
+        except Exception:  # noqa: BLE001
+            pass
+    if transformer is not None:
+        for blk in getattr(transformer, "transformer_blocks", []):
+            ff = getattr(blk, "ff", None)
+            if ff is not None:
+                ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
+
+
 def installed(transformer: Any) -> bool:
     return bool(getattr(transformer, "__dict__", {}).get(_INSTALLED_ATTR))
 
@@ -394,6 +504,8 @@ def install(transformer: Any, logger: Any = None) -> int:
         cls = processor_cls()
         starts = new_starts()
         slot = _Slot(starts, None, transformer, True)
+        shared_rotq = shared_rotq_enabled()
+        swiglu_ok = shared_rotq and _patch_swiglu(logger)
         n = 0
         for blk in getattr(transformer, "transformer_blocks", []):
             attn = getattr(blk, "attn", None)
@@ -405,12 +517,19 @@ def install(transformer: Any, logger: Any = None) -> int:
             new._parallel_config = getattr(proc, "_parallel_config", None)
             new._unsloth_starts = starts
             new._unsloth_slot = slot
+            new._unsloth_shared_rotq = shared_rotq
             if not n:
                 slot.proc = weakref.ref(new)
             attn.processor = new
             # the INT8 route needs ``heads``
             if not hasattr(attn, "heads"):
                 attn.heads = attn.num_heads
+            ff = getattr(blk, "ff", None)
+            if ff is not None:
+                if swiglu_ok:
+                    ff.__dict__[_SWIGLU_SHARED_ATTR] = True
+                else:
+                    ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
             n += 1
         if not n:
             return 0
