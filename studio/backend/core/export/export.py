@@ -1336,6 +1336,7 @@ class ExportBackend:
             self._gpu_cache_dirty = True
             self.diffusion_lm_profile = None
             self._gguf_base = None
+            self._qat_export_applied = False
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
