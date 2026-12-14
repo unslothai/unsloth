@@ -9996,6 +9996,12 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
+_INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
+_MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
+_MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
+_LLAMA_MOE_PROMPT_DOWN_DMA_ENV = "LLAMA_MOE_PROMPT_DOWN_DMA"
+_MOE_PROMPT_UP_DMA_ENV = "UNSLOTH_MOE_PROMPT_UP_DMA"
+_LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
 # unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
@@ -10020,6 +10026,7 @@ def _cuda_pin_env(
     single_gpu: bool,
     gemma4: bool,
     qwen4: bool,
+    inkling2: bool = False,
     qwen38_gqa6: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
@@ -10060,6 +10067,27 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
+    if (
+        inkling2
+        and _moe_switch(_INKLING_DOWN_DMA_ENV, switch_env) != "off"
+        and _MOE_CACHE_INKLING_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_MOE_CACHE_INKLING_DMA_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_MOE_PROMPT_DOWN_DMA_ENV, switch_env) != "off"
+        and _LLAMA_MOE_PROMPT_DOWN_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_LLAMA_MOE_PROMPT_DOWN_DMA_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_MOE_PROMPT_UP_DMA_ENV, switch_env) != "off"
+        and _LLAMA_MOE_PROMPT_UP_DMA_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_LLAMA_MOE_PROMPT_UP_DMA_ENV] = "1"
     if (
         qwen38_gqa6
         and _extra_args_requests_mtp(cmd, env)
@@ -23773,6 +23801,15 @@ class LlamaCppBackend:
                 *(getattr(self, "_gguf_general_names", None) or ()),
             ),
         )
+
+    def _is_inkling2_model(self, model_path: Optional[str]) -> bool:
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        return arch in _INKLING2_ARCHS
 
     def _is_qwen38_gqa6_model(self, model_path: Optional[str]) -> bool:
         """Qwen3.8 by name with the qwen35 GQA-6 geometry that unslothai/llama.cpp#648 was measured on."""
@@ -43028,6 +43065,7 @@ class LlamaCppBackend:
                                 single_gpu = _fit_devices == 1,
                                 gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
                                 qwen4 = self._is_qwen4_model(model_path),
+                                inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
                             )
                         )
@@ -43042,6 +43080,9 @@ class LlamaCppBackend:
                                         (
                                             "GGML_CUDA_",
                                             _MOE_CACHE_GEMMA_DMA_ENV,
+                                            _MOE_CACHE_INKLING_DMA_ENV,
+                                            _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
+                                            _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
                                         )
                                     )
