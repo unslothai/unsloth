@@ -485,8 +485,6 @@ def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
 @pytest.mark.parametrize("m", [8192, 9600, 16384, 24000])
 @pytest.mark.parametrize("n, k", [(7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336)])
 def test_h3_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k, m):
-    # MiniMax-H3 video (864x480x124 / 960x544x124 rows) is not armed for the deferred race: its first render raced these
-    # inline (about 24 s on gfx1151 Linux) and kept today's tile in 437 of 440 races. The shipped table skips that race.
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setattr(race, "_defer_armed", lambda: False)
     env["ms"] = {"today": 10.0, FAST: 5.0}
