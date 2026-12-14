@@ -3,13 +3,18 @@
 
 import json
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.authentication import (
+    authenticated_via_api_key,
+    get_current_credential,
+    get_current_subject,
+)
 from routes import claude_desktop as route
 from utils import claude_desktop as desktop
 
@@ -121,9 +126,11 @@ def client(library, monkeypatch):
     app = FastAPI()
     app.include_router(route.router, prefix = "/claude-desktop")
     app.dependency_overrides[get_current_subject] = lambda: "owner"
+    app.dependency_overrides[get_current_credential] = lambda: ("owner", calls["generation"])
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
     app.dependency_overrides[route._require_owner] = lambda: None
     calls = {"model": {"id": "unsloth/model", "context_length": 131072}, "revoked": [], "opened": 0}
+    calls["generation"] = "gen-1"
     monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: True)
     monkeypatch.setattr(route, "_model", lambda: calls["model"])
     monkeypatch.setattr(desktop, "installed", lambda: True)
@@ -135,7 +142,9 @@ def client(library, monkeypatch):
         desktop, "open_app", lambda: calls.__setitem__("opened", calls["opened"] + 1)
     )
 
-    def create_api_key(username, name, access):
+    def create_api_key(username, name, access, expect_gen):
+        if expect_gen != "gen-1":
+            raise route.storage.CredentialRotated("rotated")
         calls["minted"] = (username, name, access)
         return "sk-unsloth-new", {"id": 9}
 
@@ -421,3 +430,30 @@ def test_only_this_computer_may_switch_the_app(client, monkeypatch):
     monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: False)
     assert http.post("/claude-desktop/connect").status_code == 403
     assert http.post("/claude-desktop/disconnect").status_code == 403
+
+
+def test_connect_mints_no_key_for_a_credential_rotated_meanwhile(client):
+    http, calls = client
+    calls["generation"] = "gen-0"
+
+    response = http.post("/claude-desktop/connect")
+
+    assert response.status_code == 401
+    assert "minted" not in calls
+    assert not desktop.connected()
+
+
+@pytest.mark.parametrize(
+    "listed,picked",
+    [
+        ([{"id": "npu-model", "device": "npu"}, {"id": "unsloth/model"}], "unsloth/model"),
+        ([{"id": "npu-model", "device": "npu", "context_length": 65536}], None),
+    ],
+)
+def test_an_npu_model_is_never_offered_to_claude_desktop(monkeypatch, listed, picked):
+    monkeypatch.setitem(
+        sys.modules,
+        "routes.inference",
+        SimpleNamespace(_openai_model_objects = lambda: listed),
+    )
+    assert (route._model() or {}).get("id") == picked

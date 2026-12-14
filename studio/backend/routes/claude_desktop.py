@@ -12,7 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from auth import policy, storage
-from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.authentication import (
+    authenticated_via_api_key,
+    get_current_credential,
+    get_current_subject,
+)
 from loggers import get_logger
 from utils import claude_desktop as desktop
 from utils import client_ip
@@ -52,6 +56,9 @@ def _base(request: Request) -> str:
 def _model() -> Optional[dict]:
     from routes.inference import _openai_model_objects
     for entry in _openai_model_objects() or ():
+        # /v1/messages refuses an NPU model.
+        if entry.get("device") == "npu":
+            continue
         if entry.get("id") and entry.get("task") is None and not entry.get("connection"):
             if entry.get("loaded") is not False:
                 return entry
@@ -151,7 +158,7 @@ def shutdown() -> None:
             desktop.disconnect()
 
 
-def _connect(base: str, username: str, quit: bool) -> None:
+def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:
     if not desktop.installed():
         _fail(
             "Claude Desktop wasn't found on this computer. Install it from https://claude.ai/download."
@@ -169,7 +176,15 @@ def _connect(base: str, username: str, quit: bool) -> None:
         )
     _quit(quit)
     _revoke(desktop.state(), username)
-    key, row = storage.create_api_key(username = username, name = desktop.KEY_NAME, access = "inference")
+    try:
+        key, row = storage.create_api_key(
+            username = username,
+            name = desktop.KEY_NAME,
+            access = "inference",
+            expect_gen = generation,
+        )
+    except storage.CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token")
     try:
         desktop.connect(
             base,
@@ -215,11 +230,11 @@ async def get_claude_desktop(request: Request) -> ClaudeDesktopStatus:
 async def connect_claude_desktop(
     request: Request,
     switch: Optional[Switch] = None,
-    current_subject: str = Depends(get_current_subject),
+    credential: tuple = Depends(get_current_credential),
 ) -> ClaudeDesktopStatus:
     _require_local(request)
     quit = bool(switch and switch.quit)
-    await asyncio.to_thread(_locked, _connect, _base(request), current_subject, quit)
+    await asyncio.to_thread(_locked, _connect, _base(request), *credential, quit)
     return await asyncio.to_thread(_status, request)
 
 
