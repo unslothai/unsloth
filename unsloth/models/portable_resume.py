@@ -450,7 +450,8 @@ _MUON_8BIT_KEYS = ("momentum_q", "momentum_absmax", "momentum_8bit_index")
 def _dense_muon_8bit(entry):
     """Unsloth Muon's 8-bit momentum (momentum_q codes, momentum_absmax block scales) of a whole or pipeline /
     expert parallel local parameter as its float32 momentum_buffer: a float momentum receiver steps it as is, an
-    8-bit one packs it back into the same codes on its first step. Sharded (DTensor) codes are left to native
+    8-bit one packs it back into the same codes on its first step (_load_named hands a whole parameter's codes to
+    an 8-bit receiver as they are, see _keeps_muon_codes). Sharded (DTensor) codes are left to native
     FSDP2's own loader; tensor parallel refuses Muon."""
     from ..optimizers.muon_8bit import q8_dequantize, q8_row_absmax
 
@@ -465,6 +466,23 @@ def _dense_muon_8bit(entry):
     out = {k: v for k, v in entry.items() if k not in _MUON_8BIT_KEYS}
     out["momentum_buffer"] = value
     return out
+
+
+def _keeps_muon_codes(inner, group, p, entry):
+    """An 8-bit Unsloth Muon receiver takes a whole parameter's saved 8-bit codes and block scales as they are.
+    Decoding them to float32 and packing that back on the first step recomputes each block scale from
+    code * (scale / 127), which can land one ulp away (seen on GPUs) and moves the next steps."""
+    if not inner.__dict__.get("momentum_8bit", False) or not group.get("use_muon", False):
+        return False
+    codes, absmax = entry.get("momentum_q"), entry.get("momentum_absmax")
+    if not (torch.is_tensor(codes) and torch.is_tensor(absmax)) or _is_dtensor(p):
+        return False
+    if _is_dtensor(codes) or _is_dtensor(absmax) or tuple(codes.shape) != tuple(p.shape):
+        return False
+    from ..optimizers import muon as _muon
+
+    sr = inner.__dict__.get("_unsloth_sr_muon")
+    return _muon._q8_eligible(p, _muon._muon_8bit_min_numel(), sr)
 
 
 def _like(value, shape):
@@ -1317,7 +1335,17 @@ def _load_named(
         for p, n in zip(group["params"], group_names):
             entry = named["state"].get(n)
             if entry is not None:
-                entry = _normalize_entry(entry, (saved or {}).get("eps", 1e-8))
+                keep_q8 = (
+                    not host
+                    and (maps is None or maps.get(n) is None)
+                    and _keeps_muon_codes(inner, group, p, entry)
+                )
+                entry = _normalize_entry(
+                    entry, (saved or {}).get("eps", 1e-8), muon_8bit = not keep_q8
+                )
+                if keep_q8 and entry is not None:
+                    # The receiver assigns its own position (the stochastic rounding stream), as for decoded state.
+                    entry.pop("momentum_8bit_index", None)
                 if entry is None:
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
@@ -1328,7 +1356,10 @@ def _load_named(
                 entry = {k: _like(v, full_shape) for k, v in entry.items()}
                 out = {}
                 for key, value in entry.items():
-                    if torch.is_tensor(value) and value.ndim > 0:
+                    if keep_q8 and key in ("momentum_q", "momentum_absmax"):
+                        # Whole parameter, checked by _keeps_muon_codes; the block scales have their own shape.
+                        value = value.to(local.device)
+                    elif torch.is_tensor(value) and value.ndim > 0:
                         value = _to_local(f"{n} ({key})", value, smap, local)
                         if quantized:
                             value = _requantize(inner, key, value, local)
