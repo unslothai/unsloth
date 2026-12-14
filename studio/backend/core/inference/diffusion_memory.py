@@ -7261,6 +7261,7 @@ def release_for_decode(
         return None
     if short <= 0:
         return None
+    short = max(short, _rocm_decode_lend_floor(pipe, lend, torch, dev))
     restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
     if restore is not None:
         # hand the released segments back so the decode's largest allocation can map them
@@ -7271,6 +7272,32 @@ def release_for_decode(
             except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
                 pass
     return restore
+
+
+ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
+
+
+def _rocm_decode_lend_floor(pipe: Any, lend: Any, torch: Any, device: Any) -> int:
+    """Encoder MiB a short ROCm decode streams: free VRAM overstates its room. Encoders only: a DiT lend would move every decode."""
+    try:
+        if _env_off(ROCM_DECODE_FULL_LEND_ENV) or not is_rocm_torch(torch):
+            return 0
+        from .diffusion_vae_oom import _same_card
+
+        encoders = 0
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if not str(name).startswith("text_encoder") or not getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                continue
+            if not _same_card(getattr(module, "_unsloth_resident_device", None) or device, device):
+                continue
+            for group in _offload_groups(module) or []:
+                if getattr(group, "_unsloth_resident", False):
+                    encoders += int(getattr(group, "_unsloth_resident_bytes", 0))
+        return max(0, min(int(lend[0]), encoders >> 20))
+    except Exception:  # noqa: BLE001 - unreadable keeps the shortfall
+        return 0
 
 
 def resident_group_mib(pipe: Any) -> int:
