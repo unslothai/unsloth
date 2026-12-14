@@ -58,6 +58,8 @@ def test_ideogram46_family_entry():
     assert fam.transformer_class == "Ideogram46Transformer2DModel"
     assert fam.base_repo == "ideogram-ai/Ideogram-4.6-dev"
     assert fam.reference and fam.reference_edit and not fam.edit
+    # one reference token per 32 x 32 px against one output token per 16 x 16 px
+    assert fam.condition_pixel_weight == 0.25
     assert fam.max_condition_images == 20
     assert fam.pipeline_only and not fam.gguf_loadable and not fam.single_file_loadable
     # Negative prompt read only above guidance 1 (the frontend hides it at the default 1).

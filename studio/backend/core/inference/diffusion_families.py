@@ -1595,6 +1595,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # The real cap is the pipeline's 20480-token reference budget (one token per 32 x 32 px tile, 20 references
         # at 1024 x 1024); diffusion_ideogram4_6.reference_budget_error checks it before the call.
         max_condition_images = 20,
+        # A reference joins the sequence at one token per 32 x 32 px (ref_in_channels 512 = 32 x 4 x 4), an output
+        # pixel at one per 16 x 16 (in_channels 128), so the guard charges a reference pixel a quarter.
+        condition_pixel_weight = 0.25,
         dimension_multiple = 16,
         # The pipeline takes sides to 8192 within 4096 x 4096 pixels; the request ceiling (MAX_REQUEST_SIDE) is 6272.
         max_output_side = 6272,
