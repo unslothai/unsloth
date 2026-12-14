@@ -7230,6 +7230,8 @@ export const th = {
       title: "พร้อมแล้ว",
       titleName: "พร้อมแล้ว {name}",
       startChat: "ต่อไป เลือกโมเดลเพื่อดาวน์โหลดและเริ่มแชต",
+      more: "สิ่งที่น่าลองเพิ่มเติม",
+      moreBody: "ไม่บังคับ เชื่อมต่อบัญชี ดูทัวร์ หรือสร้างภาพ",
       tour: "พาชมรอบ ๆ",
       createImage: "สร้างภาพ",
       createImageAction: "สร้าง",
@@ -7239,8 +7241,6 @@ export const th = {
       open: "เริ่มแชต",
     },
     connect: {
-      title: "ใช้บัญชีของคุณเอง",
-      body: "ไม่บังคับ ใช้ในแชตควบคู่กับโมเดลในเครื่อง",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "เชื่อมต่อ",

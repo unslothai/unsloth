@@ -7119,6 +7119,8 @@ export const hi = {
       title: "सब तैयार है",
       titleName: "सब तैयार है, {name}",
       startChat: "अब डाउनलोड करने के लिए एक मॉडल चुनें और चैट शुरू करें।",
+      more: "और भी देखें",
+      moreBody: "वैकल्पिक। खाता कनेक्ट करें, टूर लें या इमेज बनाएँ।",
       tour: "मुझे घुमाकर दिखाएँ",
       createImage: "इमेज बनाएँ",
       createImageAction: "बनाएँ",
@@ -7128,8 +7130,6 @@ export const hi = {
       open: "चैट शुरू करें",
     },
     connect: {
-      title: "अपने खाते जोड़ें",
-      body: "वैकल्पिक। इन्हें चैट में अपने लोकल मॉडल के साथ इस्तेमाल करें।",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "कनेक्ट करें",

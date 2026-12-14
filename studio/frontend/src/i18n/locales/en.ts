@@ -6932,6 +6932,8 @@ export const en = {
       title: "You’re all set",
       titleName: "You’re all set, {name}",
       startChat: "Next, pick a model to download and start chatting.",
+      more: "More to explore",
+      moreBody: "Optional. Connect an account, take the tour or create an image.",
       tour: "Show me around",
       createImage: "Create an image",
       createImageAction: "Create",
@@ -6941,8 +6943,6 @@ export const en = {
       open: "Start chatting",
     },
     connect: {
-      title: "Bring your own accounts",
-      body: "Optional. Use them in chat next to your local models.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Connect",

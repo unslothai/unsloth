@@ -7608,6 +7608,8 @@ export const es419 = {
       title: "Todo listo",
       titleName: "Todo listo, {name}",
       startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
+      more: "Más para explorar",
+      moreBody: "Opcional. Conecta una cuenta, haz el recorrido o crea una imagen.",
       tour: "Muéstrame cómo funciona",
       createImage: "Crea una imagen",
       createImageAction: "Crear",
@@ -7617,8 +7619,6 @@ export const es419 = {
       open: "Empezar a chatear",
     },
     connect: {
-      title: "Usa tus propias cuentas",
-      body: "Opcional. Úsalas en el chat junto a tus modelos locales.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Conectar",

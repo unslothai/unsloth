@@ -7567,6 +7567,8 @@ export const pl = {
       title: "Wszystko gotowe",
       titleName: "Wszystko gotowe, {name}",
       startChat: "Teraz wybierz model do pobrania i zacznij czat.",
+      more: "Więcej do odkrycia",
+      moreBody: "Opcjonalnie. Połącz konto, przejdź przewodnik lub utwórz obraz.",
       tour: "Oprowadź mnie",
       createImage: "Utwórz obraz",
       createImageAction: "Utwórz",
@@ -7576,8 +7578,6 @@ export const pl = {
       open: "Zacznij czat",
     },
     connect: {
-      title: "Użyj własnych kont",
-      body: "Opcjonalnie. Używaj ich w czacie obok modeli lokalnych.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Połącz",

@@ -7510,6 +7510,8 @@ export const tr = {
       title: "Her şey hazır",
       titleName: "Her şey hazır, {name}",
       startChat: "Şimdi indirmek için bir model seçin ve sohbete başlayın.",
+      more: "Keşfedilecek daha fazlası",
+      moreBody: "İsteğe bağlı. Bir hesap bağlayın, turu izleyin veya görsel oluşturun.",
       tour: "Bana etrafı göster",
       createImage: "Görsel oluştur",
       createImageAction: "Oluştur",
@@ -7519,8 +7521,6 @@ export const tr = {
       open: "Sohbete başla",
     },
     connect: {
-      title: "Kendi hesaplarınızı kullanın",
-      body: "İsteğe bağlı. Sohbette yerel modellerinizin yanında kullanın.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Bağlan",

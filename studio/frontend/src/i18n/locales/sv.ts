@@ -7353,6 +7353,8 @@ export const sv = {
       title: "Allt är klart",
       titleName: "Allt är klart, {name}",
       startChat: "Välj nu en modell att ladda ned och börja chatta.",
+      more: "Mer att utforska",
+      moreBody: "Valfritt. Anslut ett konto, ta rundturen eller skapa en bild.",
       tour: "Visa mig runt",
       createImage: "Skapa en bild",
       createImageAction: "Skapa",
@@ -7362,8 +7364,6 @@ export const sv = {
       open: "Börja chatta",
     },
     connect: {
-      title: "Använd egna konton",
-      body: "Valfritt. Använd dem i chatten bredvid dina lokala modeller.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Anslut",

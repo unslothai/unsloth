@@ -7533,6 +7533,8 @@ export const cs = {
       title: "Vše je připraveno",
       titleName: "Vše je připraveno, {name}",
       startChat: "Teď si vyberte model ke stažení a začněte chatovat.",
+      more: "Další možnosti",
+      moreBody: "Volitelné. Připojte účet, projděte si prohlídku nebo vytvořte obrázek.",
       tour: "Provést mě",
       createImage: "Vytvořit obrázek",
       createImageAction: "Vytvořit",
@@ -7542,8 +7544,6 @@ export const cs = {
       open: "Začít chatovat",
     },
     connect: {
-      title: "Vlastní účty",
-      body: "Volitelné. Používejte je v chatu vedle místních modelů.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Připojit",

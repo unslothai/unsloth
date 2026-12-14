@@ -7109,6 +7109,8 @@ export const ar = {
       title: "كل شيء جاهز",
       titleName: "كل شيء جاهز، {name}",
       startChat: "الآن اختر نموذجًا لتنزيله وابدأ المحادثة.",
+      more: "المزيد لاستكشافه",
+      moreBody: "اختياري. اربط حسابًا، أو خذ جولة، أو أنشئ صورة.",
       tour: "خذني في جولة",
       createImage: "أنشئ صورة",
       createImageAction: "إنشاء",
@@ -7118,8 +7120,6 @@ export const ar = {
       open: "ابدأ المحادثة",
     },
     connect: {
-      title: "استخدم حساباتك الخاصة",
-      body: "اختياري. استخدمها في الدردشة بجانب نماذجك المحلية.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "ربط",

@@ -7043,6 +7043,8 @@ export const ja = {
       title: "準備ができました",
       titleName: "準備ができました、{name} さん",
       startChat: "次に、ダウンロードするモデルを選んでチャットを始めましょう。",
+      more: "ほかにもできること",
+      moreBody: "任意です。アカウントを接続、ツアーを見る、画像を作成できます。",
       tour: "使い方を見る",
       createImage: "画像を作成",
       createImageAction: "作成",
@@ -7052,8 +7054,6 @@ export const ja = {
       open: "チャットを始める",
     },
     connect: {
-      title: "自分のアカウントを使う",
-      body: "任意。ローカルモデルと並べてチャットで使えます。",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "接続",

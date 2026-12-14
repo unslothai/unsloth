@@ -12,6 +12,7 @@ import { useSettingsDialogStore } from "@/features/settings/stores/settings-dial
 import { type TranslationKey, useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
+import type { ReactNode } from "react";
 
 const ACCOUNTS: {
   type: string;
@@ -34,20 +35,21 @@ function isConnected(provider: ExternalProviderConfig | undefined): boolean {
     : provider.hasApiKey === true;
 }
 
-export function ConnectAccounts() {
+/** The accounts, then *children* in the same grid; the heading covers all of them. */
+export function ConnectAccounts({ children }: { children?: ReactNode }) {
   const t = useT();
   const providers = useExternalProvidersStore((s) => s.providers);
   return (
     <div className="mt-8">
       <div className="mb-4">
         <div className="text-sm font-semibold">
-          {t("onboarding.connect.title")}
+          {t("onboarding.done.more")}
         </div>
         <div className="text-muted-foreground mt-1 text-xs leading-relaxed">
-          {t("onboarding.connect.body")}
+          {t("onboarding.done.moreBody")}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2">
         {ACCOUNTS.map((account) => {
           const provider = providers.find(
             (p) => (p.backendProviderType ?? p.providerType) === account.type,
@@ -92,6 +94,7 @@ export function ConnectAccounts() {
             </div>
           );
         })}
+        {children}
       </div>
     </div>
   );

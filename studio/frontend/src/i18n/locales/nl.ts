@@ -7570,6 +7570,8 @@ export const nl = {
       title: "Alles is klaar",
       titleName: "Alles is klaar, {name}",
       startChat: "Kies nu een model om te downloaden en begin met chatten.",
+      more: "Meer ontdekken",
+      moreBody: "Optioneel. Koppel een account, volg de rondleiding of maak een afbeelding.",
       tour: "Laat me rondkijken",
       createImage: "Een afbeelding maken",
       createImageAction: "Maken",
@@ -7579,8 +7581,6 @@ export const nl = {
       open: "Begin met chatten",
     },
     connect: {
-      title: "Gebruik je eigen accounts",
-      body: "Optioneel. Gebruik ze in de chat naast je lokale modellen.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Verbinden",

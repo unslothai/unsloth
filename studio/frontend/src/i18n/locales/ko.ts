@@ -7081,6 +7081,8 @@ export const ko = {
       title: "모든 준비가 끝났습니다",
       titleName: "모든 준비가 끝났습니다, {name}님",
       startChat: "이제 다운로드할 모델을 고르고 채팅을 시작하세요.",
+      more: "더 둘러보기",
+      moreBody: "선택 사항입니다. 계정을 연결하거나, 둘러보기를 보거나, 이미지를 만들어 보세요.",
       tour: "둘러보기",
       createImage: "이미지 만들기",
       createImageAction: "만들기",
@@ -7090,8 +7092,6 @@ export const ko = {
       open: "채팅 시작",
     },
     connect: {
-      title: "내 계정 연결",
-      body: "선택 사항입니다. 채팅에서 로컬 모델과 함께 사용하세요.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "연결",

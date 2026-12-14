@@ -7188,6 +7188,8 @@ export const de = {
       title: "Alles bereit",
       titleName: "Alles bereit, {name}",
       startChat: "Wähle als Nächstes ein Modell zum Herunterladen und leg los.",
+      more: "Mehr entdecken",
+      moreBody: "Optional. Konto verbinden, die Tour starten oder ein Bild erstellen.",
       tour: "Zeig mir alles",
       createImage: "Ein Bild erstellen",
       createImageAction: "Erstellen",
@@ -7197,8 +7199,6 @@ export const de = {
       open: "Chat starten",
     },
     connect: {
-      title: "Eigene Konten verbinden",
-      body: "Optional. Nutze sie im Chat neben deinen lokalen Modellen.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Verbinden",

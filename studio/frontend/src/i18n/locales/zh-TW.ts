@@ -7166,6 +7166,8 @@ export const zhTW = {
       title: "一切就緒",
       titleName: "一切就緒，{name}",
       startChat: "接下來，選擇一個模型下載並開始聊天。",
+      more: "更多探索",
+      moreBody: "可選。連結帳號、查看導覽或產生圖片。",
       tour: "帶我看看",
       createImage: "產生圖片",
       createImageAction: "產生",
@@ -7175,8 +7177,6 @@ export const zhTW = {
       open: "開始聊天",
     },
     connect: {
-      title: "使用你自己的帳戶",
-      body: "選用。在聊天中與本機模型一起使用。",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "連線",

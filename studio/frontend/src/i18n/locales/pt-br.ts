@@ -7139,6 +7139,8 @@ export const ptBR = {
       title: "Tudo pronto",
       titleName: "Tudo pronto, {name}",
       startChat: "Agora escolha um modelo para baixar e comece a conversar.",
+      more: "Mais para explorar",
+      moreBody: "Opcional. Conecte uma conta, faça o tour ou crie uma imagem.",
       tour: "Mostre como funciona",
       createImage: "Crie uma imagem",
       createImageAction: "Criar",
@@ -7148,8 +7150,6 @@ export const ptBR = {
       open: "Começar a conversar",
     },
     connect: {
-      title: "Use suas próprias contas",
-      body: "Opcional. Use-as no chat ao lado dos seus modelos locais.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Conectar",

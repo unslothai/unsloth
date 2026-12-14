@@ -7199,6 +7199,8 @@ export const fr = {
       title: "Tout est prêt",
       titleName: "Tout est prêt, {name}",
       startChat: "Choisissez ensuite un modèle à télécharger et commencez à discuter.",
+      more: "À découvrir aussi",
+      moreBody: "Facultatif. Connectez un compte, suivez la visite ou créez une image.",
       tour: "Faites-moi visiter",
       createImage: "Créer une image",
       createImageAction: "Créer",
@@ -7208,8 +7210,6 @@ export const fr = {
       open: "Commencer à discuter",
     },
     connect: {
-      title: "Utilisez vos propres comptes",
-      body: "Facultatif. Utilisez-les dans le chat à côté de vos modèles locaux.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Connecter",

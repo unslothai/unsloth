@@ -433,8 +433,7 @@ export function DoneStep({
           {t("onboarding.done.pickModelAction")}
         </Button>
       </div>
-      <ConnectAccounts />
-      <div className="mt-8 grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+      <ConnectAccounts>
         <div className="flex items-center gap-3">
           <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
             <HugeiconsIcon icon={CursorInfo02Icon} className="size-5" strokeWidth={1.75} />
@@ -467,7 +466,7 @@ export function DoneStep({
             {t("onboarding.done.createImageAction")}
           </Button>
         </div>
-      </div>
+      </ConnectAccounts>
     </div>
   );
 }

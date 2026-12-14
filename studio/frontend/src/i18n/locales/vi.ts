@@ -7511,6 +7511,8 @@ export const vi = {
       title: "Mọi thứ đã sẵn sàng",
       titleName: "Mọi thứ đã sẵn sàng, {name}",
       startChat: "Tiếp theo, hãy chọn một mô hình để tải xuống và bắt đầu trò chuyện.",
+      more: "Khám phá thêm",
+      moreBody: "Không bắt buộc. Kết nối tài khoản, xem hướng dẫn hoặc tạo hình ảnh.",
       tour: "Hướng dẫn tôi",
       createImage: "Tạo hình ảnh",
       createImageAction: "Tạo",
@@ -7520,8 +7522,6 @@ export const vi = {
       open: "Bắt đầu trò chuyện",
     },
     connect: {
-      title: "Dùng tài khoản của riêng bạn",
-      body: "Không bắt buộc. Dùng chúng trong trò chuyện cùng các mô hình cục bộ.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Kết nối",

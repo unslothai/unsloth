@@ -7514,6 +7514,8 @@ export const id = {
       title: "Semua siap",
       titleName: "Semua siap, {name}",
       startChat: "Selanjutnya, pilih model untuk diunduh dan mulai mengobrol.",
+      more: "Jelajahi lainnya",
+      moreBody: "Opsional. Hubungkan akun, ikuti tur, atau buat gambar.",
       tour: "Ajak saya berkeliling",
       createImage: "Buat gambar",
       createImageAction: "Buat",
@@ -7523,8 +7525,6 @@ export const id = {
       open: "Mulai mengobrol",
     },
     connect: {
-      title: "Gunakan akun Anda sendiri",
-      body: "Opsional. Gunakan di obrolan bersama model lokal Anda.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "Hubungkan",

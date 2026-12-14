@@ -7199,6 +7199,8 @@ export const he = {
       title: "הכול מוכן",
       titleName: "הכול מוכן, {name}",
       startChat: "עכשיו כדאי לבחור מודל להורדה ולהתחיל לשוחח.",
+      more: "עוד לגלות",
+      moreBody: "אופציונלי. חברו חשבון, צאו לסיור או צרו תמונה.",
       tour: "סיור קצר",
       createImage: "יצירת תמונה",
       createImageAction: "יצירה",
@@ -7208,8 +7210,6 @@ export const he = {
       open: "התחלת צ׳אט",
     },
     connect: {
-      title: "חשבונות משלך",
-      body: "אופציונלי. אפשר להשתמש בהם בצ׳אט לצד המודלים המקומיים.",
       chatgpt: "ChatGPT",
       claude: "Claude",
       connect: "חיבור",
