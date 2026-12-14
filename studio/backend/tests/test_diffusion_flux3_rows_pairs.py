@@ -112,6 +112,62 @@ def test_distinct_prompts_pair_only_adjacent_matching_windows(monkeypatch):
     assert plan("abcc") == [1, 1, 2]
 
 
+def test_pair_leftover_windows_by_position(monkeypatch):
+    from core.inference import diffusion_flux3 as f3
+
+    for env in (
+        f3.BATCH_ROWS_ENV,
+        "UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS",
+        "UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER",
+    ):
+        monkeypatch.delenv(env, raising = False)
+    windows = {"a": 80, "b": 160, "c": 80, "d": 160}
+    monkeypatch.setattr(f3, "flux3_row_key", lambda pipe, text: windows.get(text))
+
+    def plan(texts):
+        jobs = [(p, 555 + i) for i, p in enumerate(texts)]
+        order = []
+        chunks = D._generation_chunks(
+            _family(FLUX3_KLEIN_FAMILY_NAME),
+            jobs,
+            1,
+            pipe = SimpleNamespace(is_distilled = True),
+            rows_alone = True,
+            rows_pairs = True,
+            row_order = order,
+        )
+        assert [job for chunk in chunks for job in chunk] == [
+            jobs[i] for i in (order or range(len(jobs)))
+        ]
+        return [[seed - 555 for _, seed in chunk] for chunk in chunks]
+
+    assert plan("abcd") == [[0, 2], [1, 3]]
+    assert plan("abc") == [[0, 2], [1]]
+    assert plan("axbycd") == [[0, 4], [1], [2, 5], [3]]
+    assert plan("abac") == [[0], [1], [2, 3]]
+    assert plan("abbc") == [[0, 3], [1, 2]]
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER", "0")
+    assert plan("abcd") == [[0], [1], [2], [3]]
+    assert plan("acbd") == [[0, 1], [2, 3]]
+
+
+def test_flux3_ordered_prefix_survives_split_and_duplicate_jobs():
+    images, seeds, ready = [], [], {}
+    order = [0, 2, 1, 3]
+    jobs = [("short", 7), ("long", 9), ("short", 7), ("other long", 7)]
+
+    def finish(indices):
+        D._append_flux3_rows(images, seeds, order, ready, [jobs[i] for i in indices], list(indices))
+
+    finish([0, 2])
+    assert (images, seeds) == ([0], [7])
+    finish([1])
+    assert (images, seeds) == ([0, 1, 2], [7, 9, 7])
+    finish([3])
+    assert (images, seeds) == ([0, 1, 2, 3], [7, 9, 7, 7])
+    assert not ready
+
+
 def test_without_pairs_rows_stay_alone_and_without_rows_alone_the_batch_is_whole():
     jobs = _jobs(4)
     fam = _family(FLUX3_KLEIN_FAMILY_NAME)
