@@ -50916,7 +50916,7 @@ async def anthropic_messages(
         )
     from state.tool_policy import get_tool_policy, tools_off_message
 
-    # A plain reply would pose as the tool's output (the agent shows it as search results).
+    # A plain reply would pose as the tool output.
     if (
         requested_studio_tools
         and not _has_client_tool

@@ -1575,7 +1575,7 @@ def _start_studio_server(
     child_env["LLAMA_ARG_REASONING_EFFORT"] = server.reasoning_effort or "default"
     # Pass the marker via env so an older launcher ignores it instead of treating an unknown CLI flag as a llama-server arg; new launchers preserve it across re-exec.
     child_env[_START_API_KEY_MARKER_ENV] = "1"
-    # Tools off only by default, so the agent's own web search can run; an older run ignores this and keeps --disable-tools.
+    # Tools off by default only, so agent web search runs; an older run ignores this.
     if server.enable_tools is None:
         child_env[_START_TOOLS_DEFAULT_ENV] = "1"
     # Convey healing/nudging through the env; `unsloth run` reads these when its own flags are omitted, so this works even if run re-execs into an older Unsloth venv. Only write when the operator set the flag explicitly; otherwise keep whatever they already exported (child_env is a copy of os.environ), falling back to the start defaults (healing on, nudging on) when nothing was inherited.
