@@ -55,13 +55,8 @@ export function ComputerUseMenuItem() {
       <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} />
       <PlusItemText
         label={t("computerUse.label")}
-        description={
-          on
-            ? plusOffText(t("computerUse.label"))
-            : ready
-              ? PLUS_ITEM_DESCRIPTIONS.computerUse
-              : "Set it up in Settings"
-        }
+        // Says what it does even before setup; picking it then opens setup.
+        description={on ? plusOffText(t("computerUse.label")) : PLUS_ITEM_DESCRIPTIONS.computerUse}
       />
     </DropdownMenuItem>
   );

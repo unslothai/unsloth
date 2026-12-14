@@ -155,7 +155,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   chatWithFiles: "Ask questions about your docs",
   browserUse: "Let the model drive a browser",
   computerUse: "Let the model use your desktop",
-  mcp: "Servers and plugins",
+  mcp: "Connect servers and plugins",
   skills: "Load agent skills when relevant",
   memory: "Remember things across chats",
   enhancePrompt: "Rewrite your message before sending",
