@@ -41,7 +41,8 @@ module = __import__("trl.trainer." + kind.lower() + "_trainer", fromlist = ["_"]
 Config, Trainer = getattr(module, kind + "Config"), getattr(module, kind + "Trainer")
 if sys.argv[4] == "generated":
     assert "Unsloth" in Trainer.__name__, Trainer
-if "SyncRefModelCallback" not in Trainer.__init__.__code__.co_names:
+# The source file, not Trainer.__init__: a generated or wrapped __init__ hides the callback from co_names.
+if "SyncRefModelCallback(" not in open(module.__file__, encoding = "utf-8").read():
     print("PROBE " + json.dumps({"skip": "this TRL has no SyncRefModelCallback in " + kind + "Trainer"}))
     raise SystemExit(0)
 
