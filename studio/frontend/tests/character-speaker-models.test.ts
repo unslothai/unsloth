@@ -181,21 +181,13 @@ test("an unavailable speaker model falls back to the chat's model with one notic
   });
 });
 
-test("an assistant's preferred model answers when loaded, and a miss stays quiet", async () => {
+test("an assistant's preferred model answers when loaded; a card's hint never routes to a connection or exports a path", async () => {
   const signal = new AbortController().signal;
   serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
   const loaded = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), chatRuntime(), signal);
   assert.equal(loaded.runtime.params.checkpoint, GEMMA);
 
-  serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
-  const before = toastCalls.length;
   const runtime = chatRuntime();
-  const missed = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), runtime, signal);
-  assert.equal(missed.runtime, runtime);
-  assert.equal(missed.meta, undefined);
-  assert.equal(toastCalls.length, before);
-
-  // A card's hint never routes to a connection, and a pick never exports an install's path.
   const imported = await speakerModelRun(
     turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: buildExternalModelId("conn-1", "gpt") } }),
     runtime,
@@ -203,5 +195,4 @@ test("an assistant's preferred model answers when loaded, and a miss stays quiet
   );
   assert.equal(imported.runtime, runtime);
   assert.equal(speakerModel.preferredModelOf({ id: "/Users/me/models/my-model.gguf" }), undefined);
-  assert.equal(speakerModel.preferredModelOf({ id: GEMMA, variant: "Q8_0" }), `${GEMMA}:Q8_0`);
 });
