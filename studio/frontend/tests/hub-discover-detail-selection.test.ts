@@ -25,6 +25,8 @@ const PREVIEWED = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF";
 const feedRows = [row(TRENDING_FIRST), row(PREVIEWED)];
 const DEFERRED_DETAIL_ID =
   /useDeferredValue\( ?discoverDetailSelectionId\( ?discoverSelectedId, ?discoverResolution\.selectedId,? ?\),? ?\)/;
+const LEAVING_DISCOVER_CLEARS_PICK =
+  /if \(prevIsDiscoverTab !== isDiscoverTab\) \{ setPrevIsDiscoverTab\(isDiscoverTab\); if \(!isDiscoverTab\) \{ setDiscoverSelectedId\(null\); setDiscoverSelectedSnapshot\(null\); \} \}/;
 const DETAIL_READS_IT =
   /const detailSelectedId = isDiscoverTab \? deferredDiscoverDetailId : selectedId;/;
 
@@ -84,4 +86,5 @@ test("the Discover detail pane reads the opened model, not the resolver's fallba
   ).replace(/\s+/g, " ");
   assert.match(source, DEFERRED_DETAIL_ID);
   assert.match(source, DETAIL_READS_IT);
+  assert.match(source, LEAVING_DISCOVER_CLEARS_PICK);
 });
