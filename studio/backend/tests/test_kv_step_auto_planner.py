@@ -781,6 +781,8 @@ def _qwen4_rocm_plan(
     vendors = ("amd",),
     apu_ids = (),
     classified = True,
+    extra_args = None,
+    env = None,
 ):
     import utils.llama_cpp_path_settings as path_settings
 
@@ -802,13 +804,15 @@ def _qwen4_rocm_plan(
     )
     if qwen4:
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
     tmp_path.mkdir(parents = True, exist_ok = True)
     llama, gguf = _dense_backend(
         tmp_path, weights_gib = 8, native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB
     )
     # The real check: with no indices any visible APU counts, as the host-wide backend probe asks.
     del llama._amd_apu_wants_unified_memory
-    return placement._launch(llama, gguf, n_ctx = 0)["cmd"]
+    return placement._launch(llama, gguf, n_ctx = 0, extra_args = extra_args)["cmd"]
 
 
 def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch):
@@ -886,5 +890,22 @@ def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
 def test_the_rocm_f16_floor_needs_the_planned_gpu_classified(tmp_path, monkeypatch):
     # No ROCm torch, or a device it can't read: an empty APU set is no evidence the card is discrete.
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, classified = False)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--cpu-moe"], None),
+        (["-ot", "exps=CPU"], None),
+        (["--n-cpu-moe", "8"], None),
+        (None, {"LLAMA_ARG_CPU_MOE": "1"}),
+        (None, {"LLAMA_ARG_OVERRIDE_TENSOR": "exps=CPU"}),
+    ],
+    ids = ["cpu_moe", "override_tensor", "n_cpu_moe", "env_cpu_moe", "env_override_tensor"],
+)
+def test_the_rocm_f16_floor_skips_weights_pinned_to_cpu(tmp_path, monkeypatch, extra_args, env):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, extra_args = extra_args, env = env)
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd

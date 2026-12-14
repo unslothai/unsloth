@@ -34224,6 +34224,10 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and not _kv_step_cuda_q8
                                 and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
+                                # Experts / tensors pinned to CPU keep weights in host RAM: not a resident plan.
+                                and not _args_place_tensors_on_cpu(extra_args)
+                                and not _env_places_tensors_on_cpu(os.environ)
+                                and not _device_selection_is_cpu(extra_args, os.environ)
                             )
 
                             @functools.cache
