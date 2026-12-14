@@ -56,7 +56,6 @@ function stripComments(text: string): string {
 
 // Stands for {{trim}} until the end; stripped from inserted names so a name cannot fake one.
 const TRIM = "\u0000";
-// The pre-brace spellings other card apps still expand, then any {{macro}}.
 const LEGACY_OR_BRACED = /<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>|\{\{([^{}]*)\}\}/gi;
 
 export function applyMacros(text: string, context: MacroContext): string {
@@ -117,7 +116,7 @@ export function applyMacros(text: string, context: MacroContext): string {
         return options.length ? options[Math.floor(random() * options.length)] : "";
       }
       if (name === "roll") return roll(rest, random);
-      // CCv3: a comment or hidden key never reaches the prompt; reverse spells its text backwards.
+      // CCv3: comment and hidden_key never reach the prompt.
       if (name === "comment" || name === "hidden_key") return "";
       if (name === "reverse") return literal([...rest.trim()].reverse().join(""));
     }
@@ -133,10 +132,7 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/**
- * Only the name macros, for text that must read the same on every send.
- * No <CHAR>: in a typed user turn, Vec<char> or vector<char> is code, not a name.
- */
+/** Only the name macros, for text that must read the same on every send; not <CHAR>, as Vec<char> in a user turn is code. */
 export function applyNameMacros(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>
     /^(char|bot)$/i.test(braced ?? angled ?? "") ? char : user,
