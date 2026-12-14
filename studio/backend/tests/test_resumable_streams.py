@@ -466,3 +466,16 @@ def test_replay_memory_is_bounded_per_stream_and_across_kept_replies(monkeypatch
     assert kept <= 64 and end == 200
     assert lost is None and rest == b"x" * 10
     assert not older_kept and later in resumable_streams._STREAMS
+
+
+def test_a_frame_larger_than_the_replay_cap_still_reaches_its_reader(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_BUFFER", 64)
+
+    async def run():
+        sid = _id("i")
+        assert resumable_streams.reserve(sid, OWNER)
+        # A small frame then one bigger than the cap, like an inline generated image.
+        body = _attach(sid, _reply(["a" * 10, "b" * 200], []))
+        return b"".join([chunk async for chunk in body])
+
+    assert asyncio.run(run()) == b"a" * 10 + b"b" * 200
