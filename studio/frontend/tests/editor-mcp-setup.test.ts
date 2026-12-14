@@ -24,7 +24,7 @@ test("the MCP menu keeps Blender and adds the three managed editors after it", (
   const editors = COMPOSER.indexOf(".filter((id) => !EDITOR_MCP[id].more)");
   const more = COMPOSER.indexOf("<DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>");
   assert.ok(blender > 0 && editors > blender && more > editors);
-  for (const id of ["godot", "figma", "roblox"]) {
+  for (const id of ["unity", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`${id}: \\{[\\s\\S]*?more: true,`));
   }
   assert.match(COMPOSER, /<BlenderMcpSetup/);
