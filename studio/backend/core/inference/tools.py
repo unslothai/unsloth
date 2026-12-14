@@ -7252,10 +7252,9 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         *BROWSER_TOOL_NAMES,
         # Render on the resident image/video model; never load/unload a model or reach the network.
         *MEDIA_CHAT_TOOLS,
-        # Claw tools, offered only to the claw's own threads: they queue files for the owner or
-        # write the claw's memory, job and heartbeat files.
+        # Claw tools, offered only to the claw's own requests: they queue files for the owner or
+        # write the claw's job and heartbeat files.
         "send_file",
-        "remember",
         "job",
         "job_done",
         "heartbeat",
