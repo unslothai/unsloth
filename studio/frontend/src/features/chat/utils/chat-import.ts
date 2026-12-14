@@ -412,6 +412,17 @@ function sharegptToRecords(
   return records;
 }
 
+/** A "messages" list goes through the ShareGPT reader when it holds ShareGPT turns, else the OpenAI reader. */
+function messagesListToRecords(
+  list: unknown[],
+  threadId: string,
+  baseTs: number,
+): MessageRecord[] {
+  return list.some(isShareGptTurn)
+    ? sharegptToRecords(list, threadId, baseTs)
+    : oaiMessagesToRecords(list, threadId, baseTs);
+}
+
 function markdownToRecords(
   messages: Array<{ role: string; content: string }>,
   threadId: string,
@@ -719,9 +730,7 @@ export function recordToConversation(
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = obj.messages.some(isShareGptTurn)
-      ? sharegptToRecords(obj.messages, threadId, baseTs)
-      : oaiMessagesToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(obj.messages, threadId, baseTs);
   }
   if (
     messages.length === 0 &&
