@@ -908,7 +908,6 @@ def tool_enabled(row: Optional[dict], name: str) -> bool:
         return False
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row
-
         entry = connector_for_row(row)
         return bool(entry and (entry.allowed_tools is None or name in entry.allowed_tools))
     return True
@@ -1024,7 +1023,9 @@ def _oauth(
     if oauth_web is not None:
         _use_web_sign_in(auth, oauth_web)
     elif oauth_flow == OAUTH_FLOW_WEB:
-        _refuse_interactive_sign_in(auth, None if oauth_isolated else oauth_server_id, oauth_session)
+        _refuse_interactive_sign_in(
+            auth, None if oauth_isolated else oauth_server_id, oauth_session
+        )
     return auth
 
 
@@ -1043,7 +1044,9 @@ async def _check_tool_grant(url, name, oauth):
     if oauth.get("oauth_scopes"):
         allowed = await _granted_tools(url, oauth)
         if allowed is not None and name not in allowed:
-            raise PermissionError("This tool is outside the permissions granted to this Google app.")
+            raise PermissionError(
+                "This tool is outside the permissions granted to this Google app."
+            )
 
 
 async def oauth_sign_in_state(url: str, **oauth) -> str:
@@ -2278,7 +2281,9 @@ async def list_tools_async(
         raise
     except Exception as exc:
         if refused == [429]:
-            raise RuntimeError("The server is rate limiting (HTTP 429). Try again shortly.") from exc
+            raise RuntimeError(
+                "The server is rate limiting (HTTP 429). Try again shortly."
+            ) from exc
         if refused:
             raise McpAccessRefused(refused[0]) from exc
         raise
@@ -3111,12 +3116,13 @@ def call_tool_sync(
         connection = _client(url, headers, use_oauth, **oauth)
         if use_oauth and oauth.get("oauth_scopes") and google_approval is not None:
             from core.inference.mcp_connectors import google_approval_handler, google_connector
-
             entry = google_connector(url)
             if entry is not None:
                 session_id, output_callback = google_approval
                 connection.set_elicitation_callback(
-                    google_approval_handler(entry, name, session_id, output_callback, cancel_event, config_check)
+                    google_approval_handler(
+                        entry, name, session_id, output_callback, cancel_event, config_check
+                    )
                 )
         async with connection as client:
             await _check_tool_grant(url, name, oauth)

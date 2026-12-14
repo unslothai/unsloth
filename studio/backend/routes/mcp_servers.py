@@ -228,7 +228,8 @@ def _image_mappings_active(row: dict) -> bool:
         return False
     tools = get_cached_tools(row["id"])
     return tools is None or any(
-        image_mapping(row, tool) for tool in tools
+        image_mapping(row, tool)
+        for tool in tools
         if tool.get("name") not in disabled and tool_visible_to(tool, "model")
     )
 
@@ -750,7 +751,9 @@ async def update_mcp_server(
             changes["oauth_client_secret"] = None
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
-            raise HTTPException(status_code = 400, detail = "Disable OAuth before changing sign-in mode.")
+            raise HTTPException(
+                status_code = 400, detail = "Disable OAuth before changing sign-in mode."
+            )
     # Only OAuth rows hold a host.
     if not changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_callback_host" in changes:
@@ -932,9 +935,7 @@ async def refresh_mcp_server_tools(
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
         if (needs_sign_in := sign_in_required(exc)) is not None:
             logger.info("mcp_servers.refresh_needs_sign_in", server_id = server_id)
-            return McpServerProbeResult(
-                ok = False, error = str(needs_sign_in), sign_in_required = True
-            )
+            return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
@@ -1033,7 +1034,9 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    stored = mcp_servers_db.get_server(payload.server_id) if use_oauth and payload.server_id else None
+    stored = (
+        mcp_servers_db.get_server(payload.server_id) if use_oauth and payload.server_id else None
+    )
     if stored and stored.get("url") != url:
         stored = None
     saved = stored or {}
@@ -1043,14 +1046,21 @@ async def test_mcp_server(
     callback_host = payload.oauth_callback_host or saved_host
     if saved.get("oauth_flow") == OAUTH_FLOW_WEB and saved.get("use_oauth"):
         oauth = oauth_client_kwargs(saved)
-        if (client_id, client_secret) != (saved.get("oauth_client_id"), saved.get("oauth_client_secret")):
-            oauth.update(oauth_isolated = True, oauth_client_id = client_id, oauth_client_secret = client_secret)
+        if (client_id, client_secret) != (
+            saved.get("oauth_client_id"),
+            saved.get("oauth_client_secret"),
+        ):
+            oauth.update(
+                oauth_isolated = True, oauth_client_id = client_id, oauth_client_secret = client_secret
+            )
     elif use_oauth:
-        oauth = oauth_client_kwargs({
-            "oauth_client_id": client_id,
-            "oauth_client_secret": client_secret,
-            "oauth_callback_host": callback_host,
-        })
+        oauth = oauth_client_kwargs(
+            {
+                "oauth_client_id": client_id,
+                "oauth_client_secret": client_secret,
+                "oauth_callback_host": callback_host,
+            }
+        )
         if saved.get("use_oauth") and callback_host != saved_host:
             oauth["oauth_isolated"] = True
     else:
@@ -1067,9 +1077,7 @@ async def test_mcp_server(
             )
     except Exception as exc:  # noqa: BLE001
         if (needs_sign_in := sign_in_required(exc)) is not None:
-            return McpServerProbeResult(
-                ok = False, error = str(needs_sign_in), sign_in_required = True
-            )
+            return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
@@ -1108,14 +1116,15 @@ async def _ui_project_gate(server_id: str, session_id: Optional[str]) -> None:
 
 
 def _row_still_matches(
-    server_id: str, server: dict, tool_name: Optional[str] = None, ignore: frozenset = frozenset()
+    server_id: str,
+    server: dict,
+    tool_name: Optional[str] = None,
+    ignore: frozenset = frozenset(),
 ) -> bool:
     current = mcp_servers_db.get_server(server_id)
     if current is None or (tool_name and not tool_enabled(current, tool_name)):
         return False
-    return all(
-        current.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS - ignore
-    )
+    return all(current.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS - ignore)
 
 
 # One discovery per server at a time: reopening a chat mounts every widget at once, each probing a cold cache.
@@ -1154,7 +1163,13 @@ def _refusal_or(message: str, error: Exception) -> str:
     return str(error) if isinstance(error, McpAccessRefused) else message
 
 
-def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id, tool_name = None) -> dict:
+def _ui_call_kwargs(
+    server_id: str,
+    server: dict,
+    thread_id,
+    session_id,
+    tool_name = None,
+) -> dict:
     from core.inference.tools import mcp_project_excludes, mcp_session_scope
     return {
         "url": server["url"],
@@ -1308,7 +1323,6 @@ def answer_google_approval(
     no_credential: WithoutCredential = False,
 ):
     from state.tool_approvals import resolve_tool_decision
-
     if via_api_key or no_credential:
         raise HTTPException(status_code = 403, detail = "Review Google actions in Studio.")
     if not resolve_tool_decision(
@@ -1331,14 +1345,17 @@ async def replace_google_client(
     if not client_id or not payload.client_secret.strip():
         raise HTTPException(status_code = 400, detail = "Enter the Google client ID and secret.")
     rows = [
-        row for row in mcp_servers_db.list_servers()
+        row
+        for row in mcp_servers_db.list_servers()
         if mcp_connectors.is_google(row.get("connector_id"))
         and mcp_connectors.connector_for_row(row)
         and row.get("oauth_client_id") == payload.previous_client_id
     ]
     if not rows:
         raise HTTPException(status_code = 409, detail = "The saved Google app has changed.")
-    mcp_servers_db.replace_google_client([row["id"] for row in rows], client_id, payload.client_secret)
+    mcp_servers_db.replace_google_client(
+        [row["id"] for row in rows], client_id, payload.client_secret
+    )
     for row in rows:
         mcp_connectors.cancel_server_flows(row["id"])
         invalidate_tool_cache(row["id"])
