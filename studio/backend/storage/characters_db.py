@@ -252,14 +252,15 @@ def retire_starter(starter_id: str, name: str) -> int:
         ).rowcount
         if not claimed:
             return 0
-        # Any edit, avatar change or favorite bumps updated_at.
+        # Seeding stamps the row and its claim with one timestamp, so an imported copy never matches;
+        # any edit, avatar change or favorite bumps updated_at.
         ids = [
             row[0]
             for row in conn.execute(
-                "SELECT id FROM characters WHERE name = ? AND creator = 'Unsloth'"
-                " AND updated_at = created_at AND tags_json LIKE '%\"Starter\"%'"
+                "SELECT id FROM characters WHERE name = ? AND updated_at = created_at"
+                " AND created_at = (SELECT seeded_at FROM character_starters WHERE starter_id = ?)"
                 " AND NOT EXISTS (SELECT 1 FROM chat_cast c WHERE c.character_id = characters.id)",
-                (name,),
+                (name, starter_id),
             )
         ]
         conn.executemany("DELETE FROM characters WHERE id = ?", [(i,) for i in ids])
