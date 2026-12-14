@@ -1123,6 +1123,7 @@ def _adapt_torchao_adam(inner, saved):
         (
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
             or isinstance(inner, _adamw_4bit().AdamW4bit)
+            or _is_bnb_adam(inner)
         )
         and (
             any(
@@ -1586,13 +1587,16 @@ def _written_by_adamw_4bit(saved):
 
 
 def _prepare_packed_adam(trainer, inner, saved):
-    if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
-        return saved
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
+    # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
+    if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
+        return saved
     if not torch_adam and not _is_bnb_adam(inner) and not _torchao_low_bit(inner):
         return saved
-    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
-    if trainer is not None:
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
+    # first. TP rank files were regrouped by mesh already (_tp_load_optimizer_and_scheduler).
+    if trainer is not None and not saved.get("dtensor"):
         saved = _remap_embedding_bits(
             trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
         )

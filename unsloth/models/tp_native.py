@@ -105,6 +105,8 @@ def _load_portable_optimizer(
 
 def _storage_spans(obj):
     """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    from ._async_checkpoint import _inner_tensors
+
     spans, stack = set(), [obj]
     while stack:
         item = stack.pop()
@@ -113,6 +115,10 @@ def _storage_spans(obj):
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
         elif torch.is_tensor(item) and item.device.type == "cpu":
+            parts = _inner_tensors(item)
+            if parts is not None:
+                stack.extend(parts[0].values())
+                continue
             storage = item.untyped_storage()
             if storage.nbytes():
                 spans.add((storage.data_ptr(), storage.data_ptr() + storage.nbytes()))
@@ -123,6 +129,7 @@ def _copy_out_of(optimizer, spans):
     """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
     offloader may hold them."""
     import bisect
+    from ._async_checkpoint import _inner_tensors
 
     if not spans:
         return
@@ -131,6 +138,11 @@ def _copy_out_of(optimizer, spans):
     def copy_out(t):
         local = t._local_tensor if _is_dtensor(t) else t
         if not torch.is_tensor(local) or local.device.type != "cpu":
+            return
+        parts = _inner_tensors(local)
+        if parts is not None:
+            for part in parts[0].values():
+                copy_out(part)
             return
         ptr = local.untyped_storage().data_ptr()
         i = bisect.bisect_right(starts, ptr) - 1
@@ -9574,10 +9586,10 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         inner = _inner_optimizer(self.optimizer)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _torchao_low_bit
+        from .portable_resume import _is_bnb_adam, _torchao_low_bit
 
         torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
-        dense_reader = torch_adam or _torchao_low_bit(inner)
+        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
         if dense_reader and (
             any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
         ):

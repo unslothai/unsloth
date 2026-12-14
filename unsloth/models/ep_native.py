@@ -2455,7 +2455,7 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint, trainer = trainer)
         else:
             _load_rank_optimizer(
                 model,
