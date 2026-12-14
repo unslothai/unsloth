@@ -409,6 +409,14 @@ def test_two_different_cards_each_get_their_own_usage(chat_only_rocm_host, monke
     info = hw.get_cross_vendor_inference_gpu_info()
 
     big, small = info["devices"]
-    assert (big["vram_used_gb"], big["gpu_utilization_pct"], big["temperature_c"]) == (3.0, 9.0, 44.0)
-    assert (small["vram_used_gb"], small["gpu_utilization_pct"], small["temperature_c"]) == (1.0, 0.0, 43.0)
+    assert (big["vram_used_gb"], big["gpu_utilization_pct"], big["temperature_c"]) == (
+        3.0,
+        9.0,
+        44.0,
+    )
+    assert (small["vram_used_gb"], small["gpu_utilization_pct"], small["temperature_c"]) == (
+        1.0,
+        0.0,
+        43.0,
+    )
     assert info["vram_used_gb_aggregate"] == 4.0
