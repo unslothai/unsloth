@@ -300,6 +300,24 @@ def test_measuring_pass_gives_the_exact_global_coefficient(af):
     assert abs(wrapper._prev_total.item() ** 0.5 - norm) < 1e-9
 
 
+@pytest.mark.parametrize("mode", ["estimate", "exact", "lagged"])
+def test_a_non_finite_previous_norm_is_no_reference(af, mode):
+    shapes, steps = _clip_case(scales = (1.0, 1.0))
+    steps[0][0][0] = steps[0][0][0] * 1e20
+    steps = [([g.float() for g in grads], batches) for grads, batches in steps]
+    params = [torch.nn.Parameter(torch.zeros(s)) for s in shapes]
+    wrapper = af.InBackwardOptimizer(
+        torch.optim.SGD(params, lr = 1.0), max_grad_norm = 1.0, clip = mode, batch_bytes = 1 << 30
+    )
+    _clip_step(wrapper, params, *steps[0])
+    assert not torch.isfinite(wrapper._prev_total)
+    got = _clip_step(wrapper, params, *steps[1])
+    assert all(torch.isfinite(p).all() for p in params)
+    want = _oracle([steps[1]], 1.0, "estimate")[0]
+    assert max(abs(a - b) / b for a, b in zip(got, want)) < 1e-5, (got, want)
+    assert torch.isfinite(wrapper._prev_total)
+
+
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged", "per_tensor"])
 def test_clipping_below_max_grad_norm_is_bitwise_the_unclipped_step(af, mode):
     shapes, steps = _clip_case(scales = (1e-3, 2e-3, 5e-4))
