@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
 from pathlib import Path
 
@@ -15,6 +16,17 @@ from core.training.training import _build_training_worker_config
 
 BACKEND = Path(__file__).resolve().parent.parent
 REPO = BACKEND.parents[1]
+
+
+def _en_catalog():
+    """The shared English catalog reader, so the test does not depend on which part holds a key."""
+    path = REPO / "tests" / "studio" / "_en_catalog.py"
+    spec = importlib.util.spec_from_file_location("_en_catalog", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 CORE_UTILS = REPO / "unsloth" / "models" / "_utils.py"
 
 
@@ -148,10 +160,7 @@ def test_gguf_int8_tooltip_follows_cores_host_ram_move():
     wanted = source[source.index("def _gguf_offload_wanted") :][:900]
     assert 'os.environ.get("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "1")' in wanted
     assert 'os.environ.get("WORLD_SIZE", "1")' in wanted
-    en = (REPO / "studio" / "frontend" / "src" / "i18n" / "locales" / "en.ts").read_text(
-        encoding = "utf-8"
-    )
-    line = next(l for l in en.splitlines() if "ggufInt8BaseTooltip:" in l)
+    line = _en_catalog().en_string("studio.params.ggufInt8BaseTooltip")
     assert "system RAM" in line and "with several GPUs" in line
     assert "Uses about 1 extra byte of VRAM per weight." not in line
 

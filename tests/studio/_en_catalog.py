@@ -145,6 +145,11 @@ def _flatten(source: str) -> dict[str, str]:
     return strings
 
 
+def en_source() -> str:
+    """Source text of the whole English catalog, for checks that read text rather than one key."""
+    return "\n".join(part.read_text(encoding = "utf-8") for part in EN_CATALOG_PARTS)
+
+
 @functools.lru_cache(maxsize = None)
 def _catalog(path: str) -> dict[str, str]:
     return _flatten(Path(path).read_text(encoding = "utf-8"))

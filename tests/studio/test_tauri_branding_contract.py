@@ -8,8 +8,12 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _en_catalog import EN_CATALOG_PARTS, en_source  # noqa: E402
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -214,6 +218,8 @@ def test_desktop_release_asset_names_are_human_readable() -> None:
 
 
 LOCALES = FRONTEND / "src/i18n/locales"
+# locales/en.ts only merges the English parts; the strings live in EN_CATALOG_PARTS.
+EN_PARTS_DIR = EN_CATALOG_PARTS[0].parent
 
 # Only prose naming the remote server a user points the app at may say "Unsloth Studio".
 LOCALE_REMOTE_SERVER_KEYS = frozenset(
@@ -264,6 +270,14 @@ def locale_entries(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def locale_catalogs() -> list[tuple[str, str]]:
+    """Every locale's source text, English first and read from its parts as one catalog."""
+    others = [
+        (path.name, read(path)) for path in sorted(LOCALES.rglob("*.ts")) if path.name != "en.ts"
+    ]
+    return [("en.ts", en_source()), *others]
+
+
 def rust_branding_offenders() -> list[str]:
     """Exempts by line, not file, so one verbatim captured fixture does not exempt the whole file."""
     return [
@@ -286,7 +300,7 @@ def test_desktop_surfaces_do_not_restore_studio_branding() -> None:
             path
             for suffix in ("*.ts", "*.tsx")
             for path in (FRONTEND / "src").rglob(suffix)
-            if LOCALES not in path.parents
+            if LOCALES not in path.parents and EN_PARTS_DIR not in path.parents
         ),
     ]
     offenders = [
@@ -296,9 +310,9 @@ def test_desktop_surfaces_do_not_restore_studio_branding() -> None:
     offenders += rust_branding_offenders()
 
     offenders += [
-        f"{path.relative_to(REPO)}::{key}"
-        for path in sorted(LOCALES.rglob("*.ts"))
-        for key, value in locale_entries(read(path))
+        f"{name}::{key}"
+        for name, text in locale_catalogs()
+        for key, value in locale_entries(text)
         if "Unsloth Studio" in value and key not in LOCALE_REMOTE_SERVER_KEYS
     ]
     assert offenders == []
@@ -348,26 +362,26 @@ def test_the_branding_sweep_still_covers_the_frontend() -> None:
         path
         for suffix in ("*.ts", "*.tsx")
         for path in (FRONTEND / "src").rglob(suffix)
-        if LOCALES not in path.parents
+        if LOCALES not in path.parents and EN_PARTS_DIR not in path.parents
     ]
-    locales = sorted(LOCALES.rglob("*.ts"))
+    locales = locale_catalogs()
 
     assert LOCALES.is_dir(), f"the exempt directory moved: {LOCALES}"
     assert len(locales) >= 10, f"locales look wrong, found {len(locales)}"
     assert len(swept) > 20 * len(locales), f"sweep collapsed to {len(swept)} files"
 
-    for path in locales:
-        entries = dict(locale_entries(read(path)))
-        assert len(entries) > 500, f"{path.name} parsed to {len(entries)} entries"
+    for name, text in locales:
+        entries = dict(locale_entries(text))
+        assert len(entries) > 500, f"{name} parsed to {len(entries)} entries"
         for key in (
             "shell.product",
             "settings.about.shutDownStudio",
             "settings.about.studioVersion",
             "settings.about.license.studioLabel",
         ):
-            assert key in entries, f"{path.name} lost {key}, so the sweep no longer sees it"
+            assert key in entries, f"{name} lost {key}, so the sweep no longer sees it"
 
-    english = dict(locale_entries(read(LOCALES / "en.ts")))
+    english = dict(locale_entries(en_source()))
     assert LOCALE_REMOTE_SERVER_KEYS <= set(
         english
     ), f"exempt keys missing from en.ts: {sorted(LOCALE_REMOTE_SERVER_KEYS - set(english))}"
