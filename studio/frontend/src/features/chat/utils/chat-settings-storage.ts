@@ -193,12 +193,13 @@ function toFullPreset(preset: PersistedChatPreset): Preset {
   const loadConfig = normalizePresetLoadConfig(preset.loadConfig);
   const avatarDataUrl =
     typeof preset.avatarDataUrl === "string" &&
-    preset.avatarDataUrl.startsWith("data:image/")
+    preset.avatarDataUrl.startsWith("data:image/") &&
+    preset.avatarDataUrl.length <= 262_144
       ? preset.avatarDataUrl
       : undefined;
   const displayName =
     typeof preset.displayName === "string" && preset.displayName.trim()
-      ? preset.displayName.trim()
+      ? preset.displayName.trim().slice(0, 120)
       : undefined;
   return {
     name: preset.name,
@@ -228,12 +229,13 @@ function sanitizeCustomPresets(
       const loadConfig = normalizePresetLoadConfig(item.loadConfig);
       const avatarDataUrl =
         typeof item.avatarDataUrl === "string" &&
-        item.avatarDataUrl.startsWith("data:image/")
+        item.avatarDataUrl.startsWith("data:image/") &&
+        item.avatarDataUrl.length <= 262_144
           ? item.avatarDataUrl
           : undefined;
       const displayName =
         typeof item.displayName === "string" && item.displayName.trim()
-          ? item.displayName.trim()
+          ? item.displayName.trim().slice(0, 120)
           : undefined;
       return {
         name,

@@ -33,6 +33,8 @@ type ResponseDetailsMetadata = {
   modelId?: string;
   modelLabel?: string;
   responseModelId?: string;
+  personaAvatarDataUrl?: string;
+  personaDisplayName?: string;
   providerId?: string;
   providerName?: string;
   providerType?: string;
@@ -334,18 +336,25 @@ export const MessageResponseModelBadge: FC<{ className?: string }> = ({
   const showResponseModel = useChatPreferencesStore(
     (state) => state.showResponseModel,
   );
-  const personaAvatarDataUrl = useChatRuntimeStore(
+  const activePersonaAvatarDataUrl = useChatRuntimeStore(
     (s) => s.activePersonaAvatarDataUrl,
   );
-  const personaDisplayName = useChatRuntimeStore(
+  const activePersonaDisplayName = useChatRuntimeStore(
     (s) => s.activePersonaDisplayName,
   );
-  const { modelLabel, providerLabel } = useResponseModelDisplay();
+  const { responseDetails, modelLabel, providerLabel } = useResponseModelDisplay();
 
   if (!showResponseModel || modelLabel === "Not recorded") {
     return null;
   }
 
+  const hasRecordedDetails = responseDetails !== undefined;
+  const personaAvatarDataUrl = hasRecordedDetails
+    ? (responseDetails.personaAvatarDataUrl ?? "")
+    : activePersonaAvatarDataUrl;
+  const personaDisplayName = hasRecordedDetails
+    ? (responseDetails.personaDisplayName ?? "")
+    : activePersonaDisplayName;
   const shownLabel = personaDisplayName.trim() || modelLabel;
 
   return (

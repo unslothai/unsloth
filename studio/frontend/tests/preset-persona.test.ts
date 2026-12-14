@@ -34,3 +34,22 @@ test("preset persona persistence and UI wiring are present across chat settings 
   assert.match(badgeSource, /activePersonaAvatarDataUrl/);
   assert.match(badgeSource, /activePersonaDisplayName/);
 });
+
+test("preset persona guards async upload races, bounds sizes, and snapshots per message", () => {
+  const sheet = readFileSync(
+    new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+  const adapter = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  const badge = readFileSync(
+    new URL("../src/components/assistant-ui/message-response-details-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(sheet, /personaUploadGenRef/);
+  assert.match(sheet, /maxLength=\{120\}/);
+  assert.match(adapter, /personaAvatarDataUrl/);
+  assert.match(badge, /responseDetails\.personaDisplayName/);
+});

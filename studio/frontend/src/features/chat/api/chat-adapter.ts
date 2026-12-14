@@ -665,6 +665,8 @@ interface ResponseDetailsMetadata {
   modelId: string;
   modelLabel: string;
   responseModelId: string;
+  personaAvatarDataUrl?: string;
+  personaDisplayName?: string;
   providerId?: string;
   providerName: string;
   providerType: string;
@@ -7224,10 +7226,15 @@ export function createOpenAIStreamAdapter(
         }
 
         const { supportsPreserveThinking, preserveThinking } = runtime;
+        const personaState = useChatRuntimeStore.getState();
+        const snapshotPersonaAvatar = personaState.activePersonaAvatarDataUrl || undefined;
+        const snapshotPersonaName = personaState.activePersonaDisplayName.trim() || undefined;
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
           modelId: params.checkpoint,
+          ...(snapshotPersonaAvatar ? { personaAvatarDataUrl: snapshotPersonaAvatar } : {}),
+          ...(snapshotPersonaName ? { personaDisplayName: snapshotPersonaName } : {}),
           modelLabel:
             (isExternalRequest || responseModelId !== params.checkpoint
               ? responseModelId

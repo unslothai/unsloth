@@ -728,6 +728,7 @@ export function ChatSettingsPanel({
   );
   const setActivePersona = useChatRuntimeStore((s) => s.setActivePersona);
   const personaFileInputRef = useRef<HTMLInputElement>(null);
+  const personaUploadGenRef = useRef(0);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const threadScopedSettingsPending = useChatRuntimeStore(
     (s) => s.threadScopedSettingsPending,
@@ -884,8 +885,8 @@ export function ChatSettingsPanel({
   const personaChanged =
     (savedPresetForPersona?.avatarDataUrl ?? null) !==
       (activePersonaAvatarDataUrl ?? null) ||
-    (savedPresetForPersona?.displayName ?? "").trim() !==
-      activePersonaDisplayName.trim();
+    (savedPresetForPersona?.displayName ?? "").trim().slice(0, 120) !==
+      activePersonaDisplayName.trim().slice(0, 120);
   const currentSystemPrompt = params.systemPrompt ?? "";
   const currentSystemVariables = params.systemVariables ?? "";
   const externalSelection = currentCheckpoint
@@ -1069,7 +1070,7 @@ export function ChatSettingsPanel({
     // Live, as set() does: a number box this click blurred is not in this render's `params` yet.
     const live = useChatRuntimeStore.getState().params;
     const saved = seedDraft === null ? live : { ...live, seed: committedSeed };
-    const trimmedDisplayName = activePersonaDisplayName.trim();
+    const trimmedDisplayName = activePersonaDisplayName.trim().slice(0, 120);
     const merged = [
       ...next,
       {
@@ -1490,9 +1491,25 @@ export function ChatSettingsPanel({
                 const file = e.target.files?.[0];
                 e.target.value = "";
                 if (!file) return;
+                const gen = ++personaUploadGenRef.current;
+                const initiatingPreset = activePreset;
                 try {
-                  const dataUrl = await resizeImageFileToDataUrl(file);
-                  setActivePersona(dataUrl, activePersonaDisplayName);
+                  const dataUrl = await resizeImageFileToDataUrl(file, {
+                    maxEdge: 192,
+                    minEdge: 64,
+                    maxBytes: 185_000,
+                  });
+                  if (
+                    personaUploadGenRef.current !== gen ||
+                    useChatRuntimeStore.getState().activePreset !==
+                      initiatingPreset ||
+                    dataUrl.length > 262_144
+                  ) {
+                    return;
+                  }
+                  const latestDisplayName =
+                    useChatRuntimeStore.getState().activePersonaDisplayName;
+                  setActivePersona(dataUrl, latestDisplayName);
                 } catch {
                   // ignore invalid image
                 }
@@ -1532,6 +1549,7 @@ export function ChatSettingsPanel({
                   <button
                     type="button"
                     onClick={() => {
+                      personaUploadGenRef.current += 1;
                       setActivePersona(null, "");
                     }}
                     className="inline-flex cursor-pointer items-center gap-0.5 text-ui-11 text-muted-foreground transition-colors hover:text-nav-fg"
@@ -1545,6 +1563,7 @@ export function ChatSettingsPanel({
               <input
                 id="persona-display-name"
                 type="text"
+                maxLength={120}
                 value={activePersonaDisplayName}
                 onChange={(e) => {
                   setActivePersona(
