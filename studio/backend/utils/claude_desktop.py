@@ -239,8 +239,8 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
-def quit_app(timeout: float = 30) -> bool:
-    """Ask Claude Desktop to quit. True once it is closed."""
+def quit_app(timeout: float = 30, force: bool = False) -> bool:
+    """Ask Claude Desktop to quit. True once it is closed. `force` skips the asking on Windows."""
     running = pids()
     if not running:
         return True
@@ -248,6 +248,8 @@ def quit_app(timeout: float = 30) -> bool:
         command = ["osascript", "-e", f'quit app id "{_BUNDLE}"']
     elif os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
+        if force:
+            command += ["/T", "/F"]
     else:
         command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
     deadline = time.monotonic() + timeout
@@ -297,23 +299,13 @@ def switch_back(pid: int, timeout: float = 60) -> bool:
 
 def switch_back_later(pid: int) -> None:
     """The same from a process that outlives this one: Claude Desktop can take a while to quit."""
-    command = [sys.executable, "-I", __file__, str(pid)]
-    options = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-    }
-    if os.name != "nt":
-        subprocess.Popen(command, start_new_session = True, **options)
-        return
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    try:
-        # Out of the desktop shell's job, which is killed with it.
-        subprocess.Popen(
-            command, creationflags = flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options
-        )
-    except OSError:
-        subprocess.Popen(command, creationflags = flags, **options)
+    subprocess.Popen(
+        [sys.executable, "-I", __file__, str(pid)],
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        start_new_session = True,
+    )
 
 
 def _managed_keys() -> set:

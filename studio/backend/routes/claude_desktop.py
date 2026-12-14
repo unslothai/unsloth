@@ -116,8 +116,8 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def _switch_back(timeout: float) -> bool:
-    if not desktop.quit_app(timeout):
+def _switch_back(timeout: float, force: bool = False) -> bool:
+    if not desktop.quit_app(timeout, force):
         return False
     _revoke(desktop.disconnect())
     return True
@@ -139,8 +139,11 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
-        if desktop.pids():
-            # The desktop shell kills a backend still quitting after 5 seconds; Claude takes longer.
+        # The desktop shell kills a backend still quitting after 5 seconds; Claude takes longer.
+        if os.name == "nt":
+            # A child process dies with this one there, and only a forced close quits Claude.
+            _switch_back(10, force = True)
+        elif desktop.pids():
             _revoke(record)
             desktop.switch_back_later(os.getpid())
         else:
