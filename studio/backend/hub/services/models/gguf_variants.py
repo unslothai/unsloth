@@ -71,6 +71,7 @@ from hub.utils.paths import (
 
 # Loader's normalizer, not the hub's: they disagree on WSL, and only it names what the load opens.
 from utils.paths import normalize_path as _loader_normalize_path
+from utils.paths import is_unfinished_hf_local_dir
 from utils.utils import hf_env_offline
 from hub.services.models.common import (
     _STRATA_PLE_FILENAMES,
@@ -2346,7 +2347,10 @@ async def get_gguf_variants_answer(
         local_target = None
         try:
             probe = Path(local_id).expanduser()
-            if is_local_path(repo_id) or probe.exists():
+            # The loader's rule: a cancelled `hf download --local-dir <repo id>` folder is not the model.
+            if is_local_path(repo_id) or (
+                probe.exists() and not is_unfinished_hf_local_dir(repo_id)
+            ):
                 local_target = probe
         except OSError:
             local_target = None
