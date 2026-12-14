@@ -9907,7 +9907,8 @@ _QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 # unslothai/llama.cpp#655: after the weights load, --fit tries one fewer prompt pass over the host experts (a wider
 # ubatch) when the live device and host margins hold. 6 GB RTX 2060 (PCIe 3 x8), Qwen4-35B-A3B UD-IQ3_XXS with CPU
 # experts: 4 -> 3 passes at n_ubatch 704, pp8k 1.19-1.22x, pp16k 1.18-1.20x, decode flat; greedy text at 16K differs
-# (the ubatch boundaries move) with the teacher-forced KL of any other ubatch width. Builds without #655 ignore it.
+# (the ubatch boundaries move) with the teacher-forced KL of any other ubatch width. Builds without #655 ignore it,
+# and #655 stands down when a projector is loaded, so only text-only launches carry the variable.
 _QWEN4_IQ3_PASSES_ENV = "UNSLOTH_QWEN4_IQ3_PASSES"
 _FIT_FEWER_PASSES_ENV = "LLAMA_FIT_FEWER_PASSES"
 
@@ -9922,7 +9923,7 @@ def _qwen4_iq3_pass_env(
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
     """``env`` plus LLAMA_FIT_FEWER_PASSES=1 for a fitted single-GPU Linux CUDA Qwen4 UD-IQ3_XXS launch with
-    --spec-type none and no named batch, ubatch or expert cache, or None; an inherited value (0 included) wins."""
+    --spec-type none and no named batch, ubatch, expert cache or projector, or None; an inherited value (0 included) wins."""
     try:
         fit = _last_flag_value(cmd, frozenset({"-fit", "--fit"}))
         fit_target = _last_flag_value(cmd, frozenset({"-fitt", "--fit-target"}))
@@ -9936,8 +9937,27 @@ def _qwen4_iq3_pass_env(
         or not sys.platform.startswith("linux")
         or _moe_switch(_QWEN4_IQ3_PASSES_ENV, switch_env) == "off"
         or _FIT_FEWER_PASSES_ENV in env
-        or _extra_args_set_any_flag(cmd, (*_BATCH_FLAGS, *_UBATCH_FLAGS, "--moe-cache-mib"))
-        or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(
+            cmd,
+            (
+                *_BATCH_FLAGS,
+                *_UBATCH_FLAGS,
+                "--moe-cache-mib",
+                "--mmproj",
+                "-mm",
+                "--mmproj-url",
+                "-mmu",
+            ),
+        )
+        or any(
+            env.get(name)
+            for name in (
+                "LLAMA_ARG_BATCH",
+                "LLAMA_ARG_UBATCH",
+                "LLAMA_ARG_MMPROJ",
+                "LLAMA_ARG_MMPROJ_URL",
+            )
+        )
         or fit != "on"
         or fit_target != "512"
         or spec_type != "none"

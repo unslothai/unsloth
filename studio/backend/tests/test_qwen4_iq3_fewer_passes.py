@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Studio's 2060 6 GB plan (launch-plan golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48).
+# Studio's text-only 2060 6 GB plan (launch-plan golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48_txt).
 _CMD = [
     "--parallel",
     "1",
@@ -102,6 +102,11 @@ def test_not_off_linux(monkeypatch):
         (["--spec-type", "draft-mtp"], {}),
         ([], {"LLAMA_ARG_UBATCH": "512"}),
         ([], {"LLAMA_ARG_BATCH": "2048"}),
+        (["--mmproj", "mmproj-F16.gguf"], {}),
+        (["-mm", "mmproj-F16.gguf"], {}),
+        (["--mmproj=mmproj-F16.gguf"], {}),
+        (["--mmproj-url", "https://example.com/mmproj.gguf"], {}),
+        ([], {"LLAMA_ARG_MMPROJ": "mmproj-F16.gguf"}),
     ],
 )
 def test_other_plans_and_named_sizes_keep_the_plan(extra, env):
