@@ -36119,7 +36119,7 @@ async def openai_chat_completions(
         resumable_streams.release(stream_id)
         raise
     if connection is None or not isinstance(response, StreamingResponse):
-        return resumable_streams.wrap(stream_id, response)
+        return resumable_streams.wrap(stream_id, response, getattr(request, "scope", None))
     response.body_iterator = _relay_split_thinking(
         _relay_recording_tool_extras(response.body_iterator, current_subject),
         payload.stop,
@@ -36128,7 +36128,7 @@ async def openai_chat_completions(
     )
     if collect:
         return await _chat_completion_from_connection_stream(response, payload.model)
-    return resumable_streams.wrap(stream_id, response)
+    return resumable_streams.wrap(stream_id, response, getattr(request, "scope", None))
 
 
 def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> Optional[str]:

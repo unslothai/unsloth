@@ -2286,15 +2286,35 @@ function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** authFetch reports a request that never reached the backend as a marked Error, not a TypeError. */
+function isTransportFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    (error as { unslothTransportFailure?: boolean } | null)?.unslothTransportFailure === true
+  );
+}
+
+type ResumeWindow = { deadline: number; backoff: (signal: AbortSignal) => Promise<void> };
+
+function newResumeWindow(): ResumeWindow {
+  let delay = 500;
+  return {
+    deadline: Date.now() + RESUME_WINDOW_MS,
+    backoff: async (signal) => {
+      await waitOrAbort(delay, signal);
+      delay = Math.min(delay * 2, 5_000);
+    },
+  };
+}
+
 /** Reader for the rest of a dropped stream, or null once the server no longer has it. */
 async function resumeChatStream(
   streamId: string,
   offset: number,
   signal: AbortSignal,
+  window: ResumeWindow,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | null> {
-  const deadline = Date.now() + RESUME_WINDOW_MS;
-  let delay = 500;
-  while (!signal.aborted && Date.now() < deadline) {
+  while (!signal.aborted && Date.now() < window.deadline) {
     try {
       const response = await authFetch(
         `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
@@ -2305,8 +2325,7 @@ async function resumeChatStream(
     } catch (error) {
       if (signal.aborted) throw error;
     }
-    await waitOrAbort(delay, signal);
-    delay = Math.min(delay * 2, 5_000);
+    await window.backoff(signal);
   }
   return null;
 }
@@ -2332,17 +2351,22 @@ export async function* streamChatCompletions(
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    const response = await authFetch("/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
-        "X-Unsloth-Events": "1",
-        ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
+    const response = await authFetch(
+      "/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
+          "X-Unsloth-Events": "1",
+          ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal,
       },
-      body: JSON.stringify(payload),
-      signal,
-    });
+      // A resent POST would start a second generation; a lost response is recovered by reattaching.
+      streamId ? { retryNetworkErrors: false } : undefined,
+    );
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
@@ -2356,8 +2380,8 @@ export async function* streamChatCompletions(
   } catch (error) {
     // The request can reach the server even when its response never makes it back.
     const resumed =
-      streamId && !signal.aborted && error instanceof TypeError
-        ? await resumeChatStream(streamId, 0, signal)
+      streamId && !signal.aborted && isTransportFailure(error)
+        ? await resumeChatStream(streamId, 0, signal, newResumeWindow())
         : null;
     if (!resumed) {
       signal.removeEventListener("abort", stopStream);
@@ -2373,9 +2397,13 @@ export async function* streamChatCompletions(
   let received = 0;
   // A reattach that ends with nothing new means the server's stream really ended there.
   let resumedAt: number | null = null;
+  // One recovery window per stall: only new bytes open a fresh one.
+  let window: ResumeWindow | null = null;
   const reattach = async (): Promise<boolean> => {
     if (!streamId) return false;
-    const next = await resumeChatStream(streamId, received, signal);
+    if (window === null || resumedAt !== received) window = newResumeWindow();
+    else await window.backoff(signal);
+    const next = await resumeChatStream(streamId, received, signal, window);
     if (!next) return false;
     reader = next;
     resumedAt = received;

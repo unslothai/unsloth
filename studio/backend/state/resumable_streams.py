@@ -92,6 +92,9 @@ def release(stream_id: Optional[str]) -> None:
 
 async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
     try:
+        # A Stop or logout before the producer started: the finally still releases everything.
+        if stream.cancelled:
+            return
         async for chunk in body:
             stream.data += chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8")
             stream.wake()
@@ -113,7 +116,8 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None
                 await cleanup()
             except Exception:
                 pass
-        activity.finish()
+        if activity is not None:
+            activity.finish()
         stream.finish()
 
 
@@ -129,25 +133,30 @@ async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
         await stream.changed.wait()
 
 
-def wrap(stream_id: Optional[str], response):
+def wrap(
+    stream_id: Optional[str],
+    response,
+    scope = None,
+):
     """Drive a reserved stream's body independently of its connection; anything else passes through."""
     if stream_id is None:
         return response
     if not isinstance(response, StreamingResponse):
         release(stream_id)
         return response
-    from core.inference.llama_keepwarm import InferenceActivityReservation
+    from core.inference import llama_keepwarm
 
     stream = _STREAMS[stream_id]
     # The producer owns these now: a follower failing before its first byte must not tear them down.
     cleanup = getattr(response, "_unstarted_cleanup", None)
     response._unstarted_cleanup = None
-    # Idle unload counts requests; the producer outlives this one.
-    activity = InferenceActivityReservation()
-    activity.reserve()
+    # Idle unload counts requests and the producer outlives this one; a remote-provider request
+    # opted out of local tracking, so its producer stays out too.
+    activity = None
+    if not (isinstance(scope, dict) and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)):
+        activity = llama_keepwarm.InferenceActivityReservation()
+        activity.reserve()
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
-    if stream.cancelled:
-        stream.task.cancel()
     response.body_iterator = _follow(stream, 0)
     return response
 

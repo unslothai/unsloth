@@ -129,20 +129,45 @@ def test_explicit_cancel_is_owner_scoped_and_stops_the_generation():
     assert asyncio.run(run()) == ["closed"]
 
 
-def test_a_stop_before_the_stream_starts_still_ends_it():
+def test_a_stop_before_the_stream_starts_still_releases_everything():
+    from core.inference import llama_keepwarm
+
     async def run():
-        log = []
+        cleaned = []
+
+        async def cleanup():
+            cleaned.append(True)
+
         sid = _id("i")
         assert resumable_streams.reserve(sid, OWNER)
         assert resumable_streams.cancel(sid, OWNER)
-        _attach(sid, _reply(["data: a\n\n"], log))
-        try:
-            await resumable_streams._STREAMS[sid].task
-        except asyncio.CancelledError:
-            pass
-        return resumable_streams._STREAMS[sid].data
+        pending = llama_keepwarm._pending
+        response = StreamingResponse(_reply(["data: a\n\n"], []))
+        response._unstarted_cleanup = cleanup
+        resumable_streams.wrap(sid, response)
+        await resumable_streams._STREAMS[sid].task
+        stream = resumable_streams._STREAMS[sid]
+        return stream.done, stream.data, cleaned, llama_keepwarm._pending - pending
 
-    assert asyncio.run(run()) == b""
+    done, data, cleaned, pending = asyncio.run(run())
+    assert done and data == b"" and cleaned == [True] and pending == 0
+
+
+def test_a_remote_provider_stream_stays_out_of_local_activity():
+    from core.inference import llama_keepwarm
+    async def run():
+        sid = _id("o")
+        assert resumable_streams.reserve(sid, OWNER)
+        gate = asyncio.Event()
+        pending = llama_keepwarm._pending
+        scope = {llama_keepwarm._UNTRACKED_SCOPE_KEY: True}
+        resumable_streams.wrap(sid, StreamingResponse(_reply(["data: a\n\n"], [], gate)), scope)
+        held = llama_keepwarm._pending - pending
+        gate.set()
+        await resumable_streams._STREAMS[sid].task
+        return held
+
+    assert asyncio.run(run()) == 0
 
 
 def test_a_tab_that_lost_the_first_response_follows_the_reservation():

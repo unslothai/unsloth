@@ -8,7 +8,11 @@ import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 let nextResponse: (url: string) => Response = () => new Response(null, { status: 500 });
-const fetched: { url: string; headers: Record<string, string> }[] = [];
+const fetched: {
+  url: string;
+  headers: Record<string, string>;
+  options?: { retryNetworkErrors?: boolean };
+}[] = [];
 
 const { streamChatCompletions, StreamInterruptedError: Interrupted } =
   loadWithStubs<{
@@ -27,8 +31,12 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
       {},
     ),
     "@/features/auth": {
-      authFetch: async (url: string, init?: { headers?: Record<string, string> }) => {
-        fetched.push({ url, headers: init?.headers ?? {} });
+      authFetch: async (
+        url: string,
+        init?: { headers?: Record<string, string> },
+        options?: { retryNetworkErrors?: boolean },
+      ) => {
+        fetched.push({ url, headers: init?.headers ?? {}, options });
         return nextResponse(url);
       },
     },
@@ -261,4 +269,44 @@ test("a request whose response never arrived reattaches from the start", async (
   };
   assert.equal(await drainResumable(), "Hello");
   assert.equal(fetched[1].url, `/v1/chat/completions/resume/${STREAM_ID}?offset=0`);
+});
+
+test("a resumable POST is never resent; a marked transport failure reattaches instead", async () => {
+  nextResponse = (url) => {
+    if (url.includes("/resume/")) return sse(FIRST + REST);
+    throw Object.assign(new Error("The backend is not answering."), { unslothTransportFailure: true });
+  };
+  assert.equal(await drainResumable(), "Hello");
+  assert.equal(fetched[0].options?.retryNetworkErrors, false);
+  assert.equal(fetched[1].url, `/v1/chat/completions/resume/${STREAM_ID}?offset=0`);
+});
+
+test("resumed readers that keep failing back off instead of spinning", async () => {
+  nextResponse = (url) =>
+    url.includes("/resume/")
+      ? new Response(droppingStream(new TypeError("Load failed")).pipeThrough(new TransformStream({
+          transform() {
+            throw new TypeError("Load failed");
+          },
+        })), { status: 200 })
+      : new Response(droppingStream(new TypeError("Load failed")), { status: 200 });
+  fetched.length = 0;
+  const stop = new AbortController();
+  const run = (async () => {
+    for await (const _ of streamChatCompletions(
+      { model: "m", messages: [], stream: true } as never,
+      stop.signal,
+      null,
+      false,
+      { resumable: resumable() },
+    )) {
+      // drain
+    }
+  })().catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  stop.abort();
+  await run;
+  // 0 ms, then 500 ms, then 1000 ms of backoff: no more than three reattaches in 1.2 s.
+  const resumes = fetched.filter((f) => f.url.includes("/resume/")).length;
+  assert.ok(resumes >= 2 && resumes <= 3, `resumes=${resumes}`);
 });
