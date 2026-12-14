@@ -439,6 +439,8 @@ export function installPageAgent(): PageAgent {
     let carried: Carry[] = [];
     let fresh: Carry[] = [];
     let span = { cols: 1, rows: 1 };
+    // Carried text alone does not make an off-screen row worth reading.
+    let rowShown = false;
     const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
     // A row read line by line or hidden still uses up a row of each rowspan over it.
     const skipRow = (el: Element) => {
@@ -454,6 +456,7 @@ export function installPageAgent(): PageAgent {
       if (!row) return;
       fillCarried();
       const col = row.length;
+      if (text) rowShown = true;
       for (let i = 0; i < span.cols; i++) {
         row.push(text);
         if (span.rows > 1) fresh.push({ col: col + i, rows: span.rows - 1, text });
@@ -462,6 +465,7 @@ export function installPageAgent(): PageAgent {
     const push = (line: string) => {
       if (cut) return;
       if (cell || row) {
+        if (!cell) rowShown = true;
         (cell ?? row)?.push(line);
         return;
       }
@@ -501,9 +505,11 @@ export function installPageAgent(): PageAgent {
       fillCarried();
       if (group) carries.set(group, [...age(carried), ...fresh]);
       const cells = row;
+      const shown = rowShown;
       row = cell = null;
       carried = fresh = [];
-      if (!cells?.some(Boolean)) return;
+      rowShown = false;
+      if (!cells || !shown) return;
       const line = cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
       const room = budget - used - 1;
       if (line.length <= room) push(line);

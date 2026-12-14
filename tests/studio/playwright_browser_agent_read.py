@@ -348,6 +348,15 @@ def test_multiline_cell_stays_on_its_row(page):
     assert page(html).splitlines() == ["Plan | Notes | Yearly", "Team | first second | $900"]
 
 
+def test_rowspan_below_the_screen_stays_out(page):
+    html = (
+        '<div style="height: 820px"></div><table><tr><th>Plan</th><th>Monthly</th></tr>'
+        '<tr><td rowspan="3">Pro</td><td style="height: 120px">$20</td></tr>'
+        "<tr><td>$25</td></tr><tr><td>$30</td></tr></table>"
+    )
+    assert [line for line in page(html).splitlines() if "Pro" in line] == ["Pro | $20"]
+
+
 def test_pipe_inside_a_cell_is_escaped(page):
     html = (
         "<table><tr><th>Input</th><th>Volts</th></tr><tr><td>AC | DC</td><td>12</td></tr></table>"
