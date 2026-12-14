@@ -23605,6 +23605,7 @@ class LlamaCppBackend:
         )
 
     def _is_qwen38_gqa6_model(self, model_path: Optional[str]) -> bool:
+        """Qwen3.8 by name with the qwen35 GQA-6 geometry that unslothai/llama.cpp#648 was measured on."""
         if (
             getattr(self, "_architecture", None) != "qwen35"
             or getattr(self, "_n_heads", None) != 24
