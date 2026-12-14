@@ -12690,8 +12690,6 @@ class DiffusionBackend:
                                     **({"fp8_storage": True} if ideogram_fp8_storage else {}),
                                 )
                             elif fam.name == IDEOGRAM46_FAMILY_NAME:
-                                # One DiT, assembled per component like Ideogram 4: the vendor fp8 / nf4 layouts are
-                                # converted here, and the classes are vendored until a diffusers release has them.
                                 ideogram_te = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -19078,8 +19076,7 @@ class DiffusionBackend:
                         "reference_resolution applies only to the reference and edit workflows."
                     )
                 source_sized = _is_source_sized(workflow, fam)
-                # Ideogram 4.6 with no requested size renders the first reference on its 32 px grid and returns it
-                # at that reference's exact size (the pipeline's own rule, which snapback needs).
+                # Ideogram 4.6 with no size: the pipeline returns the first reference's exact size (snapback needs it).
                 ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
@@ -19093,6 +19090,8 @@ class DiffusionBackend:
                                 fam, init_pil.size, ref_resolution or 1024
                             )
                     check_output_size(fam, int(width), int(height))
+                elif width is None or height is None:
+                    width = height = 1024
                 if fam.name == IDEOGRAM46_FAMILY_NAME and conditioned and init_pil is not None:
                     # "Match Image 1" sends Image 1 on the 32 px grid: the same request as no size.
                     ideogram46_source_size = ideogram46_source_size or (
@@ -19104,8 +19103,6 @@ class DiffusionBackend:
                     )
                     if budget_error is not None:
                         raise ValueError(budget_error)
-                elif width is None or height is None:
-                    width = height = 1024
 
                 # ControlNet (diffusers): txt2img only. Builds the family CN pipeline around resident modules.
                 if controlnet is not None:
@@ -19305,8 +19302,6 @@ class DiffusionBackend:
                     if "height" in call_params:
                         kwargs["height"] = ih
                 if state.family.name == IDEOGRAM46_FAMILY_NAME:
-                    # One prompt's ordered references as reference_images=[[...]] (repeated per prompt per chunk);
-                    # with no requested size, no width / height, so the output takes the first reference's size.
                     kwargs.pop("image", None)
                     if init_pil is not None:
                         kwargs.pop("width", None)
@@ -19320,7 +19315,6 @@ class DiffusionBackend:
                             )
                         )
                     if "snapback" in call_params:
-                        # Restores the pixels an edit did not change (OpenCV); without it, the raw render.
                         kwargs["snapback"] = ideogram46_snapback_available()
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
