@@ -784,6 +784,7 @@ def test_the_replica_build_is_priced_against_the_cards_free_memory(monkeypatch, 
         "small",
         "lost",
         "rollback",
+        "other_card",
     ],
 )
 def test_klein_split_encoder_loan(monkeypatch, case):
@@ -808,7 +809,8 @@ def test_klein_split_encoder_loan(monkeypatch, case):
         monkeypatch.delenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
-    monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
+    card = ("NVIDIA L4", (8, 9)) if case == "other_card" else ("Tesla T4", (7, 5))
+    monkeypatch.setattr(sp, "_card_identity", lambda dev: card)
     monkeypatch.setattr(recovery, "_host_free_mib", lambda: 1024 if case == "short" else 8192)
 
     def park(layer):
@@ -821,7 +823,7 @@ def test_klein_split_encoder_loan(monkeypatch, case):
 
     def room():
         freed = len(parked) == 16 and case != "still_short"
-        if case == "lost" and parked:
+        if (case == "lost" and parked) or case == "other_card":
             return None, None
         return (5000 if freed or case == "fits" else 500), 15360
 
@@ -849,7 +851,7 @@ def test_klein_split_encoder_loan(monkeypatch, case):
         assert parked == list(encoder[0])[: (3 if case == "rollback" else count)]
         assert returned == parked[::-1]
         assert router.stats["sequence_splits"] == (
-            STEPS if case in ("loan", "default", "cancel", "fits") else 0
+            STEPS if case in ("loan", "default", "cancel", "fits", "other_card") else 0
         )
         assert len(built) == 1
     finally:

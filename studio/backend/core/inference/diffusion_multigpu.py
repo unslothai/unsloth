@@ -6272,6 +6272,14 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
     from .diffusion_te_truncate import _find_stack
 
     card = router.secondary
+    try:
+        # Checked before the hook goes in: other cards keep main's split checks untouched.
+        t4 = all(_card_identity(dev) == ("Tesla T4", (7, 5)) for dev in (router.primary, card))
+    except Exception:  # noqa: BLE001
+        t4 = False
+    if not t4:
+        yield
+        return
     session = recovery.DecodeSession(pipe.vae, card, logger = router.logger)
 
     tried = False
@@ -6283,11 +6291,6 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
         tried = True
         encoder = pipe.text_encoder
         if encoder is None or recovery._hooked(encoder):
-            return False
-        try:
-            if any(_card_identity(dev) != ("Tesla T4", (7, 5)) for dev in (router.primary, card)):
-                return False
-        except Exception:  # noqa: BLE001 - leave the original refusal in place
             return False
         stack = _find_stack(encoder)
         if stack is None or len(stack[1]) < 16:
