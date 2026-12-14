@@ -37,6 +37,7 @@ interface TrainingParallelActions {
   setOverrideMode: (mode: ParallelModeChoice) => void;
   setOverrideGpuIds: (gpuIds: number[] | null) => void;
   setOverrideSpec: (spec: string) => void;
+  setOverrideRowShardedEmbedding: (rowShardedEmbedding: boolean) => void;
   setCapabilities: (
     status: ParallelFetchStatus,
     capabilities: ParallelCapabilities | null,
@@ -56,6 +57,7 @@ export const DEFAULT_PARALLEL_OVERRIDE: ParallelOverride = {
   mode: "auto",
   gpuIds: null,
   spec: "",
+  rowShardedEmbedding: false,
 };
 
 export const useTrainingParallelStore = create<
@@ -79,6 +81,8 @@ export const useTrainingParallelStore = create<
         set((s) => ({ override: { ...s.override, gpuIds } })),
       setOverrideSpec: (spec) =>
         set((s) => ({ override: { ...s.override, spec } })),
+      setOverrideRowShardedEmbedding: (rowShardedEmbedding) =>
+        set((s) => ({ override: { ...s.override, rowShardedEmbedding } })),
       setCapabilities: (capabilitiesStatus, capabilities) =>
         set({ capabilitiesStatus, capabilities }),
       // Keeps the last plan on screen while the next one loads, so the line does not flicker.

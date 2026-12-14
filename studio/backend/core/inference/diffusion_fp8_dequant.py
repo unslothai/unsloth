@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Eager widening of int8 / stored-fp8 codes with a per-row scale, without full float32 temporaries: one Triton
-kernel on CUDA / ROCm, bounded row chunks elsewhere. Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)``
-for every non-NaN value; torch imported lazily"""
+kernel on CUDA / ROCm, one Metal kernel on MPS (``diffusion_fp8_dequant_mps``), bounded row chunks elsewhere.
+Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)`` for every non-NaN value; torch imported lazily"""
 
 from __future__ import annotations
 
@@ -229,6 +229,11 @@ def dequant_rows(
                 except Exception as exc:  # noqa: BLE001 - no Triton / launch failure: chunked torch below
                     _triton_failed(exc)
                 del out
+        if codes.device.type == "mps":
+            from .diffusion_fp8_dequant_mps import widen as mps_widen
+            out = mps_widen(codes, scale, dtype, fmt)
+            if out is not None:
+                return out
     if int8_one_pass_ok(codes, dtype, fmt):
         return int8_one_pass(codes, scale, dtype)
     cols = codes.numel() // max(1, rows)

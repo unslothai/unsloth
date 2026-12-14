@@ -101,7 +101,12 @@ def test_top_level_lm_head_overflow_is_a_forward_hit():
     assert report == {"phase": "forward", "step": 1, "module": "lm_head", "leaf": None}
 
 
-def test_loss_only_nonfinite_is_reported_at_the_root():
+def test_loss_only_nonfinite_is_reported_at_the_root(monkeypatch):
+    import transformers.loss.loss_utils as lu
+
+    # Stock transformers loss: 0 / 0 on no labelled tokens. Unsloth's patched loss (patch_loss_functions, process
+    # wide once anything applies it) returns 0 there, which would leave nothing non-finite to report.
+    monkeypatch.setitem(lu.LOSS_MAPPING, "ForCausalLM", lu.ForCausalLMLoss)
     model = _tiny_llama(poison_layer = None)
     tracker = nfd.NonFiniteTracker(model)
     ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))

@@ -249,6 +249,10 @@ def saving(monkeypatch, tmp_path):
     code = compile(ast.fix_missing_locations(module), str(source), "exec")
     exec(code, env)
     env["_left_padding_side"] = contextlib.contextmanager(env["_left_padding_side"])
+    # Standard-library modules save.py imports at module level are the real ones there too, so they are bound
+    # as is (a helper starting to use `re` is not a new dependency to stub).
+    for name, module in _stdlib_imports(tree).items():
+        env.setdefault(name, module)
     # A save.py helper these functions start calling would otherwise fail as a bare NameError deep in
     # some test. Names only reached on branches the tests never take stay unstubbed on purpose.
     for name in _loaded_globals(code):
@@ -272,6 +276,44 @@ class _NotExtracted:
 
     def __getattr__(self, attribute):
         self._fail()
+
+
+# `sys.stdlib_module_names` is 3.10+; the fallback names the standard-library modules save.py imports.
+_STDLIB_MODULES = getattr(
+    sys,
+    "stdlib_module_names",
+    frozenset(
+        "collections contextlib contextvars functools gc json math os pathlib pickle re shutil "
+        "subprocess sys threading time traceback typing".split()
+    ),
+)
+
+
+def _stdlib_imports(tree):
+    """`import X` / `import X as Y` at save.py's top level whose X is a standard-library module."""
+    import importlib
+
+    bound = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Import):
+            continue
+        for alias in node.names:
+            if alias.name.split(".")[0] in _STDLIB_MODULES:
+                name = alias.asname or alias.name.split(".")[0]
+                bound[name] = importlib.import_module(alias.name if alias.asname else name)
+    return bound
+
+
+def test_the_fixture_binds_save_py_stdlib_imports_but_not_third_party_ones(saving):
+    env, _, _ = saving
+    import re
+
+    # A stdlib module save.py imports is the real module, so a helper may start using it.
+    assert env["re"] is re
+    # A third-party import is never bound for free: torch stays the fixture's stub.
+    assert isinstance(env["torch"], SimpleNamespace)
+    assert "torch" not in _stdlib_imports(ast.parse("import torch\nimport re as regex\n"))
+    assert _stdlib_imports(ast.parse("import torch\nimport re as regex\n")) == {"regex": re}
 
 
 def _loaded_globals(code):

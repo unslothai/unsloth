@@ -299,7 +299,10 @@ def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided)
         D.install_dispatch_route
     )  # patched to a no-op by _fake_card; point the module at the wrapper ourselves
     monkeypatch.setattr(tq, "dispatch_attention_fn", D.routed_dispatch_attention_fn)
-    monkeypatch.setitem(D._STATE, "original", attention_dispatch.dispatch_attention_fn)
+    # diffusers' own function, not the module global (an earlier D.install routed it; the wrapper would recurse)
+    original = D.original_dispatch()
+    assert original is not None and not getattr(original, "_unsloth_int8_dispatch", False)
+    monkeypatch.setitem(D._STATE, "original", original)
     Q.install(types.SimpleNamespace(transformer = model), "_native_cudnn", _TARGET)
     attn = next(m for m in model.modules() if type(m).__name__ == "QwenImage21Attention")
     x = torch.randn(1, 12, attn.inner_dim, generator = torch.Generator().manual_seed(3)).to(

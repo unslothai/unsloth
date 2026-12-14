@@ -1228,11 +1228,12 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     from unsloth.optimizers import muon
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    steps = []
+    steps, scales = [], set()
     original = muon.UnslothMuon._muon_group
 
     def counted(self, group):
         steps.append(len(self.param_groups))
+        scales.add(group["adjust_lr_fn"])
         return original(self, group)
 
     monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
@@ -1240,6 +1241,7 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
     # One Muon group per member, so each member's schedule still writes only its own rate.
     assert steps and set(steps) == {2}
+    assert scales == {"match_rms_adamw"}
     alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
     adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
     out = {}

@@ -97,6 +97,7 @@ function load(
       "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
       "../../settings/api/openai-model-catalog": {
         audioModelsFromCatalog: () => [],
+        builtinVoiceFor: () => "",
         loadedSpeechModelId: () => null,
       },
       "../search-images/search-images": {
@@ -104,6 +105,8 @@ function load(
       },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
+      "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
         markdownToSpeechText: toSpeech,

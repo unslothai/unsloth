@@ -312,6 +312,115 @@ def test_changed_modeling_code_keeps_eager(fx, monkeypatch):
     assert model.config.text_config._attn_implementation != fx.ATTN_KEY
 
 
+def _hub_kernel_function(func):
+    try:
+        from kernels import use_kernel_forward_from_hub
+    except ImportError:
+        use_kernel_forward_from_hub = None
+    if use_kernel_forward_from_hub is not None:
+        return use_kernel_forward_from_hub("unsloth_test_relative_distance")(func)
+
+    class Func(torch.nn.Module):
+        def forward(self, *args, **kwargs):
+            return func(*args, **kwargs)
+
+    return Func()
+
+
+def _stock_relative_distance(modeling):
+    original = getattr(
+        modeling.get_relative_distance,
+        "_unsloth_inkling2_flex_original",
+        modeling.get_relative_distance,
+    )
+    if isinstance(original, torch.nn.Module):
+        cells = [c.cell_contents for c in type(original).forward.__closure__ or ()]
+        original = next(c for c in cells if getattr(c, "__name__", None) == "get_relative_distance")
+    return original
+
+
+def _modeling(loop):
+    if loop:
+        import transformers.models.inkling2_loop.modeling_inkling2_loop as modeling
+    else:
+        import transformers.models.inkling2.modeling_inkling2 as modeling
+    return modeling
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_hub_kernel_wrapped_relative_distance_takes_flex(fx, monkeypatch, loop):
+    import functools
+
+    modeling = _modeling(loop)
+    model = _tiny(loop)
+    model.train()
+    original = _stock_relative_distance(modeling)
+    received = []
+
+    @functools.wraps(original)
+    def get_relative_distance(inputs_embeds, cache, is_sliding, **kwargs):
+        received.append(kwargs)
+        return original(inputs_embeds, cache, is_sliding)
+
+    monkeypatch.setattr(
+        modeling, "get_relative_distance", _hub_kernel_function(get_relative_distance)
+    )
+    assert fx._patch_classes(model) is None, fx._FAILED
+    assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
+    distance = modeling.get_relative_distance(
+        torch.empty(1, 4, 8), None, is_sliding = False, sentinel = 7
+    )
+    assert received[-1] == {"sentinel": 7}
+    assert torch.equal(distance, original(torch.empty(1, 4, 8), None, is_sliding = False))
+    text_config = model.config.text_config
+    inputs, valid = _inputs("padded", 30)
+    text_config._attn_implementation = "eager"
+    eager_logits, eager_grads = _forward_backward(model, inputs, valid)
+    text_config._attn_implementation = fx.ATTN_KEY
+    fx.reset_stats()
+    flex_logits, flex_grads = _forward_backward(model, inputs, valid)
+    stats = fx.stats()
+    assert stats["flex"] > 0 and stats["eager"] == 0 and stats["distance_skipped"] == 2, stats
+    _assert_matches(flex_logits[valid], eager_logits[valid], flex_grads, eager_grads)
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_hub_kernel_wrappers_still_pickle_and_dispatch(fx, loop):
+    import pickle
+
+    layer = pytest.importorskip("kernels._internals.layer.layer")
+    modeling = _modeling(loop)
+    if not isinstance(modeling.get_relative_distance, torch.nn.Module):
+        pytest.skip("get_relative_distance is not hub-kernel decorated in this transformers")
+    model = _tiny(loop)
+    assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
+    funcs = [m._kernel_funcs for m in model.modules() if "_kernel_funcs" in m.__dict__]
+    assert funcs
+    restored = [pickle.loads(pickle.dumps(kernel_funcs)) for kernel_funcs in funcs]
+    assert [r.keys() for r in restored] == [k.keys() for k in funcs]
+    stock = type(modeling.get_relative_distance)
+    count = sum(type(v) is stock for k in funcs for v in k.values())
+    assert count and sum(type(v) is stock for r in restored for v in r.values()) == count
+    assert (
+        pickle.loads(pickle.dumps(modeling.get_relative_distance)) is modeling.get_relative_distance
+    )
+
+    calls = []
+
+    def kernel(*args, **kwargs):
+        calls.append(kwargs)
+        return torch.zeros(1, 1, dtype = torch.long)
+
+    token = layer._ACTIVE_KERNEL_FUNCS.set({id(modeling.get_relative_distance): (kernel, None)})
+    try:
+        out = modeling.get_relative_distance(
+            torch.empty(1, 4, 8), None, is_sliding = True, sentinel = 1
+        )
+    finally:
+        layer._ACTIVE_KERNEL_FUNCS.reset(token)
+    assert calls == [{"sentinel": 1}] and out.shape == (1, 1)
+
+
 @pytest.mark.parametrize(
     "capability,mode,min_length,expected",
     [

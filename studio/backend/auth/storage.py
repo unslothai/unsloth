@@ -841,6 +841,16 @@ def _decode_model_allowlist(raw) -> Optional[list[str]]:
     return [entry for entry in value if isinstance(entry, str)]
 
 
+def _setup_status(row) -> Optional[str]:
+    if row["role"] == "owner" or not row["must_change_password"]:
+        return None
+    if not row["setup_code_hash"]:
+        return "password_not_set"
+    if row["setup_code_expires_at"] <= datetime.now(timezone.utc).isoformat():
+        return "expired"
+    return "pending"
+
+
 def _public_account(row) -> dict:
     return {
         "account_id": row["account_id"],
@@ -849,6 +859,7 @@ def _public_account(row) -> dict:
         "is_active": bool(row["is_active"]),
         "created_at": row["created_at"],
         "setup_code_pending": bool(row["setup_code_hash"]),
+        "setup_status": _setup_status(row),
         "model_allowlist": (
             _decode_model_allowlist(row["model_allowlist"])
             if "model_allowlist" in row.keys()

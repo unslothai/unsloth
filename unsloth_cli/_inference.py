@@ -10,6 +10,7 @@ import re
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Literal, Optional
 
 import typer
@@ -792,11 +793,42 @@ class ChatBackend:
         return self._backend.share_distributed_object(obj, timeout = timeout)
 
 
-def resolve_model_config(model: str, *, hf_token: Optional[str]):
+def resolve_model_config(
+    model: str,
+    *,
+    hf_token: Optional[str],
+    defer_hub_errors: bool = False,
+):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
 
-    model_config = ModelConfig.from_identifier(model_id = model, hf_token = hf_token)
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    repo, variant = (
+        (model, None)
+        if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
+        else _split_repo_variant(model)
+    )
+    try:
+        model_config = ModelConfig.from_identifier(
+            model_id = repo, hf_token = hf_token, gguf_variant = variant
+        )
+    except ValueError as exc:
+        if not variant:
+            raise
+        # A warm Unsloth server may hold this quant (and the token); fail only on a local load.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = f"{repo.rsplit('/', 1)[-1]} ({variant})",
+                is_gguf = True,
+                is_lora = False,
+                path = None,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     if not model_config:
         typer.echo("Could not resolve model config", err = True)
         raise typer.Exit(code = 1)

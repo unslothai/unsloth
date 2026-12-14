@@ -396,6 +396,7 @@ _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
 if _NORM_CACHE:
     try:
         from torch.optim.optimizer import register_optimizer_step_post_hook
+        _count_optimizer_step._unsloth_step_observer = True
         register_optimizer_step_post_hook(_count_optimizer_step)
     except Exception:
         _NORM_CACHE = False

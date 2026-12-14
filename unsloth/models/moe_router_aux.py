@@ -197,7 +197,8 @@ def _record_packed_rows(inner, module, args, kwargs):
     # self.model (Qwen2-MoE, OLMoE on transformers 4.x) and PEFT's hook-less inner call each miss one of them.
     # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
     lengths = kwargs.get("packed_seq_lengths")
-    if not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel():
+    mask = kwargs.pop("_unsloth_router_mask", None)
+    if mask is None and (not torch.is_tensor(lengths) or lengths.dim() != 1 or not lengths.numel()):
         return None
     # The outermost module seeing the lengths decides: inner ones may see rows PEFT prompt tuning prepended.
     if getattr(_PACKED_ROWS, "decided", False):
@@ -206,7 +207,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     _PACKED_ROWS.value = None
     if not _packed_mask_enabled():
         return None  # read per forward: a later trainer's UNSLOTH_MOE_AUX_PACKED_MASK=0 reaches existing hooks
-    if _cp_active():
+    if mask is None and _cp_active():
         return None  # shards hold global lengths: context parallel's own loss masks the tail
     if torch.compiler.is_compiling():
         return None  # whole-model compile: the host branch below would break a fullgraph trace
@@ -221,7 +222,17 @@ def _record_packed_rows(inner, module, args, kwargs):
     ids = kwargs.get("input_ids", args[0] if args else None)
     if not torch.is_tensor(ids):
         ids = kwargs.get("inputs_embeds")
-    if not torch.is_tensor(ids) or ids.dim() < 2 or ids.shape[0] != 1:
+    if not torch.is_tensor(ids) or ids.dim() < 2:
+        return None
+    if mask is not None:
+        if torch.is_tensor(mask) and mask.device.type == "cpu" and mask.shape == ids.shape[:2]:
+            keep = mask.flatten().nonzero().flatten()
+            if 0 < keep.numel() < mask.numel():
+                selection = keep.numel() if int(keep[-1]) + 1 == keep.numel() else keep
+                _PACKED_ROWS.value = (selection, mask.numel())
+                _PACKED_ROWS.owner = inner
+        return None
+    if ids.shape[0] != 1:
         return None
     total = int(ids.shape[1])
     real = _packed_real_tokens(lengths)
@@ -232,8 +243,7 @@ def _record_packed_rows(inner, module, args, kwargs):
 
 
 def packed_real_prefix(gate_logits):
-    """Router logits cut to the real-token prefix when they come from the decoder that ran on a packed row
-    with a tail, else unchanged. Another model's logits (a reference model in the same step) carry no tag."""
+    """Real tokens of a tagged packed batch (prefix, or indices for ragged CPU rows); untagged logits pass through."""
     if not isinstance(gate_logits, (tuple, list)) or not gate_logits:
         return gate_logits
     rows = getattr(gate_logits[0], _TAG, None)
@@ -241,6 +251,8 @@ def packed_real_prefix(gate_logits):
         torch.is_tensor(g) and g.dim() == 2 and g.shape[0] == rows[1] for g in gate_logits
     ):
         return gate_logits
+    if torch.is_tensor(rows[0]):
+        return tuple(g.index_select(0, rows[0]) for g in gate_logits)
     return tuple(g[: rows[0]] for g in gate_logits)
 
 
@@ -310,18 +322,22 @@ def _wrap_packed_mask(scope) -> bool:
     return True
 
 
-def install_packed_router_aux_mask(model) -> bool:
+def install_packed_router_aux_mask(model, *, cpu = False) -> bool:
     """Exclude a packed row's filler tail from the MoE load-balancing loss. True when installed."""
     if not _packed_mask_enabled():
         return False
     try:
-        from ..context_parallel import _forward_globals
-
-        inner = _router_loss_owner(model)
+        if cpu:
+            # Avoid importing context_parallel and the GPU model stack on CPU-only installations.
+            inner = model.get_base_model() if hasattr(model, "get_base_model") else model
+            scope = vars(inspect.getmodule(type(inner)))
+        else:
+            from ..context_parallel import _forward_globals
+            inner = _router_loss_owner(model)
+            scope = _forward_globals(inner) if inner is not None else None
         decoder = _decoder_of(inner) if inner is not None else None
         if not isinstance(decoder, torch.nn.Module):
             return False
-        scope = _forward_globals(inner)
         if scope is None:
             return False
         # Families with other arguments (Doge: num_keys) keep their own loss.

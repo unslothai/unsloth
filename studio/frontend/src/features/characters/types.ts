@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ThinkingLevel } from "@/features/chat/thinking-levels";
+
 export type LorebookPosition = "before_char" | "after_char" | "at_depth";
 export type LorebookLogic = "and_any" | "not_all" | "not_any" | "and_all";
 
@@ -43,6 +45,35 @@ export interface DepthPrompt {
   role: "system" | "user" | "assistant";
 }
 
+/** Read-aloud voice per engine in Settings → Voice; an unset field uses that setting. */
+export interface CharacterVoice {
+  engine?: "system" | "studio" | "custom";
+  /** A speech model of this install, loaded only when this character is first read aloud. */
+  studioModel?: string;
+  studioModelVariant?: string;
+  studioVoiceId?: string;
+  systemVoiceURI?: string;
+  providerVoice?: string;
+  rate?: number;
+  pitch?: number;
+}
+
+export interface AssistantSettings {
+  emoji: string;
+  starters: string[];
+  temperature?: number;
+  topP?: number;
+  webSearch?: boolean;
+  codeTools?: boolean;
+  knowledgeBaseId?: string;
+  contextMessages?: number;
+  replyLanguage?: string;
+  mcpTools?: boolean;
+  thinking?: boolean;
+  thinkingEffort?: ThinkingLevel;
+  preferredModel?: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -64,6 +95,8 @@ export interface Character {
   favorite: boolean;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
+  voice?: CharacterVoice | null;
+  assistant?: AssistantSettings | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;
@@ -145,6 +178,16 @@ export type RoleplayMessageMeta =
   | { kind: "reply"; speakerId: string; speakerName: string; greeting?: number; plan?: string[] };
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
+
+export interface AssistantTemplate {
+  id: string;
+  name: string;
+  category: string;
+  summary: string;
+  emoji: string;
+  starters: string[];
+  instructions: string;
+}
 
 /** A persona as a chat uses it: a stored persona, or the account's own name when there is none. */
 export interface ResolvedPersona {

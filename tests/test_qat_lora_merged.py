@@ -294,6 +294,68 @@ def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
             assert torch.equal(proj(h), F.linear(base.activation_fake_quantizer(h), q))
 
 
+@pytest.mark.parametrize("scheme", ["int8-int4", "fp8-fp8"])
+@pytest.mark.parametrize(
+    "dtype,amp", [(torch.float32, False), (torch.bfloat16, False), (torch.float32, True)]
+)
+def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
+    scheme, dtype, amp, monkeypatch
+):
+    """The base already holds Q(W + s B A) x: the zero valued adapter branch needs only B's two derivatives, not a
+    [tokens, out] B projection. Values and every gradient stay bitwise those of the module call branch (which a
+    hooked lora_B still takes)."""
+    model = _model(scheme, monkeypatch, dtype = dtype)
+    layers = _lora_layers(model)
+    calls = []
+    forward = torch.nn.Linear.forward
+
+    def counted(module, x):
+        if any(module is layer.lora_B["default"] for layer in layers):
+            calls.append(tuple(x.shape))
+        return forward(module, x)
+
+    monkeypatch.setattr(torch.nn.Linear, "forward", counted)
+    x = torch.randn(2, 5, DIM, dtype = dtype)
+    grad = torch.randn(2, 5, DIM, dtype = torch.bfloat16 if amp else dtype)
+
+    def run(hooked):
+        handles = (
+            [layer.lora_B["default"].register_forward_hook(lambda *args: None) for layer in layers]
+            if hooked
+            else []
+        )
+        model.zero_grad(set_to_none = True)
+        h = x.clone().requires_grad_(True)
+        calls.clear()
+        with torch.autocast("cpu", dtype = torch.bfloat16, enabled = amp):
+            out = model(h)
+        count = len(calls)
+        out.backward(grad)
+        for handle in handles:
+            handle.remove()
+        grads = [p.grad.clone() for p in model.parameters() if p.requires_grad]
+        return count, out.detach(), h.grad, grads
+
+    count, out, dx, grads = run(hooked = False)
+    ref_count, ref_out, ref_dx, ref_grads = run(hooked = True)
+    assert ref_count == len(layers) and count == 0, (ref_count, count)
+    assert torch.equal(out, ref_out) and torch.equal(dx, ref_dx)
+    assert len(grads) == 2 * len(layers)
+    assert all(torch.equal(a, b) for a, b in zip(grads, ref_grads))
+
+
+def test_merged_adapter_grad_returns_the_zero_added_output():
+    """The old branch returned out + 0: a fresh tensor with -0.0 turned into +0.0."""
+    out = torch.tensor([[-0.0, 1.5]], requires_grad = True)
+    z = torch.randn(1, 4, requires_grad = True)
+    weight = torch.randn(2, 4, requires_grad = True)
+    lora = F.linear(z, weight) * 2.0
+    ref = out + (lora - lora.detach())
+    got = qlm._MergedAdapterGrad.apply(out, z, weight, 2.0)
+    assert got.data_ptr() != out.data_ptr()
+    assert torch.equal(got.signbit(), ref.signbit()) and torch.equal(got, ref)
+
+
 def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
     """Two merged models with one recipe: disabling the first one's quantizers (a QAD teacher pass) must not
     switch off fake quantization in the second."""
