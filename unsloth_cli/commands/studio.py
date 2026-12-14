@@ -223,6 +223,7 @@ DESKTOP_SECRET_HASH_KEY = "desktop_secret_hash"
 DESKTOP_SECRET_CREATED_AT_KEY = "desktop_secret_created_at"
 PBKDF2_ITERATIONS = 100_000
 _START_API_KEY_MARKER_ENV = "_UNSLOTH_START_API_KEY_MARKER"
+_START_TOOLS_DEFAULT_ENV = "_UNSLOTH_START_TOOLS_DEFAULT"
 # Marks run()'s re-exec'd child; a marked child still outside the venv must stop, not loop.
 _STUDIO_REEXEC_ENV = "_UNSLOTH_STUDIO_REEXEC"
 _CLOUDFLARE_INTENT_ENV = "_UNSLOTH_CLOUDFLARE_INTENT"
@@ -2684,6 +2685,7 @@ def run(
     # Passed via env, so an older re-exec target ignores it instead of treating it as a llama-server arg.
     inherited_start_api_key_marker = _consume_start_api_key_marker_env()
     start_api_key_marker = start_api_key_marker or inherited_start_api_key_marker
+    start_tools_default = os.environ.pop(_START_TOOLS_DEFAULT_ENV, None) == "1"
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     # The group callback returns before its own clear once a subcommand is named, so this path must clear the override itself (#7331).
     _clear_hsa_override_before_launch(silent = bool(silent))
@@ -2839,6 +2841,7 @@ def run(
         yes = yes,
         silent = silent,
     )
+    tools_off_by_default = start_tools_default and enable_tools is False
 
     studio_venv_dir = STUDIO_HOME / "unsloth_studio"
     in_studio_venv = _running_in_studio_venv(studio_venv_dir)
@@ -2970,6 +2973,8 @@ def run(
 
         if start_api_key_marker:
             os.environ[_START_API_KEY_MARKER_ENV] = "1"
+        if start_tools_default:
+            os.environ[_START_TOOLS_DEFAULT_ENV] = "1"
         os.environ[_STUDIO_REEXEC_ENV] = "1"
         try:
             if sys.platform == "win32":
@@ -2987,6 +2992,7 @@ def run(
                 os.execvp(args[0], args)
         finally:
             os.environ.pop(_START_API_KEY_MARKER_ENV, None)
+            os.environ.pop(_START_TOOLS_DEFAULT_ENV, None)
             os.environ.pop(_STUDIO_REEXEC_ENV, None)
 
     with _studio_deps.studio_backend_imports("unsloth studio"):
@@ -2996,8 +3002,8 @@ def run(
     # Match the route handlers' import path and set it before uvicorn binds; run_server() applies the same pair, idempotently.
     from state.tool_policy import set_tool_policy, set_tool_policy_default
 
-    set_tool_policy_default(True)
-    set_tool_policy(enable_tools)
+    set_tool_policy_default(None if tools_off_by_default else True)
+    set_tool_policy(None if tools_off_by_default else enable_tools)
 
     run_kwargs = dict(
         host = host,
@@ -3112,7 +3118,9 @@ def run(
 
     _tool_notice_fg = (217, 119, 87)
     _is_external = is_external_host(host)
-    if enable_tools is False:
+    if tools_off_by_default:
+        _tool_notice = "Server-side tools are off unless a request asks for them."
+    elif enable_tools is False:
         _tool_notice = "Server-side tools are DISABLED (--disable-tools)."
     elif secure:
         _tool_notice = (
