@@ -333,12 +333,6 @@ const TABS: TabDef[] = [
     icon: CloudIcon,
   },
   {
-    id: "connectors",
-    labelKey: "settings.tabs.connectors",
-    icon: PlugSocketIcon,
-    badgeKey: "shell.navigation.newBadge",
-  },
-  {
     id: "accounts",
     labelKey: "settings.tabs.accounts",
     icon: UserCircleIcon,
@@ -362,6 +356,12 @@ const TABS: TabDef[] = [
     id: "computer-use",
     labelKey: "computerUse.settings.title",
     icon: Cursor02Icon,
+  },
+  {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: PlugSocketIcon,
+    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "characters",
