@@ -532,11 +532,16 @@ test("Eject during a load POST cancels the load once the backend registers it", 
 test("defer a local pick even under Fit, but load replacements and MCP picks immediately", async () => {
   const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
   const local = "unsloth/Qwen4-35B-A3B-GGUF";
-  assert.equal(deferImageLoadToTurn(local, false, true), true);
-  assert.equal(deferImageLoadToTurn(local, true, true), false);
-  assert.equal(deferImageLoadToTurn(local, false, false), false);
-  assert.equal(deferImageLoadToTurn("", false, true), false);
-  assert.equal(deferImageLoadToTurn(buildExternalModelId("provider", "model"), false, true), false);
+  assert.equal(deferImageLoadToTurn(local, false, true, true), true);
+  assert.equal(deferImageLoadToTurn(local, true, true, true), false);
+  assert.equal(deferImageLoadToTurn(local, false, false, true), false);
+  assert.equal(deferImageLoadToTurn("", false, true, true), false);
+  assert.equal(deferImageLoadToTurn(buildExternalModelId("provider", "model"), false, true, true), false);
+});
+
+test("full access cannot defer when another chat model prevents swapping or status is unknown", () => {
+  assert.equal(deferImageLoadToTurn("local/chat", false, true, false), false);
+  assert.equal(deferImageLoadToTurn("local/chat", false, true, undefined), false);
 });
 
 test("a local Create image turn forces the swap-aware native tool with the picked generator", () => {

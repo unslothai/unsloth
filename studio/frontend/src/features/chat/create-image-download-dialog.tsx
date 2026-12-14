@@ -20,6 +20,7 @@ import {
   type DiffusionDownloadPlan,
   getDiffusionDownloadPlan,
   getDiffusionLoadProgress,
+  getDiffusionStatus,
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
@@ -59,17 +60,21 @@ function loadRequest(pick: CreateImagePick) {
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
-function loadOnSend(pick: CreateImagePick): boolean {
+function loadOnSend(pick: CreateImagePick, available: boolean | undefined): boolean {
   return deferImageLoadToTurn(
     useChatRuntimeStore.getState().params.checkpoint,
     !!pick.replacingImage,
     localCreateImageSwapAllowed(),
+    available,
   );
 }
 
 async function loadPick(pick: CreateImagePick): Promise<void> {
   // Recheck at download completion: the user may have switched chats or providers.
-  if (loadOnSend(pick)) {
+  const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
+  if (!useCreateImageStore.getState().enabled) return;
+  if (useCreateImageConfirmStore.getState().latest !== pick) return;
+  if (loadOnSend(pick, status?.chat_swap_available)) {
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
     return;
   }
@@ -175,9 +180,6 @@ export function CreateImageDownloads() {
   const bytes = stagingBytes(entries);
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
-  const loadHint = pending && loadOnSend(pending)
-    ? "The image model loads when you send a message."
-    : "It loads once downloaded.";
   const title = pending
     ? `${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`
     : "";
@@ -240,7 +242,7 @@ export function CreateImageDownloads() {
                     ? `${entries.length > 0 ? `${formatBytes(bytes)} listed, but it` : "It"} couldn't list every file it needs, so more may download while it loads.`
                   : entries.length === 0
                     ? "Already on this device."
-                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. ${loadHint}`}
+                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

@@ -90,8 +90,15 @@ export function deferImageLoadToTurn(
   checkpoint: string | null | undefined,
   replacingImage: boolean,
   swapAllowed: boolean,
+  swapAvailable: boolean | undefined,
 ): boolean {
-  return !!checkpoint && !isExternalModelId(checkpoint) && !replacingImage && swapAllowed;
+  return (
+    !!checkpoint &&
+    !isExternalModelId(checkpoint) &&
+    !replacingImage &&
+    swapAllowed &&
+    swapAvailable === true
+  );
 }
 
 export function withLocalCreateImage<
