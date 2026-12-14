@@ -31,10 +31,18 @@ export function mergeMessageTrees<A extends MessageTree, B extends MessageTree>(
   return out as A & B;
 }
 
-let current: MessageTree = enStartup;
+// Read on first use, not at module scope, so an import cycle can never see it uninitialized.
+// A part queues on import and merges on the next read; a collision throws on every read.
+let current: MessageTree | undefined;
+const pending: MessageTree[] = [];
 const added = new Set<MessageTree>();
 
 export function currentEnglishMessages(): MessageTree {
+  current ??= enStartup;
+  while (pending.length > 0) {
+    current = mergeMessageTrees(current, pending[0] as MessageTree);
+    pending.shift();
+  }
   return current;
 }
 
@@ -42,6 +50,6 @@ export function addEnglishMessages(part: MessageTree): void {
   if (added.has(part)) {
     return;
   }
-  current = mergeMessageTrees(current, part);
   added.add(part);
+  pending.push(part);
 }
