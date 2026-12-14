@@ -260,7 +260,6 @@ export function CharacterEditorPage({
               model={speakerModelOf(draft)?.model}
               onChange={(model) => {
                 set("model", model);
-                // An assistant's preferred model is the exported half: a repo id that another install can load.
                 if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
               }}
             />
