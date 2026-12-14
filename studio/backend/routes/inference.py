@@ -36280,7 +36280,9 @@ def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> 
     return stream_id
 
 
-@router.get("/chat/completions/resume/{stream_id}")
+# POST: quick tunnels hold a streamed GET until it closes. The hidden GET is the same endpoint.
+@router.post("/chat/completions/resume/{stream_id}")
+@router.get("/chat/completions/resume/{stream_id}", include_in_schema = False)
 async def resume_chat_completions(
     stream_id: str,
     offset: int = Query(0, ge = 0),

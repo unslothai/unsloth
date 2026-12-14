@@ -2325,9 +2325,10 @@ async function resumeChatStream(
     try {
       // Raced as a whole: a token refresh inside authFetch does not see the abort.
       const response = await Promise.race([
+        // POST: a quick tunnel holds a streamed GET until it closes (see open-stream-response.ts).
         authFetch(
           `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
-          { signal: attempt.signal },
+          { method: "POST", signal: attempt.signal },
         ),
         new Promise<never>((_, reject) => {
           if (attempt.signal.aborted) reject(new DOMException("aborted", "AbortError"));

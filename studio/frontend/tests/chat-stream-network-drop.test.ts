@@ -11,6 +11,7 @@ let nextResponse: (url: string, init?: { signal?: AbortSignal }) => Response | P
   () => new Response(null, { status: 500 });
 const fetched: {
   url: string;
+  method?: string;
   headers: Record<string, string>;
   options?: { retryNetworkErrors?: boolean };
 }[] = [];
@@ -34,10 +35,10 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
     "@/features/auth": {
       authFetch: async (
         url: string,
-        init?: { headers?: Record<string, string>; signal?: AbortSignal },
+        init?: { headers?: Record<string, string>; signal?: AbortSignal; method?: string },
         options?: { retryNetworkErrors?: boolean },
       ) => {
-        fetched.push({ url, headers: init?.headers ?? {}, options });
+        fetched.push({ url, method: init?.method, headers: init?.headers ?? {}, options });
         return nextResponse(url, init);
       },
     },
@@ -177,6 +178,8 @@ test("a resumable stream reattaches after a drop and keeps the whole reply", asy
     resume.url,
     `/v1/chat/completions/resume/${STREAM_ID}?offset=${new TextEncoder().encode(FIRST).byteLength}`,
   );
+  // A quick tunnel holds a streamed GET until it closes.
+  assert.equal(resume.method, "POST");
 });
 
 test("a proxy closing the stream cleanly also reattaches", async () => {

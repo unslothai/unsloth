@@ -540,6 +540,11 @@ SKIPPED = {
         "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
         "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
     ),
+    "routes.inference:POST:/chat/completions/resume/{stream_id}": (
+        "reads the in-memory resumable stream registry, not a stored object, so there is nothing "
+        "to seed; a stream answers only its own (account, subject) "
+        "(test_resume_is_scoped_to_its_owner_and_known_bytes)"
+    ),
     "routes.inference:GET:/chat/completions/resume/{stream_id}": (
         "reads the in-memory resumable stream registry, not a stored object, so there is nothing "
         "to seed; a stream answers only its own (account, subject) "
