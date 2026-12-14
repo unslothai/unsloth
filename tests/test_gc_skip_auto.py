@@ -31,6 +31,7 @@ NAMES = (
     "_mark_layer_kept",
     "checkpoint_skip_pending",
     "_pipeline_stand_in",
+    "_stores_shared_kv",
     "_fsdp2_sharded",
 )
 
@@ -224,6 +225,83 @@ def test_auto_plans_under_non_reentrant_checkpointing_and_keeps_gradients():
         assert grads.keys() == ref_grads.keys()
         for name in grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 0, msg = name)
+
+
+def _gemma3n(device = "cpu"):
+    """Tiny Gemma 3n text model: layers 2 and 3 store K/V (store_full_length_kv) that layers 4 and 5 reuse."""
+    from transformers import Gemma3nTextConfig
+    from transformers.models.gemma3n.modeling_gemma3n import Gemma3nForCausalLM
+
+    torch.manual_seed(0)
+    config = Gemma3nTextConfig(
+        vocab_size = 128,
+        vocab_size_per_layer_input = 128,
+        hidden_size = 64,
+        hidden_size_per_layer_input = 8,
+        intermediate_size = 128,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_kv_shared_layers = 2,
+        layer_types = ["sliding_attention", "sliding_attention", "full_attention"] * 2,
+        sliding_window = 16,
+        activation_sparsity_pattern = [0.0] * 6,
+        laurel_rank = 4,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "eager"  # Unsloth runs Gemma 3n eager
+    model = Gemma3nForCausalLM(config).float().to(device).train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    model.max_seq_length = 64
+    return model
+
+
+def _assert_same_step(step, ref):
+    (loss, grads), (ref_loss, ref_grads) = step, ref
+    assert torch.equal(loss, ref_loss)
+    assert grads.keys() == ref_grads.keys()
+    for name in grads:
+        torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 0, msg = name)
+
+
+def test_kv_writer_layers_stay_checkpointed(monkeypatch):
+    """A kept store_full_length_kv layer hands its checkpointed readers K/V with a graph: a reader's reentrant
+    recompute then runs the earlier layers' backward inside its own ("backward through the graph a second time").
+    Counts, "max" and UNSLOTH_GC_KEEP_LAYERS never keep them."""
+    ns, found = _load()
+    assert "_stores_shared_kv" in found, "store_full_length_kv layers are not excluded"
+    ids = torch.randint(0, 128, (2, 24), generator = torch.Generator().manual_seed(1))
+    ref = _step(_gemma3n(), ids)
+
+    model = _gemma3n()
+    writers = [i for i, layer in enumerate(model.model.layers) if ns["_stores_shared_kv"](layer)]
+    assert writers == [2, 3]
+    # Unexcluded, 3 keeps [1, 3, 5]: writer 3 kept, its reader 4 checkpointed, and backward raises.
+    assert ns["skip_checkpointing"](model, 3) == [0, 1, 5]
+    _assert_same_step(_step(model, ids), ref)
+
+    model = _gemma3n()
+    assert ns["skip_checkpointing"](model, "max") == [0, 1, 4, 5]
+    assert _checkpointed(model) == [False, False, True, True, False, False]
+    _assert_same_step(_step(model, ids), ref)
+
+    model = _gemma3n()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "3")
+    assert ns["skip_checkpointing"](model, 0) == [0, 1, 5]
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
+def test_auto_never_keeps_kv_writer_layers():
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 24), generator = torch.Generator().manual_seed(1)).cuda()
+    model = _gemma3n(device = "cuda")
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    for _ in range(3):
+        _step(model, ids)
+    assert planner.kept == [0, 1, 4, 5]
+    assert _checkpointed(model) == [False, False, True, True, False, False]
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")

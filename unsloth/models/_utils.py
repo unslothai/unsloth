@@ -13225,6 +13225,13 @@ def _pipeline_stand_in(layer):
     return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
 
 
+def _stores_shared_kv(layer):
+    """A decoder layer whose attention stores K/V that later layers reuse (store_full_length_kv: Gemma 3n, Gemma 4).
+    Kept, it hands its checkpointed readers K/V with a graph, and a reader's reentrant recompute then runs the earlier
+    layers' backward inside its own: such a layer always stays checkpointed."""
+    return getattr(getattr(layer, "self_attn", None), "store_full_length_kv", False) is True
+
+
 def _fsdp2_sharded(model):
     try:
         from torch.distributed.fsdp import FSDPModule
@@ -13333,6 +13340,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
         if not eligible:
             return None
@@ -14001,6 +14009,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
 
     def _pp_step_rows(self):
@@ -14460,6 +14469,7 @@ def _mark_checkpoint_skips(model, layers):
         if i not in swapped
         and hasattr(layer, "gradient_checkpointing")
         and not _pipeline_stand_in(layer)
+        and not _stores_shared_kv(layer)
     ]
     if layers == "max":
         chosen = eligible
