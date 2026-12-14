@@ -2553,8 +2553,6 @@ def _fsdp2_export_active():
 
 
 def _refuse_peft_unload(model):
-    """PEFT merge_and_unload / unload drop the PeftModel that is the FSDP2 root: refused (peft_unload_guard),
-    except inside Unsloth's gathered merged exports."""
     from .peft_unload_guard import refuse_peft_unload
     refuse_peft_unload(
         model,

@@ -3883,8 +3883,6 @@ def _tp_export_active():
 
 
 def _refuse_peft_unload(model):
-    """PEFT merge_and_unload / unload drop the PeftModel that is the tensor parallel root (and its replica):
-    refused (peft_unload_guard), except on rank 0 inside Unsloth's gathered exports (tp_collective)."""
     from .peft_unload_guard import refuse_peft_unload
     refuse_peft_unload(
         model,
