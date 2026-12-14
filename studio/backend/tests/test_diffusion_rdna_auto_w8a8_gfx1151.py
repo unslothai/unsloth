@@ -167,3 +167,25 @@ def test_krea2_keeps_bf16_auto_on_gfx1151(monkeypatch, platform):
     _rocm(monkeypatch, platform = platform)
     assert tq.rdna_auto_w8a8_reason(_target(), "krea-2") is None
     assert tq.rdna_explicit_w8a8_reason(_target(), "krea-2") is not None
+
+
+def test_unseeded_klein_auto_keeps_bf16_at_load():
+    # Klein gets W8A8 under AUTO only from the hosted seed; without it (kill switch, refused or uncached file) the
+    # loader's runtime AUTO row must not quantise the dense shards at load
+    import ast
+    import inspect
+
+    import core.inference.diffusion as D
+
+    tree = ast.parse(inspect.getsource(D))
+    rows = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.IfExp)
+        and any(isinstance(t, ast.Name) and t.id == "rdna_auto_w8a8" for t in node.targets)
+    ]
+    assert len(rows) == 1
+    guard = ast.unparse(rows[0].test)
+    assert "pipeline_seed_scheme is None" in guard
+    assert "not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY" in guard

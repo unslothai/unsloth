@@ -656,6 +656,7 @@ from .diffusion_transformer_quant import (
     mark_source_precision,
     nvfp4_gated_base,
     native_int8_act,
+    RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
@@ -4954,8 +4955,6 @@ def _rocm_hosted_int8_route_reason(
         if auto:
             # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, and only for the
             # rows measured with that file on gfx1151 (the Qwen rows keep their own AUTO build).
-            from .diffusion_transformer_quant import RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
-
             if getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY:
                 return None
             if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
@@ -11836,6 +11835,8 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
+                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start (Krea-2).
+                    and getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     # Compiling tiers only; the fused W8A8 linear compiles regardless.
                     and (
