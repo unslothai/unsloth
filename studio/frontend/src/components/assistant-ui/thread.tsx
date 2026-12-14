@@ -7555,7 +7555,11 @@ const ComposerToolsMenu: FC<{
             ? t("chatComposer.enhanceNeedsText")
             : undefined
       }
-      onClose={() => setPlusMenuOpen(false)}
+      onClose={() => {
+        // Enter in its field is no menu pick, so the search text would be rewritten too.
+        search.restoreDraft();
+        setPlusMenuOpen(false);
+      }}
     />
   );
   // Adjustable "+" menu items: pinned ones render top level, the rest go under "More".

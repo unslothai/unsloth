@@ -411,18 +411,20 @@ export function usePlusMenuSearch(
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open, query, inputRef, rows, active, setActive]);
 
+  // The query stays until close: clearing it now would unmount the row mid-select.
+  const restoreDraft = useCallback(() => {
+    const before = base.current;
+    if (before === null || textRef.current === before) return;
+    flushSync(() => setTextRef.current(before));
+  }, []);
+
   // Capture runs before the item's onSelect, so the draft is restored first.
   useEffect(() => {
     if (!open) return;
-    const onPick = () => {
-      const before = base.current;
-      if (before === null || textRef.current === before) return;
-      // The query stays until close: clearing it now would unmount the row mid-select.
-      flushSync(() => setTextRef.current(before));
-    };
+    const onPick = restoreDraft;
     document.addEventListener(ITEM_SELECT, onPick, true);
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
-  }, [open]);
+  }, [open, restoreDraft]);
 
   // Rows remounting as the list refilters can take focus; it goes back to the composer.
   useLayoutEffect(() => {
@@ -492,7 +494,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, onKeyDown, reset, contentRef, contentProps };
+  return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
