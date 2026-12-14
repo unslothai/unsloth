@@ -78,7 +78,7 @@ test("a provider with no sandbox uses Unsloth's own tools", () => {
       hostedCodeExecutionForThisTurn: false,
       providerHostsCodeExecution: false,
     }),
-    { local: ["python", "terminal", "edit_file", "view_image"], hosted: [] },
+    { local: ["python", "terminal", "edit_file", "view_image", "present_file"], hosted: [] },
   );
 });
 

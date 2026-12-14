@@ -4,6 +4,8 @@
 export type SandboxFile = {
   name: string;
   size: number | null;
+  /** present_file only: the model's display name for the handover card. */
+  title?: string;
 };
 
 const FILES_MARKER = "\n__FILES__:";
@@ -24,10 +26,12 @@ export function editedSandboxReceiptPath(toolName: unknown, text: unknown): stri
  */
 export const MEDIA_CHAT_TOOLS: ReadonlySet<string> = new Set(["generate_image", "generate_video"]);
 
-/** The tools that emit the file envelope; edit_file only for a file it created. Nothing else's output is an envelope. */
+/** The tools that emit the file envelope; edit_file for a file it created, present_file for each
+ *  file it hands over, and the media tools for the file they rendered. Nothing else's output is an envelope. */
 export const SANDBOX_FILE_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "edit_file",
+  "present_file",
   ...MEDIA_CHAT_TOOLS,
 ]);
 
@@ -45,11 +49,13 @@ export const IMAGE_SENTINEL_TOOLS = new Set([
 
 function isSandboxFile(entry: unknown): entry is SandboxFile {
   if (typeof entry !== "object" || entry === null) return false;
-  const { name, size } = entry as { name?: unknown; size?: unknown };
+  const { name, size, title } = entry as { name?: unknown; size?: unknown; title?: unknown };
   return (
     typeof name === "string" &&
     name.length > 0 &&
-    (size === null || size === undefined || typeof size === "number")
+    (size === null || size === undefined || typeof size === "number") &&
+    // An optional title must still be a string; persisted content can carry anything.
+    (title === undefined || typeof title === "string")
   );
 }
 
@@ -105,6 +111,12 @@ export function isSandboxToolResult(
     // Persisted content can carry anything; a bad entry would take the whole chat view down.
     isSandboxFileList(v.files)
   );
+}
+
+/** The browser-tab key for a sandbox file, shared by the chip row and the handover cards so both
+ *  open the same tab for the same file. */
+export function sandboxFileOpenKey(sessionId: string, file: string): string {
+  return `sandbox:${sessionId}:${file}`;
 }
 
 /** Whether a sandbox tool call's card shows a created-files row. */

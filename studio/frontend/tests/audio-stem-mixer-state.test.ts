@@ -19,9 +19,8 @@ const {
   sanitizeFileNamePart,
   stemFileName,
   stemZipName,
-  uniqueStemNames,
-  zipStems,
 } = await import("../src/features/audio/components/stem-zip.ts");
+const { uniqueFileNames, zipBlobs } = await import("../src/lib/zip-blobs.ts");
 const { unzipSync, strFromU8 } = await import("fflate");
 
 type State = typeof INITIAL_STEM_MIXER_STATE;
@@ -176,13 +175,13 @@ test("audio downloads go through the native save boundary, never a raw anchor", 
 
 test("repeated names get a counter instead of overwriting", () => {
   assert.deepEqual(
-    uniqueStemNames(["a - X.wav", "a - X.wav", "A - x.wav", "b.wav"]),
+    uniqueFileNames(["a - X.wav", "a - X.wav", "A - x.wav", "b.wav"]),
     ["a - X.wav", "a - X (2).wav", "A - x (3).wav", "b.wav"],
   );
 });
 
-test("zipStems stores every file under its name", async () => {
-  const zip = await zipStems([
+test("zipBlobs stores every file under its name", async () => {
+  const zip = await zipBlobs([
     { name: "t - Vocals.wav", blob: new Blob(["vocals-bytes"]) },
     { name: "t - Vocals.wav", blob: new Blob(["second"]) },
     { name: "t - Drums.wav", blob: new Blob([new Uint8Array(0)]) },
@@ -199,13 +198,13 @@ test("zipStems stores every file under its name", async () => {
   assert.equal(files["t - Drums.wav"].length, 0);
 });
 
-test("zipStems loads each stem only when the archive reaches it", async () => {
+test("zipBlobs loads each stem only when the archive reaches it", async () => {
   const order: string[] = [];
   const lazy = (name: string, body: string) => async () => {
     order.push(name);
     return new Blob([body]);
   };
-  const zip = await zipStems([
+  const zip = await zipBlobs([
     { name: "a.wav", blob: lazy("a", "first") },
     { name: "b.wav", blob: lazy("b", "second") },
   ]);

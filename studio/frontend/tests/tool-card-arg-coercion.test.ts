@@ -153,6 +153,8 @@ const COERCED: ReadonlyArray<
   ],
   ["tool-fallback.tsx", "ToolFallbackTrigger", ["name"]],
   ["tool-ui-memory.tsx", "MemoryToolUI", ["scope", "value"]],
+  // Reads the persisted result wrapper, not text arguments; there is nothing to coerce.
+  ["tool-ui-present-file.tsx", "PresentFileToolUIImpl", []],
 ];
 
 const COERCION_CALL = /^toolArgText\(/;

@@ -189,7 +189,8 @@ _TOOL_CHOICE_NONE = (
 _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
-    "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    # One-shot tools (render_html, present_file) run at most once per response; the guard's noop.
+    "one_shot_repeat": "Unsloth did not run this call because the tool already ran earlier in this response.",
 }
 
 # Verbatim from the local loops: the last pass answers instead of asking for more.
