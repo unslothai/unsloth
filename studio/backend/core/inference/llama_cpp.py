@@ -10174,36 +10174,6 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
-_LLAMA_MOE_CPU_POOL_RE = re.compile(rb"LLAMA_MOE_CPU_POOL\x00")
-# A libllama that prefers the in-graph ClassLRU lookup gains 12-15% on a thin cache by itself; there the split path of
-# the CPU share (which needs the host lookup) lost 10.8% on the RTX 3060 above, so without the pool the share is left out.
-_LLAMA_MOE_PREFER_IN_GRAPH_RE = re.compile(rb"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00")
-
-
-def _moe_cpu_pool_wanted(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether a launch would run the CPU share on the pool: an inherited LLAMA_MOE_CPU_POOL decides as llama.cpp
-    reads it (atoi > 0), else UNSLOTH_MOE_CPU_POOL is not off."""
-    env = os.environ if env is None else env
-    if _LLAMA_MOE_CPU_POOL_ENV in env:
-        m = re.match(r"\s*[+-]?\d+", env.get(_LLAMA_MOE_CPU_POOL_ENV) or "")
-        return m is not None and int(m.group()) > 0
-    return _moe_switch(_MOE_CPU_POOL_ENV, env) != "off"
-
-
-def _llama_lib_thin_share_pays(binary: Optional[str]) -> bool:
-    """Whether the thin-cache CPU share pays with libllama beside ``binary``: it has the CPU expert pool and the
-    pool is not switched off, or it has no in-graph lookup to lose (an older build, or one that cannot be read)."""
-    if not binary:
-        return True
-    try:
-        lib_dir = _llama_lib_dir(binary)
-        if _moe_cpu_pool_wanted() and _lib_dir_matches(
-            lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_POOL_RE
-        ):
-            return True
-        return not _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_PREFER_IN_GRAPH_RE)
-    except Exception:  # noqa: BLE001 -- an unreadable lib dir keeps today's rule
-        return True
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -42002,7 +41972,7 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
-                    # Measured on NVIDIA CUDA only.
+                    # Keep the thin share even with in-graph lookup: dropping it cost 12-30% on 8 GB weak-link cards.
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
                         _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
@@ -42032,7 +42002,6 @@ class LlamaCppBackend:
                             )
                             is not None
                             and _moe_share < _thin_max
-                            and _llama_lib_thin_share_pays(binary)
                             # The link query last: only a priced thin cache pays for nvidia-smi.
                             and _thin_cache_takes_cpu_share(
                                 _moe_share,
