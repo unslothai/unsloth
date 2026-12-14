@@ -171,6 +171,7 @@ class McpStdioEncodeResponse(BaseModel):
 
 
 class McpServerProbeResult(BaseModel):
+    sign_in_required: bool = False
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None

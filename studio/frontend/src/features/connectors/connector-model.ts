@@ -100,6 +100,8 @@ export function buildConnectorGallery(
 export interface ConnectorProbe {
   ok: boolean;
   toolCount: number;
+  toolNames?: string[];
+  signInRequired?: boolean;
   error: string | null;
   checkedAt: number;
 }
@@ -115,6 +117,11 @@ export interface ConnectorStatus {
 }
 
 const SIGN_IN_REQUIRED = /sign in to this connector/i;
+
+export function probeRequiresSignIn(probe: ConnectorProbe): boolean {
+  // Older Studio backends only returned an error message.
+  return !probe.ok && (probe.signInRequired ?? SIGN_IN_REQUIRED.test(probe.error ?? ""));
+}
 
 export function connectorStatus(
   t: ReturnType<typeof useT>,
@@ -139,7 +146,7 @@ export function connectorStatus(
     }
     if (
       options.authState === "signed_out" ||
-      (probe && !probe.ok && SIGN_IN_REQUIRED.test(probe.error ?? ""))
+      (probe && probeRequiresSignIn(probe))
     ) {
       return {
         tone: "warn",
@@ -163,7 +170,7 @@ export function connectorStatus(
     return {
       tone: "ok",
       label: t("settings.connectors.connected"),
-      detail: toolsSummary(t, probe.toolCount, offToolCount(server, probe.toolCount)),
+      detail: toolsSummary(t, probe.toolCount, offToolCount(server, probe)),
     };
   }
   return {
@@ -172,8 +179,25 @@ export function connectorStatus(
   };
 }
 
-function offToolCount(server: McpServerConfig, total: number): number {
-  return Math.min(total, server.disabled_tools?.length ?? 0);
+function offToolCount(server: McpServerConfig, probe: ConnectorProbe): number {
+  const disabled = new Set(server.disabled_tools);
+  return probe.toolNames
+    ? probe.toolNames.filter((name) => disabled.has(name)).length
+    : Math.min(probe.toolCount, disabled.size);
+}
+
+export function setToolsEnabled(
+  disabled: ReadonlySet<string>,
+  tools: readonly { name: string }[],
+  enabled: boolean,
+): string[] {
+  // Listings vary across scopes and accounts. Keep choices for absent tools.
+  const next = new Set(disabled);
+  for (const { name } of tools) {
+    if (enabled) next.delete(name);
+    else next.add(name);
+  }
+  return [...next];
 }
 
 export function toolsSummary(t: ReturnType<typeof useT>, total: number, disabled: number): string {
@@ -237,7 +261,7 @@ export function connectorEdits(
     const headers = sameOrigin ? { ...server.headers } : {};
     if (replaced) delete headers[replaced];
     patch.headers = { ...headers, ...input.headers };
-  } else if (!server.use_oauth && input.auth !== "token" && previous.length) {
+  } else if (previous.length && (input.auth === "none" || (oauth && !server.use_oauth))) {
     patch.headers = null;
   }
   return patch;

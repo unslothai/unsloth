@@ -18,7 +18,7 @@ import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
 import { FieldRow, SubpageHeader } from "./connector-layout";
 import { ConnectorLogo } from "./connector-logo";
-import { type ConnectorStatus, serverHost, toolsSummary } from "./connector-model";
+import { type ConnectorStatus, serverHost, setToolsEnabled, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({
@@ -276,7 +276,7 @@ export function ConnectorDetail({
                 size="sm"
                 className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                 disabled={busy}
-                onClick={() => onToolsChange(allOff ? [] : tools.map((tool) => tool.name))}
+                onClick={() => onToolsChange(setToolsEnabled(disabled, tools, allOff))}
               >
                 {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
               </Button>
@@ -304,12 +304,7 @@ export function ConnectorDetail({
                   tool={tool}
                   enabled={!disabled.has(tool.name)}
                   disabled={busy}
-                  onChange={(on) => {
-                    const next = new Set(disabled);
-                    if (on) next.delete(tool.name);
-                    else next.add(tool.name);
-                    onToolsChange([...next]);
-                  }}
+                  onChange={(on) => onToolsChange(setToolsEnabled(disabled, [tool], on))}
                 />
               ))}
             </div>

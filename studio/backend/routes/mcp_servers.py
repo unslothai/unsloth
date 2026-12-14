@@ -32,6 +32,7 @@ from auth.authentication import (
 )
 from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
+    MCP_RESOURCE_TOOL,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
     McpAccessRefused,
@@ -709,6 +710,21 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
     return changes
 
 
+async def _retire_oauth_grant(server: dict) -> None:
+    storage = oauth_storage_kwargs(server)
+    # Legacy FastMCP credentials are shared by all legacy rows at the same
+    # URL (trailing slashes ignored) within this Studio account.
+    if not storage and any(
+        row["id"] != server["id"]
+        and row.get("use_oauth")
+        and row.get("oauth_flow") != OAUTH_FLOW_WEB
+        and row["url"].rstrip("/") == server["url"].rstrip("/")
+        for row in mcp_servers_db.list_servers()
+    ):
+        return
+    await clear_oauth_tokens_async(server["url"], **storage)
+
+
 @router.put("/{server_id}", response_model = McpServerResponse)
 @serialize_mcp_server_mutation
 async def update_mcp_server(
@@ -786,7 +802,7 @@ async def update_mcp_server(
             for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host", "oauth_flow")
         )
     ):
-        await clear_oauth_tokens_async(old["url"], **oauth_storage_kwargs(old))
+        await _retire_oauth_grant(old)
         changes["oauth_session"] = None
         # That await hands the loop to other requests.
         current = mcp_servers_db.get_server(server_id)
@@ -830,7 +846,7 @@ async def delete_mcp_server(
         require_ui_session_for_local_commands(via_api_key)
     mcp_connectors.cancel_server_flows(server_id)
     if old.get("use_oauth"):
-        await clear_oauth_tokens_async(old["url"], **oauth_storage_kwargs(old))
+        await _retire_oauth_grant(old)
     mcp_servers_db.delete_server(server_id)
     invalidate_tool_cache(server_id)
     await asyncio.to_thread(close_mcp_sessions, old["url"], parse_server_headers(old))
@@ -856,8 +872,9 @@ def list_mcp_server_tools(
     server_id: str,
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
+    permissions: bool = False,
 ):
-    """Cached tool names and input schemas, for choosing an image input mapping."""
+    """Image mappings use model tools. Permissions also cover app tools and resources."""
     server = mcp_servers_db.get_server(server_id)
     if not server:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
@@ -866,8 +883,7 @@ def list_mcp_server_tools(
     tools = get_cached_tools(server_id)
     if tools is None:
         raise HTTPException(status_code = 409, detail = "Refresh this server's tools first")
-    # App-only tools never reach the model, so a mapping on one could never be used.
-    return [
+    listed = [
         {
             "name": tool["name"],
             "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
@@ -876,8 +892,13 @@ def list_mcp_server_tools(
         for tool in tools
         if isinstance(tool, dict)
         and isinstance(tool.get("name"), str)
-        and tool_visible_to(tool, "model")
+        and (tool_visible_to(tool, "model") or (permissions and tool_visible_to(tool, "app")))
     ]
+    if permissions and getattr(tools, "resources", None):
+        # Permissions are keyed by name, even if an app-only tool shares that name.
+        if not any(tool["name"] == MCP_RESOURCE_TOOL for tool in listed):
+            listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True})
+    return listed
 
 
 @router.post("/{server_id}/refresh", response_model = McpServerProbeResult)
@@ -914,7 +935,9 @@ async def refresh_mcp_server_tools(
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
         if (needs_sign_in := sign_in_required(exc)) is not None:
             logger.info("mcp_servers.refresh_needs_sign_in", server_id = server_id)
-            return McpServerProbeResult(ok = False, error = str(needs_sign_in))
+            return McpServerProbeResult(
+                ok = False, error = str(needs_sign_in), sign_in_required = True
+            )
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
@@ -1047,7 +1070,9 @@ async def test_mcp_server(
             )
     except Exception as exc:  # noqa: BLE001
         if (needs_sign_in := sign_in_required(exc)) is not None:
-            return McpServerProbeResult(ok = False, error = str(needs_sign_in))
+            return McpServerProbeResult(
+                ok = False, error = str(needs_sign_in), sign_in_required = True
+            )
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
@@ -1319,7 +1344,7 @@ async def replace_google_client(
         mcp_connectors.cancel_server_flows(row["id"])
         invalidate_tool_cache(row["id"])
     for row in rows:
-        await clear_oauth_tokens_async(row["url"], **oauth_storage_kwargs(row))
+        await _retire_oauth_grant(row)
 
 
 @router.get("/auth-state", response_model = list[McpAuthState])
@@ -1374,7 +1399,11 @@ async def start_oauth_sign_in(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     flow = await mcp_connectors.start_sign_in(
-        server, redirect_uri, fresh = payload.fresh, on_connected = _on_signed_in
+        server,
+        redirect_uri,
+        fresh = payload.fresh,
+        on_connected = _on_signed_in,
+        retire_grant = _retire_oauth_grant,
     )
     return flow.public()
 
@@ -1405,7 +1434,7 @@ async def sign_out_mcp_server(
     server = _oauth_row_or_404(server_id)
     mcp_connectors.cancel_server_flows(server_id)
     mcp_servers_db.update_server(server_id, {"oauth_session": None, "oauth_flow": OAUTH_FLOW_WEB})
-    await clear_oauth_tokens_async(server["url"], **oauth_storage_kwargs(server))
+    await _retire_oauth_grant(server)
     invalidate_tool_cache(server_id)
     await asyncio.to_thread(close_mcp_sessions, server["url"], parse_server_headers(server))
     return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)

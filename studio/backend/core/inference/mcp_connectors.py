@@ -734,12 +734,11 @@ def complete_callback(flow: SignInFlow, params: dict[str, str]) -> None:
 
 
 async def start_sign_in(
-    server: dict, redirect_uri: str, *, fresh: bool, on_connected
+    server: dict, redirect_uri: str, *, fresh: bool, on_connected, retire_grant
 ) -> SignInFlow:
     from core.inference.mcp_client import (
         clear_oauth_tokens_async,
         oauth_client_kwargs,
-        oauth_storage_kwargs,
         sign_in_required,
     )
     from utils.utils import safe_curated_detail
@@ -790,8 +789,8 @@ async def start_sign_in(
             flow.url_ready.set()
             if flow.status != "connected":
                 await clear_oauth_tokens_async(server["url"], oauth_session = oauth["oauth_session"])
-            elif server.get("oauth_session"):
-                await clear_oauth_tokens_async(server["url"], **oauth_storage_kwargs(server))
+            else:
+                await retire_grant(server)
 
     flow.task = asyncio.create_task(run())
     try:

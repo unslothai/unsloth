@@ -32,6 +32,7 @@ TABS = [
     "personalization",
     "voice",
     "connections",
+    "connectors",
     "library",
     "knowledge",
     "import-export",

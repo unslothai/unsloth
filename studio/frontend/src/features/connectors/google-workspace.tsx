@@ -229,7 +229,7 @@ export function GoogleWorkspace({
                     title={t("settings.connectors.consent")}
                     link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/branding" }}
                   >
-                    Unsloth Studio · Google Auth Platform → Audience
+                    Unsloth · Google Auth Platform → Audience
                   </Step>
                   <Step
                     n={4}

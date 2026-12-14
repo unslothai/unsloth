@@ -732,7 +732,8 @@ def test_google_anonymous_tool_catalog_respects_granted_scope(studio, monkeypatc
     assert not mcp_client.tool_enabled({**server, "disabled_tools_json": json.dumps([allowed])}, allowed)
 
 
-def test_scope_denial_keeps_the_saved_web_login(studio):
+@pytest.mark.parametrize("status", [403, 429])
+def test_scope_denial_or_rate_limit_keeps_the_saved_web_login(studio, status):
     from mcp.client.auth import oauth2
     from mcp.shared.auth import OAuthToken
 
@@ -748,12 +749,15 @@ def test_scope_denial_keeps_the_saved_web_login(studio):
         request = http.Request("POST", row.url)
         flow = auth.async_auth_flow(request)
         assert await anext(flow) is request
-        denied = http.Response(
-            403, request = request, headers = {"WWW-Authenticate": 'Bearer error="insufficient_scope"'}
-        )
+        catalog = mcp_client.McpToolList([{"name": "read"}])
+        catalog.oauth_session = kwargs["oauth_session"]
+        mcp_client.cache_tools(row.id, catalog)
+        headers = {"WWW-Authenticate": 'Bearer error="insufficient_scope"'} if status == 403 else {}
+        denied = http.Response(status, request = request, headers = headers)
         with pytest.raises(StopAsyncIteration):
             await flow.asend(denied)
         assert await mcp_client.oauth_sign_in_state(row.url, **kwargs) == "signed_in"
+        assert mcp_client.get_cached_tools(row.id) is catalog
 
     asyncio.run(exercise())
 
@@ -993,3 +997,212 @@ def test_google_approval_declines_unsupported_forms_edits_and_cancellation(studi
         assert (await handler("test", None, _google_form(), None)).action == "decline"
 
     asyncio.run(exercise())
+
+
+def test_switch_then_delete_retires_the_only_legacy_grant(studio, oauth_server):
+    """The final user of the old URL-keyed grant has migrated to a web session."""
+    from core.inference import tools
+
+    url = f"{oauth_server}/mcp"
+    config = McpServerCreate(display_name = "Legacy", url = url, use_oauth = True)
+
+    async def run():
+        row = await routes.create_mcp_server(config, current_subject = "u")
+        assert row.oauth_flow is None
+
+        # Use the local consent page instead of launching a system browser.
+        # Omitting oauth_session writes to the pre-connectors URL-keyed store.
+        flow = mcp_connectors.SignInFlow(row.id, CALLBACK, row.display_name)
+        listing = asyncio.create_task(
+            mcp_client.list_tools_async(url = url, use_oauth = True, oauth_web = flow, timeout = 30)
+        )
+        await asyncio.wait_for(flow.url_ready.wait(), timeout = 15)
+        answer = await asyncio.to_thread(_approve, flow.authorization_url, oauth_server)
+        mcp_connectors.complete_callback(flow, answer)
+        await listing
+
+        async def identity():
+            return await asyncio.to_thread(
+                tools.execute_tool, f"mcp__{row.id}__whoami", {}, timeout = 15
+            )
+
+        original = await identity()
+        assert "test-user" in original
+        declined = await _sign_in(row.id, oauth_server, allow = False)
+        assert declined.status == "failed"
+        assert await identity() == original
+        switched = await _sign_in(row.id, oauth_server)
+        assert switched.status == "connected"
+        current = await identity()
+        assert "test-user" in current and current != original
+        await routes.sign_out_mcp_server(row.id, current_subject = "u")
+        await routes.delete_mcp_server(row.id, current_subject = "u")
+        recreated = await routes.create_mcp_server(config, current_subject = "u")
+        states = await routes.list_auth_state(current_subject = "u")
+        assert {s.server_id: s.state for s in states} == {recreated.id: "signed_out"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("web", [False, True])
+@pytest.mark.parametrize("public", [False, True])
+def test_refresh_preserves_negotiated_registration(studio, web, public):
+    """Restore both public clients and providers that require the issued secret."""
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
+
+    url = "https://example.test/mcp"
+    options = dict(oauth_flow = "web", oauth_session = "demo") if web else {}
+
+    async def run():
+        auth = mcp_client._oauth(url, **options)
+        auth.context.oauth_metadata = OAuthMetadata(
+            issuer = "https://example.test",
+            authorization_endpoint = "https://example.test/authorize",
+            token_endpoint = "https://example.test/token",
+            token_endpoint_auth_methods_supported = (
+                ["none", "client_secret_post"] if public else ["client_secret_basic"]
+            ),
+        )
+        info = OAuthClientInformationFull(
+            client_id = "test-client",
+            client_secret = "fixture-secret",
+            redirect_uris = [CALLBACK],
+            token_endpoint_auth_method = "none",
+        )
+        await auth.token_storage_adapter.set_client_info(info)
+        await auth.token_storage_adapter.set_tokens(
+            OAuthToken(access_token = "test-access", refresh_token = "test-refresh", expires_in = 1)
+        )
+        expected = "none" if public else "client_secret_basic"
+        assert info.token_endpoint_auth_method == expected
+        # Construct the refresh request without sending it.
+        restored = mcp_client._oauth(url, **options)
+        await restored._initialize()
+        request = await restored._refresh_token()
+        assert ("Authorization" in request.headers) == (not public)
+        assert restored.context.client_info.token_endpoint_auth_method == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("trigger", ["check_connection", "chat_call"])
+def test_known_revocation_removes_tools_from_chat(studio, oauth_server, trigger):
+    from core.inference import tools
+
+    server_id = _create(f"{oauth_server}/mcp")
+    flow = asyncio.run(_sign_in(server_id, oauth_server))
+    assert flow.status == "connected"
+    prefix = f"mcp__{server_id}__"
+
+    def advertised():
+        return [
+            spec["function"]["name"]
+            for spec in asyncio.run(tools.get_enabled_mcp_tools())
+            if spec["function"]["name"].startswith(prefix)
+        ]
+
+    assert prefix + "whoami" in advertised()
+    httpx.post(f"{oauth_server}/admin/revoke", timeout = 10).raise_for_status()
+    if trigger == "check_connection":
+        result = asyncio.run(routes.refresh_mcp_server_tools(server_id, current_subject = "u"))
+        assert not result.ok and result.sign_in_required and "Sign in" in result.error
+    else:
+        result = tools.execute_tool(prefix + "whoami", {}, timeout = 15)
+        assert "Sign in" in result
+    states = asyncio.run(routes.list_auth_state(current_subject = "u"))
+    assert {s.server_id: s.state for s in states} == {server_id: "signed_out"}
+    assert advertised() == []
+
+
+def test_migration_preserves_a_shared_legacy_grant_until_last_row_leaves(studio, oauth_server):
+    from mcp.shared.auth import OAuthToken
+
+    async def run():
+        url = f"{oauth_server}/mcp"
+        first, second = [
+            await routes.create_mcp_server(
+                McpServerCreate(display_name = name, url = address, use_oauth = True),
+                current_subject = "u",
+            )
+            for name, address in (("First", url), ("Second", url + "/"))
+        ]
+        await mcp_client._oauth(url).token_storage_adapter.set_tokens(
+            OAuthToken(access_token = "shared", expires_in = 3600)
+        )
+        assert (await _sign_in(first.id, oauth_server)).status == "connected"
+        assert await mcp_client.oauth_sign_in_state(second.url) == "signed_in"
+        await routes.delete_mcp_server(second.id, current_subject = "u")
+        assert await mcp_client.oauth_sign_in_state(url) == "signed_out"
+        assert (await routes.list_auth_state(current_subject = "u"))[0].state == "signed_in"
+
+    asyncio.run(run())
+
+
+def test_late_revocation_cannot_remove_a_new_session_catalog(studio):
+    tools = mcp_client.McpToolList([{"name": "new"}])
+    tools.oauth_session = "new"
+    mcp_client.cache_tools("server", tools)
+    mcp_client._invalidate_oauth_catalog("server", "previous")
+    assert mcp_client.get_cached_tools("server") is tools
+    mcp_client._invalidate_oauth_catalog("server", "new")
+    assert mcp_client.get_cached_tools("server") is None
+
+
+def test_permission_inventory_includes_app_tools_and_resource_reader(studio):
+    from core.inference import tools
+
+    server_id = _create("https://example.test/mcp")
+    listed = mcp_client.McpToolList(
+        [
+            {"name": "public"},
+            {"name": "app", "meta": {"ui": {"visibility": ["app"]}}},
+        ]
+    )
+    listed.resources = [{"uri": "file:///example"}]
+    mcp_client.cache_tools(server_id, listed)
+
+    def names(permissions = False):
+        return [
+            tool["name"]
+            for tool in routes.list_mcp_server_tools(
+                server_id, current_subject = "u", permissions = permissions
+            )
+        ]
+
+    assert names() == ["public"]
+    inventory = names(True)
+    assert inventory == ["public", "app", "read_resource"]
+    asyncio.run(
+        routes.update_mcp_server(
+            server_id, McpServerUpdate(disabled_tools = inventory), current_subject = "u"
+        )
+    )
+    assert names(True) == inventory
+    row = mcp_servers_db.get_server(server_id)
+    assert not mcp_client.tool_enabled(row, "app")
+    assert not tools._mcp_specs_for_server(row, tools._catalog_tools(row))
+    listed.append({"name": "read_resource"})
+    assert names(True) == inventory
+
+
+def test_resource_discovery_must_not_republish_a_revoked_catalog(studio):
+    class Client:
+        async def list_resources_mcp(self, cursor):
+            raise mcp_client.McpSignInRequired()
+
+    with pytest.raises(mcp_client.McpSignInRequired):
+        asyncio.run(mcp_client._list_resources(Client(), mcp_client.McpToolList()))
+
+
+def test_missing_google_grant_invalidates_only_the_saved_session(studio):
+    row = _google_row()
+    kwargs = mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
+    catalog = mcp_client.McpToolList([{"name": "read"}])
+    catalog.oauth_session = kwargs["oauth_session"]
+    mcp_client.cache_tools(row.id, catalog)
+    with pytest.raises(mcp_client.McpSignInRequired):
+        asyncio.run(mcp_client._granted_tools(row.url, {**kwargs, "oauth_isolated": True}))
+    assert mcp_client.get_cached_tools(row.id) is catalog
+    with pytest.raises(mcp_client.McpSignInRequired):
+        asyncio.run(mcp_client._granted_tools(row.url, kwargs))
+    assert mcp_client.get_cached_tools(row.id) is None

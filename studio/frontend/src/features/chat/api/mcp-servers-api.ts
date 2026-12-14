@@ -42,6 +42,7 @@ export interface McpServerConfig {
 }
 
 export interface McpServerProbeResult {
+  sign_in_required?: boolean;
   ok: boolean;
   tool_count: number;
   error: string | null;
@@ -325,8 +326,9 @@ export interface McpServerToolInfo {
 
 export function listMcpServerTools(
   serverId: string,
+  options: { permissions?: boolean } = {},
 ): Promise<McpServerToolInfo[]> {
-  return mcpRequest(`/${serverId}/tools`);
+  return mcpRequest(`/${serverId}/tools${options.permissions ? "?permissions=true" : ""}`);
 }
 
 export interface ResearchMcpTool {

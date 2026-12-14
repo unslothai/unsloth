@@ -58,6 +58,7 @@ import {
   connectorEdits,
   connectorStatus,
   isRemoteServer,
+  probeRequiresSignIn,
   serverHost,
   tokenHeaders,
 } from "./connector-model";
@@ -88,6 +89,38 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function setFlag(
+  setter: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  id: string,
+  on: boolean,
+) {
+  setter((current) => {
+    const next = new Set(current);
+    if (on) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+}
+
+// Checks and tool listings can finish out of order or after an account switch.
+function useConnectorRequests() {
+  const requests = useRef(new Map<string, symbol>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+
+  const clear = useCallback((id: string) => {
+    if (requests.current.delete(id)) setFlag(setPending, id, false);
+  }, []);
+
+  const begin = useCallback((id: string) => {
+    const token = Symbol();
+    requests.current.set(id, token);
+    setFlag(setPending, id, true);
+    return () => requests.current.get(id) === token;
+  }, []);
+
+  return { pending, begin, clear };
+}
+
 export function ConnectorsPage() {
   const t = useT();
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
@@ -96,14 +129,14 @@ export function ConnectorsPage() {
   const [loaded, setLoaded] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [probes, setProbes] = useState<Record<string, ConnectorProbe>>(freshProbes);
-  const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set());
+  const { pending: checking, begin: beginCheck, clear: clearCheck } = useConnectorRequests();
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [view, setView] = useState<View>({ kind: "list" });
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
-  const [toolsLoading, setToolsLoading] = useState<ReadonlySet<string>>(() => new Set());
+  const { pending: toolsLoading, begin: beginListing, clear: clearListing } = useConnectorRequests();
   const [toolsError, setToolsError] = useState<Record<string, string>>({});
   const newServers = useRef(new Map<string, string>());
   const autoChecked = useRef(new Set<string>());
@@ -166,22 +199,10 @@ export function ConnectorsPage() {
     return ids;
   }, [listed, entryFor]);
 
-  const setFlag = (
-    setter: Dispatch<SetStateAction<ReadonlySet<string>>>,
-    id: string,
-    on: boolean,
-  ) =>
-    setter((current) => {
-      const next = new Set(current);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-
   const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
+    if (!mounted.current) return;
     if (probe) probeCache.set(serverId, probe);
     else probeCache.delete(serverId);
-    if (!mounted.current) return;
     setProbes((current) => {
       const next = { ...current };
       if (probe) next[serverId] = probe;
@@ -190,49 +211,85 @@ export function ConnectorsPage() {
     });
   }, []);
 
+  const resetConnection = useCallback((serverId: string) => {
+    clearCheck(serverId);
+    clearListing(serverId);
+    recordProbe(serverId, null);
+    setTools((current) => {
+      const next = { ...current };
+      delete next[serverId];
+      return next;
+    });
+    setToolsError((current) => {
+      const next = { ...current };
+      delete next[serverId];
+      return next;
+    });
+  }, [clearCheck, clearListing, recordProbe]);
+
   const loadTools = useCallback(async (serverId: string) => {
-    setFlag(setToolsLoading, serverId, true);
+    const currentRequest = beginListing(serverId);
     try {
-      const list = await listMcpServerTools(serverId);
-      if (mounted.current) setTools((current) => ({ ...current, [serverId]: list }));
+      const list = await listMcpServerTools(serverId, { permissions: true });
+      if (!mounted.current || !currentRequest()) return;
+      setTools((current) => ({ ...current, [serverId]: list }));
+      const probe = probeCache.get(serverId);
+      if (probe?.ok) {
+        recordProbe(serverId, {
+          ...probe,
+          toolCount: list.length,
+          toolNames: list.map((tool) => tool.name),
+        });
+      }
     } catch (error) {
-      if (!mounted.current) return;
+      if (!mounted.current || !currentRequest()) return;
       setTools((current) => ({ ...current, [serverId]: null }));
       setToolsError((current) => ({ ...current, [serverId]: errorText(error) }));
     } finally {
-      if (mounted.current) setFlag(setToolsLoading, serverId, false);
+      if (mounted.current && currentRequest()) clearListing(serverId);
     }
-  }, []);
+  }, [beginListing, clearListing, recordProbe]);
 
   const check = useCallback(
     async (server: McpServerConfig, { quiet = false } = {}) => {
-      setFlag(setChecking, server.id, true);
+      const currentRequest = beginCheck(server.id);
       try {
         const result = await refreshMcpServerTools(server.id);
-        recordProbe(server.id, {
+        if (!mounted.current || !currentRequest()) return;
+        const probe = {
           ok: result.ok,
           toolCount: result.tool_count,
           error: result.error,
+          signInRequired: result.sign_in_required,
           checkedAt: Date.now(),
-        });
-        if (result.ok) void loadTools(server.id);
+        };
+        if (server.use_oauth && probeRequiresSignIn(probe)) {
+          resetConnection(server.id);
+          setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
+          void reload();
+        } else {
+          recordProbe(server.id, probe);
+          if (result.ok) void loadTools(server.id);
+        }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
             description: result.error ?? undefined,
           });
         }
       } catch (error) {
+        if (!mounted.current || !currentRequest()) return;
         recordProbe(server.id, {
           ok: false,
           toolCount: 0,
           error: errorText(error),
+          signInRequired: false,
           checkedAt: Date.now(),
         });
       } finally {
-        if (mounted.current) setFlag(setChecking, server.id, false);
+        if (mounted.current && currentRequest()) clearCheck(server.id);
       }
     },
-    [loadTools, recordProbe, t],
+    [beginCheck, clearCheck, loadTools, recordProbe, reload, resetConnection, t],
   );
 
   const onSignInFinished = useCallback(
@@ -241,6 +298,7 @@ export function ConnectorsPage() {
       const initialRevision = serverId && newServers.current.get(serverId);
       if (serverId) newServers.current.delete(serverId);
       if (result.ok && serverId) {
+        resetConnection(serverId);
         recordProbe(serverId, {
           ok: true,
           toolCount: result.toolCount ?? 0,
@@ -268,7 +326,7 @@ export function ConnectorsPage() {
       if (mounted.current) setConnectError(result.error);
       if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
-    [loadTools, recordProbe, reload, t],
+    [loadTools, recordProbe, reload, resetConnection, t],
   );
 
   const signIn = useConnectorSignIn((result) => void onSignInFinished(result));
@@ -347,8 +405,7 @@ export function ConnectorsPage() {
   async function signOut(server: McpServerConfig) {
     await withBusy(server.id, async () => {
       applyServer(await signOutConnector(server.id));
-      recordProbe(server.id, null);
-      setTools((current) => ({ ...current, [server.id]: null }));
+      resetConnection(server.id);
       setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
       toast.success(`${server.display_name} · ${t("settings.connectors.signedOut")}`);
     });
@@ -358,7 +415,7 @@ export function ConnectorsPage() {
     await withBusy(server.id, async () => {
       if (signIn.states[server.id]) await signIn.cancel(server.id);
       await deleteMcpServer(server.id);
-      recordProbe(server.id, null);
+      resetConnection(server.id);
       setServers((current) => current.filter((row) => row.id !== server.id));
       if (view.kind === "detail" && view.serverId === server.id) setView({ kind: "list" });
     });
@@ -405,12 +462,7 @@ export function ConnectorsPage() {
         }
         const updated = await updateMcpServer(editing.id, edits);
         applyServer(updated);
-        recordProbe(updated.id, null);
-        setTools((current) => {
-          const next = { ...current };
-          delete next[updated.id];
-          return next;
-        });
+        resetConnection(updated.id);
         return updated;
       };
       const signInChanged =
@@ -559,8 +611,7 @@ export function ConnectorsPage() {
               await replaceGoogleClient(previous, clientId, secret);
               for (const server of byEntry.values()) {
                 if (server.oauth_client_id !== previous) continue;
-                recordProbe(server.id, null);
-                setTools((current) => ({ ...current, [server.id]: null }));
+                resetConnection(server.id);
               }
               await reload();
               return true;
@@ -637,7 +688,7 @@ export function ConnectorsPage() {
             entry={entry}
             status={statusFor(server)}
             authState={authState[server.id]}
-            tools={tools[server.id] ?? null}
+            tools={server.use_oauth && authState[server.id] !== "signed_in" ? null : tools[server.id] ?? null}
             toolsLoading={toolsLoading.has(server.id)}
             toolsError={toolsError[server.id] ?? null}
             busy={busyIds.has(server.id)}

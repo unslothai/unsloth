@@ -250,7 +250,17 @@ export function ConnectorConnect({
                   <p className="mt-1 text-xs text-destructive">http://… · https://…</p>
                 ) : null}
               </FieldRow>
-              <FieldRow id="connector-auth" label={t("settings.connectors.signIn")} description={advancedHeaders ? t("shell.commandPalette.manageMcpServers") : undefined}>
+              <FieldRow
+                id="connector-auth"
+                label={t("settings.connectors.signIn")}
+                description={
+                  advancedHeaders
+                    ? t("shell.commandPalette.manageMcpServers")
+                    : values.auth === "none" && editingHeader
+                      ? `${t("common.delete")} ${t("settings.connectors.header")} · ${editingHeader[0]}`
+                      : undefined
+                }
+              >
                 <Select disabled={advancedHeaders} value={values.auth} onValueChange={(value) => set({ auth: value as CustomAuth })}>
                   <SelectTrigger id="connector-auth" className="h-9 w-full text-sm">
                     <SelectValue />

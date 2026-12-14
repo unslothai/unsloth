@@ -15,6 +15,8 @@ import {
   googleWorkspaceMatches,
   isRemoteServer,
   isSafeAuthorizationUrl,
+  probeRequiresSignIn,
+  setToolsEnabled,
   tokenHeaders,
   toolsSummary,
 } from "../src/features/connectors/connector-model.ts";
@@ -183,4 +185,36 @@ test("moving to another origin never copies old credentials", () => {
   assert.deepEqual(connectorEdits(old, {
     catalog: false, name: old.display_name, url, auth: "token", clientId: null, headers,
   }), { url, headers });
+});
+
+test("bulk tool changes preserve choices outside the current listing", () => {
+  const hidden = new Set(["delete_project"]);
+  const visible = [{ name: "whoami" }, { name: "list_issues" }];
+  const off = setToolsEnabled(hidden, visible, false);
+  assert.deepEqual(off, ["delete_project", "whoami", "list_issues"]);
+  assert.deepEqual(setToolsEnabled(new Set(off), visible, true), ["delete_project"]);
+  assert.deepEqual([...hidden], ["delete_project"]);
+  const status = connectorStatus(t, server({ disabled_tools: ["delete_project"] }), {
+    authState: "signed_in",
+    probe: {
+      ok: true, toolCount: 2, toolNames: visible.map((tool) => tool.name), error: null, checkedAt: 1,
+    },
+  });
+  assert.equal(status.detail, "2 of 2 on");
+});
+
+test("explicit sign-in state takes precedence over provider error text", () => {
+  const probe = { ok: false, toolCount: 0, error: "Access revoked", checkedAt: 1 };
+  assert.equal(probeRequiresSignIn({ ...probe, signInRequired: true }), true);
+  assert.equal(probeRequiresSignIn({
+    ...probe, error: "Sign in to this connector", signInRequired: false,
+  }), false);
+  assert.equal(probeRequiresSignIn({ ...probe, error: "Rate limited" }), false);
+});
+
+test("choosing None clears a custom OAuth header while a rename keeps it", () => {
+  const old = server({ headers: { "X-Api-Key": "old" } });
+  const input = { catalog: false, name: old.display_name, url: old.url, clientId: null };
+  assert.deepEqual(connectorEdits(old, { ...input, auth: "none" }), { useOauth: false, headers: null });
+  assert.deepEqual(connectorEdits(old, { ...input, name: "Other", auth: "oauth" }), { displayName: "Other" });
 });
