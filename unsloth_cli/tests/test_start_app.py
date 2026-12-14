@@ -1302,7 +1302,7 @@ def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_de
 
 
 def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_desktop):
-    start._claude_desktop.connect(BASE, "stale", "old", key_id = 3, owner = {"pid": 0, "started": 0})
+    start._claude_desktop.connect(BASE, "stale", "old", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0})
 
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
 
