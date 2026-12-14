@@ -37,7 +37,6 @@ interface ScheduledTasksState {
   tasks: ScheduledTask[];
   /** The server's clock less this browser's, as of the last refresh. */
   serverOffset: number;
-  /** null when it can; undefined before the first list. */
   computerUseUnavailable: string | null | undefined;
   computerUseUnavailableCode: ScheduledTaskList["computerUseUnavailableCode"];
   status: "idle" | "loading" | "ready" | "error";

@@ -3825,6 +3825,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if hasattr(self, 'accelerator'):\n"
             "    from unsloth.models._utils import _unsloth_forced_float32_grad_scaler\n"
             "    _unsloth_forced_float32_grad_scaler(self, model)\n"
+            "    from unsloth.models._utils import _unsloth_fp16_amp_init_scale\n"
+            "    _unsloth_fp16_amp_init_scale(self)\n"
             "    scaler = self.accelerator.scaler\n"
             "    current_model = model\n"
             "    while hasattr(current_model, 'model'):\n"
@@ -4094,6 +4096,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    num_train_epochs = 3.0  # Default to 3 epochs if None, max_steps will override\n"
         )
         extra_args += num_train_epochs_check
+
+    if "max_steps" in call_args:
+        extra_args += "if max_steps is None: max_steps = -1\n"
 
     if "max_seq_length" not in call_args and "max_length" in call_args:
         max_seq_length_pre = """max_seq_length : Optional[int] = field(

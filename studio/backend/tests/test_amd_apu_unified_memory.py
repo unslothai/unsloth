@@ -23,16 +23,17 @@ def _no_inherited_gpu_mask(monkeypatch):
         monkeypatch.delenv(_m, raising = False)
 
 
-# Taken before the autouse pin replaces it, so the reader itself stays testable.
+# Taken before the autouse pin replaces them, so the readers themselves stay testable.
 _REAL_CARVE_OUT_READER = LlamaCppBackend._windows_apu_carve_out_free_mib
+_REAL_LINUX_CARVE_OUT_READER = LlamaCppBackend._linux_apu_carve_out_free_mib
 
 
 @pytest.fixture(autouse = True)
 def _no_host_carve_out(monkeypatch):
-    """Pin the carve-out: on a Windows runner the real registry and WDDM counters would move the cap."""
-    monkeypatch.setattr(
-        LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(lambda: None)
-    )
+    """Pin the carve-out: on a Windows runner the registry and WDDM counters, and on a Linux APU
+    runner amdgpu sysfs, would move the cap."""
+    for reader in ("_windows_apu_carve_out_free_mib", "_linux_apu_carve_out_free_mib"):
+        monkeypatch.setattr(LlamaCppBackend, reader, staticmethod(lambda: None))
 
 
 def _fake_torch(
@@ -302,6 +303,144 @@ class TestTheApuBudgetIsCappedByHostRam:
 
     def test_a_discrete_card_is_never_capped(self, monkeypatch):
         assert self._probe(monkeypatch, "gfx1100", 100_000, 12_000) == [(0, 100_000, 100_000)]
+
+
+class TestALinuxCarveOutIsCountedAboveHostRam:
+    """A Linux BIOS carve-out is not in MemAvailable, yet HIP allocates from it; the cap must add it
+    back or a 32 GB RAM / 96 GB VRAM Strix Halo is sized at its RAM."""
+
+    @staticmethod
+    def _probe(monkeypatch, hip_free_mib, avail_mib, carve_out_free_mib):
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_apu_carve_out_free_mib",
+            staticmethod(lambda: carve_out_free_mib),
+        )
+        return TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", hip_free_mib, avail_mib
+        )
+
+    def test_a_96_gib_carve_out_is_usable(self, monkeypatch):
+        # 32/96 split: HIP sees ~95 GiB, the OS has ~28 GiB available.
+        assert self._probe(monkeypatch, 97_280, 28_672, 98_304) == [(0, 97_280 - 1024, 0)]
+
+    def test_a_512_mib_carve_out_is_unchanged(self, monkeypatch):
+        # Measured on a DevLab gfx1151 (512 MiB carve-out, 100 GiB GTT): Studio counted 99 GiB.
+        assert self._probe(monkeypatch, 102_400, 124_916, 512) == [(0, 102_400 - 1024, 0)]
+
+    def test_no_carve_out_reading_keeps_the_host_ram_cap(self, monkeypatch):
+        assert self._probe(monkeypatch, 97_280, 28_672, None) == [(0, 28_672 - 1024, 0)]
+
+    def test_a_carve_out_in_use_credits_only_what_is_left(self, monkeypatch):
+        assert self._probe(monkeypatch, 97_280, 28_672, 4_096) == [(0, 32_768 - 1024, 0)]
+
+    def test_host_ram_the_larger_pool_never_reads_it(self, monkeypatch):
+        # Managed memory can only auto-engage here (host > HIP total), and HIP free <= total < host
+        # keeps the cap from running, so host-backed pages never get the credit.
+        def boom():
+            raise AssertionError("carve-out read with host RAM the larger pool")
+
+        monkeypatch.setattr(LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(boom))
+        assert TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", 102_400, 124_916
+        ) == [(0, 102_400 - 1024, 0)]
+
+
+class TestTheLinuxCarveOutReader:
+    _GIB = 1024**3
+
+    @pytest.fixture(autouse = True)
+    def _no_managed_memory_env(self, monkeypatch):
+        for k in (
+            "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+        ):
+            monkeypatch.delenv(k, raising = False)
+
+    @staticmethod
+    def _card(
+        root,
+        name,
+        vendor,
+        total = None,
+        used = None,
+    ):
+        device = root / name / "device"
+        device.mkdir(parents = True)
+        if vendor is not None:
+            (device / "vendor").write_text(vendor + "\n")
+        if total is not None:
+            (device / "mem_info_vram_total").write_text(f"{total}\n")
+        if used is not None:
+            (device / "mem_info_vram_used").write_text(f"{used}\n")
+
+    @staticmethod
+    def _read(
+        monkeypatch,
+        root,
+        *,
+        platform = "linux",
+        wsl = False,
+    ):
+        monkeypatch.setattr("core.inference.llama_cpp.sys.platform", platform)
+        monkeypatch.setattr("core.inference.llama_cpp._is_wsl", lambda: wsl)
+        return _REAL_LINUX_CARVE_OUT_READER(str(root))
+
+    def test_one_amd_card_credits_what_is_unused(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 2 * self._GIB)
+        assert self._read(monkeypatch, tmp_path) == 94 * 1024
+
+    def test_other_vendors_and_connectors_are_ignored(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x8086")
+        self._card(tmp_path, "card1", "0x1002", 512 * 1024**2, 0)
+        self._card(tmp_path, "card1-eDP-1", "0x1002", 96 * self._GIB, 0)
+        self._card(tmp_path, "card2", None)  # platform device, no PCI vendor
+        assert self._read(monkeypatch, tmp_path) == 512
+
+    def test_a_full_carve_out_credits_nothing(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card1", "0x1002", 4 * self._GIB, 5 * self._GIB)
+        assert self._read(monkeypatch, tmp_path) == 0
+
+    def test_two_amd_cards_have_no_single_answer(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x1002", 512 * 1024**2, 0)
+        self._card(tmp_path, "card1", "0x1002", 16 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    @pytest.mark.parametrize(("total", "used"), [(None, 0), (96 * 1024**3, None), ("garbage", 0)])
+    def test_an_unreadable_card_is_none(self, monkeypatch, tmp_path, total, used):
+        self._card(tmp_path, "card1", "0x1002", total, used)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    def test_no_drm_root_is_none(self, monkeypatch, tmp_path):
+        assert self._read(monkeypatch, tmp_path / "missing") is None
+
+    def test_no_amd_card_is_none(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x8086")
+        assert self._read(monkeypatch, tmp_path) is None
+
+    @pytest.mark.parametrize(
+        ("platform", "wsl"), [("win32", False), ("darwin", False), ("linux", True)]
+    )
+    def test_off_bare_metal_linux_is_none(self, monkeypatch, tmp_path, platform, wsl):
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path, platform = platform, wsl = wsl) is None
+
+    @pytest.mark.parametrize(
+        "env",
+        [{"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}],
+    )
+    def test_managed_memory_gets_no_credit(self, monkeypatch, tmp_path, env):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    def test_an_opt_out_keeps_the_credit(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
+        monkeypatch.setenv("UNSLOTH_DISABLE_UNIFIED_MEMORY", "1")
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) == 96 * 1024
 
 
 class TestAWindowsCarveOutIsCountedAboveHostRam:

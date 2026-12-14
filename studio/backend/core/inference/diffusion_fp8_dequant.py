@@ -17,10 +17,12 @@ from .rocm_bf16 import is_rocm_torch
 # ``0`` widens a whole layer at once again (two float32 matrices per call).
 FP8_DEQUANT_FUSED_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
 INT8_ONE_PASS_ENV = "UNSLOTH_DIFFUSION_INT8_DEQUANT_ONE_PASS"
+FP8_DEQUANT_ROCM_PITCH_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_ROCM_PITCH"
 # float32 scratch per chunk; a layer whose whole widen fits stays one expression.
 CHUNK_SCRATCH_BYTES_CPU = 16 << 20
 CHUNK_SCRATCH_BYTES_ACCEL = 64 << 20
 _TRITON_BLOCK = 1024
+_ROCM_ARCH_CACHE: dict = {}
 _TRITON_STATE: dict = {"kernel": None, "failed": None}
 _BF16_NAN: dict = {}
 # Specialisations launched once in eager, so a CUDA-graph capture may replay-record them.
@@ -67,7 +69,7 @@ def _bf16_nan(device: Any) -> int:
 
 
 def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
-    """``out[r, c] = (decode(codes[r, c]) * scale[r]).to(out.dtype)``; contiguous 2-D codes / out, fp32 scale."""
+    """Contiguous codes; ``out`` may be row-pitched but needs ``out.stride(1) == 1``."""
     import torch
     import triton
 
@@ -75,6 +77,7 @@ def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
     if kernel is None:
         kernel = _TRITON_STATE["kernel"] = _build_kernel()
     rows, cols = codes.shape
+    out_stride = int(out.stride(0))
     grid = (rows, triton.cdiv(cols, _TRITON_BLOCK))
     # No FMA contraction: the multiply rounds once, as torch's.
     kernel[grid](
@@ -82,6 +85,7 @@ def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
         scale,
         out,
         cols,
+        out_stride,
         FMT = _FMT_ID[fmt],
         BF16 = out.dtype == torch.bfloat16,
         BF16_NAN = _bf16_nan(out.device) if out.dtype == torch.bfloat16 else 0,
@@ -121,11 +125,12 @@ def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
                 kernel = _TRITON_STATE["kernel"] = _build_kernel()
             with torch.cuda.device(index):
                 for _index, out_dtype, fmt in todo:
-                    # same specialisation as launch_triton: uint8 codes, fp32 scale, cols % 16 == 0
+                    # same specialisation as launch_triton: cols and out_stride % 16 == 0
                     kernel.warmup(
                         torch.uint8,
                         torch.float32,
                         out_dtype,
+                        _TRITON_BLOCK,
                         _TRITON_BLOCK,
                         FMT = _FMT_ID[fmt],
                         BF16 = out_dtype == torch.bfloat16,
@@ -145,7 +150,62 @@ def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
     return True
 
 
-def _triton_ok(codes: Any, dtype: Any) -> bool:
+def _rocm_pitch_enabled() -> bool:
+    return (os.environ.get(FP8_DEQUANT_ROCM_PITCH_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _rocm_out_pitch(codes: Any, dtype: Any) -> int:
+    """Row pitch (0 = none) for 16-bit ROCm gfx11xx weights, avoiding hipBLASLt power-of-two ``lda`` aliasing."""
+    import torch
+
+    if not _rocm_pitch_enabled():
+        return 0
+    if not getattr(codes, "is_cuda", False) or codes.dim() != 2:
+        return 0
+    if dtype not in (torch.bfloat16, torch.float16) or not is_rocm_torch(torch):
+        return 0
+    rows, cols = int(codes.shape[0]), int(codes.shape[1])
+    from . import diffusion_rocm_weight_pitch as rwp
+
+    if cols < rwp.MIN_IN_FEATURES:
+        return 0
+    dev = getattr(codes, "device", None)
+    idx = getattr(dev, "index", None)
+    arch_key = (idx if idx is not None else str(dev), id(rwp._arch))
+    if arch_key not in _ROCM_ARCH_CACHE:
+        _ROCM_ARCH_CACHE[arch_key] = rwp._arch(dev)
+    p = rwp.pitch(_ROCM_ARCH_CACHE[arch_key])
+    if p <= 0:
+        return 0
+    shapes = rwp.table_shapes()
+    if shapes is not None and ("*" in shapes or (rows, cols) in shapes):
+        return 0
+    return p
+
+
+def _alloc_out(
+    rows: int,
+    cols: int,
+    dtype: Any,
+    device: Any,
+    pitch: int = 0,
+) -> Any:
+    import torch
+    if pitch > 0:
+        return torch.empty((rows, cols + pitch), dtype = dtype, device = device)[:, :cols]
+    return torch.empty((rows, cols), dtype = dtype, device = device)
+
+
+def _triton_ok(
+    codes: Any,
+    dtype: Any,
+    pitch: int = 0,
+) -> bool:
     import torch
 
     if _TRITON_STATE["failed"] is not None or not codes.is_cuda or not codes.is_contiguous():
@@ -156,12 +216,19 @@ def _triton_ok(codes: Any, dtype: Any) -> bool:
     if not (0 < rows < (1 << 31) and 0 < cols and -(-cols // _TRITON_BLOCK) < 65536):
         return False
     # Under CUDA-graph capture only an already compiled specialisation (no JIT, no NaN probe sync).
-    return not torch.cuda.is_current_stream_capturing() or _warm_key(codes, dtype) in _WARM
+    return not torch.cuda.is_current_stream_capturing() or _warm_key(codes, dtype, pitch) in _WARM
 
 
-def _warm_key(codes: Any, dtype: Any) -> tuple:
+def _warm_key(
+    codes: Any,
+    dtype: Any,
+    pitch: int = 0,
+) -> tuple:
     cols = codes.shape[1]
-    return (str(codes.device), codes.dtype, dtype, cols % 16 == 0, cols == 1)
+    base = (str(codes.device), codes.dtype, dtype, cols % 16 == 0, cols == 1)
+    if pitch > 0:
+        return (*base, (cols + pitch) % 16 == 0, True)
+    return base
 
 
 def _triton_failed(exc: BaseException) -> None:
@@ -187,11 +254,17 @@ def int8_one_pass_ok(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
     return sys.platform == "win32" and is_rocm_torch(torch)
 
 
-def int8_one_pass(codes: Any, scale: Any, dtype: Any) -> Any:
+def int8_one_pass(
+    codes: Any,
+    scale: Any,
+    dtype: Any,
+    pitch: int = 0,
+) -> Any:
     """Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)``: float32 multiply, rounded once on store."""
     import torch
 
-    out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+    rows, cols = int(codes.shape[0]), int(codes.shape[1])
+    out = _alloc_out(rows, cols, dtype, codes.device, pitch)
     torch.mul(codes, scale.reshape(-1, 1), out = out)
     return out
 
@@ -209,22 +282,25 @@ def dequant_rows(
     import torch
 
     rows = codes.shape[0]
+    cols = int(codes.shape[1]) if codes.dim() >= 2 else codes.numel() // max(1, rows)
     scale = scale.reshape(-1)
     # A per-tensor (one-element) scale is valid: broadcast it, since the kernel and the row chunks read scale[row].
     if scale.numel() == 1 and rows != 1:
         scale = scale.expand(rows)
     if scale.numel() != rows:
         raise ValueError(f"weight scale has {scale.numel()} values for {rows} rows")
+    pitch = _rocm_out_pitch(codes, dtype)
     if triton_ok:
         # Triton launches on the current device's current stream and the capture probe reads that stream too:
         # both must be the operand's device, not whichever GPU the caller left current.
         guard = torch.cuda.device(codes.device) if codes.is_cuda else contextlib.nullcontext()
         with guard:
-            if _triton_ok(codes, dtype):
-                out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+            ok = _triton_ok(codes, dtype, pitch) if pitch > 0 else _triton_ok(codes, dtype)
+            if ok:
+                out = _alloc_out(rows, cols, dtype, codes.device, pitch)
                 try:
                     launch_triton(codes, scale.contiguous(), out, fmt)
-                    _WARM.add(_warm_key(codes, dtype))
+                    _WARM.add(_warm_key(codes, dtype, pitch))
                     return out
                 except Exception as exc:  # noqa: BLE001 - no Triton / launch failure: chunked torch below
                     _triton_failed(exc)
@@ -235,12 +311,15 @@ def dequant_rows(
             if out is not None:
                 return out
     if int8_one_pass_ok(codes, dtype, fmt):
-        return int8_one_pass(codes, scale, dtype)
-    cols = codes.numel() // max(1, rows)
+        return int8_one_pass(codes, scale, dtype, pitch)
     step = chunk_rows(rows, cols, codes.device, 8 if codes.device.type == "mps" else 4)
     if not step:
+        if pitch > 0:
+            out = _alloc_out(rows, cols, dtype, codes.device, pitch)
+            out.copy_(widen(codes) * scale[:, None])
+            return out
         return (widen(codes) * scale[:, None]).to(dtype)
-    out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+    out = _alloc_out(rows, cols, dtype, codes.device, pitch)
     for start in range(0, rows, step):
         stop = min(rows, start + step)
         wide = widen(codes[start:stop])

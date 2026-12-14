@@ -132,7 +132,6 @@ LATE_DAILY = {**DAILY_3, "time": "23:30", "until": "2026-10-17"}
             "2026-10-14T00:00",
             "2026-10-15T13:00",
         ),
-        # The end date is inclusive, in the task's zone.
         (WINDOW, "UTC", "2026-10-16T17:30", "2026-10-19T09:00"),
         (WINDOW, "UTC", "2026-10-14T10:15", "2026-10-14T11:00"),
         ({**DAILY_3, "until": "2026-10-17"}, "UTC", "2026-10-15T12:00", "2026-10-17T09:00"),
@@ -153,7 +152,6 @@ def test_next_run_after(schedule, zone, after, expected):
         (WEEKLY_2, "UTC", ["2026-10-16T09:00", "2026-10-26T09:00", "2026-10-30T09:00"]),
         (MONTHLY_2, "UTC", ["2027-02-15T09:00", "2027-04-15T09:00", "2027-06-15T09:00"]),
         (MONTH_END, "UTC", ["2027-01-31T09:00", "2027-04-30T09:00", "2027-07-31T09:00"]),
-        # 02:30 does not exist on 2026-03-08 in New York and runs at 03:30 EDT.
         (DST_DAILY, NY, ["2026-03-06T07:30", "2026-03-08T07:30", "2026-03-10T06:30"]),
     ],
 )
@@ -247,7 +245,6 @@ def test_malformed_schedules_are_refused(schedule):
 
 @pytest.mark.parametrize("time", ["09:00\n", "09:00\r", " 09:00"])
 def test_a_clock_with_stray_whitespace_is_stored_plain(time):
-    # `$` matches before a final newline, so old rows may hold one.
     schedule = parse_schedule({"kind": "daily", "time": time})
     assert schedule.time == "09:00"
     assert next_run_after(schedule, "UTC", 0) is not None
@@ -523,7 +520,6 @@ def test_task_tools_a_legacy_web_search_row_reads_back_as_tools(tmp_path, monkey
     monkeypatch.setattr(db, "get_connection", connect)
     assert db.get_task("on")["tools"] == ["web_search"]
     assert db.get_task("off")["tools"] == []
-    # Rows from before the limit keep the 360-minute maximum.
     assert db.get_task("on")["maxRunMinutes"] == 360
 
 
@@ -2581,6 +2577,15 @@ def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
             {"enable_thinking": True, "reasoning_effort": "max"},
         ),
         ({"supports_reasoning": False}, "highest", {}),
+        (
+            {
+                "reasoning_style": "reasoning_effort",
+                "reasoning_effort_levels": ["low", "medium", "high"],
+            },
+            "xhigh",
+            {"reasoning_effort": "high"},
+        ),
+        ({}, "max", {"enable_thinking": True}),
     ],
 )
 def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):
@@ -2604,7 +2609,7 @@ def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
     assert scheduler_module._reasoning_fields("xhigh", True) == {"reasoning_effort": "xhigh"}
     assert scheduler_module._reasoning_fields(
         "medium", False, reasoning_flags(reasoning_style = "reasoning_effort")
-    ) == {"enable_thinking": True, "reasoning_effort": "medium"}
+    ) == {"reasoning_effort": "medium"}
 
 
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
@@ -4776,7 +4781,6 @@ CODE = ["python", "terminal", "edit_file", "view_image"]
 def test_task_tools_full_access_and_computer_are_owner_only(client, virtual_desktop, monkeypatch):
     url = f"/api/scheduled-tasks/{create(client).json()['id']}"
     monkeypatch.setattr(policy, "full_access_permitted", lambda: False)
-    # The 403 comes before the idle-time availability check.
     assert create(client, access = "full").status_code == 403
     assert create(client, **COMPUTER).status_code == 403
     assert client.patch(url, json = {"access": "full"}).status_code == 403
@@ -4819,11 +4823,9 @@ def test_run_tools_code_task_runs_sandboxed_unless_it_has_full_access(monkeypatc
     assert not inference_routes._confirm_gate_needs_stream(payload)
     full = _sent(monkeypatch, id = "task-2", tools = ["code"], access = "full")
     assert full.permission_mode == "full" and full.bypass_permissions is True
-
-
-def test_run_tools_full_access_without_code_or_computer_bypasses_nothing(monkeypatch):
-    payload = _sent(monkeypatch, tools = ["web_search"], access = "full")
-    assert payload.permission_mode == "off" and payload.bypass_permissions is False
+    # Full access without Code or computer use bypasses nothing.
+    search = _sent(monkeypatch, id = "task-3", tools = ["web_search"], access = "full")
+    assert search.permission_mode == "off" and search.bypass_permissions is False
 
 
 @pytest.mark.parametrize(
@@ -4848,7 +4850,6 @@ def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
     _project_with("")
     with_project = _sent(monkeypatch, id = "task-p", tools = ["code"], projectId = "proj-1")
     assert with_project.session_id == project_session_id("proj-1")
-    # A deleted project's kept files are not the task's to write; its run's chat has no project.
     gone = _sent(monkeypatch, id = "task-g", tools = ["code"], projectId = "proj-gone")
     assert gone.session_id == db.chat_id_for_run("run-1")
     make_chat()
@@ -4880,7 +4881,8 @@ def test_run_tools_disabled_tools_fail_a_task_that_needs_them(monkeypatch, task)
 
 
 def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
+    # Long enough for admission on a loaded host: the hung producer must start before the limit.
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 1.0)
     hung, cancel_event = FakeProducer(hang = True), threading.Event()
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, hung, task = make_task(maxRunMinutes = 1), cancel_event = cancel_event)
@@ -4891,6 +4893,7 @@ def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", never_admitted)
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
     waiting = FakeProducer(completion("unused"))
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, waiting, task = make_task(id = "task-2", maxRunMinutes = 1))
@@ -4918,7 +4921,6 @@ def test_run_tools_computer_task_runs_only_on_a_desktop_neither_user_nor_chat_is
         run("task-2")
     assert typing.value.code == "computer_busy"
     virtual_desktop.user_input(seconds_ago = 600)
-    # A chat's input hides the user's, so the computer counts as in use.
     monkeypatch.setattr(virtual_desktop, "last_chat_input_at", time.time() - 60)
     with pytest.raises(RunFailed) as chatting:
         run("task-3")

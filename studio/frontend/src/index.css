@@ -3569,11 +3569,11 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	[data-model-picker-announcement] {
+	[data-composer-announcement] {
 		transition: opacity 200ms ease;
 	}
 
-	[data-model-picker-announcement][data-under-hint] {
+	[data-composer-announcement][data-under-hint] {
 		opacity: 0;
 		pointer-events: none;
 	}
@@ -4037,6 +4037,170 @@ html[data-chat-font] .aui-root {
 		background-color: var(--card);
 		/* Tinted to the page bg so it blends, not a dark halo. */
 		box-shadow: 0 4px 14px var(--background);
+	}
+
+	.composer-plus-menu {
+		--plus-s: var(--ui-space-scale, 1);
+		/* The composer buttons' size, so both follow the text-size setting. */
+		--plus-font: var(--text-ui-14);
+	}
+	.unsloth-plus-menu.composer-plus-menu[data-slot] {
+		border-radius: calc(var(--plus-radius, calc(28px * var(--plus-s))) - 6px * var(--plus-s)) !important;
+		padding: 0 calc(8px * var(--plus-s));
+		margin-inline: 0 !important;
+		/* Collisions are off once placed, so the viewport gap is kept here. */
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(374px * var(--plus-s)));
+		border: 1px solid rgb(0 0 0 / 0.08) !important;
+		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
+		background-color: var(--plus-bg);
+		border-color: rgb(255 255 255 / 0.08) !important;
+		box-shadow: 0 8px 28px -6px var(--background), 0 0 0 0.5px rgb(255 255 255 / 0.12);
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
+		gap: calc(8.5px * var(--plus-s));
+		min-height: calc(31px * var(--plus-s));
+		padding: 0 calc(10px * var(--plus-s));
+		font-size: var(--plus-font);
+		line-height: calc(var(--plus-font) * 18 / 13);
+		border-radius: 9999px;
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
+		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"])[data-plus-active] {
+		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"])[data-plus-active] {
+		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
+		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
+	}
+	/* Solid, since the button sits over the rows. */
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]) {
+		background-color: color-mix(in oklab, var(--foreground) 13%, var(--plus-bg)) !important;
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
+		width: calc(18px * var(--plus-s)) !important;
+		height: calc(18px * var(--plus-s)) !important;
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary):not(:hover, :focus, [data-highlighted], [data-state="open"]),
+	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
+		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
+		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
+	}
+	.unsloth-plus-menu.composer-plus-menu :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+		margin-block: 0;
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-section {
+		position: sticky;
+		top: calc(-3px * var(--plus-s));
+		z-index: 1;
+		background-color: inherit;
+		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
+		font-size: calc(var(--plus-font) - 1px * var(--plus-s));
+		line-height: calc(var(--plus-font) * 18 / 13);
+		font-weight: 400;
+		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+	}
+	.plus-menu-empty {
+		padding: calc(10px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(6px * var(--plus-s, 1));
+		font-size: var(--plus-font);
+		line-height: calc(var(--plus-font) * 18 / 13);
+		color: var(--muted-foreground);
+	}
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] .plus-item-text {
+		flex: 0 1 auto;
+	}
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > :is(svg:last-child, .ml-auto) {
+		margin-left: 0;
+	}
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > svg:last-child {
+		margin-left: calc(-6.5px * var(--plus-s));
+	}
+	.composer-plus-menu {
+		--plus-bg: var(--popover);
+	}
+	.dark .composer-plus-menu {
+		--plus-bg: color-mix(in srgb, var(--card) 70%, var(--background));
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-section[data-stuck]::after {
+		content: "";
+		position: absolute;
+		inset-inline: 0;
+		top: 100%;
+		height: calc(14px * var(--plus-s, 1));
+		background: linear-gradient(to bottom, var(--plus-bg), transparent);
+		pointer-events: none;
+	}
+	.plus-item-text {
+		display: flex;
+		flex: 1 1 auto;
+		align-items: baseline;
+		gap: calc(9px * var(--plus-s));
+		min-width: 0;
+	}
+	.plus-item-label {
+		flex-shrink: 0;
+		white-space: nowrap;
+		font-weight: 500;
+	}
+	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted. */
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: 400;
+		color: var(--muted-foreground) !important;
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
+		color: color-mix(in oklab, var(--popover-foreground) 37%, transparent) !important;
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) .plus-item-desc {
+		color: color-mix(in oklab, var(--popover-foreground) 53%, transparent) !important;
+	}
+	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
+		display: inline-flex;
+		flex-shrink: 0;
+		align-items: center;
+		height: calc(15px * var(--plus-s));
+		padding-inline: calc(7.5px * var(--plus-s));
+		border-radius: 9999px;
+		font-family: inherit;
+		font-size: calc(var(--plus-font) * 12 / 13 - 1px);
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0.01em;
+		white-space: nowrap;
+		color: inherit;
+		background: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1)));
+	}
+	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
+		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
+	}
+	.unsloth-plus-menu.sidebar-row-menu.plus-sub:not(.plus-sub-rect) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
+		border-radius: 9999px;
+	}
+	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
+		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
+		box-shadow: 0 0 16px 0 color-mix(in srgb, var(--card) 70%, var(--background)) !important;
+	}
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) > svg:last-child {
+		color: var(--popover-foreground) !important;
+	}
+	.plus-menu-footer {
+		margin-inline: calc(-8px * var(--plus-s, 1));
+		padding: calc(9px * var(--plus-s, 1)) calc(18px * var(--plus-s, 1)) calc(13px * var(--plus-s, 1));
+		font-size: var(--plus-font);
+		line-height: calc(var(--plus-font) * 18 / 13);
+		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+		user-select: none;
 	}
 
 
@@ -5410,6 +5574,89 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		transparent
 	);
 }
+/* Top inset here, not on the panel: a stuck heading would show rows through the bleed. */
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
+	margin-top: 0;
+	padding-top: calc(3px * var(--ui-space-scale, 1));
+	background-color: inherit;
+	mask-image: none;
+}
+/* An overlay, so the corner button is not faded with the rows. */
+.composer-plus-menu .plus-menu-dock {
+	position: sticky;
+	bottom: 0;
+	z-index: 2;
+	height: 0;
+}
+.composer-plus-menu[data-more-below] .plus-menu-dock::before {
+	content: "";
+	position: absolute;
+	inset-inline: calc(-8px * var(--ui-space-scale, 1));
+	bottom: 0;
+	height: calc(24px * var(--ui-space-scale, 1));
+	background: linear-gradient(
+		to bottom,
+		transparent 0,
+		color-mix(in oklab, var(--plus-bg) 5%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.19),
+		color-mix(in oklab, var(--plus-bg) 15%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.34),
+		color-mix(in oklab, var(--plus-bg) 30%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.47),
+		color-mix(in oklab, var(--plus-bg) 48%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.59),
+		color-mix(in oklab, var(--plus-bg) 66%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.7),
+		color-mix(in oklab, var(--plus-bg) 81%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.8),
+		color-mix(in oklab, var(--plus-bg) 93%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.9),
+		var(--plus-bg) calc(100% - 4px * var(--ui-space-scale, 1)),
+		var(--plus-bg)
+	);
+	pointer-events: none;
+}
+/* No heading on top: the first row takes the inset a heading would give it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-flat] > [data-slot="dropdown-menu-viewport"] {
+	padding-top: calc(8px * var(--ui-space-scale, 1));
+}
+.unsloth-plus-menu.composer-plus-menu[data-plus-plain] .plus-item-desc {
+	display: none;
+}
+/* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot] {
+	position: relative;
+}
+.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
+	position: absolute;
+	z-index: 3;
+	right: calc(9px * var(--ui-space-scale, 1));
+	bottom: calc(9px * var(--ui-space-scale, 1));
+	justify-content: center;
+	width: calc(28px * var(--ui-space-scale, 1));
+	min-height: calc(28px * var(--ui-space-scale, 1));
+	height: calc(28px * var(--ui-space-scale, 1));
+	padding: 0;
+	border-radius: 9999px;
+	color: var(--muted-foreground);
+	background-color: color-mix(in oklab, var(--foreground) 6%, var(--plus-bg));
+}
+.unsloth-plus-menu.composer-plus-menu .plus-customize-btn > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
+	width: calc(16px * var(--ui-space-scale, 1)) !important;
+	height: calc(16px * var(--ui-space-scale, 1)) !important;
+}
+/* A 6px thumb 10px in from the edge: a 15px bar with a transparent 9px right border. */
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
+	padding-right: calc(4px * var(--ui-space-scale, 1));
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
+	width: calc(15px * var(--ui-space-scale, 1));
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+	margin-block: calc(11px * var(--ui-space-scale, 1));
+	background: transparent;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	border-right: calc(9px * var(--ui-space-scale, 1)) solid transparent;
+	border-radius: 9999px;
+	background: rgb(0 0 0 / calc(0.18 * var(--contrast-wash-gain, 1))) padding-box;
+}
+.dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	background: rgb(255 255 255 / calc(0.14 * var(--contrast-wash-gain, 1))) padding-box;
+}
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
 	.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
@@ -5465,15 +5712,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	row-gap: calc(10px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer] :is(
-		button[aria-label="Run settings for this model"],
-		button[aria-label="Rename this setting"],
+		[data-run-settings-picker],
+		[data-run-settings-rename],
 		[data-run-settings-name],
 		[data-slot="button"]
 	) {
 	height: calc(32px * var(--ui-space-scale, 1));
 	padding-block: 0;
 }
-.composer-run-settings [data-pinned-footer] button[aria-label="Rename this setting"] {
+.composer-run-settings [data-pinned-footer] [data-run-settings-rename] {
 	width: calc(32px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer]::before {
@@ -8797,7 +9044,7 @@ html[data-glass][data-glass-motion] [data-settings-main-scroll] {
 /* Glass in motion, only with software compositing (data-glass-motion on <html>, set once by WindowMaterialMount
    when the page has no GPU WebGL renderer; with a GPU nothing here applies and glass looks and moves as before).
    data-glass-moving is set by glass-motion.ts on each surface while something opens, closes or
-   scrolls, and through a burst of keys or presses: every frame drawn then would compute every backdrop-filter on screen again, so for those frames the
+   scrolls, and through a burst of keys: every frame drawn then would compute every backdrop-filter on screen again, so for those frames the
    moving surface and the standing glass (sidebar, composer) take a near-opaque fill of their own colour instead,
    and the blur returns in one frame (data-glass-settling) once nothing has moved for 200 ms. A Radix surface
    closing (data-state="closed") is in motion until it unmounts. Keyed on the surface, never on <html>, so the flag

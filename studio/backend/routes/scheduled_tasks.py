@@ -64,9 +64,7 @@ SkillName = Annotated[
     Field(pattern = r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"),
     AfterValidator(_no_double_hyphen),
 ]
-# Never empty: read_skill would have nothing it may read.
 SkillNames = Annotated[list[SkillName], Field(min_length = 1, max_length = 64), AfterValidator(_unique)]
-# "*" is every enabled skill (chat's default), a list only those, null skills off.
 Skills = Optional[Union[Literal["*"], SkillNames]]
 Access = Literal["sandboxed", "full"]
 SandboxLevel = Literal["high", "low"]
@@ -143,9 +141,6 @@ class ScheduledTaskRun(BaseModel):
     finishedAt: Optional[int] = None
     threadId: Optional[str] = None
     model: Optional[str] = None
-    # no_model, model_not_loaded, model_load_failed, connection_unavailable, timeout, cancelled,
-    # interrupted, time_limit, tools_disabled, computer_busy, computer_off, computer_no_idle_time,
-    # computer_unavailable or empty.
     errorCode: Optional[str] = None
     error: Optional[str] = None
 
@@ -191,7 +186,6 @@ class ScheduledTaskList(BaseModel):
     # Server clock (nextRunAt and run times use it); clients time refreshes from it.
     now: int
     computerUseUnavailable: Optional[str] = None
-    # The UI words off and no_idle_time; other shows computerUseUnavailable's text.
     computerUseUnavailableCode: Optional[Literal["off", "no_idle_time", "other"]] = None
 
 
@@ -271,7 +265,6 @@ def _require_ui_session(via_api_key: bool) -> None:
 
 
 def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
-    """Judged on the task after the change, so a computer task can't switch to sandboxed."""
     if changes.get("access") == "full" or "computer" in changes.get("tools", ()):
         if not policy.full_access_permitted() or policy.api_full_access_refused():
             raise HTTPException(

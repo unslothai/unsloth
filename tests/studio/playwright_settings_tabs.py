@@ -461,7 +461,8 @@ def run_keystroke_search(page) -> None:
     rows_js = """() => [...document.querySelectorAll('[data-settings-label]')]
         .map(r => r.dataset.settingsLabel)"""
     box = page.locator(f"{PANEL} input")
-    toggle = page.locator(f"{PANEL} button[aria-pressed]")
+    # The search-by-keystroke toggle; the category chips beside it are aria-pressed buttons too.
+    toggle = page.locator(f"{PANEL} button[aria-pressed]:not([data-shortcut-category])")
     click_forced(toggle, timeout = 15000)
     until(page, "el => el?.getAttribute('aria-pressed') === 'true'", arg = toggle.element_handle())
     # bindingFromEvent drops Meta chords off macOS, so a hardcoded Meta records nothing on Linux.
