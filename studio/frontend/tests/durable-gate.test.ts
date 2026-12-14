@@ -11,7 +11,6 @@ registerBundlerResolver();
 const {
   BROWSER_EXECUTED_TOOLS,
   isDurableRunCandidate,
-  legacyTurnMayDetachOnDisconnect,
   turnRequiresLegacyStream,
 } = await import("../src/features/chat/api/durable-gate.ts");
 
@@ -133,29 +132,4 @@ test("a connection turn whose key the server holds is a durable-run candidate", 
 
 test("the gate reads the turn's own media, never the thread's history", () => {
   assert.equal(isDurableRunCandidate({ ...durableTurn, turnCarriesMedia: false }), true);
-});
-
-test("a server-executed legacy turn may detach on disconnect", () => {
-  // Attachment/media fallbacks run their tools server-side, so the keep-running
-  // preference may let them outlive a backgrounded tab.
-  assert.equal(
-    legacyTurnMayDetachOnDisconnect({
-      enable_tools: true,
-      enabled_tools: ["web_search", "python", "terminal"],
-    }),
-    true,
-  );
-  assert.equal(legacyTurnMayDetachOnDisconnect({ enable_tools: false }), true);
-});
-
-test("a browser-executed turn must not detach on disconnect", () => {
-  // Its tools execute in this tab (browser_action round-trips); detaching would
-  // leave the turn waiting up to the tool timeout for an executor that is gone.
-  assert.equal(
-    legacyTurnMayDetachOnDisconnect({
-      enable_tools: true,
-      enabled_tools: ["web_search", "browser_click"],
-    }),
-    false,
-  );
 });

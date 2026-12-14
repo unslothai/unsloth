@@ -10,7 +10,6 @@ import {
   streamChatCompletions,
   unloadModel,
 } from "@/features/chat/api/chat-api";
-import { getAuthToken } from "@/features/auth";
 import {
   isExternalModelId,
   parseExternalModelId,
@@ -33,7 +32,6 @@ import {
 } from "@/features/hub/lib/model-identity";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import { apiUrl } from "@/lib/api-base";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
@@ -460,36 +458,12 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
     if (key in base) Object.assign(base, { [key]: value });
   }
 
-  // Per-run cancel token: Stop aborts the socket, but proxies can swallow that,
-  // so the abort also POSTs /inference/cancel explicitly (chat-adapter pattern).
-  // The backend registers payload.cancel_id via _TrackedCancel, so this matches
-  // exactly this translation run.
-  const cancelId =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const postCancel = () => {
-    const token = getAuthToken();
-    void fetch(apiUrl("/api/inference/cancel"), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ cancel_id: cancelId }),
-      keepalive: true,
-    }).catch(() => {});
-  };
-  if (signal.aborted) postCancel();
-  else signal.addEventListener("abort", postCancel, { once: true });
-
   const complete: Complete = async (source, onText, names) => {
     let raw = "";
     let finishReason: string | null = null;
     const stream = streamChatCompletions(
       {
         ...base,
-        cancel_id: cancelId,
         messages: translateMessages(promptModel, source, { ...prompt, names }),
       },
       signal,

@@ -3931,7 +3931,8 @@ from auth.authentication import (
     authenticated_via_api_key,
     get_current_subject,
 )
-from state import active_generations
+from state import active_generations, resumable_streams
+from state.resumable_streams import RESUMABLE_STREAM_HEADER
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -36106,26 +36107,19 @@ async def openai_chat_completions(
             status_code = 403,
             detail = "External providers can only be used from the Unsloth UI or with an API key.",
         )
-    # The Studio UI's legacy chat stream may detach from its tab (mobile browsers freeze
-    # timers/sockets when backgrounded) — but only when the caller explicitly opted in via
-    # X-Unsloth-Detach-On-Disconnect, which the chat sends only under "Keep running when
-    # the tab closes". Every other consumer of the shared stream helper (Translate,
-    # prompt-enhance, …) keeps cancel-on-disconnect, so abort/Stop still stops its work.
-    # The UI-events header alone is client-controlled, so detach also requires a UI
-    # (non-API-key) caller: plain API callers always keep cancel-on-disconnect.
-    detach = (
-        _ui_stream_events_enabled(request)
-        and not current_account().via_api_key
-        and request.headers.get("X-Unsloth-Detach-On-Disconnect") == "1"
-    )
-    response = await produce_openai_chat_completions(
-        payload,
-        request,
-        current_subject,
-        cancel_on_disconnect = not detach,
-    )
+    stream_id = _reserve_resumable_stream(request, collect, current_subject)
+    try:
+        response = await produce_openai_chat_completions(
+            payload,
+            request,
+            current_subject,
+            cancel_on_disconnect = stream_id is None,
+        )
+    except BaseException:
+        resumable_streams.release(stream_id)
+        raise
     if connection is None or not isinstance(response, StreamingResponse):
-        return response
+        return resumable_streams.wrap(stream_id, response)
     response.body_iterator = _relay_split_thinking(
         _relay_recording_tool_extras(response.body_iterator, current_subject),
         payload.stop,
@@ -36134,7 +36128,34 @@ async def openai_chat_completions(
     )
     if collect:
         return await _chat_completion_from_connection_stream(response, payload.model)
-    return response
+    return resumable_streams.wrap(stream_id, response)
+
+
+def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> Optional[str]:
+    """A Studio UI stream the tab can reattach to; the events header is client-set, so API keys never qualify."""
+    if collect or not _ui_stream_events_enabled(request) or current_account().via_api_key:
+        return None
+    stream_id = request.headers.get(RESUMABLE_STREAM_HEADER)
+    if not resumable_streams.reserve(stream_id, (current_account_id(), subject)):
+        return None
+    return stream_id
+
+
+@router.get("/chat/completions/resume/{stream_id}")
+async def resume_chat_completions(
+    stream_id: str,
+    offset: int = Query(0, ge = 0),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Reattach a dropped Studio UI chat stream from byte ``offset``."""
+    body = resumable_streams.resume(stream_id, (current_account_id(), current_subject), offset)
+    if body is None:
+        raise HTTPException(status_code = 404, detail = "Chat stream not found")
+    return StreamingResponse(
+        body,
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # Self-hosted servers may serve a smaller window than any catalogue lists.

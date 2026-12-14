@@ -531,11 +531,7 @@ import {
   followChatGenerationRun,
   supportsChatGenerationRuns,
 } from "./chat-generation-api";
-import {
-  isDurableRunCandidate,
-  legacyTurnMayDetachOnDisconnect,
-  turnRequiresLegacyStream,
-} from "./durable-gate";
+import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
 import {
   evictedSlotsFrom,
   resyncEvicted,
@@ -7859,14 +7855,11 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
-                    // Legacy fallback detach follows the same preference durable
-                    // admission sends as stopWhenUnattended (off = cancel), but never for a
-                    // browser-executed turn: its tools run in this tab, so the stream must
-                    // stay cancellable on disconnect or the turn waits on a dead executor.
+                    // Browser-panel tools run in this tab, so those turns still end with it.
                     {
-                      detachOnDisconnect:
+                      resumable:
                         runtime.keepRunningWhenTabClosed === true &&
-                        legacyTurnMayDetachOnDisconnect(requestPayload),
+                        !turnRequiresLegacyStream(requestPayload),
                     },
                   );
             // Per run, not per module: two turns must not share a cycle.

@@ -186,22 +186,22 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     assert observed == [True]
 
 
+_STREAM_ID = "a" * 32
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "headers,expected",
     [
-        # Explicit detach opt-in (chat legacy stream under "keep running"): survives.
-        ({"X-Unsloth-Events": "1", "X-Unsloth-Detach-On-Disconnect": "1"}, False),
-        # UI events alone (Translate and other shared-helper consumers): abort cancels.
+        ({"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}, False),
         ({"X-Unsloth-Events": "1"}, True),
-        ({"X-Unsloth-Detach-On-Disconnect": "1"}, True),
-        ({"X-Unsloth-Events": "0", "X-Unsloth-Detach-On-Disconnect": "1"}, True),
+        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, True),
+        ({"X-Unsloth-Events": "0", "X-Unsloth-Resumable-Stream": _STREAM_ID}, True),
+        ({"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"}, True),
         ({}, True),
     ],
 )
-async def test_ui_chat_wrapper_does_not_cancel_on_disconnect(monkeypatch, headers, expected):
-    # Only an explicit detach opt-in from a UI caller survives a backgrounded tab;
-    # every other consumer keeps cancel-on-disconnect.
+async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers, expected):
     observed = []
 
     async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
@@ -216,6 +216,8 @@ async def test_ui_chat_wrapper_does_not_cancel_on_disconnect(monkeypatch, header
     request = SimpleNamespace(headers = headers)
     assert await inference.openai_chat_completions(payload, request, "alice") == "response"
     assert observed == [expected]
+    # A request that produced no stream leaves no reservation behind.
+    assert _STREAM_ID not in inference.resumable_streams._STREAMS
 
 
 @pytest.mark.parametrize(

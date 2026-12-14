@@ -19,8 +19,6 @@ let listing: () => Promise<Row[]> = async () => [];
 const runner = loadWithStubs<typeof Runner>(
   new URL("../src/features/translate/translate-runner.ts", import.meta.url),
   {
-    "@/features/auth": { getAuthToken: () => null },
-    "@/lib/api-base": { apiUrl: (path: string) => path },
     "@/features/chat/api/chat-api": {
       listCachedModels: (_token: unknown, signal?: AbortSignal) => {
         cachedCalls += 1;

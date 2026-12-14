@@ -12,6 +12,8 @@ import pytest
 
 from models.inference import ChatCompletionRequest, ChatMessage
 from routes.inference import openai_chat_completions
+from state import resumable_streams
+from utils.account_context import current_account_id
 from core.inference.api_monitor import ApiMonitor
 from core.inference.mcp_images import count_image_parts
 
@@ -1152,12 +1154,12 @@ def test_streaming_disconnect_resets_once(monkeypatch):
     assert backend.reset_count == 1
 
 
-def test_ui_streaming_disconnect_does_not_reset(monkeypatch):
-    # The Studio UI legacy stream under "keep running when the tab closes" (_Request carries
-    # X-Unsloth-Events: 1, plus the explicit detach opt-in): a backgrounded tab must not
-    # cancel/reset the generation; explicit Stop still arrives via POST /cancel.
+def test_resumable_ui_stream_survives_disconnect(monkeypatch):
+    # The tab drops after the first chunk; the generation still finishes and the rest is resumable.
+    stream_id = "b" * 32
+
     class _DisconnectRequest(_Request):
-        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Detach-On-Disconnect": "1"}
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": stream_id}
 
         async def is_disconnected(self):
             return True
@@ -1170,10 +1172,19 @@ def test_ui_streaming_disconnect_does_not_reset(monkeypatch):
         resp = await openai_chat_completions(
             payload, request = _DisconnectRequest(), current_subject = "u"
         )
-        return [c async for c in resp.body_iterator]
+        first = await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        stream = resumable_streams._STREAMS[stream_id]
+        await stream.task
+        owner = (current_account_id(), "u")
+        rest = resumable_streams.resume(stream_id, owner, len(first))
+        tail = b"".join([c async for c in rest])
+        return first, tail
 
-    asyncio.run(_run())
+    first, tail = asyncio.run(_run())
     assert backend.reset_count == 0
+    assert b"[DONE]" in first + tail
+    assert tail
 
 
 def test_mlx_uses_same_path(monkeypatch):

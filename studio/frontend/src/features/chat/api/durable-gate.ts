@@ -34,16 +34,6 @@ export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
   return Array.isArray(enabled) && enabled.some((name) => BROWSER_EXECUTED_TOOLS.has(String(name)));
 }
 
-/**
- * Whether a legacy-stream turn may detach from its tab on disconnect. Only a turn whose tools
- * all run server-side may outlive the tab: a browser-executed turn waits on this tab to act
- * (up to the 600 s tool timeout), so detaching would strand it with no executor. Keyed on the
- * same `turnRequiresLegacyStream` predicate that forced the legacy path for browser tools.
- */
-export function legacyTurnMayDetachOnDisconnect(requestPayload: unknown): boolean {
-  return !turnRequiresLegacyStream(requestPayload);
-}
-
 /** Plain values the adapter already resolved, so the gate is a truth table. */
 export type DurableRunCandidate = {
   /** A connection turn whose key or headers live only in this browser: a run persists its request, so it cannot carry them. */
