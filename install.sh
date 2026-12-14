@@ -4263,9 +4263,8 @@ _uv_python_dir_fallback() {
     return 0
 }
 
-# uv counts a managed Python whose interpreter is gone as installed, so uv venv fails on it and a
-# plain uv python install does nothing. Reinstall the builds the venv's --python request matches.
-_uv_repair_managed_python() {  # the --python request
+# uv counts a managed Python with no interpreter as installed, so uv venv fails on it and a plain uv python install does nothing.
+_uv_repair_managed_python() {
     _urmp_suffix=""
     _urmp_range=false
     case "$1" in
@@ -4275,7 +4274,6 @@ _uv_repair_managed_python() {  # the --python request
             _urmp_suffix=${1#"cpython-$_urmp_version"}
             ;;
         ">="*)
-            # Only the range _python_request writes; any other is left to uv.
             [ "$1" = "$(_python_request "$PYTHON_VERSION")" ] || return 1
             _urmp_version=$PYTHON_VERSION
             _urmp_range=true
@@ -4303,14 +4301,12 @@ _uv_repair_managed_python() {  # the --python request
         _urmp_base=$_urmp_dir
         [ -d "$_urmp_dir/install" ] && _urmp_base=$_urmp_dir/install
         [ -e "$_urmp_base/bin/python$_urmp_minor" ] && continue
-        # A patch the range excludes does not block the venv.
         _urmp_patch=${_urmp_key#cpython-}
         [ "$_urmp_range" = true ] && _python_is_skipped "${_urmp_patch%%-*}" && continue
         _urmp_rc=0
         substep "uv's Python $_urmp_key is incomplete; reinstalling it." "$C_WARN"
-        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps
-        # a mirror retry from switching later downloads to the mirror or using up its spare. Its own
-        # temporaries are invisible to the installer's traps, so it removes them on a signal.
+        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps a mirror
+        # retry's switch to the mirror and spare use from later downloads; its traps clean up what the installer can't see.
         (
             _urmp_clean='rm -rf "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" "${_ric_log:-}" 2>/dev/null'
             trap "$_urmp_clean; exit 129" HUP
@@ -4322,7 +4318,7 @@ _uv_repair_managed_python() {  # the --python request
     return "$_urmp_rc"
 }
 
-_run_uv_venv_repairing() {  # label, uv-venv args...
+_run_uv_venv_repairing() {
     _run_uv_venv_once "$@" && return 0
     _urv_rc=$?
     _urv_request=""
@@ -4335,7 +4331,7 @@ _run_uv_venv_repairing() {  # label, uv-venv args...
     _run_uv_venv_once "$@"
 }
 
-_run_uv_venv() {  # label, uv-venv args...
+_run_uv_venv() {
     _run_uv_venv_repairing "$@" && return 0
     _uvv_rc=$?
     _uv_python_dir_fallback || return "$_uvv_rc"
@@ -4348,9 +4344,8 @@ _run_uv_venv_once() {  # label, uv-venv args...
     _run_uv_guarded "$_uvvo_label" venv "$@"
 }
 
-# uv runs install_name_tool on the CPython it installs. Without a real one, shim a failing one for
-# uv only, so uv keeps its warning path.
-_run_uv_guarded() {  # label, uv args...
+# uv runs install_name_tool on the CPython it installs. With none real, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_guarded() {
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
