@@ -91,6 +91,7 @@ const PLUS_MENU_SETTINGS: {
   labelKey: TranslationKey;
   icon: ReactNode;
 }[] = [
+
   {
     id: "deepResearch",
     labelKey: "settings.chat.menu.deepResearch",
@@ -1012,6 +1013,7 @@ export function ChatTab() {
         ref={chatMenuRef}
         title={t("settings.chat.groups.menu.title")}
         description={t("settings.chat.menu.description")}
+        actionAlign="center"
         action={
           <SettingsResetButton
             size="sm"
@@ -1029,7 +1031,7 @@ export function ChatTab() {
               item.id,
               { label: t(item.labelKey), icon: item.icon },
             ]),
-          ) as Record<PlusMenuItemId, { label: string; icon: ReactNode }>}
+          ) as Partial<Record<PlusMenuItemId, { label: string; icon: ReactNode }>>}
           />
         </div>
       </SettingsSection>

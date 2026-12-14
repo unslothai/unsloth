@@ -79,6 +79,8 @@ export function usePlusNestedSubClass(): string {
 
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
+const PLUS_SUB_PANEL_GAP = 6;
+
 export function PlusSubContent({
   style,
   className,
@@ -106,6 +108,14 @@ export function PlusSubContent({
       if (text) range.selectNodeContents(text);
       const before = text ? glyph.left - halfStroke - range.getBoundingClientRect().right : 16;
       next = glyph.right + halfStroke + before - trigger.getBoundingClientRect().right;
+      // A narrowed panel leaves room beside it: the submenu opens just past its edge when it fits there.
+      const panel = trigger.closest<HTMLElement>(".composer-plus-menu[data-plus-narrow]");
+      if (panel && trigger.closest('[role="menu"]') === panel) {
+        const edge = panel.getBoundingClientRect().right + PLUS_SUB_PANEL_GAP;
+        if (edge + element.offsetWidth <= window.innerWidth - PLUS_SUB_PANEL_GAP) {
+          next = edge - trigger.getBoundingClientRect().right;
+        }
+      }
     }
     setOffset((prev) => (prev === next ? prev : next));
   }, []);
@@ -130,6 +140,10 @@ export function PlusMenuNoResults({ query }: { query: string }) {
 }
 
 export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
+  addFiles: "Add photos & files",
+  library: "Add Library files",
+  webSearch: "Web search",
+  tools: "Tools",
   deepResearch: "Deep research",
   chatWithFiles: "Chat with files",
   browserUse: "Browser use",
@@ -174,11 +188,7 @@ export function plusOffText(label: string): string {
 
 const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
-  addFiles: "Add photos & files",
   uploadAudio: "Upload audio",
-  library: "Add Library files",
-  webSearch: "Web search",
-  tools: "Tools",
   images: "Images",
   characters: "Chat with a character",
   permissions: "Tool permissions",
@@ -466,7 +476,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, contentRef, contentProps };
 }
 
-export { plusOrderCustomized, sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";
+export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 5;
@@ -477,7 +487,14 @@ export interface PlusMenuPlacement {
   radius: string;
   sideOffset: number;
   alignOffset: number;
+  /** The side it opens on: below the composer flips above when only a sliver is left there. */
+  side: "top" | "bottom";
 }
+
+// Below this much room beside the composer, the panel moves to where there is more.
+const PANEL_MIN_BELOW = 300;
+// Under this much on the side it opens to, the panel covers the composer instead.
+const PANEL_MIN_OUTSIDE = 180;
 
 function measurePlacement(
   anchor: HTMLElement | null,
@@ -487,12 +504,23 @@ function measurePlacement(
   if (!anchor || !surface) return null;
   const a = anchor.getBoundingClientRect();
   const s = surface.getBoundingClientRect();
+  const below = window.innerHeight - s.bottom;
+  if (side === "bottom" && below < PANEL_MIN_BELOW && s.top > below) {
+    side = "top";
+  }
+  // No room on either side (an expanded composer): it opens up from the + over the composer.
+  const room = side === "top" ? s.top : below;
+  const overlay = room < PANEL_MIN_OUTSIDE && a.top > room;
+  if (overlay) {
+    side = "top";
+  }
   return {
+    side,
     width: Math.round(s.width),
     radius: getComputedStyle(surface).borderTopLeftRadius,
     alignOffset: Math.round(s.left - a.left),
     sideOffset: Math.round(
-      (side === "top" ? a.top - s.top : s.bottom - a.bottom) + PANEL_GAP,
+      (overlay ? 0 : side === "top" ? a.top - s.top : s.bottom - a.bottom) + PANEL_GAP,
     ),
   };
 }
@@ -514,7 +542,8 @@ export function usePlusMenuPlacement(
         prev.width === next.width &&
         prev.radius === next.radius &&
         prev.sideOffset === next.sideOffset &&
-        prev.alignOffset === next.alignOffset
+        prev.alignOffset === next.alignOffset &&
+        prev.side === next.side
           ? prev
           : next,
       );

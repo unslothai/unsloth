@@ -384,12 +384,15 @@ export {
 } from "./utils/queued-chat-run-settings";
 export {
   PLUS_MENU_ORDER,
+  isPlusMenuHeading,
   normalizePlusMenuOrder,
-  plusOrderCustomized,
+  plusHeadingLabel,
+  plusMenuGroups,
   reorderPlusSection,
-  sectionPlusItems,
   splitPlusMenuItems,
   usePlusMenuPrefsStore,
+  type PlusMenuEntry,
+  type PlusMenuHeadingId,
   type PlusMenuItemId,
 } from "./stores/plus-menu-prefs-store";
 export {
