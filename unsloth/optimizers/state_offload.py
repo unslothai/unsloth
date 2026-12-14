@@ -25,6 +25,7 @@ pinned host state; between steps the state is plain host tensors, as without it.
 
 import contextlib
 import copy
+import inspect
 import os
 
 import torch
@@ -1934,6 +1935,28 @@ class _StateOffloader:
         self.finish(devices | self.offload(params))
 
 
+def _takes_move_to_device(load, optimizer):
+    # bitsandbytes' load_state_dict moves its 8-bit state to the device unless move_to_device=False;
+    # wrappers like flat_adamw8bit's forward **kwargs to it. Only the optimizer's own method walks its MRO.
+    fns = [load]
+    if getattr(load, "__func__", None) is getattr(type(optimizer), "load_state_dict", None):
+        fns += [
+            c.__dict__["load_state_dict"]
+            for c in type(optimizer).__mro__
+            if "load_state_dict" in c.__dict__
+        ]
+    for fn in fns:
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+        if "move_to_device" in params:
+            return True
+        if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return False
+    return False
+
+
 def offload_optimizer_state(
     optimizer,
     pin_memory = True,
@@ -2004,6 +2027,9 @@ def offload_optimizer_state(
             torch.optim.Optimizer._process_value_according_to_param_policy = staticmethod(
                 _host_policy
             )
+        if not args and "move_to_device" not in kwargs and _takes_move_to_device(load, optimizer):
+            # Else bitsandbytes holds every weight's state on the device at once before offload() below.
+            kwargs["move_to_device"] = False
         try:
             result = load(state_dict, *args, **kwargs)
         finally:
@@ -2012,8 +2038,8 @@ def offload_optimizer_state(
         if moved:
             device_of = lambda param, key, local: moved.get(id(local))
         elif callable(getattr(optimizer, "to_gpu", None)) and hasattr(optimizer, "initialized"):
-            # bitsandbytes loads state on the host and its first step moves all of it to the device
-            # (to_gpu), defeating the chunks: do its first-step setup here, minus that move.
+            # bitsandbytes loaded state on the host (move_to_device=False) and its first step moves all of
+            # it to the device (to_gpu), defeating the chunks: do its first-step setup here, minus that move.
             if not optimizer.initialized:
                 if callable(getattr(optimizer, "check_overrides", None)):
                     optimizer.check_overrides()
