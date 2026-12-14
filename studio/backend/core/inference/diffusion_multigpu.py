@@ -6247,15 +6247,12 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
-# Kill switch for non-square canvases > 1024x1024 in flux3_split_room: 0 restricts back to square 1536 / 2048.
+# "0" restricts the loan back to square 1536 / 2048 canvases.
 FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
 _FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
 
 
 def _flux3_split_loan_canvas_ok(width: Any, height: Any) -> bool:
-    """Whether a Klein canvas may borrow idle encoder layers on 2xT4 when cuda:1 lacks split room."""
-    if isinstance(width, bool) or isinstance(height, bool):
-        return False
     if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         return False
     raw = (os.environ.get(FLUX3_SPLIT_TE_LOAN_ASPECT_ENV) or "").strip().lower()
