@@ -740,3 +740,6 @@ def test_a_lightly_reworded_long_finding_is_a_repeat():
         "The price crossed 100 today; the trend reversed after a week.", base, 0.97
     )
     assert not jobs.is_repeat("Portfolio change: -5%", "Portfolio change: +5%", 0.85)
+    low = "Disk space is low: only 10 GB remains on the training volume."
+    assert not jobs.is_repeat(low.replace("10 GB", "1 GB"), low, 0.85)
+    assert jobs.is_repeat(low.replace("is low", "is running low"), low, 0.85)

@@ -383,7 +383,8 @@ def looks_like_error(text: str) -> bool:
 
 
 # A number keeps its sign and decimals: "-5%" and "+5%" are different findings.
-_WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+")
+_NUMBER = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*")
+_WORD = re.compile(_NUMBER.pattern + r"|\w+")
 
 
 def normalized(text: str) -> str:
@@ -400,6 +401,9 @@ def is_repeat(
     a, b = normalized(message).split(), normalized(previous).split()
     if a == b:
         return True
+    # A changed number is news ("10 GB left", then "1 GB left"), however alike the words.
+    if [w for w in a if _NUMBER.fullmatch(w)] != [w for w in b if _NUMBER.fullmatch(w)]:
+        return False
     # By words, without autojunk: on long texts autojunk drops every common character, so a
     # lightly reworded finding would never count as a repeat.
     return difflib.SequenceMatcher(None, a, b, autojunk = False).ratio() >= threshold
