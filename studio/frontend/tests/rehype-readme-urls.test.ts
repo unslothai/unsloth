@@ -127,6 +127,46 @@ test("already-prefixed, protocol-relative, default HF, and unsafe URLs stay well
     resolveReadmeUrl("javascript:alert(1)", PROXY_BASE, false),
     "javascript:alert(1)",
   );
+  assert.equal(
+    resolveReadmeUrl("java\tscript:alert(1)", PROXY_BASE, false),
+    "java\tscript:alert(1)",
+  );
+  assert.equal(
+    resolveReadmeUrl("data:image/png;base64,AA==", PROXY_BASE, true),
+    "data:image/png;base64,AA==",
+  );
+  assert.equal(
+    resolveReadmeUrl("mailto:team@example.com", PROXY_BASE, false),
+    "mailto:team@example.com",
+  );
+  assert.equal(
+    resolveReadmeUrl("#usage", PROXY_BASE, false),
+    "#usage",
+  );
+  assert.equal(
+    resolveReadmeUrl(
+      "/api/hub/proxy/a1b2c3d4e5f6?dl=1",
+      PROXY_BASE,
+      false,
+    ),
+    "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6?dl=1",
+  );
+  assert.equal(
+    resolveReadmeUrl(
+      "/./api/hub/proxy/a1b2c3d4e5f6/unsloth/Qwen3-8B-GGUF/resolve/main/a.png",
+      PROXY_BASE,
+      true,
+    ),
+    "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6/unsloth/Qwen3-8B-GGUF/resolve/main/a.png",
+  );
+  assert.equal(
+    resolveReadmeUrl("assets/plot.png?raw=1#top", PROXY_BASE, true),
+    "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6/unsloth/Qwen3-8B-GGUF/resolve/main/assets/plot.png?raw=1#top",
+  );
+  assert.equal(
+    resolveReadmeUrl("assets/plot.png", PROXY_BASE.slice(0, -1), true),
+    "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6/unsloth/Qwen3-8B-GGUF/resolve/main/assets/plot.png",
+  );
   // A model repo whose owner is literally named "datasets" keeps the full proxy prefix.
   const datasetsOwnerBase =
     "http://localhost:8888/api/hub/proxy/a1b2c3d4e5f6/datasets/my-model/resolve/main/";

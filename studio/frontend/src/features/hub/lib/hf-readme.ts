@@ -3,10 +3,10 @@
 
 import { LruMap } from "@/features/hub/lib/lru-map";
 import { fetchWithTimeout } from "@/features/hub/lib/network";
-import { resolveReadmeRelativeUrl } from "@/features/hub/lib/rehype-readme-urls";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { defaultUrlTransform, type UrlTransform } from "streamdown";
+import { ABSOLUTE_URL_RE, resolveReadmeRelativeUrl } from "./rehype-readme-urls";
 
 export type ReadmeKind = "model" | "dataset";
 
@@ -103,7 +103,6 @@ export function fetchReadme(
   return entry.promise;
 }
 
-const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|data:|mailto:|tel:)/i;
 const BLOCKED_README_PROTOCOLS = new Set(["javascript:", "vbscript:"]);
 
 function resolveAgainstBase(src: string, baseUrl: string): string {

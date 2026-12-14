@@ -5,6 +5,8 @@ import type { Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
 const MEDIA_TAGS = new Set(["img", "video", "audio", "source", "track"]);
+export const ABSOLUTE_URL_RE =
+  /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|data:|mailto:|tel:)/i;
 // `/{datasets|spaces}/owner/repo/blob/rev/...` is the HTML file viewer; `resolve` serves the bytes.
 const HF_BLOB_PATH_RE = /^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/)blob\//;
 const REPO_RESOLVE_TAIL_RE =
@@ -19,7 +21,8 @@ function readmeMountPrefix(base: URL): string {
 export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
   const base = new URL(baseUrl);
   const prefix = readmeMountPrefix(base);
-  if (!prefix || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
+  const probe = url.replace(/[\t\n\r]/g, "");
+  if (!prefix || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(probe)) {
     return new URL(url, base);
   }
   if (url === prefix || url.startsWith(`${prefix}/`)) {
@@ -35,11 +38,16 @@ export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
       base.origin,
     );
   }
-  const virtualBase = new URL(
-    base.pathname.slice(prefix.length) || "/",
-    base.origin,
-  );
+  const rawVirtual = base.pathname.slice(prefix.length) || "/";
+  const virtualPath = rawVirtual.endsWith("/") ? rawVirtual : `${rawVirtual}/`;
+  const virtualBase = new URL(virtualPath, base.origin);
   const resolved = new URL(url, virtualBase);
+  if (
+    resolved.pathname === prefix ||
+    resolved.pathname.startsWith(`${prefix}/`)
+  ) {
+    return resolved;
+  }
   return new URL(
     `${prefix}${resolved.pathname}${resolved.search}${resolved.hash}`,
     base.origin,
@@ -72,7 +80,8 @@ export function resolveReadmeUrl(
     ) {
       const repoPath = parsed.pathname.slice(prefix.length);
       if (HF_BLOB_PATH_RE.test(repoPath)) {
-        parsed.pathname = `${prefix}${repoPath.replace(HF_BLOB_PATH_RE, "$1resolve/")}`;
+        parsed.pathname =
+          `${prefix}${repoPath.replace(HF_BLOB_PATH_RE, "$1resolve/")}`;
       }
     } else if (
       (parsed.origin === base.origin || HF_HOSTS.has(parsed.hostname)) &&
