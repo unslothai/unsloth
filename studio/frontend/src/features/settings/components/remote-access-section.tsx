@@ -15,6 +15,7 @@ import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
   loadRemoteAccess,
+  restartRemoteAccess,
   startRemoteAccess,
   stopRemoteAccess,
   updateRemoteAccessAllow,
@@ -41,7 +42,7 @@ import { CompactRowsContext, SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type RemoteAccessOperation = "start" | "stop" | "auto" | "allow";
+type RemoteAccessOperation = "start" | "stop" | "restart" | "auto" | "allow";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -140,11 +141,13 @@ function RemoteUrlPanel({
   busy,
   onAllow,
   compact,
+  highlight = false,
 }: {
   status: RemoteAccessStatus | null;
   busy: boolean;
   onAllow: (allow: { tools?: boolean; mcp?: boolean }) => void;
   compact: boolean;
+  highlight?: boolean;
 }) {
   if (!status?.url) {
     return null;
@@ -152,6 +155,11 @@ function RemoteUrlPanel({
   return (
     <CompactRowsContext.Provider value={compact}>
       <div className="flex flex-col pb-1">
+        {highlight ? (
+          <span className="pt-2 text-sm font-medium text-foreground">
+            New remote URL
+          </span>
+        ) : null}
         <UrlPill url={status.url} />
         <SettingsRow
           label="Allow tool calls"
@@ -218,6 +226,7 @@ export function RemoteAccessSection({
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
+  const [restartedUrl, setRestartedUrl] = useState<string | null>(null);
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
@@ -301,10 +310,13 @@ export function RemoteAccessSection({
     mutationEpoch.current += 1;
     pollSuppressed.current = true;
     setBusy(operation);
+    let originRetired = false;
     try {
-      applyStatus(await request());
+      const next = await request();
+      applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
+        originRetired = operation === "restart" && next.url !== status?.url;
       }
     } catch {
       // Polling resumes below and reconciles the visible state.
@@ -312,20 +324,26 @@ export function RemoteAccessSection({
       setBusy(null);
       pollSuppressed.current = false;
       // A tunnel stop latches polling off; any later action means the origin is reachable.
-      setPollEnabled(true);
+      setPollEnabled(!originRetired);
       setPollRevision((revision) => revision + 1);
     }
   };
 
   const start = () => perform("start", startRemoteAccess);
-  const stop = () =>
+  const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
+    status?.url ?? null,
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  const restart = () =>
     perform(
-      "stop",
-      stopRemoteAccess,
-      remoteAccessStopDisconnectsOrigin(
-        status?.url ?? null,
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
+      "restart",
+      async () => {
+        const next = await restartRemoteAccess();
+        setRestartedUrl(next.url);
+        return next;
+      },
+      disconnectsThisOrigin,
     );
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
@@ -379,6 +397,17 @@ export function RemoteAccessSection({
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
+      {status?.state === "online" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={restart}
+          disabled={actionDisabled || Boolean(status?.blockReason)}
+        >
+          {busy === "restart" ? "Restarting…" : "Restart"}
+        </Button>
+      ) : null}
       {action}
     </div>
   );
@@ -394,6 +423,7 @@ export function RemoteAccessSection({
         busy={busy !== null}
         onAllow={setAllow}
         compact={inline}
+        highlight={status?.url != null && status.url === restartedUrl}
       />
     </>
   );

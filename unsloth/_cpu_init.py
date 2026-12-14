@@ -933,6 +933,44 @@ def _install_cpu_parallel_resume_guard():
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
 
+    add = Trainer.add_callback
+    _SYNC_REF_TRAINER_MODULES = tuple(
+        f"trl.trainer.{name}_trainer" for name in ("dpo", "kto", "grpo", "rloo")
+    )
+    # Generated trainers (unsloth_compiled_cache) replace the TRL class and live in their own module.
+    _SYNC_REF_GENERATED_TRAINERS = (
+        "_UnslothDPOTrainer",
+        "_UnslothKTOTrainer",
+        "_UnslothGRPOTrainer",
+        "_UnslothRLOOTrainer",
+    )
+
+    @functools.wraps(add)
+    def add_callback(self, callback):
+        result = add(self, callback)
+        if (
+            type(callback).__name__ == "SyncRefModelCallback"
+            and type(callback).__module__ == "trl.trainer.callbacks"
+            and any(
+                c.__module__ in _SYNC_REF_TRAINER_MODULES
+                or c.__name__ in _SYNC_REF_GENERATED_TRAINERS
+                for c in type(self).__mro__
+            )
+            and getattr(self.args, "sync_ref_model", False)
+            and callback.ref_model is not None
+            and callback.ref_model is getattr(self, "ref_model", None)
+        ):
+            portable = _import_without_triton("models.portable_resume")
+            if not portable._sharded_trainer(self):
+                # Install the optimizer loader first so it stays inside the reference loader.
+                portable.install_portable_resume(self)
+                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
+                    self, callback.ref_model
+                )
+        return result
+
+    Trainer.add_callback = add_callback
+
 
 _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard

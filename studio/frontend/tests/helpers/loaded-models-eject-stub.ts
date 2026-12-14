@@ -12,6 +12,7 @@ export const state = {
   servingCheckpoints: [] as string[],
   servingQuants: [] as (string | null)[],
   embeddingLoaded: false,
+  media: { loaded: false } as { loaded: boolean; repo_id?: string; resident_load_id?: string | null },
   generating: false,
   confirmAnswer: { proceed: true, forceCancelActive: false },
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
@@ -32,6 +33,7 @@ export function resetStub({
   state.servingCheckpoints = [...servingCheckpoints];
   state.servingQuants = [...servingQuants];
   state.embeddingLoaded = embeddingLoaded;
+  state.media = { loaded: false };
   state.generating = generating;
   state.confirmAnswer = { proceed: true, forceCancelActive: false };
   state.confirmCalls = [];
@@ -104,13 +106,13 @@ export const useChatRuntimeStore = {
 };
 
 export async function getDiffusionStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadDiffusionModel() {
   return { loaded: false };
 }
 export async function getVideoStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadVideoModel() {
   return { loaded: false };

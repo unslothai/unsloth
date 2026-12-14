@@ -147,6 +147,16 @@ class GgufVariantDetail(BaseModel):
     )
 
 
+class CheckpointUpdateResponse(BaseModel):
+    """Whether a downloaded root checkpoint (no variants) has newer weights on the Hub."""
+
+    repo_id: str
+    update_available: bool = Field(
+        False,
+        description = "A weight file on the Hub's main differs from, or is missing in, the cached copy",
+    )
+
+
 class GgufVariantsResponse(BaseModel):
     """Response for listing GGUF quantization variants in a HuggingFace repo."""
 

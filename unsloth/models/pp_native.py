@@ -2684,6 +2684,28 @@ def _refuse_generate(*args, **kwargs):
     )
 
 
+def _refuse_peft_unload(level, name):
+    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
+
+    def refused(*args, **kwargs):
+        from . import tp_replica
+        if tp_replica._ACTIVE:
+            if hasattr(type(level), name):
+                return getattr(type(level), name)(level, *args, **kwargs)
+            # getattr(level, name) would find this override again: resolve via the class __getattr__.
+            return type(level).__getattr__(level, name)(*args, **kwargs)
+        raise RuntimeError(
+            f"Unsloth: `{name}()` is not supported on a pipeline parallel model: each rank holds only its own "
+            "stage's trained LoRA weights, so the other stages would keep untrained adapters (or be missing). "
+            "Save a merged model with `model.save_pretrained_merged(...)` (or push_to_hub_merged), called on "
+            "every rank, which gathers every stage first, then load it on one GPU; or generate with "
+            "`model.generate(...)` on the pipeline parallel model directly."
+        )
+
+    refused._unsloth_pp_refuses_unload = True
+    return refused
+
+
 def _batch_kwargs(kwargs, bsz, device, what):
     """Size-1 batch dims (broadcast position_ids) are expanded so they split per micro-batch."""
     out = {}
@@ -4060,6 +4082,9 @@ def apply_pipeline_parallel(
                 level.__dict__["generate"] = replica_generate(level, level.__dict__.get("generate"))
             else:
                 level.__dict__["generate"] = _refuse_generate
+        for name in ("merge_and_unload", "unload"):
+            if callable(getattr(level, name, None)):
+                level.__dict__[name] = _refuse_peft_unload(level, name)
     del inner
     if kept is not None:
         from .pp_env import offload_kept

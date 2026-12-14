@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChipInput } from "@/components/chip-input";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -8,17 +9,20 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useLoadedContextLength } from "@/hooks/use-loaded-context-length";
 import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
+  AiBrain01Icon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
   Mic01Icon,
   QuillWrite02Icon,
+  Settings02Icon,
   SourceCodeIcon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
@@ -29,22 +33,34 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
+import { AssistantDefaultsEditor } from "../components/editor/assistant-defaults-editor";
+import { AssistantDrafter } from "../components/editor/assistant-drafter";
+import { StartersEditor } from "../components/editor/starters-editor";
+import { SpeakerModelEditor } from "../components/editor/speaker-model-editor";
+import { preferredModelOf, speakerModelOf } from "../speaker-model";
 import { VoiceEditor } from "../components/editor/voice-editor";
 import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
+import type { Character, CharacterDraft } from "../types";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { cn } from "@/lib/utils";
 
 const BAR_PILL =
   "flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
 
-export function CharacterEditorPage({ characterId }: { characterId: string | null }) {
+export function CharacterEditorPage({
+  characterId,
+  newKind = "character",
+}: {
+  characterId: string | null;
+  newKind?: "character" | "assistant";
+}) {
   const t = useT();
   const locale = useLocale();
   const navigate = useNavigate();
   const { original, draft, set, avatar, setAvatar, previewUrl, saving, showErrors, blocker, save } =
-    useCharacterDraft(characterId);
+    useCharacterDraft(characterId, newKind);
   const contextLength = useLoadedContextLength();
   useAppShellReadySignal();
 
@@ -62,7 +78,26 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
 
   const permanent = estimateTokenCount(permanentPromptText(draft)) ?? 0;
   const nameMissing = !draft.name.trim();
-  const title = original ? t("characters.editor.editTitle", { name: original.name }) : t("characters.editor.newTitle");
+  const assistant = draft.assistant ?? null;
+  const sectionScope = assistant ? "assistant" : "character";
+  // Saved values count too, so clearing a field while typing does not unmount it.
+  const has = (pick: (c: Character | CharacterDraft) => unknown) =>
+    !assistant || Boolean((original && pick(original)) || pick(draft));
+  const kept = {
+    systemPrompt: has((c) => c.systemPrompt.trim()),
+    postHistory: has((c) => c.postHistoryInstructions.trim()),
+    note: has((c) => c.depthPrompt?.prompt.trim()),
+    examples: has((c) => c.mesExample.trim()),
+    lorebook: has((c) => c.characterBook?.entries.length),
+    personality: has((c) => c.personality.trim() || c.scenario.trim()),
+    greeting: has((c) => c.firstMes.trim() || c.alternateGreetings.length),
+  };
+  const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
+  const title = original
+    ? t("characters.editor.editTitle", { name: original.name })
+    : assistant
+      ? t("characters.assistants.newTitle")
+      : t("characters.editor.newTitle");
   // No overflow-x clip on this main: WebKit draws its sticky descendants at stale offsets while scrolling (bugs.webkit.org/328074).
   return (
     <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
@@ -72,13 +107,13 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           size="icon-sm"
           className="rounded-full"
           aria-label={t("characters.editor.back")}
-          onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: "/characters" })}
+          onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: assistant ? "/assistants" : "/characters" })}
         >
           <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
         </Button>
         <h1 className="min-w-0 flex-1 truncate text-ui-28 font-semibold tracking-[-0.025em] text-foreground">{title}</h1>
       </div>
-      {original?.cardSpec ? (
+      {original?.cardSpec && !assistant ? (
         <p className="mt-2 pl-11 text-ui-13 text-muted-foreground">
           {t("characters.editor.importedNote", { spec: original.cardSpec.replace("chara_card_", "").toUpperCase() })}
         </p>
@@ -86,14 +121,21 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
 
       <div className="mt-7 grid gap-8 md:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
         <aside className="flex flex-col gap-5 md:sticky md:top-6 md:self-start">
-          <PortraitPicker original={original} name={draft.name} avatar={avatar} previewUrl={previewUrl} onChange={setAvatar} />
+          <PortraitPicker
+            original={original}
+            name={draft.name}
+            emoji={assistant?.emoji}
+            avatar={avatar}
+            previewUrl={previewUrl}
+            onChange={setAvatar}
+          />
           <EditorField label={t("characters.editor.name")} htmlFor="character-name" error={showErrors && nameMissing ? t("characters.editor.nameRequired") : undefined}>
             <Input
               id="character-name"
               value={draft.name}
               maxLength={200}
               autoFocus={!characterId}
-              placeholder={t("characters.editor.namePlaceholder")}
+              placeholder={assistant ? t("characters.assistants.namePlaceholder") : t("characters.editor.namePlaceholder")}
               aria-invalid={showErrors && nameMissing}
               onChange={(event) => set("name", event.target.value)}
             />
@@ -109,30 +151,103 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               removeLabel={(tag) => t("characters.editor.removeTag", { tag })}
             />
           </EditorField>
+          {assistant ? (
+            <EditorField label={t("characters.assistants.emoji")} htmlFor="assistant-emoji" hint={t("characters.assistants.emojiHint")}>
+              <Input
+                id="assistant-emoji"
+                value={assistant.emoji}
+                maxLength={16}
+                placeholder="🧑‍🏫 / AB"
+                className="w-24 text-center text-ui-18"
+                onChange={(event) => set("assistant", { ...assistant, emoji: event.target.value })}
+              />
+            </EditorField>
+          ) : null}
+          <label className="flex items-start justify-between gap-3 text-ui-14 font-semibold text-foreground">
+            <span className="flex flex-col gap-0.5">
+              {t("characters.assistants.toggle")}
+              <span className="text-ui-13 font-normal text-muted-foreground">{t("characters.assistants.toggleHint")}</span>
+            </span>
+            <Switch
+              checked={Boolean(assistant)}
+              data-testid="assistant-toggle"
+              onCheckedChange={(on) => set("assistant", on ? { emoji: "", starters: [] } : null)}
+            />
+          </label>
         </aside>
 
         <div className="flex min-w-0 flex-col gap-6">
+          {assistant && !original ? (
+            <AssistantDrafter
+              onDraft={(next) => {
+                if (next.name) set("name", next.name);
+                set("description", next.instructions);
+                if (next.summary) set("creatorNotes", next.summary);
+                set("assistant", {
+                  ...assistant,
+                  emoji: next.emoji || assistant.emoji,
+                  starters: next.starters.length ? next.starters : assistant.starters,
+                });
+              }}
+            />
+          ) : null}
           <EditorCard>
-            <EditorField label={t("characters.editor.description")} htmlFor="character-description" hint={t("characters.editor.descriptionHint")}>
+            <EditorField
+              label={assistant ? t("characters.assistants.instructions") : t("characters.editor.description")}
+              htmlFor="character-description"
+              hint={assistant ? t("characters.assistants.instructionsHint") : t("characters.editor.descriptionHint")}
+            >
               <Textarea
                 id="character-description"
                 value={draft.description}
-                placeholder={t("characters.editor.descriptionPlaceholder")}
+                placeholder={assistant ? t("characters.assistants.instructionsPlaceholder") : t("characters.editor.descriptionPlaceholder")}
                 className="max-h-[55vh] min-h-40 font-sans text-ui-15 leading-relaxed"
                 onChange={(event) => set("description", event.target.value)}
               />
             </EditorField>
-            <p className="text-ui-12 text-muted-foreground">{t("characters.editor.macrosHint")}</p>
+            <p className="text-ui-12 text-muted-foreground">
+              {assistant ? t("characters.assistants.macrosHint") : t("characters.editor.macrosHint")}
+            </p>
           </EditorCard>
 
-          <GreetingsEditor
-            firstMes={draft.firstMes}
-            alternates={draft.alternateGreetings}
-            onFirstMes={(text) => set("firstMes", text)}
-            onAlternates={(alternates) => set("alternateGreetings", alternates)}
-          />
+          {assistant ? (
+            <EditorCard>
+              <EditorField label={t("characters.assistants.summary")} htmlFor="assistant-summary" hint={t("characters.assistants.summaryHint")}>
+                <Input
+                  id="assistant-summary"
+                  value={draft.creatorNotes}
+                  maxLength={300}
+                  placeholder={t("characters.assistants.summaryPlaceholder")}
+                  onChange={(event) => set("creatorNotes", event.target.value)}
+                />
+              </EditorField>
+              <EditorField label={t("characters.assistants.starters")} hint={t("characters.assistants.startersHint")}>
+                <StartersEditor starters={assistant.starters} onChange={(starters) => set("assistant", { ...assistant, starters })} />
+              </EditorField>
+            </EditorCard>
+          ) : null}
 
-          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
+          {kept.greeting ? (
+            <GreetingsEditor
+              firstMes={draft.firstMes}
+              alternates={draft.alternateGreetings}
+              onFirstMes={(text) => set("firstMes", text)}
+              onAlternates={(alternates) => set("alternateGreetings", alternates)}
+              assistant={Boolean(assistant)}
+            />
+          ) : null}
+
+          {assistant ? (
+            <EditorSection
+              icon={Settings02Icon}
+              title={t("characters.assistants.defaults")} memory={{ scope: sectionScope, id: "defaults" }}
+              defaultOpen={true}
+            >
+              <AssistantDefaultsEditor assistant={assistant} onChange={(next) => set("assistant", next)} />
+            </EditorSection>
+          ) : null}
+
+          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} memory={{ scope: sectionScope, id: "voice" }} defaultOpen={hasVoice(draft.voice)}>
             <VoiceEditor
               voice={draft.voice}
               name={draft.name}
@@ -141,11 +256,24 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             />
           </EditorSection>
 
-          <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-            {t("characters.editor.advanced")}
-          </h2>
+          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(speakerModelOf(draft))}>
+            <SpeakerModelEditor
+              model={speakerModelOf(draft)?.model}
+              onChange={(model) => {
+                set("model", model);
+                if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
+              }}
+            />
+          </EditorSection>
 
-          <EditorSection icon={MaskTheater01Icon} title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
+          {promptKept || kept.examples || kept.lorebook || kept.personality ? (
+            <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+              {t("characters.editor.advanced")}
+            </h2>
+          ) : null}
+
+          {kept.personality ? (
+          <EditorSection icon={MaskTheater01Icon} title={t("characters.editor.personalitySection")} memory={{ scope: sectionScope, id: "personality" }} defaultOpen={Boolean(draft.personality || draft.scenario)}>
             <EditorField label={t("characters.editor.personality")} htmlFor="character-personality" hint={t("characters.editor.personalityHint")}>
               <Textarea id="character-personality" value={draft.personality} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("personality", event.target.value)} />
             </EditorField>
@@ -153,8 +281,10 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               <Textarea id="character-scenario" value={draft.scenario} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("scenario", event.target.value)} />
             </EditorField>
           </EditorSection>
+          ) : null}
 
-          <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
+          {kept.examples ? (
+          <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} memory={{ scope: sectionScope, id: "examples" }} defaultOpen={Boolean(draft.mesExample.trim())}>
             <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")} hideLabel={true}>
               <Textarea
                 id="character-examples"
@@ -165,14 +295,19 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               />
             </EditorField>
           </EditorSection>
+          ) : null}
 
+          {promptKept ? (
           <EditorSection
-            icon={SourceCodeIcon} title={t("characters.editor.promptSection")}
+            icon={SourceCodeIcon} title={t("characters.editor.promptSection")} memory={{ scope: sectionScope, id: "prompt" }}
             defaultOpen={Boolean(draft.systemPrompt || draft.postHistoryInstructions || draft.depthPrompt?.prompt)}
           >
+            {kept.systemPrompt ? (
             <EditorField label={t("characters.editor.systemPrompt")} htmlFor="character-system-prompt" hint={t("characters.editor.systemPromptHint")}>
               <Textarea id="character-system-prompt" value={draft.systemPrompt} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("systemPrompt", event.target.value)} />
             </EditorField>
+            ) : null}
+            {kept.postHistory ? (
             <EditorField label={t("characters.editor.postHistory")} htmlFor="character-post-history" hint={t("characters.editor.postHistoryHint")}>
               <Textarea
                 id="character-post-history"
@@ -181,6 +316,8 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
                 onChange={(event) => set("postHistoryInstructions", event.target.value)}
               />
             </EditorField>
+            ) : null}
+            {kept.note ? (
             <EditorField label={t("characters.editor.characterNote")} htmlFor="character-note" hint={t("characters.editor.characterNoteHint")}>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                 <Textarea
@@ -205,9 +342,12 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
                 </label>
               </div>
             </EditorField>
+            ) : null}
           </EditorSection>
+          ) : null}
 
-          <EditorSection icon={BookOpen01Icon} title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
+          {kept.lorebook ? (
+          <EditorSection icon={BookOpen01Icon} title={t("characters.editor.lorebookSection")} memory={{ scope: sectionScope, id: "lorebook" }} defaultOpen={Boolean(draft.characterBook?.entries.length)}
             badge={draft.characterBook?.entries.length
               ? draft.characterBook.entries.length === 1
                 ? t("characters.lorebook.entriesOne")
@@ -216,8 +356,10 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           >
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
           </EditorSection>
+          ) : null}
 
-          <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")}>
+          {assistant ? null : (
+          <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")} memory={{ scope: sectionScope, id: "group" }}>
             <EditorField label={t("characters.editor.talkativeness")} hint={t("characters.editor.talkativenessHint")}>
               <div className="flex items-center gap-3">
                 <span className="text-ui-12 text-muted-foreground">{t("characters.editor.quiet")}</span>
@@ -234,8 +376,14 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               </div>
             </EditorField>
           </EditorSection>
+          )}
 
-          <EditorSection icon={QuillWrite02Icon} title={t("characters.editor.creatorSection")} defaultOpen={Boolean(draft.creatorNotes || draft.creator)}>
+          {assistant ? null : (
+          <EditorSection
+            icon={QuillWrite02Icon}
+            title={t("characters.editor.creatorSection")} memory={{ scope: sectionScope, id: "creator" }}
+            defaultOpen={Boolean(draft.creatorNotes || draft.creator)}
+          >
             <EditorField label={t("characters.editor.creator")} htmlFor="character-creator">
               <Input id="character-creator" value={draft.creator} maxLength={200} onChange={(event) => set("creator", event.target.value)} />
             </EditorField>
@@ -243,6 +391,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               <Textarea id="character-creator-notes" value={draft.creatorNotes} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("creatorNotes", event.target.value)} />
             </EditorField>
           </EditorSection>
+          )}
         </div>
       </div>
 

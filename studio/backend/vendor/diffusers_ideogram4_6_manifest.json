@@ -1,0 +1,39 @@
+{
+  "files": {
+    "diffusers_ideogram4_6/__init__.py": "d21f96d13858f38a20991358fdd3f9ed021a3ff203403078dde72753868da9a8",
+    "diffusers_ideogram4_6/pipeline_ideogram4_6.py": "b497e1719961ca199645e9e2f300cf3b2786ae7f243b03190ff6e9a6d9d52b89",
+    "diffusers_ideogram4_6/pipeline_output.py": "cd6124820ec0e2335c7ec1419165f14b2a2fffc479dc581b259bc126ccdedddd",
+    "diffusers_ideogram4_6/snapback.py": "d109b9480502b832efd999cf953b28cb225fb35d42014fb8f8d0f0128356328c",
+    "diffusers_ideogram4_6/transformer_ideogram4_6.py": "f089f52866c5a7d410e9339d2ac0de8a04eb18b5b222be4dab856ef2b21320b6"
+  },
+  "guard_files": {
+    "diffusers_ideogram4_6/__init__.py": "Unsloth guard (not upstream): raises ImportError so the directory is never importable as a top-level package"
+  },
+  "license": "Apache-2.0",
+  "package": "diffusers_ideogram4_6",
+  "patches": {
+    "diffusers_ideogram4_6/transformer_ideogram4_6.py": {
+      "reason": "relative imports rewritten onto the installed diffusers",
+      "upstream_path": "src/diffusers/models/transformers/transformer_ideogram4_6.py",
+      "upstream_sha256": "e8003f3f67448a5c204fd46d4cb79a289df3d444b1e10ef63437180d259fb395"
+    },
+    "diffusers_ideogram4_6/pipeline_ideogram4_6.py": {
+      "reason": "relative imports rewritten onto the installed diffusers (the transformer and output / snapback modules stay sibling imports); Ideogram46LoraLoaderMixin optional (diffusers releases before 4.6 have none); the transformers >= 5.18 ImportError replaced by a layerwise text-encoder fallback (_get_text_encoder_hidden_states_layerwise) used below 5.18, which taps the same pre-norm decoder outputs; the fallback runs the encoder's model-offload (accelerate CpuOffload) pre-forward first, since it calls the encoder's submodules directly, and runs on a resident encoder's own card (multi-GPU placement) with the taps returned to the caller's device",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/pipeline_ideogram4_6.py",
+      "upstream_sha256": "a60c1afebbcfb28e02f608c5d946d545337f03dc65e8c541fdb56086c1665afc"
+    },
+    "diffusers_ideogram4_6/pipeline_output.py": {
+      "reason": "relative import rewritten onto the installed diffusers",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/pipeline_output.py",
+      "upstream_sha256": "0d45a4c759f164e078a8f222d402784295c915fe24d22fbc995f2a2547d26237"
+    },
+    "diffusers_ideogram4_6/snapback.py": {
+      "reason": "relative imports rewritten onto the installed diffusers",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/snapback.py",
+      "upstream_sha256": "4e8ea79ae0cff5011202920e2c477873fa85798add184f5930e2be12244b0876"
+    }
+  },
+  "source": "https://github.com/huggingface/diffusers/pull/15555 (merged)",
+  "upstream_branch": "huggingface:main",
+  "upstream_commit": "9909db35e813ad2cef352dbd80caea7bdade6533"
+}
