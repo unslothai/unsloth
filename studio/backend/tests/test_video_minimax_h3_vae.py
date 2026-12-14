@@ -1605,3 +1605,69 @@ def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
     ), "the single-tile retry must reload the module, not launch function=None"
     assert loader.call_count == 2 and not getattr(holder, "_unsloth_fast_failed", False)
     kernel.module = None
+
+
+def test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock(monkeypatch):
+    """AutoencoderKLMiniMaxH3Image reuses _fast_block_stack (add+RMSNorm, QK-norm+RoPE, SwiGLU) with exact parity in
+    both fp32 and mixed low-precision block-Linear weights, honours kill switches, and wires through
+    install_h3_image_vae_canvas."""
+    from core.inference import diffusion_minimax_h3_image as h3i
+    from core.inference import diffusion_vae_canvas as canvas
+
+    torch.manual_seed(0)
+    vae = h3i.vae_class()(
+        in_channels = 3,
+        out_channels = 3,
+        latent_channels = 4,
+        block_out_channels = (8, 16),
+        layers_per_block = 1,
+        temporal_downsample_factors = (1, 1),
+        spatial_downsample_factors = (2, 2),
+        norm_num_groups = 4,
+        decoder_num_layers = 2,
+        decoder_num_attention_heads = 2,
+        decoder_attention_head_dim = 16,
+        decoder_num_register_tokens = 2,
+        decoder_ffn_mult = 2,
+        decoder_rope_theta = 100.0,
+        decoder_rope_dim_ratio = 0.5,
+        latents_mean = (0.0,) * 4,
+        latents_std = (1.0,) * 4,
+    ).eval()
+    for block in vae.decoder.transformer_blocks:
+        block.scale1.data.fill_(0.25)
+        block.scale2.data.fill_(0.25)
+
+    z = torch.randn(2, 4, 4, 5, generator = torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        ref_fp32 = vae.decoder(z)
+        got_fp32 = H._fast_decoder_2d_body(vae.decoder, z)
+    assert torch.allclose(got_fp32, ref_fp32, atol = 1e-5, rtol = 1e-5)
+
+    # Mixed low-precision block Linears (as diffusion_vae_canvas's vae_fp16 sets) match stock.
+    canvas.set_decoder_dtype(vae, torch.bfloat16)
+    with torch.no_grad():
+        ref_mixed = vae.decoder(z)
+        got_mixed = H._fast_decoder_2d_body(vae.decoder, z)
+    assert torch.allclose(got_mixed, ref_mixed, atol = 1e-4, rtol = 1e-4)
+
+    # Install + idempotency + kill switches + canvas integration.
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda v = None: True)
+    monkeypatch.delenv(H.H3_VAE_FAST_ENV, raising = False)
+    monkeypatch.delenv(H.H3_IMAGE_VAE_FUSED_ENV, raising = False)
+    monkeypatch.setenv(H.H3_IMAGE_VAE_FUSED_ENV, "0")
+    assert H.install_h3_image_fast_decoder(vae, "cuda") == ()
+    monkeypatch.delenv(H.H3_IMAGE_VAE_FUSED_ENV, raising = False)
+    assert H.install_h3_image_fast_decoder(vae, "cpu") == ()
+    assert H.install_h3_image_fast_decoder(vae, "cuda", speed = False) == ()
+
+    monkeypatch.setattr(canvas, "install", lambda *a, **k: ("vae_canvas",))
+    levers = h3i.install_h3_image_vae_canvas(vae, "cuda")
+    assert "vae_canvas" in levers and "h3_vae_fused_decoder" in levers
+    assert "_unsloth_stock_forward" in vae.decoder.__dict__
+    # Second call is idempotent; CPU input falls back cleanly to stock without marking _unsloth_fast_failed.
+    assert H.install_h3_image_fast_decoder(vae, "cuda") == ("h3_vae_fused_decoder",)
+    with torch.no_grad():
+        cpu_out = vae.decoder(z)
+    assert torch.equal(cpu_out, ref_mixed)
+    assert not getattr(vae.decoder, "_unsloth_fast_failed", False)

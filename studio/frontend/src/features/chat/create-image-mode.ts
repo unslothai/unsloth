@@ -82,6 +82,23 @@ export function withCreateImageToolChoice<
   };
 }
 
+export function withLocalCreateImage<
+  T extends {
+    enable_tools?: boolean | null;
+    enabled_tools?: string[] | null;
+    image_generator?: string;
+    tool_choice?: unknown;
+  },
+>(payload: T, generator: string): T {
+  if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
+    return payload;
+  return {
+    ...payload,
+    image_generator: generator,
+    tool_choice: { type: "function", function: { name: "generate_image" } },
+  };
+}
+
 export type ImageModelChoice = {
   repoId: string;
   name: string;
