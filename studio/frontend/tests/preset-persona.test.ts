@@ -81,4 +81,10 @@ test("preset persona snapshots across queued runs, durable recovery, and preset 
     "utf8",
   );
   assert.match(storeSrc, /setActivePersona:[\s\S]*?queuedSettingsEpoch:\s*state\.queuedSettingsEpoch\s*\+\s*1/);
+
+  const sheetSrc = readFileSync(
+    new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(sheetSrc, /id="persona-display-name"[\s\S]*?disabled=\{!settingsHydrated\}/);
 });

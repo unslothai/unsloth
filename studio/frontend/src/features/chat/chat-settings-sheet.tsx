@@ -1488,11 +1488,12 @@ export function ChatSettingsPanel({
               ref={personaFileInputRef}
               type="file"
               accept="image/*"
+              disabled={!settingsHydrated}
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                if (!file) return;
+                if (!file || !settingsHydrated) return;
                 const gen = ++personaUploadGenRef.current;
                 const initiatingPreset = activePreset;
                 try {
@@ -1519,6 +1520,7 @@ export function ChatSettingsPanel({
             />
             <button
               type="button"
+              disabled={!settingsHydrated}
               onClick={() => personaFileInputRef.current?.click()}
               title="Upload persona avatar"
               aria-label="Upload persona avatar"
@@ -1550,6 +1552,7 @@ export function ChatSettingsPanel({
                   activePersonaDisplayName) && (
                   <button
                     type="button"
+                    disabled={!settingsHydrated}
                     onClick={() => {
                       personaUploadGenRef.current += 1;
                       setActivePersona(null, "");
@@ -1565,6 +1568,7 @@ export function ChatSettingsPanel({
               <input
                 id="persona-display-name"
                 type="text"
+                disabled={!settingsHydrated}
                 maxLength={120}
                 value={activePersonaDisplayName}
                 onChange={(e) => {
