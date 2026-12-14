@@ -21,12 +21,14 @@ logger = get_logger(__name__)
 RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream"
 # Long enough for a phone to come back from the background, short enough to free the reply.
 _KEEP_AFTER_DONE_S = 600.0
-_MAX_STREAMS = 64
+# Generating at once; finished replies are kept up to _MAX_KEPT, oldest evicted first.
+_MAX_LIVE = 64
+_MAX_KEPT = 256
 _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 class _Stream:
-    __slots__ = ("owner", "data", "done", "changed", "task", "finished_at")
+    __slots__ = ("owner", "data", "done", "changed", "task", "finished_at", "cancelled")
 
     def __init__(self, owner: tuple[str, str]) -> None:
         self.owner = owner
@@ -35,10 +37,21 @@ class _Stream:
         self.changed = asyncio.Event()
         self.task: Optional[asyncio.Task] = None
         self.finished_at = 0.0
+        self.cancelled = False
 
     def wake(self) -> None:
         event, self.changed = self.changed, asyncio.Event()
         event.set()
+
+    def finish(self) -> None:
+        self.done = True
+        self.finished_at = time.monotonic()
+        self.wake()
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        if self.task is not None and not self.done:
+            self.task.cancel()
 
 
 _STREAMS: dict[str, _Stream] = {}
@@ -50,8 +63,12 @@ def valid_id(stream_id: object) -> bool:
 
 def _sweep() -> None:
     cutoff = time.monotonic() - _KEEP_AFTER_DONE_S
-    for stream_id, stream in list(_STREAMS.items()):
-        if stream.done and stream.finished_at < cutoff:
+    finished = sorted(
+        (stream.finished_at, stream_id) for stream_id, stream in _STREAMS.items() if stream.done
+    )
+    excess = len(_STREAMS) - _MAX_KEPT + 1
+    for index, (finished_at, stream_id) in enumerate(finished):
+        if finished_at < cutoff or index < excess:
             del _STREAMS[stream_id]
 
 
@@ -60,20 +77,20 @@ def reserve(stream_id: object, owner: tuple[str, str]) -> bool:
     if not valid_id(stream_id):
         return False
     _sweep()
-    if stream_id in _STREAMS or len(_STREAMS) >= _MAX_STREAMS:
+    if stream_id in _STREAMS or sum(not s.done for s in _STREAMS.values()) >= _MAX_LIVE:
         return False
     _STREAMS[stream_id] = _Stream(owner)
     return True
 
 
 def release(stream_id: Optional[str]) -> None:
-    """Drop a reservation whose request never produced a stream."""
+    """End a reservation whose request never produced a stream; a waiting reattach sees it end."""
     stream = _STREAMS.get(stream_id) if stream_id is not None else None
     if stream is not None and stream.task is None:
-        del _STREAMS[stream_id]
+        stream.finish()
 
 
-async def _pump(stream: _Stream, body: AsyncIterator) -> None:
+async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
     try:
         async for chunk in body:
             stream.data += chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8")
@@ -90,9 +107,14 @@ async def _pump(stream: _Stream, body: AsyncIterator) -> None:
                 await aclose()
             except Exception:
                 pass
-        stream.done = True
-        stream.finished_at = time.monotonic()
-        stream.wake()
+        # Nothing yielded: the generator may never have entered its finally, so release eager state.
+        if cleanup is not None and not stream.data:
+            try:
+                await cleanup()
+            except Exception:
+                pass
+        activity.finish()
+        stream.finish()
 
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
@@ -114,24 +136,44 @@ def wrap(stream_id: Optional[str], response):
     if not isinstance(response, StreamingResponse):
         release(stream_id)
         return response
+    from core.inference.llama_keepwarm import InferenceActivityReservation
+
     stream = _STREAMS[stream_id]
-    stream.task = asyncio.create_task(_pump(stream, response.body_iterator))
+    # The producer owns these now: a follower failing before its first byte must not tear them down.
+    cleanup = getattr(response, "_unstarted_cleanup", None)
+    response._unstarted_cleanup = None
+    # Idle unload counts requests; the producer outlives this one.
+    activity = InferenceActivityReservation()
+    activity.reserve()
+    stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
+    if stream.cancelled:
+        stream.task.cancel()
     response.body_iterator = _follow(stream, 0)
     return response
 
 
 def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[AsyncIterator[bytes]]:
+    """Also follows a reservation not yet producing, for a tab that lost the first response."""
     stream = _STREAMS.get(stream_id)
-    if stream is None or stream.owner != owner or stream.task is None or offset > len(stream.data):
+    if stream is None or stream.owner != owner or offset > len(stream.data):
         return None
     return _follow(stream, offset)
+
+
+def cancel(stream_id: str, owner: tuple[str, str]) -> bool:
+    """Explicit Stop: with logout, the only way to end a reply its tab dropped."""
+    stream = _STREAMS.get(stream_id)
+    if stream is None or stream.owner != owner:
+        return False
+    stream.cancel()
+    return True
 
 
 def cancel_owner(owner: tuple[str, str]) -> int:
     """Logout: stop every reply this account and user still has generating."""
     cancelled = 0
     for stream in list(_STREAMS.values()):
-        if stream.owner == owner and stream.task is not None and not stream.done:
-            stream.task.cancel()
+        if stream.owner == owner and not stream.done:
+            stream.cancel()
             cancelled += 1
     return cancelled

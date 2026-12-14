@@ -2268,7 +2268,7 @@ const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
 const RESUME_WINDOW_MS = 10 * 60_000;
 
 /** getRandomValues, not randomUUID: plain-http LAN pages are not a secure context. */
-function newResumableStreamId(): string {
+export function newResumableStreamId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -2317,32 +2317,54 @@ export async function* streamChatCompletions(
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
-  /** A dropped connection reattaches instead of ending the reply; only Stop or logout ends it. */
-  options?: { resumable?: boolean },
+  /**
+   * A dropped connection reattaches instead of ending the reply. The server no longer stops on a
+   * disconnect, so `stop` must end it on Stop or when this reader gives up.
+   */
+  options?: { resumable?: { id: string; stop: () => void } },
 ): AsyncGenerator<OpenAIChatChunk> {
-  const streamId = options?.resumable ? newResumableStreamId() : null;
-  const response = await authFetch("/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
-      "X-Unsloth-Events": "1",
-      ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const streamId = options?.resumable?.id ?? null;
+  const stopStream = () => {
+    if ((signal.reason as { detach?: boolean } | undefined)?.detach) return;
+    options?.resumable?.stop();
+  };
+  if (streamId) signal.addEventListener("abort", stopStream, { once: true });
 
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const response = await authFetch("/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
+        "X-Unsloth-Events": "1",
+        ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(parseErrorText(response.status, body));
+    }
+
+    if (!response.body) {
+      throw new Error("Stream response missing body");
+    }
+    reader = response.body.getReader();
+  } catch (error) {
+    // The request can reach the server even when its response never makes it back.
+    const resumed =
+      streamId && !signal.aborted && error instanceof TypeError
+        ? await resumeChatStream(streamId, 0, signal)
+        : null;
+    if (!resumed) {
+      signal.removeEventListener("abort", stopStream);
+      throw error;
+    }
+    reader = resumed;
   }
-
-  if (!response.body) {
-    throw new Error("Stream response missing body");
-  }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array> = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let completed = false;
@@ -2486,8 +2508,11 @@ export async function* streamChatCompletions(
       }
     }
   } finally {
+    signal.removeEventListener("abort", stopStream);
     // Abort only on early exit: cancelling after [DONE] can mark a finished request cancelled.
     if (!completed) {
+      // A reader giving up is a stop, not a dropped connection.
+      if (!signal.aborted) stopStream();
       try {
         await reader.cancel();
       } catch {

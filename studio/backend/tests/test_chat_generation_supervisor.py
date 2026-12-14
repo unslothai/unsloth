@@ -216,8 +216,9 @@ async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers
     request = SimpleNamespace(headers = headers)
     assert await inference.openai_chat_completions(payload, request, "alice") == "response"
     assert observed == [expected]
-    # A request that produced no stream leaves no reservation behind.
-    assert _STREAM_ID not in inference.resumable_streams._STREAMS
+    # A request that produced no stream leaves no live reservation behind.
+    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
+    assert leftover is None or leftover.done
 
 
 @pytest.mark.parametrize(

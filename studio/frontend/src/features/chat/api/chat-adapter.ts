@@ -490,6 +490,7 @@ import {
   listGgufVariants,
   LoadModelError,
   loadModel,
+  newResumableStreamId,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -543,6 +544,23 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
+function resumableLegacyStream(): { id: string; stop: () => void } {
+  const id = newResumableStreamId();
+  return {
+    id,
+    stop: () => {
+      // Plain fetch, not authFetch, as for the legacy cancel below: a 401 must not log the user out mid-stop.
+      const token = getAuthToken();
+      void fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        keepalive: true,
+      }).catch(() => {});
+    },
+  };
+}
 
 /** Say what an automatic chat load unloaded to make room, e.g. the speech model read aloud uses. */
 function reportEvicted(loadResp: unknown): void {
@@ -7856,11 +7874,10 @@ export function createOpenAIStreamAdapter(
                     servedContextLength,
                     kvCacheHint,
                     // Browser-panel tools run in this tab, so those turns still end with it.
-                    {
-                      resumable:
-                        runtime.keepRunningWhenTabClosed === true &&
-                        !turnRequiresLegacyStream(requestPayload),
-                    },
+                    runtime.keepRunningWhenTabClosed === true &&
+                      !turnRequiresLegacyStream(requestPayload)
+                      ? { resumable: resumableLegacyStream() }
+                      : undefined,
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();

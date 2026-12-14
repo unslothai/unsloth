@@ -17,7 +17,7 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
       signal: AbortSignal,
       loadedContextLength?: number | null,
       kvCacheHint?: boolean,
-      options?: { resumable?: boolean },
+      options?: { resumable?: { id: string; stop: () => void } },
     ) => AsyncGenerator<unknown>;
     StreamInterruptedError: new () => Error;
   }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
@@ -143,7 +143,7 @@ async function drainResumable() {
     new AbortController().signal,
     null,
     false,
-    { resumable: true },
+    { resumable: resumable() },
   )) {
     const delta = (chunk as { choices?: { delta?: { content?: string } }[] }).choices?.[0]?.delta;
     if (delta?.content) content.push(delta.content);
@@ -163,11 +163,10 @@ test("a resumable stream reattaches after a drop and keeps the whole reply", asy
       : new Response(droppingStream(new TypeError("Load failed")), { status: 200 });
   assert.equal(await drainResumable(), "Hello");
   const [post, resume] = fetched;
-  const streamId = post.headers["X-Unsloth-Resumable-Stream"];
-  assert.match(streamId, /^[0-9a-f]{32}$/);
+  assert.equal(post.headers["X-Unsloth-Resumable-Stream"], STREAM_ID);
   assert.equal(
     resume.url,
-    `/v1/chat/completions/resume/${streamId}?offset=${new TextEncoder().encode(FIRST).byteLength}`,
+    `/v1/chat/completions/resume/${STREAM_ID}?offset=${new TextEncoder().encode(FIRST).byteLength}`,
   );
 });
 
@@ -195,4 +194,71 @@ test("a stream that is not resumable sends no stream id", async () => {
   nextResponse = () => sse(FIRST + REST);
   await drain(new AbortController().signal);
   assert.equal(fetched[0].headers["X-Unsloth-Resumable-Stream"], undefined);
+});
+
+const deletes: string[] = [];
+const STREAM_ID = "0123456789abcdef0123456789abcdef";
+const resumable = () => ({ id: STREAM_ID, stop: () => void deletes.push(STREAM_ID) });
+
+function stallingStream(): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(FIRST));
+    },
+  });
+}
+
+async function readOneThenAbort(isResumable: boolean, reason?: unknown) {
+  fetched.length = 0;
+  deletes.length = 0;
+  nextResponse = () => new Response(stallingStream(), { status: 200 });
+  const stop = new AbortController();
+  const stream = streamChatCompletions(
+    { model: "m", messages: [], stream: true } as never,
+    stop.signal,
+    null,
+    false,
+    isResumable ? { resumable: resumable() } : undefined,
+  );
+  await stream.next();
+  stop.abort(reason);
+  await stream.return(undefined);
+  return fetched[0]?.headers["X-Unsloth-Resumable-Stream"];
+}
+
+test("Stop ends the server's generation for a resumable stream", async () => {
+  assert.equal(await readOneThenAbort(true), STREAM_ID);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
+test("a reader that gives up also ends the server's generation", async () => {
+  fetched.length = 0;
+  deletes.length = 0;
+  nextResponse = () => new Response(stallingStream(), { status: 200 });
+  const stream = streamChatCompletions(
+    { model: "m", messages: [], stream: true } as never,
+    new AbortController().signal,
+    null,
+    false,
+    { resumable: resumable() },
+  );
+  await stream.next();
+  await stream.return(undefined);
+  assert.equal(deletes.length, 1);
+});
+
+test("an unmount that detaches, or a non-resumable stream, sends no stop", async () => {
+  await readOneThenAbort(true, { detach: true });
+  assert.deepEqual(deletes, []);
+  await readOneThenAbort(false);
+  assert.deepEqual(deletes, []);
+});
+
+test("a request whose response never arrived reattaches from the start", async () => {
+  nextResponse = (url) => {
+    if (url.includes("/resume/")) return sse(FIRST + REST);
+    throw new TypeError("Load failed");
+  };
+  assert.equal(await drainResumable(), "Hello");
+  assert.equal(fetched[1].url, `/v1/chat/completions/resume/${STREAM_ID}?offset=0`);
 });

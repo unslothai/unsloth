@@ -87,13 +87,20 @@ def test_logout_cancels_and_closes_the_generation():
     assert done
 
 
-def test_reserve_refuses_a_taken_id_and_release_frees_it():
-    sid = _id("f")
-    assert resumable_streams.reserve(sid, OWNER)
-    assert not resumable_streams.reserve(sid, OWNER)
-    resumable_streams.release(sid)
-    assert resumable_streams.reserve(sid, OWNER)
-    resumable_streams.release(sid)
+def test_only_live_streams_count_against_the_cap(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_STREAMS", {})
+    monkeypatch.setattr(resumable_streams, "_MAX_LIVE", 2)
+    monkeypatch.setattr(resumable_streams, "_MAX_KEPT", 3)
+    assert resumable_streams.reserve(_id("p"), OWNER)
+    assert not resumable_streams.reserve(_id("p"), OWNER)
+    assert resumable_streams.reserve(_id("q"), OWNER)
+    assert not resumable_streams.reserve(_id("r"), OWNER)
+    resumable_streams.release(_id("p"))
+    resumable_streams.release(_id("q"))
+    assert resumable_streams.reserve(_id("r"), OWNER)
+    assert resumable_streams.reserve(_id("s"), OWNER)
+    # Past _MAX_KEPT the oldest finished reply goes first.
+    assert set(resumable_streams._STREAMS) == {_id("q"), _id("r"), _id("s")}
 
 
 def test_only_well_formed_ids_are_accepted():
@@ -101,3 +108,98 @@ def test_only_well_formed_ids_are_accepted():
     assert not resumable_streams.valid_id("short")
     assert not resumable_streams.valid_id("../" + "a" * 30)
     assert not resumable_streams.valid_id(None)
+
+
+def test_explicit_cancel_is_owner_scoped_and_stops_the_generation():
+    async def run():
+        log = []
+        gate = asyncio.Event()
+        sid = _id("h")
+        assert resumable_streams.reserve(sid, OWNER)
+        _attach(sid, _reply(["data: a\n\n"], log, gate))
+        await asyncio.sleep(0)
+        assert not resumable_streams.cancel(sid, ("acct", "mallory"))
+        assert resumable_streams.cancel(sid, OWNER)
+        try:
+            await resumable_streams._STREAMS[sid].task
+        except asyncio.CancelledError:
+            pass
+        return log
+
+    assert asyncio.run(run()) == ["closed"]
+
+
+def test_a_stop_before_the_stream_starts_still_ends_it():
+    async def run():
+        log = []
+        sid = _id("i")
+        assert resumable_streams.reserve(sid, OWNER)
+        assert resumable_streams.cancel(sid, OWNER)
+        _attach(sid, _reply(["data: a\n\n"], log))
+        try:
+            await resumable_streams._STREAMS[sid].task
+        except asyncio.CancelledError:
+            pass
+        return resumable_streams._STREAMS[sid].data
+
+    assert asyncio.run(run()) == b""
+
+
+def test_a_tab_that_lost_the_first_response_follows_the_reservation():
+    async def run():
+        sid = _id("j")
+        assert resumable_streams.reserve(sid, OWNER)
+        early = resumable_streams.resume(sid, OWNER, 0)
+        waiting = asyncio.ensure_future(early.__anext__())
+        await asyncio.sleep(0)
+        _attach(sid, _reply(["data: a\n\n", "data: [DONE]\n\n"], []))
+        first = await waiting
+        rest = b"".join([c async for c in early])
+        # A reservation whose request produced no stream ends its follower instead of hanging it.
+        other = _id("k")
+        assert resumable_streams.reserve(other, OWNER)
+        orphan = resumable_streams.resume(other, OWNER, 0)
+        resumable_streams.release(other)
+        return first + rest, [c async for c in orphan]
+
+    body, orphan = asyncio.run(run())
+    assert body == b"data: a\n\ndata: [DONE]\n\n"
+    assert orphan == []
+
+
+def test_the_producer_owns_pre_start_cleanup_and_the_activity_hold():
+    from core.inference import llama_keepwarm
+
+    async def run():
+        cleaned = []
+
+        async def cleanup():
+            cleaned.append(True)
+
+        async def body():
+            yield "data: a\n\n"
+
+        sid = _id("m")
+        assert resumable_streams.reserve(sid, OWNER)
+        response = StreamingResponse(body())
+        response._unstarted_cleanup = cleanup
+        pending = llama_keepwarm._pending
+        resumable_streams.wrap(sid, response)
+        held = llama_keepwarm._pending - pending
+        # The HTTP follower can no longer run it if its first send fails.
+        assert response._unstarted_cleanup is None
+        await resumable_streams._STREAMS[sid].task
+        produced = list(cleaned)
+
+        sid2 = _id("n")
+        assert resumable_streams.reserve(sid2, OWNER)
+        empty = StreamingResponse(_reply([], []))
+        empty._unstarted_cleanup = cleanup
+        resumable_streams.wrap(sid2, empty)
+        await resumable_streams._STREAMS[sid2].task
+        return held, llama_keepwarm._pending - pending, produced, cleaned
+
+    held, after, produced, cleaned = asyncio.run(run())
+    assert held == 1 and after == 0
+    assert produced == []
+    assert cleaned == [True]
