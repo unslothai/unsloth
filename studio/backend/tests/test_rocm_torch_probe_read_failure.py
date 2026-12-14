@@ -115,10 +115,36 @@ def test_a_failed_torch_read_sizes_the_cards_from_list_devices(gr33n, capsys):
     assert "torch could not read GPU 0's memory: RuntimeError" in capsys.readouterr().out
 
 
-def test_one_failed_read_defers_the_whole_inventory_to_list_devices(gr33n):
+def test_one_failed_read_is_filled_from_list_devices(gr33n):
     gr33n["read"] = lambda o: _hip_error(o) if o == 1 else (30000 << 20, 32624 << 20)
     rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
-    assert rows == [(0, 32472, 32624), (1, 32472, 32624)]
+    # Card 0 keeps torch's own reading; only card 1 comes from the listing.
+    assert rows == [(0, 30000, 32624), (1, 32472, 32624)]
+
+
+def test_a_readable_apu_row_survives_the_fallback(gr33n, monkeypatch):
+    # Strix Halo + eGPU: the APU reads fine, the discrete card does not; the listing drops APUs.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**6)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_rocm_arch_by_physical_id",
+        staticmethod(lambda: {0: "gfx1201", 1: "gfx1201"}),
+    )
+    gr33n["count"] = 2
+    gr33n["read"] = lambda o: _hip_error(o) if o == 1 else (90000 << 20, 98304 << 20)
+    gr33n["listed"] = [
+        ("ROCm0", "AMD Radeon(TM) 8060S Graphics (98304 MiB, 90000 MiB free)"),
+        ("ROCm1", R9700),
+    ]
+    rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert [r[0] for r in rows] == [0, 1]
+    assert rows[0][2] == 0  # the APU's shared-pool row from torch, total unpublished
+    assert rows[1] == (1, 32472, 32624)
 
 
 def test_without_list_devices_the_cards_torch_did_read_still_count(gr33n):

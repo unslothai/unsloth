@@ -20050,8 +20050,9 @@ class LlamaCppBackend:
             listed = LlamaCppBackend._get_gpu_memory_hip_after_torch_failure(
                 binary, for_llama_server
             )
-            if listed:
-                gpus = listed
+            # Fill only the cards torch could not read: listing drops APUs, whose torch rows must stay.
+            read_ids = {g[0] for g in gpus}
+            gpus = sorted(gpus + [g for g in listed if g[0] not in read_ids])
         if not gpus and not _GPU_MEMORY_SKIP_TORCH.get():
             # No ROCm torch to ask (chat-only install): the HIP build enumerates its own cards (#22093).
             gpus = LlamaCppBackend._get_gpu_memory_hip_list_devices(binary)
