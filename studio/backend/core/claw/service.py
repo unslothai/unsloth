@@ -275,6 +275,9 @@ class ClawService:
             self._jobs_wake = asyncio.Event()
             self._outbox_wake = asyncio.Event()
             self._model_notice_sent = False
+            # The model resident now is the one to bring back: unloading it by hand before the
+            # first turn leaves Studio no record of how it was launched.
+            self._keep_launch()
             self.running = True
             self._last_subscriber_at = time.monotonic()
             # Each loop starts by doing what is waiting: messages queued before a restart are
