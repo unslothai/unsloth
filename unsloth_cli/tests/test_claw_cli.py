@@ -258,6 +258,8 @@ def test_setup_rejects_an_unknown_timezone(home, telegram):
         (f"/pair@Fake_Claw_Bot {CODE}", "private", True),
         ("/pair 654321", "private", False),
         ("/start 654321", "private", False),
+        ("/start café", "private", False),
+        ("/pair １２３４５６", "private", False),
         (f"/pair {CODE}", "group", None),
         (f"/pair@other_bot {CODE}", "private", None),
         ("/start", "private", None),
@@ -275,6 +277,28 @@ def test_pairing_attempt_classification(text, chat_type, verdict):
         },
     }
     assert claw._pairing_attempt(update, CODE, "fake_claw_bot") is verdict
+
+
+def test_pairing_asks_for_messages_whatever_polled_before(monkeypatch):
+    """getUpdates without allowed_updates keeps the previous poller's filter, which may exclude
+    messages; pairing asks for them."""
+    polls = []
+
+    def telegram(
+        api_base,
+        token,
+        method,
+        params = None,
+        timeout = 20.0,
+    ):
+        polls.append((method, params))
+        message = {"chat": {"id": 7, "type": "private"}, "from": {"id": 7}, "text": f"/pair {CODE}"}
+        return [{"update_id": 1, "message": message}]
+
+    monkeypatch.setattr(claw, "_new_pairing_code", lambda: CODE)
+    monkeypatch.setattr(claw, "_telegram", telegram)
+    assert claw._wait_for_pairing("http://127.0.0.1:9", TOKEN, "fake_claw_bot") == (7, 7)
+    assert polls[0][1]["allowed_updates"] == ["message"]
 
 
 def test_status_from_local_files_when_studio_is_down(home):

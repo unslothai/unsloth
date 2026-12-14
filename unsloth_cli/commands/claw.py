@@ -200,7 +200,8 @@ def _pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[boo
         return None
     if mention and mention.lower() != bot_username.lower():
         return None
-    return secrets.compare_digest(parts[1], code)
+    # As bytes: compare_digest raises TypeError on a non-ASCII str ("/start café" from anyone).
+    return secrets.compare_digest(parts[1].encode(), code.encode())
 
 
 def _acknowledge(api_base: str, token: str, offset: Optional[int]) -> None:
@@ -229,7 +230,8 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
             _acknowledge(api_base, token, offset)
             _fail("The pairing code expired. Run `unsloth claw pair` for a new one.")
         wait = int(max(1, min(_POLL_TIMEOUT_S, left)))
-        params: dict = {"timeout": wait}
+        # Unset, getUpdates keeps the filter of whatever polled this bot before.
+        params: dict = {"timeout": wait, "allowed_updates": ["message"]}
         if offset is not None:
             params["offset"] = offset
         try:
