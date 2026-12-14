@@ -3846,7 +3846,11 @@ def _template_reasons(
             detect_reasoning_channel_markers_from_template,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
+        from core.inference.model_ids import QWEN3_INSTRUCT_2507_RE
 
+        # Keep MLX's template-only detection for other models, including DeepSeek's thinking toggle.
+        if not QWEN3_INSTRUCT_2507_RE.search(model_name or ""):
+            model_name = None
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
         owners = (*_template_render_targets(tokenizer, processor), tokenizer)

@@ -1276,23 +1276,26 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
 
 
 @pytest.mark.parametrize(
-    "system,prompt,expected",
+    "model,system,expected",
     [
-        ("", r"{{- '<|im_start|>assistant\n' }}", False),
-        ("", r'{{ "<|im_start|>" ~ "assistant\n" }}', False),
-        ("", "<|im_start|>assistant\n<think>\n", True),
-        ("", "<|im_start|>assistant{{ missing.prompt }}", True),
+        ("unsloth/Qwen3-4B-Instruct-2507", "", False),
+        ("/models/qwen3-30b-a3b-instruct-2507-Q4_K_M.gguf", "", False),
+        ("Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "", False),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", "", True),
+        ("janhq/Jan-v1-4B", "", True),
+        ("org/Qwen3-4B-Instruct-25070", "", True),
+        (None, "", True),
         # Default system prompt trimmed from open-r1/OpenR1-Distill-7B @ 6104419e.
         pytest.param(
+            "open-r1/OpenR1-Distill-7B",
             "<|im_start|>system\nUse the specified format: "
             "<think> Thought section </think> Solution section.<|im_end|>\n",
-            "<|im_start|>assistant\n",
             True,
             id = "openr1-default-system",
         ),
     ],
 )
-def test_qwen3_instruct_2507_history_does_not_force_thinking(system, prompt, expected):
+def test_qwen3_instruct_2507_history_does_not_force_thinking(model, system, expected):
     from core.inference.llama_cpp import detect_reasoning_flags
     from core.inference.mlx_inference import _template_reasons
 
@@ -1300,11 +1303,9 @@ def test_qwen3_instruct_2507_history_does_not_force_thinking(system, prompt, exp
     template = system + (
         "{% for m in messages %}{% if m.role == 'assistant' %}"
         "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}" + prompt + "{% endif %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
     )
-    model = "unsloth/Qwen3-4B-Instruct-2507"
     flags = detect_reasoning_flags(template, model)
     assert (flags["supports_reasoning"], flags["reasoning_always_on"]) == (expected, expected)
     tokenizer = SimpleNamespace(chat_template = template)
     assert _template_reasons(tokenizer, None, template, model) is expected
-    assert _template_reasons(tokenizer, None, template, "unsloth/Qwen3-30B-A3B-Thinking-2507")

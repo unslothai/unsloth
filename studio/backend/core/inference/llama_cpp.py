@@ -115,7 +115,7 @@ from core.inference.engram_tables import (
     engram_tables,
     find_engram_table,
 )
-from core.inference.model_ids import hf_cache_repo_id
+from core.inference.model_ids import QWEN3_INSTRUCT_2507_RE, hf_cache_repo_id
 from core.inference.lookup_tables import (
     HOST_FORCED_TABLE_ARCHS as _HOST_FORCED_TABLE_ARCHS,
     HOST_FORCED_TABLE_MARKER as _HOST_FORCED_TABLE_MARKER,
@@ -3703,25 +3703,22 @@ def detect_reasoning_flags(
             flags["supports_reasoning"] = True
             _log(f"{prefix}model supports reasoning (DeepSeek thinking)")
 
-    from core.inference.template_capabilities import (
-        has_plain_chatml_generation_prompt,
-        template_supports_tools,
-    )
-
-    if (
-        not flags["supports_reasoning"]
-        and (("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl)
-        and not has_plain_chatml_generation_prompt(tpl, model_identifier)
+    # Instruct-2507 only uses think tags for assistant history.
+    if not flags["supports_reasoning"] and not QWEN3_INSTRUCT_2507_RE.search(
+        model_identifier or ""
     ):
-        flags["supports_reasoning"] = True
-        flags["reasoning_always_on"] = True
-        _log(f"{prefix}model always reasons (<think> tags in template)")
+        if ("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl:
+            flags["supports_reasoning"] = True
+            flags["reasoning_always_on"] = True
+            _log(f"{prefix}model always reasons (<think> tags in template)")
 
     # preserve_thinking is an independent kwarg on some Qwen templates that keeps prior <think> blocks.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
         flags["preserve_thinking_default"] = bool(_QWEN38_MODEL_RE.search(model_identifier or ""))
         _log(f"{prefix}model supports preserve_thinking")
+
+    from core.inference.template_capabilities import template_supports_tools
 
     if isinstance(tpl, str) and template_supports_tools(tpl):
         flags["supports_tools"] = True

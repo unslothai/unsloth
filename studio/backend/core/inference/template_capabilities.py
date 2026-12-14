@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat template probes for tool use and reasoning."""
+"""Does a chat template ever put tools in the prompt; errs toward yes, never by substring matching."""
 
 from functools import lru_cache
 
@@ -216,29 +216,6 @@ def _scan(body, aliases, guarded):
             if _scan_maybe(node.body, aliases, guarded):
                 return True
     return False
-
-
-def has_plain_chatml_generation_prompt(template, model_identifier) -> bool:
-    """Qwen3 Instruct-2507 replays thoughts in history but starts a plain assistant turn."""
-    if "<|im_start|>" not in template or "add_generation_prompt" not in template:
-        return False
-    # Unsloth's 30B Thinking-2507 ships the same template as the 4B Instruct GGUF.
-    if "thinking-2507" in str(model_identifier).lower():
-        return False
-    from core.inference.chat_template_helpers import compile_runtime_chat_template
-
-    try:
-        compiled = compile_runtime_chat_template(template, trim_blocks = True)
-        messages = [{"role": "user", "content": "Hi"}]
-        body = compiled.render(messages = messages, add_generation_prompt = False)
-        prompt = compiled.render(messages = messages, add_generation_prompt = True)
-    except Exception:
-        return False
-    return (
-        prompt.startswith(body)
-        and "<think>" not in body
-        and prompt[len(body) :].strip() == "<|im_start|>assistant"
-    )
 
 
 def template_supports_tools(template) -> bool:
