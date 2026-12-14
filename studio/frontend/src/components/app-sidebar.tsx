@@ -3771,7 +3771,6 @@ export function AppSidebar() {
     characters: {
       icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
-      badge: t("shell.navigation.newBadge"),
       active: pathname === "/characters" || pathname.startsWith("/characters/"),
       onClick: () => {
         navigateFromRow({ to: "/characters" });
