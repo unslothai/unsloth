@@ -232,6 +232,32 @@ def test_row_scales_keep_large_float16_sums_finite():
     assert out[0, :2].isinf().all()
 
 
+def test_row_scales_reduce_without_a_float32_magnitude_copy():
+    m = _reduce_module()
+    g = torch.Generator().manual_seed(0)
+    full = torch.randn(4, 300, generator = g) * torch.logspace(-40, 30, 300)
+    full[1, 47], full[2, 111], full[3] = float("nan"), -float("inf"), 0.0
+    full[0, 43] = 1e-45
+    piece = full[:, 40:200]  # a column slice, as the transport loop takes it
+
+    def reference(rows):
+        amax = rows.abs().amax(dim = 1)
+        scale = torch.ldexp(
+            torch.ones_like(amax), (15 - torch.frexp(amax).exponent).clamp(-120, 120)
+        )
+        return torch.where(amax.isfinite() & (amax > 0), scale, torch.ones_like(amax))
+
+    want = reference(piece)
+    from torch.profiler import ProfilerActivity, profile
+
+    with profile(activities = [ProfilerActivity.CPU], record_shapes = True) as prof:
+        got = m._row_scales(piece)
+    assert torch.equal(got.view(torch.int32), want.view(torch.int32))
+    assert got[3] == 1 and got[1] == 1 and got[2] == 1
+    abs_shapes = [e.input_shapes for e in prof.events() if e.name == "aten::abs"]
+    assert all(list(piece.shape) not in shapes for shapes in abs_shapes), abs_shapes
+
+
 def _overflow_worker(rank, world, rendezvous, out):
     dist.init_process_group(
         "gloo", init_method = rendezvous, rank = rank, world_size = world,

@@ -1320,7 +1320,7 @@ class BlockGraphSet:
 
         def _pre(module: Any, args: Any, kwargs: Any) -> None:
             try:
-                self.scope = _image_scope(args, kwargs)
+                self.scope = _image_scope(args, kwargs, module)
             except Exception:  # noqa: BLE001 - an unkeyable call: no scope, nothing seals
                 self.scope = None
             self._render_scopes.add(self.scope)

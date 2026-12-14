@@ -1315,6 +1315,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
         "tool_protocol_active",
         "response_format",
         "reasoning_is_extracted",
+        "forced_tools",
     ):
         if gated in cmd and _backend_declares(backend, gated):
             gen_kwargs[gated] = cmd[gated]

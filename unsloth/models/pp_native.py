@@ -394,6 +394,24 @@ def _stage_class(adjacent, train, schedule_cls):
 
 
 @functools.lru_cache(maxsize = None)
+def _static_metadata_stage_class(base):
+    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
+    if not hasattr(base, "_post_metadata_inference_cleanup"):
+        return base
+    try:
+        from torch.distributed.pipelining._utils import InferenceMode
+    except ImportError:
+        return base
+
+    class _StaticMetadataStage(base):
+        def _post_metadata_inference_cleanup(self):
+            if getattr(self, "_inference_mode", None) is not InferenceMode.STATIC:
+                return super()._post_metadata_inference_cleanup()
+
+    return _StaticMetadataStage
+
+
+@functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
     """A PipelineStage for two adjacent stages on one rank (V schedules, loop schedules at pp 1).
     torch < 2.12 (no PipelineStage._is_same_rank) warms up with a send / recv to the neighbour stages' rank even
@@ -1487,6 +1505,19 @@ def _refuse_unsupported(
         raise ValueError(
             "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
             "last stage would each update their own copy). Freeze them, or untie them before splitting."
+        )
+    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match params by id.
+    embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
+    if (
+        not at_load
+        and embed_trainables
+        and any(id(p) in embed_trainables for p in parts.lm_head.parameters())
+    ):
+        raise ValueError(
+            "Unsloth: pipeline parallelism cannot train token rows shared by tied input / output embeddings "
+            "(trainable_token_indices on a model with tie_word_embeddings): the first and last stage would each "
+            "update their own copy, and the saved adapter keeps only one. Drop trainable_token_indices (LoRA "
+            "alone trains fine), or train these rows without UNSLOTH_PP_SIZE (one GPU, DDP or UNSLOTH_FSDP2=1)."
         )
     _check_loss_normalization(inner)
     return moe
@@ -2653,6 +2684,28 @@ def _refuse_generate(*args, **kwargs):
     )
 
 
+def _refuse_peft_unload(level, name):
+    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
+
+    def refused(*args, **kwargs):
+        from . import tp_replica
+        if tp_replica._ACTIVE:
+            if hasattr(type(level), name):
+                return getattr(type(level), name)(level, *args, **kwargs)
+            # getattr(level, name) would find this override again: resolve via the class __getattr__.
+            return type(level).__getattr__(level, name)(*args, **kwargs)
+        raise RuntimeError(
+            f"Unsloth: `{name}()` is not supported on a pipeline parallel model: each rank holds only its own "
+            "stage's trained LoRA weights, so the other stages would keep untrained adapters (or be missing). "
+            "Save a merged model with `model.save_pretrained_merged(...)` (or push_to_hub_merged), called on "
+            "every rank, which gathers every stage first, then load it on one GPU; or generate with "
+            "`model.generate(...)` on the pipeline parallel model directly."
+        )
+
+    refused._unsloth_pp_refuses_unload = True
+    return refused
+
+
 def _batch_kwargs(kwargs, bsz, device, what):
     """Size-1 batch dims (broadcast position_ids) are expanded so they split per micro-batch."""
     out = {}
@@ -2929,6 +2982,8 @@ class PipelineParallel:
             from torch.distributed.pipelining import ScheduleGPipe
             cls = ScheduleGPipe
         stage_cls = _stage_class(adjacent, train, cls)
+        if self.dp_mesh is not None:
+            stage_cls = _static_metadata_stage_class(stage_cls)
         for index, module in zip(self.local_stages, self.stage_modules):
             if index == 0:
                 example_in = torch.empty((mb, seq), dtype = torch.long, device = "meta")
@@ -4027,6 +4082,9 @@ def apply_pipeline_parallel(
                 level.__dict__["generate"] = replica_generate(level, level.__dict__.get("generate"))
             else:
                 level.__dict__["generate"] = _refuse_generate
+        for name in ("merge_and_unload", "unload"):
+            if callable(getattr(level, name, None)):
+                level.__dict__[name] = _refuse_peft_unload(level, name)
     del inner
     if kept is not None:
         from .pp_env import offload_kept

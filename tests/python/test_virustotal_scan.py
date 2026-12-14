@@ -9,6 +9,7 @@ import fnmatch
 import importlib.util
 import itertools
 import pathlib
+import re
 import shlex
 import sys
 import time
@@ -863,7 +864,19 @@ class TestWorkflowOrdering:
 
     def test_the_scan_is_its_own_job_gated_on_publish_release(self):
         job = self._scan_job()
-        assert job["needs"] == ["publish-release"]
+        assert job["needs"] == ["prepare-version"]
+        names = [step.get("name") for step in job["steps"]]
+        wait = job["steps"][names.index("Wait for the published release")]
+        run = wait["run"]
+        assert "LEGS=('Publish desktop release')" in run
+        assert "refusing to scan, these jobs did not succeed" in run
+        assert "refusing to scan without confirming it ran" in run
+        assert re.search(r'!=\s*"completed"', run), run
+        assert re.search(r'!=\s*"success"', run), run
+        assert names.index("Wait for the published release") < names.index(
+            "Download published assets"
+        )
+        assert names.index("Wait for the published release") < names.index("VirusTotal scan")
 
     def test_the_scan_job_is_not_conditioned_away(self):
         # The job must carry no `if:`; only `needs:` may gate it, since any condition can either

@@ -344,6 +344,66 @@ def _case_trainer(rank, tmp, optim):
     return res
 
 
+def _case_liveness(rank, tmp, arg):
+    """How many decoded float32 moment shards are alive at each gather / decode of a full CPU export."""
+    import weakref
+
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from unsloth.models import fsdp2_bnb_optim as bo
+
+    name, writer = arg
+    mesh = init_device_mesh("cpu", (2,))
+    model = _Toy(mesh, 0)
+    optimizer = _build(name, _groups(model))
+    assert bo.localize_bnb_optimizer(optimizer)
+    for step in range(2):
+        _set_grads(model, _grads(step))
+        optimizer.step()
+        optimizer.zero_grad(set_to_none = True)
+    decoded, peak = [], {"gather": 0, "decode": 0}
+    dequantize, gather = bo._dequantize, bo._gather_to_cpu
+
+    def alive():
+        return sum(ref() is not None for ref in decoded)
+
+    depth = [0]
+
+    def counting_dequantize(raw, key, *a, **k):
+        # Only an 8-bit key's float32 copy (a 32-bit key returns the live state itself); AdEMAMix recurses.
+        top = depth[0] == 0 and raw[key].dtype == torch.uint8
+        if top:
+            peak["decode"] = max(peak["decode"], alive())
+        depth[0] += 1
+        try:
+            value = dequantize(raw, key, *a, **k)
+        finally:
+            depth[0] -= 1
+        if top:
+            decoded.append(weakref.ref(value))
+        return value
+
+    def counting_gather(*a, **k):
+        peak["gather"] = max(peak["gather"], alive())
+        return gather(*a, **k)
+
+    bo._dequantize, bo._gather_to_cpu = counting_dequantize, counting_gather
+    try:
+        with bo.full_cpu_state_export(optimizer, writer):
+            state = optimizer.state_dict()["state"]
+    finally:
+        bo._dequantize, bo._gather_to_cpu = dequantize, gather
+    keep = rank == writer
+    values = [v for entry in state.values() for k, v in entry.items() if k.startswith("state")]
+    return {
+        "decoded": len(decoded),
+        "peak": peak,
+        "on_writer": all(
+            (v is not None and v.device.type == "cpu") if keep else v is None for v in values
+        ),
+    }
+
+
 def _worker(rank, world, port, out, case, tmp, arg):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -361,9 +421,12 @@ def _worker(rank, world, port, out, case, tmp, arg):
     )
     try:
         _load_native()
-        res = {"unit": _case_unit, "trainer": _case_trainer, "positional": _case_positional}[case](
-            rank, tmp, arg
-        )
+        res = {
+            "unit": _case_unit,
+            "trainer": _case_trainer,
+            "positional": _case_positional,
+            "liveness": _case_liveness,
+        }[case](rank, tmp, arg)
         out.put((rank, res))
     except Exception as exc:
         import traceback
@@ -445,6 +508,20 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
         assert full[n] == want, (n, full[n])
     if name in _EXACT:
         assert results[0]["full_vs_single"] == 0.0, results[0]
+
+
+@_CPU_FSDP2
+@pytest.mark.parametrize("writer", [0, 1])
+@pytest.mark.parametrize("name", ["ademamix_8bit", "lion_8bit"])
+def test_full_cpu_export_frees_each_decoded_moment_before_the_next(name, writer, tmp_path):
+    # The full CPU export gathers each moment as it is decoded: at a gather only that moment's float32 shard is
+    # alive (AdEMAMix: not also state2), and none of the previous parameter's is alive at the next decode.
+    # Counted on the rank that does not write (it keeps nothing): on a CPU mesh the writer's output can be
+    # the decoded tensor itself.
+    results = _run("liveness", tmp_path, (name, writer))
+    for rank, r in results.items():
+        assert r["decoded"] > 0 and r["on_writer"], r
+    assert results[1 - writer]["peak"] == {"gather": 1, "decode": 0}, results[1 - writer]
 
 
 @_CPU_FSDP2

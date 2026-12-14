@@ -386,6 +386,41 @@ def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
     P.clear_conv3d_weight_pack_caches()
 
 
+@pytest.mark.parametrize("same_parameter", [True, False])
+def test_recycled_conv3d_pack_address(monkeypatch, same_parameter):
+    import gc
+    import weakref
+
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import _prepack as pack
+
+    monkeypatch.setattr(pack, "_PACK_CACHE_3D_3X3X3", pack._LRUPackCache())
+    shape = (8, 8, 3, 3, 3)
+    slot = bytearray(8 * 8 * 27 * 4)
+
+    def view():
+        return torch.frombuffer(slot, dtype = torch.float32).view(shape)
+
+    a = torch.nn.Parameter(view(), requires_grad = False)
+    a.data.fill_(1)
+    previous = weakref.ref(a.untyped_storage())
+    first = pack.get_or_make_weight_pack_3x3x3(a)[0]
+    ptr, version = a.data_ptr(), a._version
+    a.data = torch.zeros_like(a)
+    gc.collect()
+    assert previous() is None
+    b = a if same_parameter else torch.nn.Parameter(torch.empty_like(a), requires_grad = False)
+    b.data = view()
+    b.data.fill_(5)
+    assert (b.data_ptr(), b._version) == (ptr, version)
+    got = pack.get_or_make_weight_pack_3x3x3(b)[0]
+    assert not torch.equal(got, first)
+    assert torch.equal(got, pack.prepack_oidhw_to_3x3x3(b)[0])
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is got
+    b.add_(1)
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is not got
+
+
 def test_memory_estimate_counts_winograd_buffers(monkeypatch):
     pytest.importorskip("triton")
     from core.inference.rocm_triton_conv3d import conv3d as real
@@ -457,6 +492,14 @@ _INTERP = r"""
 import contextlib, os, sys
 os.environ["TRITON_INTERPRET"] = "1"
 import torch, torch.nn.functional as F
+import importlib.util
+# The interpreter splats a scalar comparison (`n < N`) with its integer operand's dtype; Triton 3.9 then rejects it as
+# a load mask (3.8 tolerated it). Compiled kernels are unaffected. The shared probe-gated fix splats it as bool.
+_spec = importlib.util.spec_from_file_location("_triton_interpret_splat", sys.argv[2])
+_splat = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_splat)
+_splat.fix_scalar_splat_dtype()
+assert _splat.splat_keeps_the_result_dtype()
 sys.path.insert(0, sys.argv[1])
 assert "aiter" not in sys.modules
 from core.inference.rocm_triton_conv3d import _config, conv3d as C
@@ -494,11 +537,14 @@ print("INTERP_OK")
 """
 
 
+_SPLAT_FIX = BACKEND.parent.parent / "tests" / "_shared" / "triton_interpret_splat.py"
+
+
 def test_vendored_kernels_match_conv3d_under_triton_interpreter():
     pytest.importorskip("triton")
     env = {k: v for k, v in os.environ.items() if "TOKEN" not in k}
     r = subprocess.run(
-        [sys.executable, "-c", _INTERP, str(BACKEND)],
+        [sys.executable, "-c", _INTERP, str(BACKEND), str(_SPLAT_FIX)],
         capture_output = True,
         text = True,
         timeout = 900,
@@ -633,7 +679,11 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
 
 def _triton_int_class(v: int):
     jit = pytest.importorskip("triton.runtime.jit")
+    if not hasattr(jit, "native_specialize_impl"):
+        # Triton < 3.6; the conv3d kernels themselves require >= 3.6 too
+        pytest.skip("triton.runtime.jit.native_specialize_impl needs Triton >= 3.6")
     from triton.backends.compiler import BaseBackend
+
     return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
 
 
@@ -1148,3 +1198,228 @@ def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch)
     R._child_exit(-11)
     assert list(R._read_manifest(R._manifest_path())["refused"]) == [specs[1]["key"]]
     assert {s["key"] for s in specs[2:]} <= set(R._PENDING) and specs[1]["key"] not in R._PENDING
+
+
+def test_hip_runtime_oom_requires_allocation_failure(monkeypatch):
+    for text in (
+        "HIP error: out of memory",
+        "hipErrorOutOfMemory",
+        "Triton Error [HIP]: Code: 2, Messsage: out of memory",
+    ):
+        assert R._hip_oom(RuntimeError(text))
+    assert not R._hip_oom(ValueError("hipErrorOutOfMemory"))
+    for text in (
+        "out of memory",
+        "Triton Error [HIP]: Code: 700, Message: illegal address",
+        "hipErrorIllegalAddress after hipErrorOutOfMemory",
+        "HIP error: launch failure",
+        "Triton Error [HIP]: Code: 702, Message: out of memory",
+    ):
+        assert not R._hip_oom(RuntimeError(text))
+
+
+def test_hip_runtime_oom_keeps_live_conv_retryable(gpu, monkeypatch):
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+        assert torch.equal(vae.conv(x), ref)
+        assert not R._FAILED and R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
+        gpu.fail = None
+        assert torch.equal(vae.conv(x), ref)
+        assert R.COUNTS["routed"] == 1 and R.COUNTS["fallback_error"] == 0
+        gpu.fail = torch.OutOfMemoryError("HIP out of memory")
+        with pytest.raises(torch.OutOfMemoryError):
+            vae.conv(x)
+        gpu.fail = RuntimeError("HIP error: launch failure")
+        vae.conv(x)
+        assert R._FAILED
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_hip_runtime_oom_refunds_conv_child(cold, monkeypatch, check):
+    monkeypatch.setattr(R, "_child_device", lambda *_: torch.device("cpu"))
+    job = _job(cold, _TINY64[:1])
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        job.update(selfcheck = ["bfloat16"], specs = [])
+        key = "selfcheck|" + R._sc_key(cold, torch.bfloat16)
+    else:
+        key = job["specs"][0]["key"]
+    cold.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+    R._ATTEMPTS[key] = 1
+    assert R._prebuild_child_run(job) == 0
+    R._child_exit(0)
+    assert R._ATTEMPTS[key] == 0 and key not in R._REFUSED
+    assert not R._read_manifest(job["manifest"]).get("selfcheck")
+    assert not R._read_manifest(job["manifest"]).get("keys")
+    cold.fail = None
+    assert R._prebuild_child_run(job) == 0
+    data = R._read_manifest(job["manifest"])
+    if check:
+        assert data["selfcheck"][R._sc_key(cold, torch.bfloat16)]
+    else:
+        assert key in data["keys"]
+
+
+def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+    for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+        monkeypatch.delitem(R._STATE, k)
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+        assert torch.equal(vae.conv(x), ref)
+        assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
+        assert R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
+        gpu.fail = None
+        assert torch.equal(vae.conv(x), ref)
+        assert R.COUNTS["routed"] == 1
+    for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+        R._STATE.pop(k)
+
+
+def _hip_refusal_holding(store):
+    def conv3d(x, w, b, stride, padding, dilation):
+        import weakref
+
+        out = torch.empty(4096)
+        store.append(weakref.ref(out))
+        raise RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+
+    return conv3d
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_hip_runtime_oom_fallback_frees_the_failed_launch_and_clears_the_error(
+    gpu, monkeypatch, check
+):
+    from core.inference import host_pinning
+
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            monkeypatch.delitem(R._STATE, k)
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    store, alive = [], []
+    monkeypatch.setattr(gpu, "conv3d", _hip_refusal_holding(store))
+    stock = torch.nn.Conv3d._conv_forward
+
+    def miopen(self, input, weight, bias):
+        alive.append(store[-1]() is not None)
+        return stock(self, input, weight, bias)
+
+    monkeypatch.setattr(torch.nn.Conv3d, "_conv_forward", miopen)
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        out = vae.conv(x)
+    assert torch.equal(out, ref)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    assert alive == [False], "MIOpen ran while the failed Triton launch still held its tensors"
+    assert consumed == [1], "the HIP refusal must not stay pending for MIOpen's launch"
+    if check:
+        assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            R._STATE.pop(k)
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_hip_runtime_oom_in_conv_child_clears_the_pending_error(cold, monkeypatch, check):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    monkeypatch.setattr(R, "_child_device", lambda *_: torch.device("cpu"))
+    job = _job(cold, _TINY64[:1])
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        job.update(selfcheck = ["bfloat16"], specs = [])
+    cold.fail = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    assert R._prebuild_child_run(job) == 0
+    R._child_exit(0)
+    assert consumed == [1], "the next variant's launch would raise the pending HIP refusal"
+
+
+def _half_loaded_kernel(monkeypatch, error):
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [error, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    with pytest.raises(RuntimeError):
+        kernel.run
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    return kernel, loader, jit
+
+
+def test_hip_runtime_oom_in_module_load_reloads_the_cached_kernel(gpu, monkeypatch):
+    err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    kernel, loader, jit = _half_loaded_kernel(monkeypatch, err)
+    fake = types.ModuleType(R.__name__.rpartition(".")[0] + ".rocm_triton_conv3d._oom_probe")
+    fake.jit = jit
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        gpu.fail = err
+        vae.conv(x)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    # the retry must load the module again, not launch the cached launcher with function=None
+    assert kernel.run(kernel.function) == 2 and loader.call_count == 2
+    kernel.module = None
+
+
+def test_a_legacy_manifest_drops_hip_refusal_verdicts_once(cold):
+    import json
+
+    path = R._manifest_path()
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    oom = "RuntimeError: Triton Error [HIP]:  Code: 2, Messsage: out of memory"
+    fault = "RuntimeError: Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access"
+    with open(path, "w", encoding = "utf-8") as f:
+        json.dump(
+            {
+                "keys": ["ok"],
+                "selfcheck": {"bad|sc": False, "good|sc": True},
+                "refused": {"oom": oom, "fault": fault},
+            },
+            f,
+        )
+    R._refresh(force = True)
+    assert "ok" in R._READY and R._PB["selfcheck"] == {"good|sc": True}
+    assert R._REFUSED == {
+        "fault"
+    }, "a refused HIP allocation would keep MIOpen forever after the upgrade"
+    R._merge_manifest(path, selfcheck = {"bad|sc": False})
+    data = R._read_manifest(path)
+    assert data["v"] == R.MANIFEST_VERSION and data["selfcheck"] == {
+        "bad|sc": False,
+        "good|sc": True,
+    }
+    assert data["refused"] == {"fault": fault} and data["keys"] == ["ok"]

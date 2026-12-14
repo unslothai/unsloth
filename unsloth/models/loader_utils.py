@@ -3018,6 +3018,27 @@ def _fp8_load_as_is(
     return bool(quant)
 
 
+def _fp8_checkpoint_is_prequantized(
+    model_name,
+    revision = None,
+    token = None,
+    trust_remote_code = False,
+):
+    """True when the checkpoint's own config already quantizes its weights to FP8."""
+    from transformers import AutoConfig
+
+    try:
+        config = AutoConfig.from_pretrained(
+            model_name, revision = revision, token = token, trust_remote_code = trust_remote_code
+        )
+    except Exception:
+        return False
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    return bool(quant) and _is_fp8_weight_quant_config(quant)
+
+
 def _first_fp8_notice_of_this_load(model_name):
     """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
     memo = _LOAD_PROBE_MEMO.get()
@@ -5208,6 +5229,20 @@ def refuse_fast_inference_load_in_8bit(
         "not run in 8-bit. Use load_in_4bit = True or 16-bit "
         "(load_in_4bit = False, load_in_8bit = False) with fast_inference, or set "
         "fast_inference = False to keep load_in_8bit."
+    )
+
+
+def refuse_fast_inference_use_async(use_async):
+    if not use_async:
+        return
+    raise NotImplementedError(
+        "Unsloth: use_async = True is not supported with fast_inference = True. Unsloth's "
+        "fast_inference vLLM engine shares its weights with the training model in this process, "
+        "but vLLM's async engine runs its engine core in a separate process, so the weights "
+        "cannot be shared. Remove use_async (the synchronous engine is used). For asynchronous "
+        "RL, keep fast_inference = True and use TRL's AsyncGRPOTrainer, which Unsloth serves from "
+        "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
+        "separate vLLM server."
     )
 
 

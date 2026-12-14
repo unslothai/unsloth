@@ -114,10 +114,108 @@ def test_a_large_card_launch_is_unchanged(tmp_path):
     assert _fit_target(cmd) is None
 
 
-def test_windows_sysmem_fallback_keeps_the_default_margin(tmp_path, monkeypatch):
-    # WDDM spills an overrun to host RAM instead of failing, so the margin is not trimmed there.
+def test_windows_sysmem_fallback_keeps_the_default_margin_on_8gb(tmp_path, monkeypatch):
+    # WDDM spills an overrun to host RAM instead of failing, so the margin is not trimmed there;
+    # an eighth of an 8 GB card is llama.cpp's own 1024 MiB, so nothing is spelled.
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     _b, cmd = _launch(tmp_path, [(0, 7788, 8188)], 12 * GIB)
+    assert _fit_target(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "total, free, model_gib, want",
+    [
+        (16303, 15700, 24, "2048"),  # RTX 5070 Ti: the measured spill-free margin
+        (24564, 23800, 36, "2048"),
+        (32607, 31500, 48, "2048"),
+    ],
+)
+def test_windows_sysmem_fallback_raises_the_margin_on_a_discrete_card(
+    tmp_path, monkeypatch, total, free, model_gib, want
+):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    _b, cmd = _launch(tmp_path, [(0, free, total)], model_gib * GIB)
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert _fit_target(cmd) == want
+
+
+@pytest.mark.parametrize(
+    "total, want",
+    [
+        (4096, 1024.0),
+        (8188, 1024.0),
+        (12282, 1024.0),
+        (15359, 1024.0),
+        (15360, 2048.0),
+        (16303, 2048.0),
+        (32607, 2048.0),
+    ],
+)
+def test_windows_sysmem_fit_margin_per_card(total, want):
+    assert lc._windows_sysmem_fit_margin_mib(total) == pytest.approx(want)
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_windows_sysmem_fit_margin_kill_switch(monkeypatch, value):
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", value)
+    assert lc._windows_sysmem_fit_margin_mib(16303) == lc._LLAMA_FIT_TARGET_DEFAULT_MIB
+
+
+def test_windows_sysmem_fit_margin_override(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "3072")
+    assert lc._windows_sysmem_fit_margin_mib(32607) == 3072.0
+    # A user on a smaller card can still set it.
+    assert lc._windows_sysmem_fit_margin_mib(12282) == 3072.0
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "512")
+    assert lc._windows_sysmem_fit_margin_mib(32607) == lc._LLAMA_FIT_TARGET_DEFAULT_MIB
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "junk")
+    assert lc._windows_sysmem_fit_margin_mib(32607) == 2048.0
+
+
+def test_windows_sysmem_fallback_leaves_a_12gb_card_at_the_default(tmp_path, monkeypatch):
+    # Under 15 GiB the margin is not measured yet: llama.cpp's 1024, left unspelled.
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    _b, cmd = _launch(tmp_path, [(0, 11800, 12282)], 18 * GIB)
+    assert _fit_target(cmd) is None
+
+
+def test_windows_sysmem_kill_switch_restores_the_default_margin(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "0")
+    _b, cmd = _launch(tmp_path, [(0, 15700, 16303)], 24 * GIB)
+    assert _fit_target(cmd) is None
+
+
+def test_windows_sysmem_fallback_keeps_a_larger_slider_margin(tmp_path, monkeypatch):
+    # A lowered budget that already keeps more than the reserve is not lowered.
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.80)
+    _b, cmd = _launch(tmp_path, [(0, 15700, 16303)], 24 * GIB)
+    assert _fit_target(cmd) == str(int(1024 + 0.17 * 16303))
+
+
+def test_windows_sysmem_margin_is_per_card_on_mixed_sizes(tmp_path, monkeypatch):
+    # A 12 GB card beside a 16 GB one keeps 1024; a broadcast would give it 2048.
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(B, "_SMI_MIG_INDICES", None, raising = False)
+    monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
+    _b, cmd = _launch(tmp_path, [(0, 11800, 12282), (1, 15700, 16303)], 40 * GIB)
+    assert _fit_target(cmd) == "1024,2048"
+
+
+def test_windows_sysmem_margin_broadcasts_the_larger_without_a_device_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "_fit_target_per_device_ok", staticmethod(lambda **_kw: False))
+    _b, cmd = _launch(tmp_path, [(0, 11800, 12282), (1, 15700, 16303)], 40 * GIB)
+    assert _fit_target(cmd) == "2048"
+
+
+def test_windows_integrated_gpu_gets_no_sysmem_margin(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: {0}))
+    _b, cmd = _launch(tmp_path, [(0, 15000, 16384)], 24 * GIB)
     assert _fit_target(cmd) is None
 
 
