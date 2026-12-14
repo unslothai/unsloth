@@ -286,6 +286,36 @@ def open_app() -> None:
     )
 
 
+def switch_back(pid: int, timeout: float = 60) -> bool:
+    """Quit Claude Desktop and disconnect, unless the switch now belongs to another session."""
+    held = lambda: (state().get("studio") or {}).get("pid") == pid
+    if held() and quit_app(timeout) and held():
+        disconnect()
+        return True
+    return False
+
+
+def switch_back_later(pid: int) -> None:
+    """The same from a process that outlives this one: Claude Desktop can take a while to quit."""
+    command = [sys.executable, "-I", __file__, str(pid)]
+    options = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name != "nt":
+        subprocess.Popen(command, start_new_session = True, **options)
+        return
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        # Out of the desktop shell's job, which is killed with it.
+        subprocess.Popen(
+            command, creationflags = flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options
+        )
+    except OSError:
+        subprocess.Popen(command, creationflags = flags, **options)
+
+
 def _managed_keys() -> set:
     if os.name == "nt":
         import winreg
@@ -335,3 +365,7 @@ def policy_error() -> Optional[str]:
             "profile. Check with your administrator."
         )
     return None
+
+
+if __name__ == "__main__":
+    switch_back(int(sys.argv[1]))

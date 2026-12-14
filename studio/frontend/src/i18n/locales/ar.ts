@@ -3531,6 +3531,9 @@ export const ar = {
         description:
           "استخدم النموذج المحمّل في تطبيق Claude Desktop. يؤدي الاتصال إلى إعادة تشغيل Claude.",
         disconnect: "قطع الاتصال",
+        quitBody:
+          "يجب إغلاقه للتبديل. ستفقد أي شيء لم ترسله.",
+        quitTitle: "Claude Desktop مفتوح",
       },
       dryRun: {
         title: "المعاينة دون تشغيل",

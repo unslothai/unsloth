@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { authFetch } from "@/features/auth";
 import { useT } from "@/i18n";
@@ -11,6 +21,7 @@ import { AgentIcon } from "./agent-command-block";
 type Status = {
   installed: boolean;
   connected: boolean;
+  running: boolean;
   model: string | null;
   local: boolean;
 };
@@ -22,13 +33,25 @@ export function ClaudeDesktopCard() {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
-  const call = useCallback(async (path: string, method: string) => {
-    const res = await authFetch(BASE + path, { method });
+  const call = useCallback(async (path: string, quit?: boolean) => {
+    const res = await authFetch(
+      BASE + path,
+      quit === undefined
+        ? undefined
+        : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ quit }),
+          },
+    );
     if (!res.ok) {
       throw new Error(await readFastApiError(res, "Claude Desktop"));
     }
-    setStatus((await res.json()) as Status);
+    const next = (await res.json()) as Status;
+    setStatus(next);
+    return next;
   }, []);
 
   useEffect(() => {
@@ -42,11 +65,19 @@ export function ClaudeDesktopCard() {
   if (!status?.installed || !status.local) {
     return null;
   }
-  const toggle = async () => {
+  const label = status.connected
+    ? t("settings.agents.claudeDesktop.disconnect")
+    : t("onboarding.connect.connect");
+  const toggle = async (quit: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await call(status.connected ? "/disconnect" : "/connect", "POST");
+      // Switching quits Claude Desktop, so ask first when it is open.
+      if (!quit && (await call("")).running) {
+        setConfirming(true);
+        return;
+      }
+      await call(status.connected ? "/disconnect" : "/connect", quit);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -78,12 +109,28 @@ export function ClaudeDesktopCard() {
         size="sm"
         variant={status.connected ? "outline" : "default"}
         disabled={busy}
-        onClick={() => void toggle()}
+        onClick={() => void toggle(false)}
       >
-        {status.connected
-          ? t("settings.agents.claudeDesktop.disconnect")
-          : t("onboarding.connect.connect")}
+        {label}
       </Button>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("settings.agents.claudeDesktop.quitTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("settings.agents.claudeDesktop.quitBody")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void toggle(true)}>
+              {label}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

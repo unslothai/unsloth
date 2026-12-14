@@ -3412,6 +3412,9 @@ export const it = {
         description:
           "Usa il modello caricato nell'app Claude Desktop. La connessione riavvia Claude.",
         disconnect: "Disconnetti",
+        quitBody:
+          "Deve chiudersi per cambiare. Tutto ciò che non hai inviato andrà perso.",
+        quitTitle: "Claude Desktop è aperto",
       },
       dryRun: {
         title: "Anteprima senza avviare",

@@ -3504,6 +3504,9 @@ export const ja = {
         description:
           "読み込んだモデルを Claude Desktop アプリで使用します。接続すると Claude が再起動します。",
         disconnect: "接続解除",
+        quitBody:
+          "切り替えるには終了する必要があります。未送信の内容は失われます。",
+        quitTitle: "Claude Desktop が開いています",
       },
       dryRun: {
         title: "起動せずに内容を確認する",

@@ -3539,6 +3539,9 @@ export const hi = {
         description:
           "Claude Desktop ऐप में अपना लोड किया गया मॉडल इस्तेमाल करें। कनेक्ट करने पर Claude फिर से शुरू होता है।",
         disconnect: "डिस्कनेक्ट करें",
+        quitBody:
+          "बदलने के लिए इसे बंद करना होगा। जो कुछ आपने नहीं भेजा है वह खो जाएगा।",
+        quitTitle: "Claude Desktop खुला है",
       },
       dryRun: {
         title: "चलाए बिना देखें",

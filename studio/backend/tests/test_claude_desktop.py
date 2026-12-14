@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import os
 
 import pytest
 from fastapi import FastAPI
@@ -105,7 +106,9 @@ def client(library, monkeypatch):
     monkeypatch.setattr(route, "_model", lambda: calls["model"])
     monkeypatch.setattr(desktop, "installed", lambda: True)
     monkeypatch.setattr(desktop, "policy_error", lambda: None)
-    monkeypatch.setattr(desktop, "quit_app", lambda: True)
+    calls["running"] = []
+    monkeypatch.setattr(desktop, "pids", lambda: calls["running"])
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
     monkeypatch.setattr(
         desktop, "open_app", lambda: calls.__setitem__("opened", calls["opened"] + 1)
     )
@@ -117,6 +120,11 @@ def client(library, monkeypatch):
     monkeypatch.setattr(route.storage, "create_api_key", create_api_key)
     monkeypatch.setattr(
         route.storage, "revoke_api_key", lambda username, key_id: calls["revoked"].append(key_id)
+    )
+    monkeypatch.setattr(
+        route.storage,
+        "revoke_named_api_key",
+        lambda key_id, name: calls["revoked"].append((key_id, name)),
     )
     return TestClient(app, base_url = BASE), calls
 
@@ -130,6 +138,7 @@ def test_connect_then_disconnect_from_the_agents_tab(client, library):
     assert response.json() == {
         "installed": True,
         "connected": True,
+        "running": False,
         "model": "unsloth/model",
         "local": True,
     }
@@ -174,13 +183,147 @@ def test_connect_needs_a_loaded_model_with_enough_context(client, model, detail)
 
 def test_connect_is_refused_while_claude_will_not_quit(client, monkeypatch):
     http, calls = client
-    monkeypatch.setattr(desktop, "quit_app", lambda: False)
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: False)
     assert http.post("/claude-desktop/connect").status_code == 409
     assert "minted" not in calls
 
 
-def test_only_this_computer_may_switch_the_app(client, monkeypatch):
-    http, _ = client
-    monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: False)
-    assert http.post("/claude-desktop/connect").status_code == 403
-    assert http.post("/claude-desktop/disconnect").status_code == 403
+@pytest.mark.parametrize("action", ["connect", "disconnect"])
+def test_an_open_claude_is_only_quit_when_the_user_agreed(client, monkeypatch, action):
+    http, calls = client
+    if action == "disconnect":
+        http.post("/claude-desktop/connect")
+    calls["running"] = [4242]
+    quits = []
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: quits.append(1) or True)
+
+    assert http.get("/claude-desktop").json()["running"] is True
+    response = http.post(f"/claude-desktop/{action}")
+    assert response.status_code == 409
+    assert "Claude Desktop is open" in response.json()["detail"]
+    assert quits == []
+    assert desktop.connected() is (action == "disconnect")
+
+    response = http.post(f"/claude-desktop/{action}", json = {"quit": True})
+    assert response.status_code == 200, response.text
+    assert quits == [1]
+    assert desktop.connected() is (action == "connect")
+
+
+def test_studio_quitting_switches_claude_back(client, library):
+    http, calls = client
+    http.post("/claude-desktop/connect")
+    assert desktop.state()["studio"]["pid"] == os.getpid()
+
+    route.shutdown()
+
+    assert not desktop.connected()
+    assert calls["revoked"] == [9]
+    assert not library.exists() or list(library.iterdir()) == []
+
+
+def test_studio_quitting_leaves_a_switch_it_does_not_hold(client):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", key_id = 7, owner = {"pid": os.getpid(), "started": None})
+
+    route.shutdown()
+
+    assert desktop.connected()
+    assert calls["revoked"] == []
+
+
+def test_studio_quitting_hands_an_open_claude_to_a_process_that_outlives_it(client, monkeypatch):
+    http, calls = client
+    http.post("/claude-desktop/connect")
+    calls["running"] = [4242]
+    later = []
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: pytest.fail("waited for Claude"))
+    monkeypatch.setattr(desktop, "switch_back_later", later.append)
+
+    route.shutdown()
+
+    assert later == [os.getpid()]
+    assert calls["revoked"] == [9]
+    assert desktop.connected()
+
+
+def test_the_later_switch_back_waits_for_claude_then_disconnects(library, monkeypatch):
+    desktop.connect(BASE, "key", "model", studio = {"pid": 4242, "started": 1.0})
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout: False)
+    assert not desktop.switch_back(4242)
+    assert desktop.connected()
+
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout: True)
+    assert desktop.switch_back(4242)
+    assert not desktop.connected()
+    assert not library.exists() or list(library.iterdir()) == []
+
+
+@pytest.mark.parametrize("taken_over", ["before", "while_quitting"])
+def test_the_later_switch_back_leaves_a_switch_made_meanwhile(library, monkeypatch, taken_over):
+    desktop.connect(BASE, "key", "model", studio = {"pid": 4242, "started": 1.0})
+    take_over = lambda: desktop.connect(BASE, "key-2", "model", studio = {"pid": 4343, "started": 2.0})
+    if taken_over == "before":
+        take_over()
+        monkeypatch.setattr(desktop, "quit_app", lambda timeout: pytest.fail("quit the new session"))
+    else:
+        monkeypatch.setattr(desktop, "quit_app", lambda timeout: take_over() or True)
+
+    assert not desktop.switch_back(4242)
+    assert desktop.connected()
+    assert desktop.state()["studio"]["pid"] == 4343
+
+
+def test_the_later_switch_back_is_started_outside_this_process_group(monkeypatch):
+    spawned = []
+    monkeypatch.setattr(
+        desktop.subprocess, "Popen", lambda command, **options: spawned.append((command, options))
+    )
+
+    desktop.switch_back_later(4242)
+
+    command, options = spawned[0]
+    assert command[1:] == ["-I", desktop.__file__, "4242"]
+    assert options.get("start_new_session") or options["creationflags"]
+
+
+DEAD = {"pid": 2**22 + 7, "started": 1.0}
+
+
+@pytest.mark.parametrize(
+    "record,revoked",
+    [
+        ({"studio": DEAD, "key_id": 9, "username": "owner"}, [9]),
+        ({"owner": DEAD, "key_id": 7}, [(7, "Claude Desktop")]),
+        ({"owner": DEAD, "key_id": None}, []),
+    ],
+)
+def test_a_start_switches_back_what_a_dead_session_left(client, library, record, revoked):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", **record)
+
+    route.recover()
+
+    assert not desktop.connected()
+    assert calls["revoked"] == revoked
+    assert not library.exists() or list(library.iterdir()) == []
+
+
+@pytest.mark.parametrize("holder", ["studio", "owner"])
+def test_a_start_leaves_a_switch_whose_session_is_alive(client, holder):
+    _, calls = client
+    alive = {"pid": os.getpid(), "started": route.psutil.Process().create_time()}
+    desktop.connect(BASE, "key", "model", key_id = 7, **{holder: alive})
+
+    route.recover()
+
+    assert desktop.connected()
+    assert calls["revoked"] == []
+
+
+def test_a_reused_pid_does_not_keep_a_dead_session_alive(client):
+    desktop.connect(BASE, "key", "model", studio = {"pid": os.getpid(), "started": 1.0})
+
+    route.recover()
+
+    assert not desktop.connected()

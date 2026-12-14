@@ -3760,6 +3760,9 @@ export const tr = {
         description:
           "Yüklü modelinizi Claude Desktop uygulamasında kullanın. Bağlanınca Claude yeniden başlatılır.",
         disconnect: "Bağlantıyı kes",
+        quitBody:
+          "Geçiş için kapatılması gerekiyor. Göndermediğiniz her şey kaybolacak.",
+        quitTitle: "Claude Desktop açık",
       },
       dryRun: {
         title: "Başlatmadan önizleyin",

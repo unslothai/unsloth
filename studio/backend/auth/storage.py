@@ -2131,6 +2131,21 @@ def revoke_api_key(
         conn.close()
 
 
+def revoke_named_api_key(key_id: int, name: str) -> bool:
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "UPDATE api_keys SET is_active = 0 WHERE id = ? AND name = ? AND is_internal = 0",
+            (key_id, name),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def update_api_key(
     username: str,
     key_id: int,

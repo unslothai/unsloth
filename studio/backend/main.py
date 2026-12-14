@@ -1210,6 +1210,19 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str) -> None:
+        try:
+            from routes import claude_desktop
+
+            getattr(claude_desktop, step)()
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    # Off the event loop: it may wait for Claude Desktop to quit.
+    threading.Thread(
+        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1248,6 +1261,8 @@ async def lifespan(app: FastAPI):
     if _invalidate_detection is not None:
         _invalidate_detection()
     _first_response_sent.set()
+
+    await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 

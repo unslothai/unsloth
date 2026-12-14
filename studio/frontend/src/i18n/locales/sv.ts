@@ -3681,6 +3681,9 @@ export const sv = {
         description:
           "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
         disconnect: "Koppla från",
+        quitBody:
+          "Det måste avslutas för att växla. Allt du inte har skickat går förlorat.",
+        quitTitle: "Claude Desktop är öppet",
       },
       dryRun: {
         title: "Förhandsgranska utan att starta",

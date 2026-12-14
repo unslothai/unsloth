@@ -3551,6 +3551,9 @@ export const en = {
         description:
           "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
         disconnect: "Disconnect",
+        quitBody:
+          "It has to quit to switch. Anything you haven't sent will be lost.",
+        quitTitle: "Claude Desktop is open",
       },
       dryRun: {
         title: "Preview without launching",

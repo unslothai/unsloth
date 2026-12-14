@@ -3566,6 +3566,9 @@ export const es = {
         description:
           "Usa tu modelo cargado en la aplicación Claude Desktop. Al conectar, Claude se reinicia.",
         disconnect: "Desconectar",
+        quitBody:
+          "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
+        quitTitle: "Claude Desktop está abierto",
       },
       dryRun: {
         title: "Previsualizar sin iniciar",

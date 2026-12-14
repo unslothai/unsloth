@@ -3762,6 +3762,9 @@ export const id = {
         description:
           "Gunakan model yang dimuat di aplikasi Claude Desktop. Menghubungkan akan memulai ulang Claude.",
         disconnect: "Putuskan",
+        quitBody:
+          "Aplikasi harus ditutup untuk beralih. Apa pun yang belum Anda kirim akan hilang.",
+        quitTitle: "Claude Desktop sedang terbuka",
       },
       dryRun: {
         title: "Pratinjau tanpa meluncurkan",

@@ -89,6 +89,16 @@ def test_revoked_key_rejected():
     assert storage.validate_api_key(raw) is None
 
 
+def test_a_key_is_revoked_by_name_only_when_the_name_matches():
+    seed_user()
+    raw, row = storage.create_api_key(username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop")
+
+    assert not storage.revoke_named_api_key(int(row["id"]), "Coding agents")
+    assert storage.validate_api_key(raw) is not None
+    assert storage.revoke_named_api_key(int(row["id"]), "Claude Desktop")
+    assert storage.validate_api_key(raw) is None
+
+
 def test_unknown_key_rejected():
     seed_user()
     assert storage.validate_api_key(storage.API_KEY_PREFIX + secrets.token_hex(16)) is None
