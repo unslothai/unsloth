@@ -17,12 +17,12 @@ TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "assets" / "assistants"
 TEMPLATES = (
     "teacher",
     "language-tutor",
-    "study-buddy",
     "financial-advisor",
     "health-tracker",
     "fitness-coach",
     "career-coach",
     "email-writer",
+    "meeting-summarizer",
     "writing-editor",
     "summarizer",
     "code-reviewer",
