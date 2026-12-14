@@ -3,6 +3,7 @@
 
 // Condensed row actions so pin, update and delete do not grow into an icon strip.
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
