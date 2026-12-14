@@ -851,6 +851,8 @@ SCROLL = """async ([where, frames, step]) => {
       if (r > room && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) { el = e; room = r; } } }
   if (!el) return null;
   const sign = where === 'thread' ? -1 : 1;
+  // With Reduce motion off the thread viewport is scroll-smooth, and a smooth write reads back unmoved.
+  const behavior = el.style.scrollBehavior; el.style.scrollBehavior = 'auto';
   if (where !== 'thread') el.scrollTop = 0;
   let moved = 0;
   for (let i = 0; i < frames; i++) {
@@ -858,6 +860,7 @@ SCROLL = """async ([where, frames, step]) => {
     await new Promise((r) => requestAnimationFrame(r));
   }
   if (where === 'thread') el.scrollTop = el.scrollHeight;
+  el.style.scrollBehavior = behavior;
   return Math.round(moved);
 }"""
 # The thread scroll: SCROLL_FRAMES steps of SCROLL_STEP_PX up from the bottom, then back.
