@@ -11637,6 +11637,14 @@ def test_blank_engram_replaces_the_resident_table(monkeypatch, named):
     assert _reload(monkeypatch, status, load, named)[0]["engram_precision"] == ""
 
 
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("engine, carried", [("auto", None), ("vllm", False)])
+def test_engine_switch_drops_the_engines_forced_load_in_4bit(monkeypatch, engine, carried, named):
+    status = {"is_gguf": False, "engine": "vllm", "engine_precision": "int4", "load_in_4bit": False}
+    load = start.LoadOptions(engine = engine)
+    assert _reload(monkeypatch, status, load, named)[0].get("load_in_4bit") == carried
+
+
 def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
     seen = []
     monkeypatch.setattr(

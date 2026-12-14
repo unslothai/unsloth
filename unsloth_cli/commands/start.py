@@ -2378,6 +2378,9 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
             if field not in payload and status.get(field) is not None:
                 carried[field] = status[field]
+    elif engine not in (None, "auto"):
+        # A managed engine forces load_in_4bit off and status echoes it; the server inherits it only on the same engine.
+        carried.pop("load_in_4bit", None)
     # A positional ratio fits only the ordered GPUs it was written for (reconcileTensorSplit; the server's replay drops it too).
     if "gpu_ids" in payload and payload["gpu_ids"] != status.get("requested_gpu_ids"):
         carried.pop("tensor_split", None)
