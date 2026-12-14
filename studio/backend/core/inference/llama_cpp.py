@@ -9899,6 +9899,19 @@ def _thin_cache_takes_cpu_share(
 
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
+# A memory-mapped --moe-cache-mib auto leaves every routed expert on the host and pages it from
+# disk when RAM cannot hold them all. RX 9060 XT 16 GB, 15.4 GB RAM (ROCm), Gemma-4-26B-A4B
+# UD-Q4_K_XL / Qwen4-35B-A3B UD-IQ3_XXS decode: auto 6-17 tok/s with 4.3 M major faults in 15 min,
+# no cache 32-33, 512 MiB 22-41, 1024 MiB 28-48, 2048 MiB 37-53. Such a host gets the fixed 2048 MiB
+# cache where RAM holds the plain mapped load, else no cache; "0" restores --moe-cache-mib auto.
+_MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
+_MOE_CACHE_LOWRAM_FIXED_MIB = 2048
+
+
+def _moe_cache_lowram_fixed_on() -> bool:
+    return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) != "off"
+
+
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
 # build (fallback copy priced, _rocm_expert_copy_fits), or on a CUDA build that cannot map
 # them (toolkit before 12.8, or RAM too short for llama.cpp to copy them into host memory). A
@@ -20996,11 +21009,26 @@ class LlamaCppBackend:
         free_vram_mib = sum(max(0, row[1]) for row in gpus if row[0] not in shared)
         heap_free_mib, heap_bytes = self._shared_heap_budget(gpus, shared, model_bytes, argv, _env)
         avail = self._available_system_memory_mib() if avail_mib is None else avail_mib
+        moe_cache_expert_bytes = 0
+        _lowram_fixed = _moe_cache_lowram_fixed_on()
+        if _lowram_fixed and not child_has_no_gpu and gpus and _argv_moe_cache_auto(argv):
+            try:
+                moe_cache_expert_bytes = max(
+                    0, int((self._gguf_tensor_scan(model_path) or (None, {}, 0))[2] or 0)
+                )
+            except Exception as e:  # noqa: BLE001 -- unreadable scan keeps ordinary spill pricing
+                logger.debug("MoE cache expert scan skipped in the host preflight: %s", e)
 
         def shortfall(device_bytes: int) -> Optional[str]:
-            offload_bytes = model_bytes - device_bytes
+            # --moe-cache-mib auto places every routed expert on the host and uses spare VRAM
+            # for the dynamic cache, so host weight residency is at least all routed experts.
+            offload_bytes = max(model_bytes - device_bytes, moe_cache_expert_bytes)
             # Skip card-resident loads so a cgroup budget never applies to a nonpositive need.
-            if 0 < offload_bytes and heap_bytes <= heap_free_mib * 1024 * 1024:
+            if (
+                (shared or not _lowram_fixed)
+                and 0 < offload_bytes
+                and heap_bytes <= heap_free_mib * 1024 * 1024
+            ):
                 # A finite cgroup still limits host-backed GPU allocations.
                 cgroup_mib = self._cgroup_available_memory_mib()
                 if cgroup_mib is None:
@@ -31373,11 +31401,15 @@ class LlamaCppBackend:
         argv: "list[str]",
         why: str = "",
     ) -> "list[str]":
-        """``argv`` without the ``--moe-cache-mib auto`` this launch added; a user's is kept."""
+        """``argv`` without the ``--moe-cache-mib`` this launch added; a user's is kept."""
         tokens = list(getattr(self, "_moe_cache_flags", None) or ())
         stripped = _without_subsequence(list(argv), tokens)
         if tokens and stripped != list(argv) and why:
-            logger.info("MoE cache: dropping --moe-cache-mib auto for the %s.", why)
+            logger.info(
+                "MoE cache: dropping --moe-cache-mib %s for the %s.",
+                tokens[1] if len(tokens) > 1 else "auto",
+                why,
+            )
         swap = getattr(self, "_moe_cache_ubatch_swap", None)
         if tokens and stripped != list(argv) and swap is not None:
             # The full raise stood only on the cache: without it, the residency fallback.
@@ -33134,6 +33166,8 @@ class LlamaCppBackend:
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
                 _moe_cache_on_mmap_rocm = False
+                # A fixed --moe-cache-mib in MiB instead of auto (_MOE_CACHE_LOWRAM_FIXED_ENV).
+                _moe_cache_fixed_mib: Optional[int] = None
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
                 _rocm_cache_fit: Optional[dict] = None
@@ -39448,6 +39482,7 @@ class LlamaCppBackend:
                                 100 * _moe_share,
                                 _MOE_CACHE_WEAK_LINK_MAX_GBPS,
                             )
+                    _lowram_fixed = _moe_cache_lowram_fixed_on()
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
@@ -39581,18 +39616,67 @@ class LlamaCppBackend:
                             _mapped_cache_fits := (
                                 _cache_mmap_left
                                 and _pin_refused
+                                and (_moe_expert_bytes > 0 or not _lowram_fixed)
                                 and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
                                 and _moe_map_for_cache
                                 and _moe_prompt_cache_bytes is not None
-                                and self._fit_derived_load_mode(
-                                    **{
-                                        **_fit_load_mode_kwargs,
-                                        "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                        + _cache_growth_floor,
-                                        "announce": False,
-                                    }
+                                and (
+                                    (
+                                        (
+                                            self._fit_derived_load_mode(
+                                                **{
+                                                    **_rocm_copy_fit(
+                                                        _fit_load_mode_kwargs, _moe_expert_bytes
+                                                    ),
+                                                    "host_only_bytes": _fit_load_mode_kwargs[
+                                                        "host_only_bytes"
+                                                    ]
+                                                    + _moe_expert_bytes
+                                                    + _cache_growth_floor,
+                                                    "announce": False,
+                                                }
+                                            )
+                                            == self._FIT_LOAD_MODE
+                                            and not (_mapped_cache_lazy := False)
+                                        )
+                                        or (
+                                            _moe_table_bytes > 0
+                                            and self._fit_derived_load_mode(
+                                                **{
+                                                    **_rocm_copy_fit(
+                                                        _fit_load_mode_kwargs, _moe_expert_bytes
+                                                    ),
+                                                    "host_only_bytes": max(
+                                                        0,
+                                                        _fit_load_mode_kwargs["host_only_bytes"]
+                                                        - _moe_table_bytes,
+                                                    )
+                                                    + _moe_expert_bytes
+                                                    + _cache_growth_floor,
+                                                    "announce": False,
+                                                }
+                                            )
+                                            == self._FIT_LOAD_MODE
+                                            and (_mapped_cache_lazy := True)
+                                        )
+                                    )
+                                    if _lowram_fixed
+                                    # UNSLOTH_MOE_CACHE_LOWRAM_FIXED=0: the plain mapped load's price.
+                                    else (
+                                        self._fit_derived_load_mode(
+                                            **{
+                                                **_fit_load_mode_kwargs,
+                                                "host_only_bytes": _fit_load_mode_kwargs[
+                                                    "host_only_bytes"
+                                                ]
+                                                + _cache_growth_floor,
+                                                "announce": False,
+                                            }
+                                        )
+                                        == self._FIT_LOAD_MODE
+                                        and not (_mapped_cache_lazy := False)
+                                    )
                                 )
-                                == self._FIT_LOAD_MODE
                             )
                         ) and not self._moe_cache_pageable_admits(
                             binary,
@@ -39614,9 +39698,9 @@ class LlamaCppBackend:
                                 _MOE_CACHE_PAGEABLE_ENV,
                             )
                         elif _mapped_cache_fits:
-                            # RAM holds the whole mapped load plus the server's baseline: no thrash.
+                            # RAM holds all mapped routed experts plus the server's baseline: no disk thrash.
                             _moe_cache_ram_ok = True
-                            _moe_cache_lazy_table = False
+                            _moe_cache_lazy_table = _mapped_cache_lazy
                             _moe_cache_on_mmap = True
                             # Confirmed by the devices llama-server lists: a CUDA server misread as
                             # ROCm keeps its fallback copy (_skip_rocm_mapped_experts_copy).
@@ -39629,10 +39713,58 @@ class LlamaCppBackend:
                                 "memory-mapped load; adding the expert cache with a smaller "
                                 "prompt cache."
                             )
+                        elif (
+                            _lowram_fixed
+                            and _cache_mmap_left
+                            and _pin_refused
+                            and _moe_expert_bytes > 0
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and _moe_map_for_cache
+                            and _moe_prompt_cache_bytes is not None
+                            # Priced as the plain mapped load: the routed experts the cache's VRAM
+                            # moves off the card stay mapped and only its hot slots are read (9060 XT:
+                            # 2048 MiB faster than 1024, 512 and none on both models measured).
+                            and self._fit_derived_load_mode(
+                                **{
+                                    **_fit_load_mode_kwargs,
+                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                    + _cache_growth_floor,
+                                    "announce": False,
+                                }
+                            )
+                            == self._FIT_LOAD_MODE
+                            and self._moe_cache_pageable_admits(
+                                binary,
+                                rocm = _moe_on_rocm,
+                                is_vulkan_backend = is_vulkan_backend,
+                                host_expert_bytes = _moe_host_expert_bytes,
+                                growth_bytes = _cache_growth_floor,
+                                env = _fit_env,
+                            )
+                        ):
+                            # Auto would page every routed expert from disk; a fixed cache keeps
+                            # the --fit split resident and adds hot slots for the rest.
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = False
+                            _moe_cache_on_mmap = True
+                            _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
+                                binary, _fit_env
+                            )
+                            _pin_cache_ram_cap = True
+                            logger.info(
+                                "MoE cache: system RAM cannot hold all %.1f GB of routed experts "
+                                "without disk paging; adding a fixed --moe-cache-mib %d instead "
+                                "of auto (%s=0 restores auto).",
+                                _moe_expert_bytes / (1024**3),
+                                _MOE_CACHE_LOWRAM_FIXED_MIB,
+                                _MOE_CACHE_LOWRAM_FIXED_ENV,
+                            )
                         elif not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
-                                "experts left on the CPU pinned; launching without --moe-cache-mib.",
+                                "experts left on the CPU without disk paging; launching without "
+                                "--moe-cache-mib.",
                                 _moe_host_expert_bytes / (1024**3),
                             )
                         elif _cache_mmap_left:
@@ -39787,15 +39919,21 @@ class LlamaCppBackend:
                         }
                         _pin_kwargs = None
                         if _moe_cache_on_mmap:
+                            if _lowram_fixed and _moe_cache_fixed_mib is None:
+                                _mapped_raised = {
+                                    **_rocm_copy_fit(_raised, _moe_expert_bytes),
+                                    "host_only_bytes": max(0, _raised["host_only_bytes"] - _table)
+                                    + _moe_expert_bytes
+                                    + _cache_growth_floor,
+                                }
+                            else:
+                                _mapped_raised = {
+                                    **_raised,
+                                    "host_only_bytes": _raised["host_only_bytes"]
+                                    + _cache_growth_floor,
+                                }
                             _ok = (
-                                self._fit_derived_load_mode(
-                                    **{
-                                        **_raised,
-                                        "host_only_bytes": _raised["host_only_bytes"]
-                                        + _cache_growth_floor,
-                                        "announce": False,
-                                    }
-                                )
+                                self._fit_derived_load_mode(**{**_mapped_raised, "announce": False})
                                 == self._FIT_LOAD_MODE
                             )
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
@@ -40023,6 +40161,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
+                    _moe_cache_fixed_mib = None
                     _rocm_copy_peak = _rocm_cache_fit = None
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
@@ -41929,7 +42068,11 @@ class LlamaCppBackend:
                             _moe_table_bytes / (1024**3),
                             _moe_host_expert_bytes / (1024**3),
                         )
-                    self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
+                    self._moe_cache_flags = (
+                        ["--moe-cache-mib", str(_moe_cache_fixed_mib)]
+                        if _moe_cache_fixed_mib is not None
+                        else list(_MOE_CACHE_AUTO_TOKENS)
+                    )
                     # Measured on NVIDIA CUDA only.
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
@@ -42006,8 +42149,9 @@ class LlamaCppBackend:
                         )
                     logger.info(
                         "MoE experts spill to %s system RAM on one GPU; adding "
-                        "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM.",
+                        "--moe-cache-mib %s so llama.cpp caches hot experts in VRAM.",
                         "memory-mapped" if _moe_cache_on_mmap else "pinned",
+                        self._moe_cache_flags[1],
                     )
                 elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
                     # The cache the full raise counted on is not added (not pinned, not the fitter's
@@ -43928,9 +44072,12 @@ class LlamaCppBackend:
                             ):
                                 logger.warning(
                                     "llama-server crashed during startup (exit code %s) "
-                                    "with --moe-cache-mib auto; retrying once without "
+                                    "with --moe-cache-mib %s; retrying once without "
                                     "the MoE expert cache. Crash log: %s",
                                     _crashed_proc.returncode,
+                                    self._moe_cache_flags[1]
+                                    if len(self._moe_cache_flags or ()) > 1
+                                    else "auto",
                                     self._llama_log_path,
                                 )
                                 run_cmd = _uncached
