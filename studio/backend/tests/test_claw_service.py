@@ -199,6 +199,41 @@ async def test_reply_is_delivered_and_saved(claw):
 
 
 @pytest.mark.asyncio
+async def test_a_reply_goes_under_the_message_it_answers(claw):
+    """The same conversation open in Studio may get a message from the browser while a Telegram
+    answer is being written; the answer still belongs to the Telegram message."""
+    from storage import studio_db
+
+    service, script, fake = claw
+    thread = store.get_state(claw_service.THREAD_STATE_KEY)
+
+    def reply(messages, context, thread_id):
+        leaf = studio_db.list_chat_messages(thread_id)[-1]
+        studio_db.sync_chat_messages(
+            thread_id,
+            [
+                {
+                    "id": "browser-1",
+                    "threadId": thread_id,
+                    "parentId": leaf["id"],
+                    "role": "user",
+                    "content": [{"type": "text", "text": "from the browser"}],
+                    "createdAt": store.now_ms(),
+                }
+            ],
+            return_rows = False,
+        )
+        return "answer"
+
+    script.reply = reply
+    fake.inject_text("from telegram")
+    await _sent(fake, 0)
+    saved = {m["id"]: m for m in studio_db.list_chat_messages(thread)}
+    answer = next(m for m in saved.values() if m["role"] == "assistant")
+    assert saved[answer["parentId"]]["content"][0]["text"].endswith("from telegram")
+
+
+@pytest.mark.asyncio
 async def test_stranger_and_group_messages_are_ignored(claw):
     service, script, fake = claw
     fake.inject_text("hello", from_id = STRANGER_ID)

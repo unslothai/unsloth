@@ -711,14 +711,13 @@ class ClawService:
         )
 
     @staticmethod
-    def _branch_leaf(thread_id: str, role: Optional[str] = None) -> Optional[str]:
-        """The last message of the branch Chat shows, or its last message with `role`."""
+    def _branch_leaf(thread_id: str) -> Optional[str]:
+        """The last message of the branch Chat shows."""
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
         branch = _shown_branch(studio_db.list_chat_messages(thread_id))
-        matching = [message for message in branch if role is None or message["role"] == role]
-        return matching[-1]["id"] if matching else None
+        return branch[-1]["id"] if branch else None
 
     def _internal_request(self, path: str) -> Any:
         """A request object for calling Studio's own route functions in-process, shaped like a
@@ -1062,7 +1061,8 @@ class ClawService:
             for item in batch:
                 await asyncio.to_thread(self._save_user_message, item, thread_id)
             state, result = await self._answer(thread_id, context, batch)
-            await asyncio.to_thread(self._save_reply, thread_id, result, str(uuid.uuid4()))
+            # Under the message it answers, even if Studio's UI added one to the thread meanwhile.
+            await asyncio.to_thread(self._save_reply, thread_id, result, str(uuid.uuid4()), ids[-1])
             reply = _final_text(result.content)
             if not reply.strip() and not context.files:
                 reply = "(The model returned an empty reply.)"
@@ -1224,7 +1224,7 @@ class ClawService:
             claw_context = context,
         )
 
-    def _save_reply(self, thread_id: str, result, turn_id: str) -> None:
+    def _save_reply(self, thread_id: str, result, turn_id: str, parent_id: str) -> None:
         from storage import studio_db
         parts, metadata = answer_parts(result, {"turnId": turn_id})
         studio_db.sync_chat_messages(
@@ -1233,7 +1233,7 @@ class ClawService:
                 {
                     "id": str(uuid.uuid4()),
                     "threadId": thread_id,
-                    "parentId": self._branch_leaf(thread_id, role = "user"),
+                    "parentId": parent_id,
                     "role": "assistant",
                     "content": parts,
                     "metadata": metadata,
