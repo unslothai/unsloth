@@ -2027,9 +2027,10 @@ async def list_local_models_response(
 
     # Discard obsolete results and retry their waiters against the current cache epoch.
     superseded: Optional[LocalModelListResponse] = None
+    # Folder identities, discovery and scans share one deadline, across retries too: the client's clock keeps running.
+    deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
-        # Folder identities, discovery and scans of this attempt all share the deadline.
-        deadline_token = _listing_deadline.set(time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S)
+        deadline_token = _listing_deadline.set(deadline)
         try:
             # Epoch first: the sources and folders below are read after it, so any change to them lands in a later epoch and the post-scan check sees it.
             epoch = hf_cache_scan.hf_cache_scans_epoch()

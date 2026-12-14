@@ -263,6 +263,32 @@ def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
         release.set()
 
 
+def test_a_cache_change_retry_keeps_the_listing_deadline(monkeypatch):
+    from hub.schemas.inventory import LocalModelListResponse
+    from hub.utils import inventory_scan
+
+    deadlines = []
+    epochs = iter([0])
+
+    async def load_folders():
+        deadlines.append(local_inventory._listing_deadline.get())
+        return []
+
+    async def scan(*_args):
+        return LocalModelListResponse(models_dir = "models", models = [])
+
+    async def account(response):
+        return response
+
+    monkeypatch.setattr(local_inventory, "_load_custom_folders", load_folders)
+    monkeypatch.setattr(local_inventory, "_scan_local_models_response", scan)
+    monkeypatch.setattr(local_inventory, "_account_local_response", account)
+    monkeypatch.setattr(inventory_scan, "hf_cache_scans_epoch", lambda: next(epochs, 1))
+    asyncio.run(local_inventory.list_local_models_response(sources = ("pinned",)))
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1] is not None
+    assert local_inventory._listing_deadline.get() is None
+
+
 def test_collect_waits_once_for_all_slow_custom_folders(monkeypatch, tmp_path):
     monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
     monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S", 1.5)
