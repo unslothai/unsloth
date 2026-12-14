@@ -479,3 +479,33 @@ def test_a_frame_larger_than_the_replay_cap_still_reaches_its_reader(monkeypatch
         return b"".join([chunk async for chunk in body])
 
     assert asyncio.run(run()) == b"a" * 10 + b"b" * 200
+
+
+def test_a_stop_that_cuts_the_generators_teardown_short_still_releases_it():
+    async def run():
+        released = []
+        tearing_down = asyncio.Event()
+
+        async def body():
+            try:
+                yield "data: a\n\n"
+            finally:
+                # Ended by a cancel_id stop; its teardown awaits (closing the generation thread).
+                tearing_down.set()
+                await asyncio.sleep(0.05)
+                released.append("generator")
+
+        async def cleanup():
+            released.append("cleanup")
+
+        sid = _id("t")
+        assert resumable_streams.reserve(sid, OWNER)
+        response = StreamingResponse(body())
+        response._unstarted_cleanup = cleanup
+        resumable_streams.wrap(sid, response)
+        await tearing_down.wait()
+        resumable_streams.cancel(sid, OWNER)  # the DELETE arriving right after
+        await asyncio.gather(resumable_streams._STREAMS[sid].task, return_exceptions = True)
+        return released
+
+    assert asyncio.run(run()) == ["cleanup"]

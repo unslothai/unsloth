@@ -143,6 +143,7 @@ def release(stream_id: Optional[str]) -> None:
 async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) -> None:
     stream.started = True
     completed = False
+    interrupted = False
     if activity is not None:
         from core.inference import llama_keepwarm
 
@@ -159,6 +160,7 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             stream.append(chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8"))
         completed = not stream.cancelled
     except asyncio.CancelledError:
+        interrupted = True
         raise
     except Exception:
         logger.exception("Resumable chat stream failed")
@@ -170,8 +172,9 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
                 await aclose()
             except Exception:
                 pass
-        # Nothing yielded: the generator may never have entered its finally, so release eager state.
-        if cleanup is not None and not stream.end:
+        # Nothing yielded: the generator may never have entered its finally. A Stop can also land
+        # mid-finally (after a cancel_id stop) and cut it short. The cleanup is idempotent.
+        if cleanup is not None and (not stream.end or interrupted):
             try:
                 await cleanup()
             except Exception:
