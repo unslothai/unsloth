@@ -186,11 +186,9 @@ def _fill_trainable_token_deltas(model, value):
 
 
 def _merged_export(model, tmp_path, monkeypatch):
-    """The 16-bit merge save_pretrained_merged runs on a packed GGUF model; returns its tensors."""
     from safetensors.torch import load_file
     from unsloth_zoo.saving_utils import merge_and_overwrite_lora
 
-    # tests run on CPU under a CUDA device-type stub; the merge only reads the GPU name for shard sizing.
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "cpu")
     out = tmp_path / "merged"
     with gp.gguf_dense_base_for_merge(model, out, dtype = torch.float32) as resolver:
@@ -204,7 +202,6 @@ def _merged_export(model, tmp_path, monkeypatch):
 
 
 def test_trainable_tokens_on_the_head_export_the_trained_rows(pair, tmp_path, monkeypatch):
-    """trainable_token_indices on a packed head: decoded first, and the merged export keeps both vocab tables."""
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 
@@ -257,7 +254,6 @@ def test_standalone_trainable_tokens_on_the_head_merge(pair):
 
 
 def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_path, monkeypatch):
-    """Only embed_tokens has trainable tokens: the head stays packed and the export still writes both tables."""
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 

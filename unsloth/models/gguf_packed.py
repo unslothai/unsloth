@@ -6113,8 +6113,7 @@ def _base_state_items_of(base, dtype, resident):
     for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
-        # modules_to_save keeps its base under `original_module`; TrainableTokensWrapper keeps it under
-        # `token_adapter.base_layer` (`original_module` is a property). Skip only the adapter tensors.
+        # Base weights live at original_module (modules_to_save) or token_adapter.base_layer; renames below strip those.
         if (
             ".modules_to_save." in key
             or ".trainable_tokens_delta" in key
