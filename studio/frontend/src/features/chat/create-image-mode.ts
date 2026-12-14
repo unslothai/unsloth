@@ -83,9 +83,8 @@ export function withCreateImageToolChoice<
   };
 }
 
-/** Fit mode can evict chat too. Let the tool decide whether both models fit
- * and restore chat afterwards. A different resident image must be replaced
- * first because the tool refuses to silently switch an existing generator. */
+/** Fit mode can evict chat too, so it defers as well. A resident image is replaced
+ * now: the tool refuses to switch an existing generator. */
 export function deferImageLoadToTurn(
   checkpoint: string | null | undefined,
   replacingImage: boolean,
