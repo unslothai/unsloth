@@ -13539,8 +13539,7 @@ class LlamaCppBackend:
             return False
 
     def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
-        """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card,
-        the planned GPUs (not the host's iGPU) decide unified memory, and an unreadable GPU keeps the step."""
+        """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card."""
         if (
             not gpu_indices
             or _metal_capable_host()

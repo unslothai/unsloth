@@ -767,7 +767,6 @@ def test_qwen4_per_slot_kv_streams_keep_the_f16_floor_on_a_fast_cuda_build(tmp_p
     assert _kv(split) == (None, None), split
 
 
-# Qwen4 on ROCm: q8_0 decoded 15-25% slower than f16 on an R9700, so a resident f16 plan from 64K keeps f16.
 _ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
 _ROCM_32GB = [(0, 30_000, 32_768)]
 
@@ -818,7 +817,6 @@ def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch)
 
     assert _kv(cmd) == (None, None), cmd
     assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
-    # The same card on CUDA still steps: the 131K floor is the only one there.
     assert _kv(cuda) == ("q8_0", "q8_0") and _ctx(cuda) > _ctx(cmd), cuda
 
 
@@ -866,7 +864,6 @@ def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
     "vendors", [("amd", "nvidia"), ("nvidia",), None], ids = ["mixed", "nvidia_only", "unknown"]
 )
 def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendors):
-    # A multi-backend build with HIP beside CUDA classifies as ROCm; only the host's cards can tell.
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, vendors = vendors)
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd
