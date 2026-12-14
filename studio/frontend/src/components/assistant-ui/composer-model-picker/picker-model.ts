@@ -3,6 +3,7 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
 import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";

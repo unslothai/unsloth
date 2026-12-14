@@ -9,6 +9,7 @@ controls that must fail."""
 
 import math
 import os
+import sys
 import tempfile
 import types
 
@@ -257,7 +258,8 @@ def _controls(model, kind, control, monkey):
     if control == "shard_local":
         for module in model.modules():
             if getattr(module, "_unsloth_cp_orig_forward", None) is not None:
-                module.forward = module._unsloth_cp_orig_forward
+                from tests.test_ulysses_deepseek import _stock_shard_forward
+                module.forward = _stock_shard_forward(module)
     elif control == "default_scale":
         for module in model.modules():
             if hasattr(module, "qk_head_dim") and hasattr(module, "scaling"):
@@ -317,6 +319,11 @@ def _parity_worker(rank, world, case):
             setattr(obj, name, value)
 
 
+def _v32_counts_indexer(model):
+    attn = next(m for m in model.modules() if type(m).__name__ == "DeepseekV32Attention")
+    return hasattr(sys.modules[type(attn).__module__], "select_indexer_tokens")
+
+
 def _parity_body(rank, world, case, kind, cp_size, dp, group, monkey):
     import copy
 
@@ -345,7 +352,12 @@ def _parity_body(rank, world, case, kind, cp_size, dp, group, monkey):
     # transformers runs the MoE router, the V3.2 / V4 indexer scores and V4's compressor gate softmax
     # in fp32, so even the reference moves at ~1e-8 with the batch shape.
     tol = dict(rtol = 1e-6, atol = 1e-6)
-    ref_logits = reference(input_ids = ids, attention_mask = mask, use_cache = False).logits
+    ref_mask = mask
+    if kind == "v32" and case.get("attn") in (None, "eager") and _v32_counts_indexer(reference):
+        # Eager V3.2 under right padding: a padded query's NaN softmax row spreads via 0 * NaN into valid tokens.
+        # Dropping the mask changes no valid token (causal) or loss (pad labels are -100), as Ulysses does.
+        ref_mask = None
+    ref_logits = reference(input_ids = ids, attention_mask = ref_mask, use_cache = False).logits
     (_sum_ce(ref_logits, shift) / count).backward()
     # Valid tokens must not depend on the padding: each row alone, unpadded.
     with torch.no_grad():
@@ -516,8 +528,12 @@ def _topk_worker(rank, world, seq):
     pos = torch.arange(seq)[None].expand(2, -1)
     pe = model.model.rotary_emb(hidden, pos)
     q_resid = attn.q_a_layernorm(attn.q_a_proj(hidden)).detach()
-    causal = torch.full((2, seq, seq), torch.finfo(torch.float64).min, dtype = torch.float64).triu(1)
-    ref = attn.indexer(hidden, q_resid, pe, causal, pos)
+    if hasattr(modeling, "select_indexer_tokens"):
+        counts = torch.arange(seq + 1)[None].expand(2, -1)
+        ref = attn.indexer(hidden, q_resid, pe, counts)
+    else:
+        causal = torch.full((2, seq, seq), torch.finfo(torch.float64).min, dtype = torch.float64)
+        ref = attn.indexer(hidden, q_resid, pe, causal.triu(1), pos)
 
     # Reference scores, to prove the compared rows are not tied at the top-k boundary.
     idx = attn.indexer
@@ -542,8 +558,8 @@ def _topk_worker(rank, world, seq):
     short = 0
     for b in range(2):
         for t in range(seq):
-            want = {int(i) for i in ref[b, t] if int(i) <= t}
-            have = {int(i) for i in got[b, t] if int(i) <= t}
+            want = {int(i) for i in ref[b, t] if 0 <= int(i) <= t}
+            have = {int(i) for i in got[b, t] if 0 <= int(i) <= t}
             if t + 1 <= topk:
                 short += 1
                 assert want == have == set(range(t + 1)), (b, t)

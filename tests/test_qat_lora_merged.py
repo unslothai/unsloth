@@ -913,3 +913,46 @@ def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
     with torch.no_grad():
         torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
         model(x)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_unload_returns_the_base_only_qat_model(scheme, monkeypatch):
+    """model.unload() drops the adapter: the plain model computes Q(W), as stock PEFT does, not a merged form
+    of the removed adapter."""
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        with model.disable_adapter():
+            base = model(x)
+        trained = model(x)
+        assert (trained - base).abs().max() > 1e-3
+        plain = model.unload()
+        torch.testing.assert_close(plain(x), base, rtol = 0, atol = 0)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in plain.modules())
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_merge_and_unload_keeps_the_trained_model_and_frees_the_adapter(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        trained = model(x)
+        merged = model.merge_and_unload()
+        torch.testing.assert_close(merged(x), trained, rtol = 1e-5, atol = 1e-5)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in merged.modules())
+    # A new adapter on the merged model trains its own Q(W' + s B' A'), not the released one.
+    model = _prepare_model_for_qat(
+        peft.get_peft_model(
+            merged,
+            peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"]),
+        ),
+        _scheme(scheme),
+        lora_mode = "merged",
+    )
+    for p in model.parameters():
+        if p.requires_grad:
+            torch.nn.init.normal_(p, std = 0.02)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            model(x), _oracle_forward(model, x, split = True), rtol = 1e-5, atol = 1e-5
+        )

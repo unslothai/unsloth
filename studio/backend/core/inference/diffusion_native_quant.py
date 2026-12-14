@@ -959,10 +959,10 @@ def native_linear_class():
                 and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
             )
 
-        def _forward_cuda_eager(self, x: Any) -> Any:
-            x2 = x.reshape(-1, self.in_features)
-            index = x.device.index
-            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+        def _forward_cuda_eager_from_q(
+            self, x2: Any, xq: Any, xs: Any, lead: Any, out_dtype: Any
+        ) -> Any:
+            index = x2.device.index
             ws = self.weight_scale.view(torch.float32)
             gemm_on = self._eager_gemm_on(index)
             cuda_rotq.eager_note(index, gemm_on)
@@ -973,12 +973,12 @@ def native_linear_class():
                 # cuBLAS keeps an int32 + fp32 [rows, N] pair per call: the eager row budget caps them.
                 chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
-                    out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
+                    out = self._int_mm_from_q(xq, xs, out_dtype).to(out_dtype)
                 else:
                     n = -(-rows // chunk)
                     out = _rows_into_output(
                         zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n)),
-                        lambda q, s: self._int_mm_from_q(q, s, x.dtype),
+                        lambda q, s: self._int_mm_from_q(q, s, out_dtype),
                         rows,
                         self.out_features,
                         x2,
@@ -986,7 +986,12 @@ def native_linear_class():
                         12 * -(-rows // n) * self.out_features
                         + 4 * (self.out_features + -(-rows // n)),
                     )
-            return out.reshape(*x.shape[:-1], self.out_features)
+            return out.reshape(*lead, self.out_features)
+
+        def _forward_cuda_eager(self, x: Any) -> Any:
+            x2 = x.reshape(-1, self.in_features)
+            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+            return self._forward_cuda_eager_from_q(x2, xq, xs, x.shape[:-1], x.dtype)
 
         def _forward_rdna(self, x: Any) -> Any:
             # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
