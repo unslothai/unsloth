@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Export and import Unsloth Studio settings across installations.
+
+Only keys on the allowlists below ever leave or enter `studio.db`, so secrets, auth state and
+per-chat UI state never travel. Values are not re-validated here: Studio normalizes each setting
+when it reads it, and the import always shows a diff before writing.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+from typing import Any, Optional
+from urllib.parse import urlsplit
+
+import typer
+
+SCHEMA_VERSION = 1
+
+# Preferences and defaults that mean the same thing on any machine. Applied by default on import.
+PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
+    {
+        # Chat, memory, and UI preferences
+        "chat_memory_enabled",
+        "learned_memory_enabled",
+        "chat_show_model_disclaimer",
+        "include_current_date_in_prompt",
+        "personalization",
+        "client_preferences",
+        "chat_image_swap",
+        "chat_image_swap_model",
+        # Computer use
+        "computer_use_enabled",
+        "computer_use_coordinates",
+        "computer_use_allowed_apps",
+        "computer_use_blocked_apps",
+        # Transfer, upload, and sandbox limits
+        "download_speed_limit_mbps",
+        "download_transport_mode",
+        "first_token_timeout_minutes",
+        "max_upload_size_mb",
+        "tool_result_max_chars",
+        "sandbox_file_size_limit_mb",
+        "sandbox_memory_limit_gb",
+        # RAG embedding model (the device is machine-specific)
+        "rag_embedding_model",
+        "rag_embedding_gguf_repo",
+        "rag_embedding_backend",
+        "rag_embedding_resolution",
+        "rag_embedding_pinned",
+        # Hub source and mirror
+        "hub_hf_endpoint",
+        "hub_datasets_server_follows_endpoint",
+        "hub_source",
+        # API, MCP, and sharing policy flags
+        "keyless_api_access_scope",
+        "keyless_api_access_tools",
+        "managed_private_provider_urls_allowed",
+        "studio_mcp_enabled",
+        "studio_mcp_disabled_tools",
+        "preview_public_sharing_enabled",
+        # Model defaults, pins, aliases, and load/unload policy
+        "model_picker_pinned",
+        "model_picker_pinned_connected",
+        "model_sampling_defaults",
+        "openai_api_model_aliases",
+        "openai_api_auto_switch_model",
+        "openai_api_auto_download_model",
+        "openai_api_auto_unload_idle_seconds",
+        "openai_api_auto_unload_keep_kv",
+        "openai_api_auto_unload_api_only",
+        "openai_api_auto_switch_overrides",
+        "media_api_auto_switch_model",
+        "media_auto_unload_idle_seconds",
+        # SystemOne and helper models (the device is machine-specific)
+        "systemone_enabled",
+        "systemone_model",
+        "systemone_backend",
+        "systemone_native_ctx",
+        "systemone_connection_modalities",
+        "helper_model_preload_on_startup",
+        "ml_library_warmup_features",
+        "keep_multiple_models_loaded",
+        "multi_model_mode",
+    }
+)
+
+# Paths, hardware choices, network bindings and OS grants. Exported in their own section and
+# applied only with `--include-machine`, e.g. when restoring onto the same machine.
+MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
+    {
+        "hugging_face_cache_home",
+        "hugging_face_cache_history",
+        "hugging_face_download_homes",
+        "projects_home",
+        "projects_home_history",
+        "trusted_tool_folders",
+        "custom_llama_cpp_path",
+        "vram_budget_fraction",
+        "model_memory_keep_resident",
+        "model_memory_no_ram_reserve",
+        "rag_embedding_device",
+        "stt_device",
+        "systemone_device",
+        "developer_mode_video_cpu",
+        "lan_access_auto_start",
+        "lan_access_port",
+        "lan_access_addresses",
+        "remote_access_auto_start",
+        "mxc_allow_dacl_fallback",
+        "mxc_persistent_read_grants",
+    }
+)
+
+_SECTIONS = {"portable": PORTABLE_SETTING_KEYS, "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS}
+
+# Token formats that must never end up in a shared settings file, even inside an allowlisted value.
+_TOKEN_PATTERN = re.compile(
+    r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|xox[abp]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+)
+
+_APP_SETTINGS_DDL = """
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT NOT NULL PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+settings_app = typer.Typer(
+    help = "Export and import Unsloth Studio settings across installations.",
+    no_args_is_help = True,
+)
+
+
+class SettingsTransferError(ValueError):
+    pass
+
+
+def resolve_studio_home(studio_home: Optional[Path] = None) -> Path:
+    if studio_home is not None:
+        return Path(studio_home).expanduser().resolve()
+    from unsloth_cli.commands.studio import _resolve_studio_home
+
+    resolved, _ = _resolve_studio_home()
+    return resolved
+
+
+def _find_secret(value: Any, path: str) -> Optional[str]:
+    """Return the path of the first token-shaped string or credential-bearing URL in `value`."""
+    if isinstance(value, str):
+        if _TOKEN_PATTERN.search(value):
+            return path
+        if "://" in value:
+            try:
+                parts = urlsplit(value.strip())
+                if parts.username or parts.password:
+                    return path
+            except ValueError:
+                pass
+        return None
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, list):
+        items = enumerate(value)
+    else:
+        return None
+    for child_key, child in items:
+        found = _find_secret(child_key, path) or _find_secret(child, f"{path}.{child_key}")
+        if found:
+            return found
+    return None
+
+
+def _check_json_value(value: Any, path: str) -> None:
+    """Studio stores JSON, so reject YAML-only types (dates, sets) and non-finite floats."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise SettingsTransferError(f"'{path}' is not a finite number.")
+        return
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_json_value(item, f"{path}[{index}]")
+        return
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            if not isinstance(child_key, str):
+                raise SettingsTransferError(f"'{path}' has a non-string key {child_key!r}.")
+            _check_json_value(child, f"{path}.{child_key}")
+        return
+    raise SettingsTransferError(f"'{path}' has unsupported type {type(value).__name__}.")
+
+
+def read_studio_settings(studio_home: Path) -> dict[str, Any]:
+    """Read the allowlisted rows from `<studio_home>/studio.db`. Never creates the database."""
+    db_path = studio_home / "studio.db"
+    if not db_path.is_file():
+        return {}
+    keys = sorted(PORTABLE_SETTING_KEYS | MACHINE_SPECIFIC_SETTING_KEYS)
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri = True, timeout = 5.0)
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+        ).fetchone()
+        if not has_table:
+            return {}
+        rows = conn.execute(
+            f"SELECT key, value_json FROM app_settings WHERE key IN ({','.join('?' * len(keys))})",
+            keys,
+        ).fetchall()
+    finally:
+        conn.close()
+    settings: dict[str, Any] = {}
+    for key, raw in rows:
+        try:
+            settings[key] = json.loads(raw)
+        except (TypeError, ValueError):
+            typer.echo(f"Warning: skipped unreadable setting '{key}'.", err = True)
+    return settings
+
+
+def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
+    }
+    for section, allowed in _SECTIONS.items():
+        if portable_only and section != "portable":
+            continue
+        values = {}
+        for key in sorted(allowed & settings.keys()):
+            if _find_secret(settings[key], key):
+                typer.echo(f"Warning: omitted '{key}' because it contains a credential.", err = True)
+                continue
+            values[key] = settings[key]
+        document[section] = values
+    return document
+
+
+def parse_settings_document(text: str, source: str) -> dict[str, dict[str, Any]]:
+    """Parse and check an exported file. Returns `{section: {key: value}}`."""
+    import yaml  # JSON is valid YAML, so this reads both formats.
+
+    try:
+        document = yaml.safe_load(text)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise SettingsTransferError(f"Could not parse '{source}': {exc}") from exc
+    if not isinstance(document, dict):
+        raise SettingsTransferError(f"'{source}' is not a settings export.")
+    version = document.get("schema_version")
+    if version != SCHEMA_VERSION:
+        raise SettingsTransferError(
+            f"'{source}' has schema_version {version!r}; this Unsloth reads version {SCHEMA_VERSION}."
+        )
+    unexpected = sorted(set(document) - {"schema_version", "exported_at", *_SECTIONS})
+    if unexpected:
+        raise SettingsTransferError(
+            f"'{source}' has unknown top-level keys: {', '.join(unexpected)}."
+        )
+
+    sections: dict[str, dict[str, Any]] = {}
+    for section, allowed in _SECTIONS.items():
+        values = document.get(section) or {}
+        if not isinstance(values, dict):
+            raise SettingsTransferError(f"'{section}' in '{source}' must be a mapping.")
+        for key, value in values.items():
+            if key not in allowed:
+                raise SettingsTransferError(f"'{section}.{key}' is not a {section} setting.")
+            _check_json_value(value, f"{section}.{key}")
+            secret_path = _find_secret(value, f"{section}.{key}")
+            if secret_path:
+                raise SettingsTransferError(
+                    f"'{secret_path}' looks like a credential; refusing to import it."
+                )
+        sections[section] = values
+    return sections
+
+
+def plan_import(
+    sections: dict[str, dict[str, Any]], current: dict[str, Any], *, include_machine: bool
+) -> dict[str, Any]:
+    """Return the settings that would change. JSON equality, so `1` and `true` differ."""
+    incoming = dict(sections.get("portable", {}))
+    if include_machine:
+        incoming.update(sections.get("machine_specific", {}))
+    return {
+        key: value
+        for key, value in sorted(incoming.items())
+        if key not in current or json.dumps(current[key]) != json.dumps(value)
+    }
+
+
+def format_diff(changes: dict[str, Any], current: dict[str, Any]) -> str:
+    if not changes:
+        return "No changes: Studio settings already match the file."
+    lines = []
+    for key, value in changes.items():
+        if key in current:
+            lines.append(f"~ {key}: {json.dumps(current[key])} -> {json.dumps(value)}")
+        else:
+            lines.append(f"+ {key}: {json.dumps(value)}")
+    return "\n".join(lines)
+
+
+def apply_import(studio_home: Path, changes: dict[str, Any]) -> None:
+    studio_home.mkdir(parents = True, exist_ok = True)
+    now = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(str(studio_home / "studio.db"), timeout = 5.0)
+    try:
+        with conn:
+            conn.execute(_APP_SETTINGS_DDL)
+            conn.executemany(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                [(key, json.dumps(value), now) for key, value in changes.items()],
+            )
+    finally:
+        conn.close()
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents = True, exist_ok = True)
+    fd, tmp = tempfile.mkstemp(prefix = f".{path.name}.", dir = str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok = True)
+        raise
+
+
+def _fail(message: Any) -> typer.Exit:
+    typer.echo(f"Error: {message}", err = True)
+    return typer.Exit(code = 1)
+
+
+_STUDIO_HOME_OPTION = typer.Option(
+    None, "--studio-home", help = "Studio home directory containing studio.db."
+)
+
+
+@settings_app.command("export")
+def export_settings_cmd(
+    output: Optional[Path] = typer.Option(
+        None, "--output", "-o", help = "File to write (.yaml or .json). Prints YAML when omitted."
+    ),
+    portable_only: bool = typer.Option(
+        False, "--portable-only", help = "Leave out machine-specific paths, devices and bindings."
+    ),
+    studio_home: Optional[Path] = _STUDIO_HOME_OPTION,
+) -> None:
+    """Write Studio settings to a file. Secrets and auth state are never included."""
+    try:
+        home = resolve_studio_home(studio_home)
+        document = build_export_document(read_studio_settings(home), portable_only = portable_only)
+    except (OSError, sqlite3.Error) as exc:
+        raise _fail(exc) from exc
+
+    if output is not None and output.suffix.lower() == ".json":
+        text = json.dumps(document, indent = 2, ensure_ascii = False) + "\n"
+    else:
+        import yaml
+        text = yaml.safe_dump(document, sort_keys = False, allow_unicode = True)
+    if output is None:
+        typer.echo(text, nl = False)
+        return
+    try:
+        _write_atomic(output, text)
+    except OSError as exc:
+        raise _fail(exc) from exc
+    count = sum(len(document[s]) for s in _SECTIONS if s in document)
+    typer.echo(f"Exported {count} setting(s) to {output}.")
+
+
+@settings_app.command("import")
+def import_settings_cmd(
+    file: Path = typer.Argument(..., help = "A file written by `unsloth settings export`."),
+    include_machine: bool = typer.Option(
+        False, "--include-machine", help = "Also apply machine-specific settings."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help = "Show the changes without applying them."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help = "Apply without asking."),
+    studio_home: Optional[Path] = _STUDIO_HOME_OPTION,
+) -> None:
+    """Show what a settings file would change, then apply it to this Studio."""
+    try:
+        sections = parse_settings_document(file.read_text(encoding = "utf-8"), str(file))
+        home = resolve_studio_home(studio_home)
+        current = read_studio_settings(home)
+    except (SettingsTransferError, OSError, UnicodeDecodeError, sqlite3.Error) as exc:
+        raise _fail(exc) from exc
+
+    changes = plan_import(sections, current, include_machine = include_machine)
+    typer.echo(format_diff(changes, current))
+    skipped = len(sections.get("machine_specific", {})) if not include_machine else 0
+    if skipped:
+        typer.echo(
+            f"Skipped {skipped} machine-specific setting(s); pass --include-machine to apply them."
+        )
+    if not changes or dry_run:
+        return
+    if not yes:
+        if not sys.stdin.isatty():
+            raise _fail("refusing to apply without confirmation; pass --yes or --dry-run.")
+        if not typer.confirm("Apply these changes?", default = False):
+            typer.echo("No changes applied.")
+            return
+    try:
+        apply_import(home, changes)
+    except (OSError, sqlite3.Error) as exc:
+        raise _fail(exc) from exc
+    typer.echo(f"Applied {len(changes)} setting(s). Restart Unsloth Studio if it is running.")

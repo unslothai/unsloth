@@ -27,6 +27,7 @@ LAZY_MODULES = (
     "unsloth_cli.commands.eval",
     "unsloth_cli.commands.doctor",
     "unsloth_cli.commands.mcp",
+    "unsloth_cli.commands.settings",
     "unsloth_cli.commands.start",
     "unsloth_cli.config",
 )
@@ -180,6 +181,7 @@ EAGER_ORDER = [
     "start",
     "mcp",
     "connect",
+    "settings",
 ]
 
 

@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Tests for `unsloth settings export` and `unsloth settings import`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+import pytest
+from typer.testing import CliRunner
+import yaml
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from unsloth_cli.commands import settings as settings_cmd  # noqa: E402
+
+runner = CliRunner()
+app = settings_cmd.settings_app
+
+
+def _seed(home: Path, rows: dict[str, object]) -> None:
+    home.mkdir(parents = True, exist_ok = True)
+    with sqlite3.connect(home / "studio.db") as conn:
+        conn.execute(settings_cmd._APP_SETTINGS_DDL)
+        conn.executemany(
+            "INSERT OR REPLACE INTO app_settings VALUES (?, ?, '2026-01-01T00:00:00+00:00')",
+            [(k, json.dumps(v)) for k, v in rows.items()],
+        )
+    conn.close()
+
+
+def _rows(home: Path) -> dict[str, object]:
+    conn = sqlite3.connect(home / "studio.db")
+    try:
+        return {
+            k: json.loads(v) for k, v in conn.execute("SELECT key, value_json FROM app_settings")
+        }
+    finally:
+        conn.close()
+
+
+def _write(path: Path, document: dict) -> Path:
+    path.write_text(yaml.safe_dump(document), encoding = "utf-8")
+    return path
+
+
+SOURCE_ROWS = {
+    "chat_memory_enabled": True,
+    "download_speed_limit_mbps": 50,
+    "model_sampling_defaults": {"unsloth/Qwen3-8B": {"temperature": 0.6}},
+    "projects_home": "/home/a/projects",
+    "studio_identity_secret": "do-not-export",
+    "pinnedChatIds": ["c1"],
+}
+
+
+def test_key_groups_are_disjoint():
+    assert not settings_cmd.PORTABLE_SETTING_KEYS & settings_cmd.MACHINE_SPECIFIC_SETTING_KEYS
+
+
+def test_export_splits_sections_and_skips_unlisted_keys(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, SOURCE_ROWS)
+    out = tmp_path / "settings.yaml"
+    result = runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(home)])
+    assert result.exit_code == 0, result.output
+    document = yaml.safe_load(out.read_text())
+    assert document["schema_version"] == 1
+    assert document["portable"] == {
+        "chat_memory_enabled": True,
+        "download_speed_limit_mbps": 50,
+        "model_sampling_defaults": {"unsloth/Qwen3-8B": {"temperature": 0.6}},
+    }
+    assert document["machine_specific"] == {"projects_home": "/home/a/projects"}
+    assert "do-not-export" not in out.read_text()
+
+
+def test_export_json_portable_only_and_stdout(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, SOURCE_ROWS)
+    out = tmp_path / "settings.json"
+    result = runner.invoke(
+        app, ["export", "-o", str(out), "--portable-only", "--studio-home", str(home)]
+    )
+    assert result.exit_code == 0, result.output
+    document = json.loads(out.read_text())
+    assert "machine_specific" not in document and document["portable"]
+
+    result = runner.invoke(app, ["export", "--studio-home", str(home)])
+    assert result.exit_code == 0
+    assert yaml.safe_load(result.stdout)["portable"]["chat_memory_enabled"] is True
+
+
+def test_export_on_fresh_install_does_not_create_db(tmp_path):
+    home = tmp_path / "fresh"
+    result = runner.invoke(app, ["export", "--studio-home", str(home)])
+    assert result.exit_code == 0
+    assert not (home / "studio.db").exists()
+
+
+def test_export_omits_values_holding_credentials(tmp_path):
+    home = tmp_path / "studio"
+    _seed(
+        home,
+        {
+            "hub_hf_endpoint": "https://user:pw@mirror.example.com",
+            "personalization": {"note": "hf_" + "a" * 30},
+            "hub_source": "huggingface",
+        },
+    )
+    result = runner.invoke(app, ["export", "--studio-home", str(home)])
+    assert result.exit_code == 0
+    portable = yaml.safe_load(result.stdout)["portable"]
+    assert portable == {"hub_source": "huggingface"}
+
+
+def test_round_trip_applies_portable_and_skips_machine_by_default(tmp_path):
+    source, dest = tmp_path / "a", tmp_path / "b"
+    _seed(source, SOURCE_ROWS)
+    _seed(dest, {"download_speed_limit_mbps": 10, "studio_identity_secret": "dest-secret"})
+    out = tmp_path / "s.yaml"
+    runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(source)])
+
+    result = runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
+    assert result.exit_code == 0, result.output
+    assert "~ download_speed_limit_mbps: 10 -> 50" in result.output
+    assert "+ chat_memory_enabled: true" in result.output
+    assert "Skipped 1 machine-specific" in result.output
+    rows = _rows(dest)
+    assert rows["download_speed_limit_mbps"] == 50
+    assert rows["studio_identity_secret"] == "dest-secret"
+    assert "projects_home" not in rows
+
+    result = runner.invoke(
+        app, ["import", str(out), "--yes", "--include-machine", "--studio-home", str(dest)]
+    )
+    assert result.exit_code == 0
+    assert _rows(dest)["projects_home"] == "/home/a/projects"
+
+    result = runner.invoke(
+        app, ["import", str(out), "--yes", "--include-machine", "--studio-home", str(dest)]
+    )
+    assert "No changes" in result.output
+
+
+def test_import_into_fresh_install_creates_db(tmp_path):
+    out = _write(
+        tmp_path / "s.yaml", {"schema_version": 1, "portable": {"hub_source": "modelscope"}}
+    )
+    home = tmp_path / "fresh"
+    result = runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(home)])
+    assert result.exit_code == 0, result.output
+    assert _rows(home) == {"hub_source": "modelscope"}
+
+
+def test_dry_run_and_non_interactive_without_yes_do_not_write(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, {"hub_source": "huggingface"})
+    out = _write(
+        tmp_path / "s.yaml", {"schema_version": 1, "portable": {"hub_source": "modelscope"}}
+    )
+
+    result = runner.invoke(app, ["import", str(out), "--dry-run", "--studio-home", str(home)])
+    assert result.exit_code == 0 and "~ hub_source" in result.output
+    result = runner.invoke(app, ["import", str(out), "--studio-home", str(home)])
+    assert result.exit_code == 1
+    assert _rows(home) == {"hub_source": "huggingface"}
+
+
+def test_bool_to_int_change_is_detected(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, {"sandbox_memory_limit_gb": 1})
+    out = _write(
+        tmp_path / "s.yaml", {"schema_version": 1, "portable": {"sandbox_memory_limit_gb": True}}
+    )
+    result = runner.invoke(app, ["import", str(out), "--dry-run", "--studio-home", str(home)])
+    assert "~ sandbox_memory_limit_gb: 1 -> true" in result.output
+
+
+@pytest.mark.parametrize(
+    ("document", "error"),
+    [
+        ("- not a mapping\n", "not a settings export"),
+        ("schema_version: 2\n", "schema_version 2"),
+        ("schema_version: 1\nextra: 1\n", "unknown top-level keys"),
+        ("schema_version: 1\nportable: [1]\n", "must be a mapping"),
+        ("schema_version: 1\nportable:\n  studio_identity_secret: x\n", "not a portable setting"),
+        ("schema_version: 1\nportable:\n  projects_home: /x\n", "not a portable setting"),
+        ("schema_version: 1\nportable:\n  max_upload_size_mb: .nan\n", "not a finite number"),
+        (
+            "schema_version: 1\nportable:\n  personalization: {d: 2026-01-01}\n",
+            "unsupported type date",
+        ),
+        ("schema_version: 1\nportable:\n  hub_hf_endpoint: https://u:p@h.example\n", "credential"),
+        (
+            "schema_version: 1\nportable: {personalization: {x: ghp_" + "a" * 30 + "}}\n",
+            "credential",
+        ),
+        ("schema_version: 1\nportable: [\n", "Could not parse"),
+    ],
+)
+def test_import_rejects_invalid_documents(tmp_path, document, error):
+    path = tmp_path / "bad.yaml"
+    path.write_text(document, encoding = "utf-8")
+    home = tmp_path / "studio"
+    result = runner.invoke(app, ["import", str(path), "--yes", "--studio-home", str(home)])
+    assert result.exit_code == 1
+    assert error in result.output
+    assert not (home / "studio.db").exists()
+
+
+def test_import_reads_json_files(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"schema_version": 1, "portable": {"hub_source": "modelscope"}}))
+    home = tmp_path / "studio"
+    result = runner.invoke(app, ["import", str(path), "--yes", "--studio-home", str(home)])
+    assert result.exit_code == 0, result.output
+    assert _rows(home) == {"hub_source": "modelscope"}
