@@ -35,7 +35,6 @@ export function localCreateImageSwapAllowed(): boolean {
   return isAccountOwner() && getFullAccessAllowed();
 }
 
-/** The model a local turn's generate_image swaps in: the resident one, else the last picked. Null: none usable. */
 export async function createImageGeneratorForTurn(): Promise<string | null> {
   const stored = useCreateImageStore.getState().generator;
   const status = await getDiffusionStatus().catch(() => null);

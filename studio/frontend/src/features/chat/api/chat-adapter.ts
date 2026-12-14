@@ -5647,8 +5647,6 @@ export function createOpenAIStreamAdapter(
       const supportsStudioToolsForThisTurn = isExternalRequest
         ? externalUsesStudioTools
         : supportsTools;
-      // Create image forces generate_image. A local chat uses the native tool, which swaps the image model in
-      // and the chat back out; other chats turn MCP on for the turn, whatever the MCP pill says.
       let createImageServerId: string | null = null;
       let createImageGenerator: string | null = null;
       const createImageOn =

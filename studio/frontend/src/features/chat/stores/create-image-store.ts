@@ -13,7 +13,6 @@ export function generatorName(repoId: string, filename?: string | null): string 
 
 export interface CreateImageState {
   enabled: boolean;
-  /** The picked model as a local chat's image_generator names it: `repo` or `repo:file.gguf`. */
   generator: string | null;
   setEnabled: (enabled: boolean) => void;
   setGenerator: (generator: string | null) => void;
