@@ -445,9 +445,7 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
 
 
 def _formatted_text_only(dataset, final_format: str):
-    """Only the formatted ``text`` column: stock TRL (the CPU SFTTrainer) reads a leftover ``prompt``
-    column as prompt/completion data and a ``messages`` column as a chat to re-render. A
-    prompt/completion pair stays, as unsloth's own SFT path trains on it."""
+    """Text only, except raw, token-id and unsloth's prompt/completion; stock TRL reads leftover columns."""
     if dataset is None or final_format == "raw_text":
         return dataset
     columns = resolve_column_names(dataset)
@@ -5615,7 +5613,7 @@ class UnslothTrainer:
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
                     train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
-                    if not online_decision.enabled:  # the online view is never mapped by TRL
+                    if not online_decision.enabled:
                         train_dataset = _formatted_text_only(train_dataset, dataset_final_format)
                         sft_eval_dataset = _formatted_text_only(eval_dataset, eval_final_format)
                     trainer_kwargs = {

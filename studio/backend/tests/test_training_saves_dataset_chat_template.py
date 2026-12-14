@@ -186,13 +186,11 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "rows, format_type, kept",
     [
-        # HuggingFaceH4/ultrachat_200k (train_sft) and no_robots keep a prompt string beside messages.
         (
             {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
             "auto",
             ["text"],
         ),
-        # Columns the other paths train on stay: unsloth's prompt/completion pairs, token ids, raw text.
         ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", None),
         ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", None),
         ({"text": ["A plain document."], "source": ["web"]}, "raw", None),
