@@ -180,6 +180,12 @@ def _run_stage(name: str, fn) -> None:
 def _warm_hardware(epoch: Optional[int] = None) -> None:
     from utils.hardware import ensure_hardware_detected
     ensure_hardware_detected(epoch)
+    # Seed MIOPEN_USER_DB_PATH once before any model/VAE runs a conv (MIOpen reads it only on the first conv).
+    try:
+        from core.inference.diffusion_rocm_miopen_db import seed_process as _seed_miopen_db
+        _seed_miopen_db(logger = logger)
+    except Exception as exc:  # noqa: BLE001 -- MIOpen keeps its own db on failure
+        logger.debug("rocm miopen db startup seed skipped: %r", exc)
 
 
 def _warm_transformers() -> None:
