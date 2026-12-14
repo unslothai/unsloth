@@ -303,6 +303,28 @@ def _full_position_ids(position_ids, group):
     return _gather_position_ids(position_ids, group)
 
 
+@functools.lru_cache(maxsize = None)
+def _compressor_takes_mask(forward_fn) -> bool:
+    import inspect
+    try:
+        params = inspect.signature(forward_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "attention_mask" in params
+
+
+def _v4_compress(compressor, full_hidden, full_q_res, full_pos_ids, layer_idx):
+    if not _compressor_takes_mask(type(compressor).forward):
+        return compressor(full_hidden, full_q_res, full_pos_ids, None, layer_idx)
+    # Counts as masking_utils.create_compression_mask builds for attention_mask = None; Ulysses drops the mask (right padding only).
+    batch, full_seq = full_hidden.shape[:2]
+    counts = torch.arange(full_seq + 1, device = full_hidden.device).expand(batch, -1).contiguous()
+    compressed_kv, block_mask = compressor(full_hidden, full_q_res, full_pos_ids, counts, None)
+    block_bias = torch.zeros(block_mask.shape, dtype = compressed_kv.dtype, device = block_mask.device)
+    block_bias = block_bias.masked_fill(~block_mask, float("-inf")).unsqueeze(1)
+    return compressed_kv, block_bias
+
+
 def ulysses_deepseek_v4_forward(
     module,
     hidden_states,
@@ -348,8 +370,8 @@ def ulysses_deepseek_v4_forward(
         full_hidden = _gather_seq(hidden_states, group)
         full_q_res = _gather_seq(q_residual, group)
         full_pos_ids = _full_position_ids(position_ids, group)
-        compressed_kv, block_bias = module.compressor(
-            full_hidden, full_q_res, full_pos_ids, None, module.layer_idx
+        compressed_kv, block_bias = _v4_compress(
+            module.compressor, full_hidden, full_q_res, full_pos_ids, module.layer_idx
         )
         kv = torch.cat([kv, compressed_kv], dim = 2)
 
