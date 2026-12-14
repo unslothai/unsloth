@@ -12,7 +12,6 @@ export const THINKING_LEVELS = [
 ] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-/** `levels` is empty when the model only turns thinking on or off. */
 export type ModelThinking = {
   thinks: boolean;
   canTurnOff: boolean;
@@ -27,7 +26,6 @@ export function thinkingLevelsOf(offered: readonly string[]): ThinkingLevel[] {
   return THINKING_LEVELS.filter((level) => offered.includes(level));
 }
 
-/** Nearest offered level below, else the lowest: the composer's clamp. */
 export function closestThinkingLevel(
   level: ThinkingLevel,
   offered: readonly ThinkingLevel[],
