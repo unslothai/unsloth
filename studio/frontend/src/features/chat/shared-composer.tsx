@@ -2730,7 +2730,7 @@ export function SharedComposer({
         >
           <ExportFormatItems
             options={composerExportFormats().map(({ label }) => ({ key: label, label }))}
-            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu w-[calc(176px*var(--ui-space-scale,1))]"
+            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub w-[calc(176px*var(--ui-space-scale,1))]"
             onSelect={(label) => {
               const fn = composerExportFormats().find((f) => f.label === label)?.fn;
               if (!fn) return;

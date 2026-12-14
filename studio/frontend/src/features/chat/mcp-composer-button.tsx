@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { usePlusNestedSubClass } from "@/components/assistant-ui/plus-menu-parts";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
-import { McpServerIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import { Cancel01Icon, McpServerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import {
@@ -44,11 +52,11 @@ import {
   listMcpServers,
   updateMcpServer,
 } from "./api/mcp-servers-api";
+import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
+import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
-import type { EditorMcpId } from "./api/mcp-servers-api";
-import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
@@ -97,6 +105,17 @@ const warnedRefusals = new Map<string, string>();
 /** The MCP dropdown's state, rows and setup dialogs, shared by the composer pill and the + panel's
  *  MCP submenu so both show the same menu. `watch` is off for the second copy: one instance
  *  refreshing after each reply (and warning about refused servers) is enough. */
+function McpMoreSubContent({ children }: { children: ReactNode }) {
+  const nested = usePlusNestedSubClass();
+  return (
+    <DropdownMenuSubContent
+      className={cn("unsloth-plus-menu mcp-menu", nested)}
+    >
+      {children}
+    </DropdownMenuSubContent>
+  );
+}
+
 export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
   // Rows that open a dialog close the menu first; the host sets how when it renders the body.
   const closeRef = useRef<() => void>(() => {});
@@ -276,7 +295,9 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
   const active = usable && mcpEnabledForChat && enabledCount > 0;
 
   function renderEditorRow(id: EditorMcpId) {
-    const enabled = servers.some((server) => server.builtin_id === id && server.is_enabled);
+    const enabled = servers.some(
+      (server) => server.builtin_id === id && server.is_enabled,
+    );
     return (
       <DropdownMenuItem
         key={id}
@@ -289,7 +310,11 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
       >
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
-          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+          <HugeiconsIcon
+            icon={MenuTickIcon}
+            strokeWidth={2}
+            className="ml-auto"
+          />
         ) : null}
       </DropdownMenuItem>
     );
@@ -375,7 +400,11 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
     >
       <span className="truncate">{opts.label}</span>
       {opts.enabled ? (
-        <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+        <HugeiconsIcon
+          icon={MenuTickIcon}
+          strokeWidth={2}
+          className="ml-auto"
+        />
       ) : null}
       {opts.hint ? (
         <Tooltip
@@ -400,69 +429,75 @@ export function useMcpMenu({ watch = true }: { watch?: boolean } = {}) {
     closeRef.current = onClose;
     return (
       <>
-          <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
-          {usable ? null : (
-            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              The loaded model cannot use MCP tools
-            </DropdownMenuLabel>
-          )}
-          {presets.map((preset) => {
-            const norm = normalizeMcpUrl(preset.url);
-            return renderRow({
-              key: preset.id,
-              label: preset.label ?? preset.displayName,
-              url: preset.url,
-              displayName: preset.displayName,
-              enabled: enabledUrls.has(norm),
-              existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
-              hint: preset.hint,
-              disablesWebSearch: preset.disablesWebSearch,
-            });
-          })}
-          <DropdownMenuItem
-            onSelect={() => {
-              closeRef.current();
-              setBlenderOpen(true);
-            }}
-            className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
-          >
-            <span className="truncate">Blender</span>
-            {blenderEnabled ? (
-              <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-            ) : null}
-          </DropdownMenuItem>
-          {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-            .filter((id) => !EDITOR_MCP[id].more)
-            .map(renderEditorRow)}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="unsloth-plus-menu mcp-menu">
-              {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-                .filter((id) => EDITOR_MCP[id].more)
-                .map(renderEditorRow)}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
-          {customServers.map((server) =>
-            renderRow({
-              key: server.id,
-              label: server.display_name,
-              url: server.url,
-              displayName: server.display_name,
-              enabled: server.is_enabled,
-              existing: server,
-              hint: server.probe_error ?? undefined,
-            }),
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() => {
-              closeRef.current();
-              setDialogOpen(true);
-            }}
-          >
-            Manage MCP servers
-          </DropdownMenuItem>
+        <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
+        {usable ? null : (
+          <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+            The loaded model cannot use MCP tools
+          </DropdownMenuLabel>
+        )}
+        {presets.map((preset) => {
+          const norm = normalizeMcpUrl(preset.url);
+          return renderRow({
+            key: preset.id,
+            label: preset.label ?? preset.displayName,
+            url: preset.url,
+            displayName: preset.displayName,
+            enabled: enabledUrls.has(norm),
+            existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
+            hint: preset.hint,
+            disablesWebSearch: preset.disablesWebSearch,
+          });
+        })}
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            setBlenderOpen(true);
+          }}
+          className={
+            blenderEnabled ? "relative text-primary font-medium" : "relative"
+          }
+        >
+          <span className="truncate">Blender</span>
+          {blenderEnabled ? (
+            <HugeiconsIcon
+              icon={MenuTickIcon}
+              strokeWidth={2}
+              className="ml-auto"
+            />
+          ) : null}
+        </DropdownMenuItem>
+        {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+          .filter((id) => !EDITOR_MCP[id].more)
+          .map(renderEditorRow)}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+          <McpMoreSubContent>
+            {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+              .filter((id) => EDITOR_MCP[id].more)
+              .map(renderEditorRow)}
+          </McpMoreSubContent>
+        </DropdownMenuSub>
+        {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
+        {customServers.map((server) =>
+          renderRow({
+            key: server.id,
+            label: server.display_name,
+            url: server.url,
+            displayName: server.display_name,
+            enabled: server.is_enabled,
+            existing: server,
+            hint: server.probe_error ?? undefined,
+          }),
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            setDialogOpen(true);
+          }}
+        >
+          Manage MCP servers
+        </DropdownMenuItem>
       </>
     );
   };
@@ -533,7 +568,8 @@ export function McpComposerButton({
 }: {
   side?: "top" | "bottom";
 } = {}) {
-  const { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs } = useMcpMenu();
+  const { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs } =
+    useMcpMenu();
   const [menuOpen, setMenuOpen] = useState(false);
   return (
     <>
@@ -581,7 +617,11 @@ export function McpComposerButton({
               <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
             </span>
             <span>MCP</span>
-            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.5} className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]" />
+            <HugeiconsIcon
+              icon={ChevronDownStandardIcon}
+              strokeWidth={1.5}
+              className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]"
+            />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

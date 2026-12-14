@@ -7665,7 +7665,7 @@ const ComposerToolsMenu: FC<{
               { key: "html", label: CONVERSATION_HTML_LABEL },
               { key: "pdf", label: CONVERSATION_PDF_LABEL },
             ]}
-            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu w-[calc(176px*var(--ui-space-scale,1))]"
+            subContentClassName="unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub w-[calc(176px*var(--ui-space-scale,1))]"
             onSelect={(key) => {
               if (!activeThreadId) return;
               const exporters = {

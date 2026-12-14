@@ -4054,12 +4054,15 @@ html[data-chat-font] .aui-root {
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
 		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(374px * var(--plus-s)));
-		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.1);
+		/* ChatGPT's 1px rim: 62 on a 45 panel, about 8% ink. */
+		border: 1px solid rgb(0 0 0 / 0.08) !important;
+		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
 	/* ChatGPT's panel sits a step darker than its composer: 70% of the way from the page to the
 	   composer (16 / 37 / 46 there). */
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
+		border-color: rgb(255 255 255 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px var(--background), 0 0 0 0.5px rgb(255 255 255 / 0.12);
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
@@ -4169,7 +4172,7 @@ html[data-chat-font] .aui-root {
 		display: inline-flex;
 		flex-shrink: 0;
 		align-items: center;
-		height: calc(14.5px * var(--plus-s));
+		height: calc(15px * var(--plus-s));
 		padding-inline: calc(7.5px * var(--plus-s));
 		border-radius: 9999px;
 		font-family: inherit;

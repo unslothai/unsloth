@@ -9,20 +9,20 @@ import {
 import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
-  createContext,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  createContext,
+  useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
-  useCallback,
-  useContext,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
@@ -53,11 +53,21 @@ export function PlusMenuSection({ children }: { children: ReactNode }) {
   );
 }
 
+const PLUS_SUB_CLASS =
+  "unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub";
+const InPlusSub = createContext(false);
+
+/** Classes a submenu nested in a panel submenu needs to match it (its portal drops the parent's). */
+export function usePlusNestedSubClass(): string {
+  return useContext(InPlusSub) ? PLUS_SUB_CLASS : "";
+}
+
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
 export function PlusSubContent({
   style,
   className,
+  children,
   ...props
 }: ComponentProps<typeof DropdownMenuSubContent>) {
   const [offset, setOffset] = useState<number | null>(null);
@@ -81,15 +91,14 @@ export function PlusSubContent({
     <DropdownMenuSubContent
       ref={ref}
       // Styled like the chat list's right-click menu; callers pass only a width.
-      className={cn(
-        "unsloth-plus-menu sidebar-row-menu sidebar-menu plus-sub",
-        className,
-      )}
+      className={cn(PLUS_SUB_CLASS, className)}
       sideOffset={offset ?? 0}
       // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}
       {...props}
-    />
+    >
+      <InPlusSub.Provider value={true}>{children}</InPlusSub.Provider>
+    </DropdownMenuSubContent>
   );
 }
 
