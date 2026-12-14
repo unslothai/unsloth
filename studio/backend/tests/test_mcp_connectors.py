@@ -993,3 +993,203 @@ def test_google_approval_declines_unsupported_forms_edits_and_cancellation(studi
         assert (await handler("test", None, _google_form(), None)).action == "decline"
 
     asyncio.run(exercise())
+
+
+def _states():
+    return {s.server_id: s.state for s in asyncio.run(routes.list_auth_state(current_subject = "u"))}
+
+
+def test_a_401_on_an_unexpired_token_refreshes_instead_of_signing_out(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    server_id = _create(url)
+    asyncio.run(_sign_in(server_id, oauth_server))
+    kwargs = mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(server_id))
+    adapter = mcp_client._oauth(url, **kwargs).token_storage_adapter
+
+    async def server_dropped_the_access_token():
+        tokens = await adapter.get_tokens()
+        stale = tokens.model_copy(update = {"access_token": "rotated-away"})
+        await adapter._storage_oauth_token.put(key = adapter._get_token_cache_key(), value = stale, ttl = 3600)
+
+    asyncio.run(server_dropped_the_access_token())
+    out = mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
+    assert "signed in as test-user" in out
+    tokens = asyncio.run(adapter.get_tokens())
+    assert tokens.access_token != "rotated-away" and tokens.refresh_token
+    assert _states() == {server_id: "signed_in"}
+
+
+def test_use_in_chat_and_rename_do_not_cancel_a_pending_sign_in(studio, oauth_server):
+    server = _create(f"{oauth_server}/mcp")
+    mcp_servers_db.update_server(server, {"is_enabled": 0})
+
+    async def run():
+        result = await routes.start_oauth_sign_in(server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u")
+        flow = mcp_connectors.get_flow(result["flow_id"])
+        await routes.update_mcp_server(
+            server, McpServerUpdate(is_enabled = True, display_name = "Renamed"), current_subject = "u"
+        )
+        assert flow.status == "waiting"
+        params = await asyncio.to_thread(_approve, result["authorization_url"], oauth_server, True)
+        mcp_connectors.complete_callback(flow, params)
+        await asyncio.wait_for(flow.task, 30)
+        assert flow.status == "connected", flow.error
+
+    asyncio.run(run())
+    assert _states() == {server: "signed_in"}
+
+
+def test_use_in_chat_toggle_keeps_the_tool_list_but_hides_it_from_the_model(studio, oauth_server):
+    from core.inference import tools as tools_module
+
+    server_id = _create(f"{oauth_server}/mcp")
+    asyncio.run(_sign_in(server_id, oauth_server))
+    for enabled in (False, True):
+        asyncio.run(
+            routes.update_mcp_server(server_id, McpServerUpdate(is_enabled = enabled), current_subject = "u")
+        )
+        listed = routes.list_mcp_server_tools(server_id, current_subject = "u")
+        assert [tool["name"] for tool in listed] == ["whoami", "list_issues", "delete_project"]
+        specs, _ = tools_module.cached_mcp_tools()
+        offered = asyncio.run(tools_module.get_enabled_mcp_tools())
+        for catalog in (specs, offered):
+            assert any(f"mcp__{server_id}__" in s["function"]["name"] for s in catalog) is enabled
+        if not enabled:
+            refused = tools_module.execute_tool(f"mcp__{server_id}__whoami", {}, timeout = 10)
+            assert "is disabled" in refused
+
+
+def _legacy_row(url: str) -> str:
+    from mcp.shared.auth import OAuthToken
+
+    row = asyncio.run(
+        routes.create_mcp_server(
+            McpServerCreate(display_name = "Legacy", url = url, use_oauth = True, is_enabled = True),
+            current_subject = "u",
+        )
+    )
+    assert not mcp_servers_db.get_server(row.id)["oauth_flow"]
+    token = OAuthToken(access_token = "legacy-at", token_type = "Bearer", refresh_token = "legacy-rt")
+    asyncio.run(mcp_client._oauth(url).token_storage_adapter.set_tokens(token))
+    return row.id
+
+
+def _url_token(url: str):
+    return asyncio.run(mcp_client._oauth(url).token_storage_adapter.get_tokens())
+
+
+def test_a_legacy_row_signed_in_on_the_web_drops_its_url_token(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    server_id = _legacy_row(url)
+    assert asyncio.run(_sign_in(server_id, oauth_server)).status == "connected"
+    assert mcp_servers_db.get_server(server_id)["oauth_flow"] == "web"
+    assert _url_token(url) is None
+    assert _states() == {server_id: "signed_in"}
+
+
+def test_a_url_token_another_legacy_row_uses_is_kept(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    converted, other = _legacy_row(url), _legacy_row(url)
+    assert asyncio.run(_sign_in(converted, oauth_server)).status == "connected"
+    assert _url_token(url).access_token == "legacy-at"
+    assert _states() == {converted: "signed_in", other: "signed_in"}
+
+
+@pytest.mark.parametrize(
+    ("methods", "basic"), [(["none"], False), (["client_secret_basic"], True), (None, True)]
+)
+def test_a_saved_public_client_with_a_secret_follows_the_saved_server_metadata(studio, methods, basic):
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+    url = "https://example.test/mcp"
+    adapter = mcp_client._oauth(url).token_storage_adapter
+    info = OAuthClientInformationFull(
+        client_id = "c", client_secret = "s", token_endpoint_auth_method = "none", redirect_uris = [CALLBACK]
+    )
+    metadata = {
+        "issuer": "https://example.test",
+        "authorization_endpoint": "https://example.test/authorize",
+        "token_endpoint": "https://example.test/token",
+    }
+    if methods:
+        metadata["token_endpoint_auth_methods_supported"] = methods
+
+    async def reload():
+        await adapter._storage_client_info.put(key = adapter._get_client_info_cache_key(), value = info)
+        await adapter.set_tokens(OAuthToken(access_token = "a", token_type = "Bearer", refresh_token = "r"))
+        await mcp_client._oauth_store().put(
+            key = url, value = metadata, collection = mcp_client._OAUTH_METADATA_COLLECTION
+        )
+        auth = mcp_client._oauth(url)
+        await auth._initialize()
+        return await auth._refresh_token()
+
+    request = asyncio.run(reload())
+    assert ("Authorization" in request.headers) is basic
+    assert (b"client_secret" in request.content) is False
+
+
+def _authorizing_flow(answer):
+    from types import SimpleNamespace
+
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return answer(request)
+
+    auth = SimpleNamespace(
+        httpx_client_factory = lambda: httpx.AsyncClient(transport = httpx.MockTransport(handler)),
+        _static_client_info = None,
+    )
+    return auth, seen
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_switch_account_asks_the_provider_for_its_account_picker(studio, oauth_server, fresh):
+    server_id = _create(f"{oauth_server}/mcp")
+    asyncio.run(_sign_in(server_id, oauth_server))
+    before = mcp_servers_db.get_server(server_id)["oauth_session"]
+
+    async def switch():
+        flow = await routes.start_oauth_sign_in(
+            server_id, McpOAuthStart(callback_url = CALLBACK, fresh = fresh), current_subject = "u"
+        )
+        prompt = parse_qs(urlsplit(flow["authorization_url"]).query).get("prompt")
+        params = await asyncio.to_thread(_approve, flow["authorization_url"], oauth_server, True)
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        mcp_connectors.complete_callback(live, params)
+        await asyncio.wait_for(live.task, 30)
+        return prompt, live.status
+
+    prompt, status = asyncio.run(switch())
+    assert prompt == (["select_account"] if fresh else None)
+    assert status == "connected"
+    assert mcp_servers_db.get_server(server_id)["oauth_session"] != before
+    assert _states() == {server_id: "signed_in"}
+
+
+def test_switch_account_keeps_the_provider_prompt_and_drops_a_refused_picker():
+    base = "https://as.test/authorize?client_id=c&state=s1&redirect_uri=" + CALLBACK
+
+    def refuses_picker(request):
+        if "select_account" in request.url.params.get("prompt", ""):
+            return httpx.Response(302, headers = {"location": f"{CALLBACK}?error=invalid_request&state=s1"})
+        return httpx.Response(302, headers = {"location": "https://as.test/login"})
+
+    auth, seen = _authorizing_flow(refuses_picker)
+    flow = mcp_connectors.SignInFlow("s", CALLBACK, "Example", fresh = True)
+    asyncio.run(flow.authorize(auth, base))
+    assert flow.status == "waiting" and flow.authorization_url == base and len(seen) == 2
+
+    auth, seen = _authorizing_flow(lambda request: httpx.Response(400, text = "unknown prompt"))
+    flow = mcp_connectors.SignInFlow("s", CALLBACK, "Example", fresh = True)
+    with pytest.raises(Exception, match = "OAuth client not found"):
+        asyncio.run(flow.authorize(auth, base))
+    assert len(seen) == 2
+
+    auth, seen = _authorizing_flow(lambda request: httpx.Response(200))
+    flow = mcp_connectors.SignInFlow("s", CALLBACK, "Example", fresh = True)
+    asyncio.run(flow.authorize(auth, base + "&prompt=consent"))
+    assert parse_qs(urlsplit(flow.authorization_url).query)["prompt"] == ["consent select_account"]
+    assert len(seen) == 1

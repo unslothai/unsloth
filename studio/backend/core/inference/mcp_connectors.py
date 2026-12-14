@@ -9,7 +9,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 import structlog
 
@@ -579,6 +579,7 @@ class SignInFlow:
     url_ready: asyncio.Event = field(default_factory = asyncio.Event)
     callback: Optional[asyncio.Future] = None
     attempts: int = 0
+    fresh: bool = False
 
     def public(self) -> dict:
         return {
@@ -595,7 +596,15 @@ class SignInFlow:
 
         self.attempts += 1
         async with auth.httpx_client_factory() as client:
-            response = await client.get(authorization_url, follow_redirects = False)
+            picker = authorization_url
+            if self.fresh:
+                picker = _with_prompt(authorization_url, "select_account")
+            response = await client.get(picker, follow_redirects = False)
+            if picker != authorization_url and _refused(response, self.redirect_uri):
+                # OIDC lets a provider refuse a prompt it lacks; switch without the picker.
+                response = await client.get(authorization_url, follow_redirects = False)
+            else:
+                authorization_url = picker
         if response.status_code == 400:
             if self.attempts == 1 and getattr(auth, "_static_client_info", None) is None:
                 raise ClientNotFoundError(
@@ -642,6 +651,23 @@ def _refusal_text(response, server_name: str) -> str:
             f"client, add the redirect URL shown in Unsloth to it. {body}"
         ).strip()
     return f"{server_name} refused the sign-in request. {body}".strip()
+
+
+def _with_prompt(url: str, value: str) -> str:
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values = True)
+    prompts = " ".join(v for k, v in query if k == "prompt").split()
+    if value in prompts:
+        return url
+    query = [(k, v) for k, v in query if k != "prompt"] + [("prompt", " ".join([*prompts, value]))]
+    return urlunsplit(parts._replace(query = urlencode(query)))
+
+
+def _refused(response, redirect_uri: str) -> bool:
+    location = response.headers.get("location") or ""
+    return response.status_code == 400 or (
+        location.startswith(redirect_uri) and "error" in parse_qs(urlsplit(location).query)
+    )
 
 
 class SignInError(Exception):
@@ -756,6 +782,7 @@ async def start_sign_in(
         server_id = server["id"],
         redirect_uri = redirect_uri,
         server_name = server.get("display_name") or "This connector",
+        fresh = fresh,
     )
     _flows[flow.id] = flow
 

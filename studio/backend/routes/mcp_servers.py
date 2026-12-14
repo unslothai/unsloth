@@ -775,7 +775,10 @@ async def update_mcp_server(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
-    if any(changes[k] != old.get(k) for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS):
+    changed = {
+        k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
+    }
+    if changed - {"is_enabled"}:
         mcp_connectors.cancel_server_flows(server_id)
     # Clear persisted OAuth tokens when the URL, the OAuth flag or the client changes
     if bool(old.get("use_oauth")) and (
@@ -794,14 +797,11 @@ async def update_mcp_server(
             is_stdio(current["url"]) or is_stdio(changes.get("url", current["url"]))
         ):
             require_ui_session_for_local_commands(via_api_key)
-    # A new endpoint/auth makes cached tools wrong and disabling makes them unreachable.
-    invalidates_tools = any(
-        changes[k] != old.get(k) for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS
-    )
+    # A new endpoint/auth makes cached tools wrong; catalogs already skip disabled servers.
     mcp_servers_db.update_server(server_id, changes)
-    if invalidates_tools:
+    if changed - {"is_enabled"}:
         invalidate_tool_cache(server_id)
-    if invalidates_tools:
+    if changed:
         # Narrowed by env: another row sharing the command with a different env keeps its sessions.
         await asyncio.to_thread(close_mcp_sessions, old["url"], parse_server_headers(old))
     return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
@@ -1085,12 +1085,14 @@ async def _ui_project_gate(server_id: str, session_id: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = "MCP server is not enabled for this project")
 
 
-def _row_still_matches(server_id: str, server: dict, tool_name: Optional[str] = None) -> bool:
+def _row_still_matches(
+    server_id: str, server: dict, tool_name: Optional[str] = None, ignore: frozenset = frozenset()
+) -> bool:
     current = mcp_servers_db.get_server(server_id)
     if current is None or (tool_name and not tool_enabled(current, tool_name)):
         return False
     return all(
-        current.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
+        current.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS - ignore
     )
 
 
@@ -1349,13 +1351,21 @@ def _oauth_row_or_404(server_id: str) -> dict:
 
 @serialize_mcp_server_mutation
 async def _on_signed_in(server: dict, tools, session: str) -> None:
-    if not _row_still_matches(server["id"], server):
+    if not _row_still_matches(server["id"], server, ignore = frozenset({"is_enabled"})):
         raise mcp_connectors.SignInError("Connector settings changed. Please sign in again.")
     mcp_servers_db.update_server(
         server["id"], {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
     )
     invalidate_tool_cache(server["id"])
     cache_tools(server["id"], tools)
+    # Older rows kept their login under the bare URL, shared by every such row at that URL.
+    if server.get("oauth_flow") != OAUTH_FLOW_WEB and not any(
+        row["url"] == server["url"]
+        and row.get("use_oauth")
+        and row.get("oauth_flow") != OAUTH_FLOW_WEB
+        for row in mcp_servers_db.list_servers()
+    ):
+        await clear_oauth_tokens_async(server["url"])
 
 
 @router.post("/{server_id}/oauth/start", response_model = McpOAuthFlowResponse)

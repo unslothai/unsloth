@@ -802,22 +802,24 @@ def _issued_secret_method(info, metadata) -> None:
 def _send_issued_secret(auth) -> None:
     """Supabase registers us as public but issues a secret and requires it on the token call."""
     adapter = getattr(auth, "token_storage_adapter", None)
-    if adapter is None:
+    context = getattr(auth, "context", None)
+    prepare = getattr(context, "prepare_token_auth", None)
+    if adapter is None or prepare is None:
         return
-    get_info, set_info = adapter.get_client_info, adapter.set_client_info
-
-    async def _get():
-        info = await get_info()
-        if info is not None:
-            _issued_secret_method(info, auth.context.oauth_metadata)
-        return info
+    set_info = adapter.set_client_info
 
     async def _set(info):
-        _issued_secret_method(info, auth.context.oauth_metadata)
+        _issued_secret_method(info, context.oauth_metadata)
         await set_info(info)
 
-    adapter.get_client_info = _get
+    # A saved client loads before the saved server metadata, so decide at the token call.
+    def prepare_token_auth(data, headers = None):
+        if context.client_info is not None:
+            _issued_secret_method(context.client_info, context.oauth_metadata)
+        return prepare(data, headers)
+
     adapter.set_client_info = _set
+    context.prepare_token_auth = prepare_token_auth
 
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
@@ -825,29 +827,43 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     flow = auth.async_auth_flow
 
     async def async_auth_flow(request):
-        held = False
-        if not auth._initialized or not auth.context.is_token_valid():
-            while not lock.acquire(blocking = False):
-                await asyncio.sleep(0.05)
-            held = True
-        try:
-            if held:
-                # Pick up a token another connection refreshed while this one waited.
-                await auth._initialize()
-            async with aclosing(flow(request)) as gen:
-                response = None
-                while True:
-                    try:
-                        sent = await gen.asend(response)
-                    except StopAsyncIteration:
-                        return
-                    if held and sent is request:
-                        lock.release()
-                        held = False
-                    response = yield sent
-        finally:
-            if held:
-                lock.release()
+        refused = None
+        while True:
+            held = False
+            if refused is not None or not auth._initialized or not auth.context.is_token_valid():
+                while not lock.acquire(blocking = False):
+                    await asyncio.sleep(0.05)
+                held = True
+            try:
+                if held:
+                    # Pick up a token another connection refreshed while this one waited.
+                    await auth._initialize()
+                    tokens = auth.context.current_tokens
+                    if refused is not None and tokens and tokens.access_token == refused:
+                        # Refused before expiry: refresh, or the SDK re-authorizes and drops it.
+                        auth.context.token_expiry_time = time.time() - 1
+                async with aclosing(flow(request)) as gen:
+                    response = None
+                    while True:
+                        try:
+                            sent = await gen.asend(response)
+                        except StopAsyncIteration:
+                            return
+                        if held and sent is request:
+                            lock.release()
+                            held = False
+                        response = yield sent
+                        if (
+                            sent is request
+                            and response.status_code == 401
+                            and refused is None
+                            and auth.context.can_refresh_token()
+                        ):
+                            refused = auth.context.current_tokens.access_token
+                            break
+            finally:
+                if held:
+                    lock.release()
 
     auth.async_auth_flow = async_auth_flow
 
