@@ -28,6 +28,26 @@ def test_all_causal_lm_inference_backends_accept_var_kwargs():
         assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params), fn.__qualname__
 
 
+class _CpuRotaryEmbedding(torch.nn.Module):
+    def __init__(self, dim = 8, max_position_embeddings = 128, base = 10000.0):
+        super().__init__()
+        self.dim = dim
+        self.max_position_embeddings = max_position_embeddings
+        self.max_seq_length = max_position_embeddings
+        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype = torch.float32) / dim))
+        t = torch.arange(max_position_embeddings, dtype = torch.float32)
+        freqs = torch.outer(t, inv_freq)
+        emb = torch.cat((freqs, freqs), dim = -1)
+        self.cos_cached = emb.cos()
+        self.sin_cached = emb.sin()
+
+    def get_cached(self, seq_len, device_index = 0):
+        return self.cos_cached[:seq_len], self.sin_cached[:seq_len]
+
+    def extend_rope_embedding(self, x, seq_len):
+        return self.cos_cached, self.sin_cached
+
+
 def test_cohere_decode_accepts_prepare_inputs_and_transformers_kwargs(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
     cfg = CohereConfig(
@@ -40,7 +60,7 @@ def test_cohere_decode_accepts_prepare_inputs_and_transformers_kwargs(monkeypatc
     )
     model = CohereForCausalLM(cfg).eval()
     model.max_seq_length = 128
-    rotary = L.LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 128, device = "cpu")
+    rotary = _CpuRotaryEmbedding(dim = 8, max_position_embeddings = 128)
     for layer in model.model.layers:
         layer._per_layer_device = torch.device("cpu")
         layer.self_attn.rotary_emb = rotary
