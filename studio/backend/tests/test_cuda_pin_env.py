@@ -132,6 +132,7 @@ def _pin(
     qwen4 = False,
     inkling2 = False,
     qwen38_gqa6 = False,
+    total = 16304,
     switch = None,
 ):
     return lc._cuda_pin_env(
@@ -143,6 +144,7 @@ def _pin(
         qwen4 = qwen4,
         inkling2 = inkling2,
         qwen38_gqa6 = qwen38_gqa6,
+        gpu_total_mib = total,
         switch_env = {} if switch is None else switch,
     )
 
@@ -423,6 +425,7 @@ def test_qwen38_pack_verify_kv_kill_switches_process_env(monkeypatch):
             gemma4 = False,
             qwen4 = False,
             qwen38_gqa6 = True,
+            gpu_total_mib = 16304,
         )
 
     assert run() == QWEN38_SPILLED
@@ -466,6 +469,17 @@ def test_qwen38_pack_verify_kv_needs_single_cuda_and_qwen38_gqa6(backend):
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, backend = backend) is None
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, single = False) is None
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = False) is None
+
+
+@pytest.mark.parametrize("total", [6114, 8152, 10190, 11775, 0, None])
+def test_qwen38_pack_verify_kv_skips_unmeasured_small_cards(total):
+    # v06 / v08 / v10 launch-plan cells (and 0 / unknown totals) were never measured.
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) is None
+
+
+@pytest.mark.parametrize("total", [11776, 12228, 16304])
+def test_qwen38_pack_verify_kv_on_measured_cards(total):
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) == QWEN38_SPILLED
 
 
 def test_spawn_survives_gpu_selection_failure(tmp_path):
