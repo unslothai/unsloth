@@ -551,6 +551,7 @@ test("a local Create image turn forces the swap-aware native tool with the picke
   assert.match(adapter, /\} else if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
+  assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
   // The picked model is remembered once its load starts, so a later turn can swap it back in.
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\)\);/);

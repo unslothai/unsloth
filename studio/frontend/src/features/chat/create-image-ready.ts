@@ -42,7 +42,11 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   if (!status?.loaded) return stored;
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
-  return repoId ? generatorName(repoId, status.gguf_filename) : stored;
+  if (!repoId) return stored;
+  // A swap leaves it unloaded after this turn: the next one must ask for it again.
+  const resident = generatorName(repoId, status.gguf_filename);
+  useCreateImageStore.getState().setGenerator(resident);
+  return resident;
 }
 
 export async function createImageModelReady(): Promise<boolean | null> {
