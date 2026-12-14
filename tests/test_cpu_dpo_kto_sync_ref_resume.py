@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume must restore the reference that sync_ref_model mixed during training, not the initial one."""
 
 from __future__ import annotations
 
