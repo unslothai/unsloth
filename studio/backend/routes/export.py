@@ -43,6 +43,7 @@ except ImportError:
         sys.path.insert(0, str(parent_backend))
     from core.export import get_export_backend
 
+from models.export import QAT_EXPORT_METHOD
 from models import (
     LoadCheckpointRequest,
     ExportCancelRequest,
@@ -556,6 +557,23 @@ async def export_merged_model(
     try:
         await _ensure_export_supported()
         backend = get_export_backend()
+        expected_checkpoint = request.expected_checkpoint
+        qat_kwargs = {}
+        if request.compressed_method == QAT_EXPORT_METHOD:
+            # The scheme comes from the run that trained the checkpoint, never from the client.
+            from utils.models.checkpoints import qat_training_run
+
+            checkpoint = expected_checkpoint or getattr(backend, "current_checkpoint", None)
+            qat_run = await asyncio.to_thread(qat_training_run, checkpoint)
+            if qat_run is None:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "This checkpoint was not trained with QAT in Studio, so it has no "
+                    "trained QAT scheme to export in.",
+                )
+            qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_run[1]}
+            # Exported only while the looked-up checkpoint is still the loaded one.
+            expected_checkpoint = checkpoint
         success, message, output_path = await asyncio.to_thread(
             backend.export_merged_model,
             save_directory = request.save_directory,
@@ -570,9 +588,10 @@ async def export_merged_model(
             private = request.private,
             compressed_method = request.compressed_method,
             install_missing_dependencies = request.install_missing_dependencies,
-            expected_checkpoint = request.expected_checkpoint,
+            expected_checkpoint = expected_checkpoint,
             op_id = request.op_id,
             reap = request.reap.model_dump() if request.reap else None,
+            **qat_kwargs,
         )
 
         if not success:
@@ -923,7 +942,16 @@ async def _drive_export_run(
 
     backend = get_export_backend()
     tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
-    exports = [(export_merged_model, body) for body in request.merged]
+    load = request.load.model_copy(update = {"op_id": request.op_id})
+    merged = list(request.merged)
+    if any(body.compressed_method == QAT_EXPORT_METHOD for body in merged):
+        # QAT needs the 16-bit base, and re-applying it rounds the base weights in place: load in
+        # 16-bit and make the QAT exports last.
+        merged.sort(key = lambda body: body.compressed_method == QAT_EXPORT_METHOD)
+        if "load_in_4bit" not in load.model_fields_set:
+            load = load.model_copy(update = {"load_in_4bit": False})
+            load.model_fields_set.add("load_in_4bit")
+    exports = [(export_merged_model, body) for body in merged]
     if request.gguf is not None:
         exports.append((export_gguf, request.gguf))
     if request.lora is not None:
@@ -934,9 +962,7 @@ async def _drive_export_run(
             run = await asyncio.to_thread(
                 backend.start_run, request.op_id, len(exports), request.summary
             )
-            await load_checkpoint(
-                request.load.model_copy(update = {"op_id": request.op_id}), subject, allow_ambient
-            )
+            await load_checkpoint(load, subject, allow_ambient)
             run["phase"] = "exporting"
             for route, body in exports:
                 response = await route(body.model_copy(update = tie), subject, allow_ambient)

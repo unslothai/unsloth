@@ -287,6 +287,10 @@ class ExportCommonOptions(BaseModel):
     )
 
 
+# compressed_method that exports a QAT run's checkpoint in its trained scheme.
+QAT_EXPORT_METHOD = "qat"
+
+
 class ExportMergedModelRequest(ExportCommonOptions):
     """Request for exporting a merged PEFT model."""
 
@@ -305,7 +309,9 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "Optional quantized-export alias. Either a compressed-tensors scheme "
         "(e.g. 'fp8', 'fp8_static', 'w8a8', 'w4a16', 'mxfp4', 'mxfp8', 'nvfp4' - NVIDIA only) "
         "from unsloth.save COMPRESSED_EXPORT_SCHEMES, or a portable torchao alias "
-        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU. "
+        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU, "
+        "or 'qat': a LoRA checkpoint of a Studio QAT run, quantized with torchao in the scheme it "
+        "trained with (written to '<save_directory>-torchao'). "
         "When set, it overrides format_type. Lets the export UI expose the full set of formats "
         "beyond the quick buttons.",
     )
