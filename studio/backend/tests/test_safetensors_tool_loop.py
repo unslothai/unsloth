@@ -3453,6 +3453,14 @@ class TestGGUFSafetensorsHealingParity:
             "I'll edit the stacks. Proceed?   \n",
             "Let me search for that. What's the best query to use?",
             "I'll search the docs next. Want me to go ahead?",
+            "I'll add the labels to every stack. Let me know if you'd like me to go ahead.",
+            "I'll add the labels to every stack. Please confirm before I make any changes.",
+            "I'll add the labels to every stack. Should I go ahead? Just say the word.",
+            "I'll add the labels to every stack. Want me to apply these? (yes/no)",
+            "I'll add the labels. Nothing has been changed yet. Reply yes to apply.",
+            "If you approve, I'll apply the changes.",
+            "Before I delete anything, I'll wait for your go-ahead.",
+            "I'll write notes.txt with python. Just say the word and I'll proceed.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3467,6 +3475,11 @@ class TestGGUFSafetensorsHealingParity:
             "I'll run the query (SELECT * FROM t WHERE x = ?)",
             "Let me search for: how do I fix docker port binding?",
             "I'll look up what the latest Python version is?",
+            "I'll search the web for that now. Let me know if you need anything else.",
+            "Let me search for that. One moment.",
+            "I'll check your permission settings first.",
+            "I'll search for the latest release to confirm the version.",
+            "Should I go ahead? Let me check the logs first.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
