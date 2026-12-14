@@ -78,6 +78,7 @@ from .loader_utils import (
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
     _fp8_checkpoint_is_prequantized,
+    _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
@@ -2008,6 +2009,7 @@ class FastLanguageModel(FastLlamaModel):
         old_model_name = model_name
         fp8_mode = None
         fp8_kept_for_int8 = False
+        fp8_prequantized_request = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -2031,9 +2033,11 @@ class FastLanguageModel(FastLlamaModel):
         ):
             # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
             # as when the mapper resolves to a pre-quantized FP8 repo.
-            print(
-                f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
-            )
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            fp8_prequantized_request = load_in_fp8
             load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
@@ -2530,7 +2534,8 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                load_in_fp8 = load_in_fp8,
+                # FastModel remaps old_model_name again: without the request an FP8 repo maps to its 16-bit copy.
+                load_in_fp8 = fp8_prequantized_request or load_in_fp8,
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
@@ -3199,9 +3204,10 @@ class FastModel(FastBaseModel):
         ):
             # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
             # as when the mapper resolves to a pre-quantized FP8 repo.
-            print(
-                f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
-            )
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
             load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (

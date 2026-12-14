@@ -112,3 +112,36 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
             if isinstance(n, ast.Call) and ast.unparse(n.func) == "_get_fp8_mode_and_check_settings"
         ]
         assert check_lines and all(gate.lineno < line for line in check_lines)
+
+
+def test_fastmodel_delegation_keeps_the_fp8_request():
+    # FastModel remaps old_model_name: with the flag cleared, an FP8 repo such as unsloth/Qwen3-VL-8B-Instruct-FP8
+    # would map to its 16-bit copy, so the delegation passes the original request and FastModel drops it itself.
+    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
+    tree = ast.parse(source)
+    flm = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "FastLanguageModel"
+    )
+    gate = next(_gate_ifs(flm))
+    assert "fp8_prequantized_request = load_in_fp8" in ast.unparse(gate)
+    delegations = [
+        n
+        for n in ast.walk(flm)
+        if isinstance(n, ast.Call)
+        and ast.unparse(n.func) == "FastModel.from_pretrained"
+        and n.lineno > gate.lineno
+    ]
+    assert delegations
+    for call in delegations:
+        kw = {k.arg: ast.unparse(k.value) for k in call.keywords if k.arg}
+        assert kw["load_in_fp8"] == "fp8_prequantized_request or load_in_fp8"
+
+
+def test_mapper_sends_an_fp8_name_without_the_flag_to_16bit():
+    # Why the delegation needs the request: the name mapper only keeps an FP8 repo when load_in_fp8 is set.
+    name = "unsloth/Qwen3-VL-8B-Instruct-FP8"
+    kept = loader_utils.get_model_name(name, load_in_4bit = False, load_in_fp8 = True)
+    if not str(kept).lower().endswith("-fp8"):
+        pytest.skip(reason = "this mapper does not list the Qwen3-VL FP8 repo")
+    remapped = loader_utils.get_model_name(name, load_in_4bit = False, load_in_fp8 = False)
+    assert not str(remapped).lower().endswith("-fp8")
