@@ -44,38 +44,11 @@ def _triton_include_dirs() -> list | None:
     would otherwise read as "no headers" and disable torch.compile on a machine with Visual Studio."""
     try:
         from triton.windows_utils import find_msvc_winsdk  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
-        logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
-        return None
-    try:
         _, inc_dirs, _ = find_msvc_winsdk()
-        return list(inc_dirs)
-    except TypeError:
-        # triton-windows < #64 raises TypeError when VCINSTALLDIR is set without VCToolsVersion.
-        if (
-            _toolchain_fix_enabled()
-            and os.environ.get("VCINSTALLDIR")
-            and not os.environ.get("VCToolsVersion")
-        ):
-            stale = os.environ.pop("VCINSTALLDIR", None)
-            logger.warning(
-                "Cleared stray VCINSTALLDIR (%s) without VCToolsVersion so Triton MSVC/WinSDK discovery can run",
-                stale,
-            )
-            try:
-                _, inc_dirs, _ = find_msvc_winsdk()
-                return list(inc_dirs)
-            except Exception:  # noqa: BLE001
-                logger.debug(
-                    "Triton's MSVC/WinSDK discovery failed after clearing VCINSTALLDIR",
-                    exc_info = True,
-                )
-                return None
-        logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
-        return None
     except Exception:  # noqa: BLE001
         logger.debug("Triton's MSVC/WinSDK discovery is unavailable", exc_info = True)
         return None
+    return list(inc_dirs)
 
 
 def _triton_finds_crt_headers() -> bool | None:
@@ -246,8 +219,34 @@ def _switch_to_bundled_tcc() -> bool:
     return False
 
 
+def _drop_stray_vcinstalldir() -> None:
+    """triton-windows' find_msvc_env joins VCINSTALLDIR with VCToolsVersion: one without the other raises TypeError in
+    get_cc itself (and in every later JIT build), before any discovery here runs. Clear it before the compiler is picked."""
+    if os.environ.get("VCINSTALLDIR") and not os.environ.get("VCToolsVersion"):
+        stale = os.environ.pop("VCINSTALLDIR", None)
+        _clear_compiler_cache()
+        logger.warning(
+            "Cleared stray VCINSTALLDIR (%s) without VCToolsVersion so Triton can pick its C compiler",
+            stale,
+        )
+
+
+def _triton_picks_a_compiler() -> bool:
+    try:
+        _clear_compiler_cache()
+        return bool(_triton_cc())
+    except Exception:  # noqa: BLE001
+        logger.debug("Triton could not pick a C compiler", exc_info = True)
+        return False
+
+
 def crt_headers_reachable() -> bool:
     """Whether Triton's JIT can build its C helpers here, switching to the bundled TinyCC when clang-cl cannot."""
+    if sys.platform == "win32" and _toolchain_fix_enabled():
+        _drop_stray_vcinstalldir()
+        # triton outside platlib (user site): its own get_cc misses the TinyCC it ships and finds no compiler at all.
+        if not _triton_picks_a_compiler():
+            _switch_to_bundled_tcc()
     return _crt_headers_reachable() or _switch_to_bundled_tcc()
 
 
