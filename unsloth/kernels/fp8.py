@@ -3295,8 +3295,7 @@ _FP8_WEIGHT_DTYPES = tuple(
 
 
 def _is_per_row_scale(weight, weight_scale):
-    """A (out_features, 1) scale on a 2D weight is per-row (per-channel): a block grid has ceil(out / b0) rows,
-    which equals out_features only for one-row blocks, where the two layouts coincide."""
+    """A (out_features, 1) scale is per-row; a block grid has ceil(out / block) rows, equal to out only if out == 1."""
     return (
         weight.dim() == 2
         and weight_scale.dim() == 2
@@ -3336,8 +3335,6 @@ def module_forward_patch(
             # On the scale too: a weight view made under torch.compile loses the weight's tag.
             weight.block_size = weight_scale.block_size = list(module_block_size)
         if per_row_function is not None and _is_per_row_scale(weight, weight_scale):
-            # FP8Linear holding per-channel scales (a compressed-tensors "channel" checkpoint rebuilt from vLLM):
-            # the block kernels would reject the (out_features, 1) scale.
             out = per_row_function(X, weight, weight_scale)
         else:
             out = forward_function(X, weight, weight_scale)

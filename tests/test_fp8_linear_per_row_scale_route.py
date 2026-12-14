@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An FP8Linear can hold per-channel scales: a compressed-tensors "channel" FP8 checkpoint rebuilt from vLLM's
-state dict (fast_inference) keeps its (out_features, 1) scale in weight_scale_inv. Its forward went to the block
-kernels, which raised "is not compatible with block size [128, 128]" on the first forward."""
+"""Per-channel FP8Linear scales (a vLLM-rebuilt compressed-tensors checkpoint) must not reach the block kernels."""
 
 from pathlib import Path
 
@@ -58,9 +56,9 @@ def test_imports_this_tree():
 @pytest.mark.parametrize(
     "out_f, in_f",
     [
-        (1024, 1152),  # Gemma 3 1B q_proj, the shape that failed
-        (1152, 1024),  # Gemma 3 1B o_proj (out > in)
-        (256, 64),  # in_features < 128: a per-row scale, not a one-column block grid
+        (1024, 1152),
+        (1152, 1024),
+        (256, 64),
     ],
 )
 def test_fp8linear_per_row_scale_takes_rowwise_route(monkeypatch, out_f, in_f):
@@ -89,9 +87,9 @@ def test_fp8linear_per_row_scale_takes_rowwise_route(monkeypatch, out_f, in_f):
 @pytest.mark.parametrize(
     "out_f, in_f",
     [
-        (256, 384),  # 2 x 3 block grid
-        (256, 64),  # one-column block grid (2, 1)
-        (1, 64),  # a single row: (1, 1) stays with the block / per-tensor path
+        (256, 384),
+        (256, 64),
+        (1, 64),
     ],
 )
 def test_block_scales_keep_the_block_route(out_f, in_f):

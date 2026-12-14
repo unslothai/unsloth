@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 = True with fast_inference on a repo that is already FP8 (unsloth/gemma-3-1b-it-FP8-Dynamic) ran the
-on-the-fly FP8 check meant for 16-bit models ("requires H100 GPUs or after"), refusing sm89, and asked vLLM to
-quantize an FP8 checkpoint again. The loaders now drop the flag for such a repo, like a mapper remap does."""
+"""Already-FP8 repos must not get load_in_fp8 on fast_inference: the online FP8 check runs and vLLM re-quantizes."""
 
 import ast
 import json
@@ -92,8 +90,6 @@ def _gate_ifs(tree):
 
 
 def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
-    # FastLanguageModel and FastModel: the prequantized check sets load_in_fp8 = False, gated on fast_inference,
-    # before the on-the-fly gate that calls _get_fp8_mode_and_check_settings.
     source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
     tree = ast.parse(source)
     gates = list(_gate_ifs(tree))
@@ -115,8 +111,6 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
 
 
 def test_fastmodel_delegation_keeps_the_fp8_request():
-    # FastModel remaps old_model_name: with the flag cleared, an FP8 repo such as unsloth/Qwen3-VL-8B-Instruct-FP8
-    # would map to its 16-bit copy, so the delegation passes the original request and FastModel drops it itself.
     source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
     tree = ast.parse(source)
     flm = next(
@@ -138,7 +132,6 @@ def test_fastmodel_delegation_keeps_the_fp8_request():
 
 
 def test_mapper_sends_an_fp8_name_without_the_flag_to_16bit():
-    # Why the delegation needs the request: the name mapper only keeps an FP8 repo when load_in_fp8 is set.
     name = "unsloth/Qwen3-VL-8B-Instruct-FP8"
     kept = loader_utils.get_model_name(name, load_in_4bit = False, load_in_fp8 = True)
     if not str(kept).lower().endswith("-fp8"):

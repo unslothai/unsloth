@@ -3024,8 +3024,7 @@ def _fp8_checkpoint_is_prequantized(
     token = None,
     trust_remote_code = False,
 ):
-    """True when the checkpoint's own config already quantizes its weights to FP8 (fine-grained / fbgemm FP8,
-    compressed-tensors float8, ModelOpt FP8, torchao float8). An unreadable config is False."""
+    """True when the checkpoint's own config already quantizes its weights to FP8."""
     from transformers import AutoConfig
 
     try:

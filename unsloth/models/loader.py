@@ -2031,8 +2031,7 @@ class FastLanguageModel(FastLlamaModel):
             and fast_inference
             and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
         ):
-            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
-            # as when the mapper resolves to a pre-quantized FP8 repo.
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it.
             if _first_fp8_notice_of_this_load(model_name):
                 print(
                     f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
@@ -3202,8 +3201,6 @@ class FastModel(FastBaseModel):
             and fast_inference
             and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
         ):
-            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
-            # as when the mapper resolves to a pre-quantized FP8 repo.
             if _first_fp8_notice_of_this_load(model_name):
                 print(
                     f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
