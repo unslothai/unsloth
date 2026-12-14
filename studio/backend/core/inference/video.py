@@ -3058,6 +3058,8 @@ def _h3_shift_check_engine(state: Any) -> Optional[str]:
         return getattr(state, "engine", None)
     from .sd_cpp_args import sd_cpp_supports_flag
 
+    if os.environ.get("UNSLOTH_H3_NATIVE_AUDIO_SHIFT", "").strip() == "0":
+        return "sd_cpp"
     runtime = getattr(state, "pipe", None)
     binary = getattr(getattr(runtime, "engine", None), "binary", None)
     return None if sd_cpp_supports_flag(binary, "--audio-flow-shift") else "sd_cpp"
@@ -3794,6 +3796,16 @@ def _h3_vae_device_gb(pipe: Any) -> Optional[float]:
         return total / 1e9 if total > 0 else None
     except Exception:  # noqa: BLE001 -- unknown keeps the table figure
         return None
+
+
+def _h3_explicit_audio_pairing(runtime: Any) -> bool:
+    """Whether explicit ref-audio indices are available, so a silent video may precede a voiced one."""
+    from .sd_cpp_args import sd_cpp_supports_ref_video_audio_index
+
+    if os.environ.get("UNSLOTH_H3_REF_AUDIO_INDICES", "").strip() == "0":
+        return False
+    binary = getattr(getattr(runtime, "engine", None), "binary", None)
+    return sd_cpp_supports_ref_video_audio_index(binary)
 
 
 def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
@@ -14310,7 +14322,7 @@ class VideoBackend:
             # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
             # workers as fit beside the mapped host weights its first onloads will pin.
             from .video_load_host_ram import cap_compile_workers
-            cap_compile_workers(pipe, logger)
+            cap_compile_workers(pipe, logger, device = target.torch_device)
             _start_compile_prewarm(logger)
         with self._generate_lock:
             # A cancelled load must not place weights on a GPU the arbiter may have reassigned.
@@ -16738,11 +16750,12 @@ class VideoBackend:
                 reference_image_size,
                 canvas_w,
                 canvas_h,
+                native_runtime = state.pipe if state.engine == "sd_cpp" else None,
                 decoded_audios = decoded_reference_audios,
                 **image_kwargs,
             )
             shift, audio_shift = self._resolve_flow_shifts(
-                state.family, state.engine, flow_shift, audio_flow_shift
+                state.family, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
             )
             run_num_frames = num_frames
             if duration_s is not None:
@@ -17985,6 +17998,7 @@ class VideoBackend:
                         reference_image_size,
                         width,
                         height,
+                        native_runtime = state.pipe if state.engine == "sd_cpp" else None,
                     )
                     if references:
                         references = _h3_reference_prefix(state, references, num_frames)
@@ -19538,7 +19552,7 @@ class VideoBackend:
     @staticmethod
     def _resolve_flow_shifts(
         fam: VideoFamily,
-        engine: str,
+        engine: Optional[str],
         flow_shift: Optional[float],
         audio_flow_shift: Optional[float],
     ) -> tuple[Optional[float], Optional[float]]:
@@ -19562,6 +19576,7 @@ class VideoBackend:
         width: int,
         height: int,
         *,
+        native_runtime: Optional[Any] = None,
         decoded_audios: Optional[Any] = None,
         decoded_images: Optional[list] = None,
     ) -> Any:
@@ -19633,6 +19648,8 @@ class VideoBackend:
                 if waveform is None:
                     soundtrack_gap = True
                 elif soundtrack_gap:
+                    if _h3_explicit_audio_pairing(native_runtime):
+                        break
                     raise ValueError(
                         "stable-diffusion.cpp can pair reference-video soundtracks only from "
                         f"Video 1 onward without gaps, but Video {index} has audio after a "
@@ -19871,7 +19888,6 @@ class VideoBackend:
             stage_h3_references,
             transcode_video_to_mp4,
         )
-        from .sd_cpp_args import sd_cpp_supports_ref_video_audio_index
 
         runtime = state.pipe
         render_flags = list(runtime.offload_flags)
@@ -20007,9 +20023,7 @@ class VideoBackend:
             staged = stage_h3_references(
                 references,
                 Path(scratch),
-                explicit_pairing = sd_cpp_supports_ref_video_audio_index(
-                    getattr(runtime.engine, "binary", None)
-                ),
+                explicit_pairing = _h3_explicit_audio_pairing(runtime),
             )
             # Take the reader claim, or an install sweep unlinks the CLI this runtime resolved at load.
             from .sd_cpp_backend import _tree_reader
@@ -20471,6 +20485,9 @@ class VideoBackend:
                 finally:
                     # clear_gpu_cache() raises on a sticky CUDA fault; an undrained fence refuses all later generations.
                     self._teardown_waiters -= 1
+        from .video_load_host_ram import lift_compile_worker_cap
+
+        lift_compile_worker_cap(logger)
         logger.info("video.unloaded")
         return self.status()
 
@@ -20650,9 +20667,8 @@ class VideoBackend:
                 "default_resolution": _ui_default_resolution(fam),
                 "flow_shift": fam.default_flow_shift,
                 "audio_flow_shift": fam.default_audio_flow_shift,
-                # sd.cpp has no flag for the audio shift, so the control is only real on Diffusers.
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
-                and state.engine != "sd_cpp",
+                and _h3_shift_check_engine(state) != "sd_cpp",
             },
             "multi_gpu": multigpu_placement_status(getattr(state, "pipe", None))
             or getattr(getattr(state, "pipe", None), "multi_gpu", None),

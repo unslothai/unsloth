@@ -516,3 +516,43 @@ def test_fp16_base_reports_float16(capsys):
     assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "fp16"
     out = capsys.readouterr().out
     assert "float16" in out and "bfloat16" not in out
+
+
+def _card(monkeypatch, name, cap):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: name)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: cap)
+
+
+@pytest.mark.parametrize(
+    "name, cap, hidden, floor",
+    [
+        # RTX PRO 6000 (188 SMs, full-rate bf16): 4B 1 x 768 0.95x, 8B 1 x 1024 1.00x; 2048 tokens won at both.
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0), 2560, 2048),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", (12, 0), 4096, 2048),
+        # GeForce and the other measured data-center cards keep the SM-count formula.
+        ("NVIDIA GeForce RTX 5090", (12, 0), 4096, None),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), 4096, None),
+        ("NVIDIA L4", (8, 9), 2560, None),
+    ],
+)
+def test_card_floor(monkeypatch, name, cap, hidden, floor):
+    _card(monkeypatch, name, cap)
+    got = f8t.int8_lora_auto_min_tokens(hidden, 188, torch.device("cuda", 0))
+    assert got == (floor if floor is not None else f8t.int8_lora_auto_min_tokens(hidden, 188))
+    # The env override still wins: 0 keeps int8 at any batch.
+    monkeypatch.setenv("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "0")
+    assert f8t.int8_lora_auto_min_tokens(hidden, 188, torch.device("cuda", 0)) == 0
+
+
+@pytest.mark.parametrize(
+    "batch, seq, want", [(1, 1024, "bf16"), (1, 2048, "int8"), (2, 1024, "int8")]
+)
+def test_pro_6000_settles_on_its_own_floor(monkeypatch, capsys, batch, seq, want):
+    _card(monkeypatch, "NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0))
+    monkeypatch.setattr(f8t, "_multiprocessor_count", lambda device: 188)
+    monkeypatch.setattr(f8t, "_int8_revert_reserve_bytes", lambda model, inputs: 0)
+    monkeypatch.setattr(f8t, "_int8_masters_fit_on_device", lambda bases, device, reserve = 0: True)
+    model, states = _auto_model(4096)
+    for state in states:
+        state.device = torch.device("cuda", 0)
+    assert f8t.settle_int8_lora_auto(model, _ids(batch, seq)) == want

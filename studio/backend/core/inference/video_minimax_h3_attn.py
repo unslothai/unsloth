@@ -17,6 +17,7 @@ from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
+from .diffusion_compiling import is_compiling as _thread_compiling
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -275,6 +276,7 @@ def _strided_processor_for(base: Any) -> Any:
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
         _unsloth_int8 = False
         _unsloth_int8_min_tokens = 0
+        _unsloth_int8_image_2k = False
         # {secondary card: its own race's floor} (diffusion_int8_attention.card_floor); replaced per install, never
         # mutated in place
         _unsloth_int8_cards: dict = {}
@@ -319,6 +321,14 @@ def _strided_processor_for(base: Any) -> Any:
                     qkv = int8_gemm.shared_rotq_linears(
                         hidden_states, (attn.to_q, attn.to_k, attn.to_v)
                     )
+                elif (
+                    self._unsloth_native_default
+                    and hidden_states.dtype == torch.float16
+                    and not _thread_compiling()
+                    and _enabled(SHARED_QKV_ENV)
+                ):
+                    from .diffusion_minimax_h3_image import _shared_fp16_qkv
+                    qkv = _shared_fp16_qkv(attn, hidden_states)
                 if qkv is not None:
                     query, key, value = qkv
                 else:
@@ -366,6 +376,11 @@ def _strided_processor_for(base: Any) -> Any:
                 # installed and at least the floor on this call's card (a secondary card that lost its own race keeps
                 # this processor's 16-bit path below, the incumbent it raced against)
                 _i8.takes_int8(self, query)
+                # The gfx1151 image race covers a single 4096-patch canvas plus a short prompt.
+                and (
+                    not self._unsloth_int8_image_2k
+                    or (query.shape[0] == 1 and query.shape[1] <= 4608)
+                )
                 # no backward in the kernel: gradient calls run native here, not inside the op (autograd cannot see in)
                 and not (
                     torch.is_grad_enabled()

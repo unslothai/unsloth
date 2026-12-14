@@ -2058,13 +2058,32 @@ def _generation_chunks(
     if rows_alone:
         if not rows_pairs:
             return [[job] for job in jobs]
-        # _flux3_rows_pairs: two rows of one prompt per call, one per card at batch 1; an odd last row alone
+        # Keep existing same-prompt pairs first. Each denoiser still sees batch 1.
         chunks, i = [], 0
         while i < len(jobs):
             take = 2 if i + 1 < len(jobs) and jobs[i][0] == jobs[i + 1][0] else 1
             chunks.append(list(jobs[i : i + take]))
             i += take
-        return chunks
+        if len(chunks) < 2 or not getattr(pipe, "is_distilled", False):
+            return chunks
+        from .diffusion_flux3 import batch_rows_disabled, flux3_row_key
+
+        if (
+            batch_rows_disabled()
+            or (os.environ.get("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS") or "").strip() == "0"
+        ):
+            return chunks
+        # The modular bridge encodes each prompt alone and rechecks actual embedding shapes.
+        # Pair only adjacent singletons with the same padded text window, never reorder jobs.
+        paired = []
+        for chunk in chunks:
+            if len(chunk) == 1 and paired and len(paired[-1]) == 1:
+                key = flux3_row_key(pipe, paired[-1][0][0])
+                if key is not None and key == flux3_row_key(pipe, chunk[0][0]):
+                    paired[-1].extend(chunk)
+                    continue
+            paired.append(chunk)
+        return paired
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -5382,6 +5401,41 @@ def _image_cast_candidates(
         return []
 
 
+def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
+    """A pipeline load that will build its denoiser as ROCm RDNA W8A8 from the dense shards: an explicit int8 pick with
+    a measured ``rdna_explicit_w8a8`` row, or AUTO with an ``rdna_auto_w8a8`` row; resident (no forced offload) and a
+    compiling speed tier. Only starts the parity probe early, so a miss costs nothing but that. Never raises."""
+    try:
+        if fam is None or _has_active_lora(kwargs.get("loras")):
+            return False
+        if _memory_request_forces_offload(
+            kwargs.get("memory_mode"), bool(kwargs.get("cpu_offload"))
+        ):
+            return False
+        speed = kwargs.get("speed_mode")
+        if speed is not None and normalize_speed_mode(speed) not in (SPEED_DEFAULT, SPEED_MAX):
+            return False
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch):
+            return False
+        with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+            target = target_fn()
+            if getattr(target, "device", None) != "cuda" or dense_transformer_supported(target):
+                return False
+            name = getattr(fam, "name", None)
+            raw = kwargs.get("transformer_quant")
+            if raw is None or str(raw).strip().lower() in ("", "auto"):
+                return rdna_auto_w8a8_reason(target, name) is not None
+            if normalize_transformer_quant(raw) != TQ_INT8:
+                return False
+            return rdna_explicit_w8a8_reason(target, name) is not None
+    except Exception:  # noqa: BLE001 - an early start only
+        return False
+
+
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
     """Compile the int8 probe kernels beside the weight reads, not after them. Never raises."""
     try:
@@ -8241,11 +8295,18 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
-            if kind == "pipeline" and kwargs.get("_pipeline_prequant_planned") == "int8":
+            if kind == "pipeline" and (
+                kwargs.get("_pipeline_prequant_planned") == "int8"
+                or _rdna_w8a8_quantise_planned(
+                    fam, kwargs, lambda: self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                )
+            ):
                 # The probe compiles need only the card and the family: start them beside the downloads and the
                 # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
                 # read) then finds them running. Only on an idle engine and a live load: a resident model may still
                 # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                # A ROCm RDNA W8A8 build quantised at load (no hosted file: Krea-2) starts the RDNA parity probe here
+                # too, instead of at its first quantised Linear after the encoder read.
                 try:
                     target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
                     # The slow cold imports first, outside the lock the cancel path takes.
@@ -13121,6 +13182,10 @@ class DiffusionBackend:
                                         ),
                                         variant = _decision_variant,
                                         cast_cached = _decision_cast_cached,
+                                        cast_candidates = _cast_cands,
+                                        cancel_check = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -16923,6 +16988,8 @@ class DiffusionBackend:
         dense_denoiser: bool = False,
         force: bool = False,
         cast_cached: tuple = (),
+        cast_candidates: Optional[list] = None,
+        cancel_check: Optional[Callable[[], None]] = None,
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
@@ -16978,6 +17045,37 @@ class DiffusionBackend:
             force = force,
             refuse_when_ineligible = refuse_rocm,
         )
+        if (
+            decision.refuse
+            and refuse_rocm
+            and not lora_active
+            and cast_candidates
+            and "transformer" in comps
+            and str(dtype).removeprefix("torch.") == "bfloat16"
+        ):
+            from .diffusion_cast_cache import map_zimage_from_source
+            from .diffusion_small_host import host_reserve_mib
+
+            # A cache miss would normally write after publish, which a refused load never reaches.
+            transformer = map_zimage_from_source(
+                cast_candidates,
+                room_mib = (available or 0) - host_reserve_mib(total),
+                logger = logger,
+                cancel_check = cancel_check,
+            )
+            if transformer is not None:
+                pipe_kwargs["transformer"] = transformer
+                # Reprice with a supplied module and no further source-cast attempt.
+                return self._small_host_decision(
+                    source,
+                    pipe_kwargs,
+                    target,
+                    dtype,
+                    lora_active = lora_active,
+                    dense_denoiser = dense_denoiser,
+                    force = force,
+                    cast_cached = cast_cached,
+                )
         if decision.engaged or decision.refuse:
             logger.info(
                 "diffusion.small_host: engaged=%s (%s); stored-dtype components=%s",
@@ -17892,6 +17990,7 @@ class DiffusionBackend:
         from core.inference import diffusion_lora
         from .diffusion_tp2 import carries_loras as _tp2_carries_loras
         from .diffusion_tp2 import check_loras as _tp2_check_loras
+        from .diffusion_tp2 import adapter_file_refusal as _tp2_adapter_file_refusal
 
         pipe = state.pipe
         # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
@@ -17984,6 +18083,11 @@ class DiffusionBackend:
                 lora_files.unload_adapters(pipe)
             setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
             for name, path, _weight in desired:
+                # a loader can drop what the shards cannot run (diffusers strips DoRA's dora_scale), leaving a
+                # plain LoRA for the layer check below: refuse from the file itself first
+                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                if why is not None:
+                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
@@ -17996,6 +18100,8 @@ class DiffusionBackend:
             # Reset graphs too, else a base-model render replays the removed adapters.
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            if isinstance(exc, LoraSelectionError):
+                raise  # the caller's to fix (400), not a failed load (500)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)

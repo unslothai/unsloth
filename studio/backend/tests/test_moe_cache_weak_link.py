@@ -116,3 +116,68 @@ def _backend(arch, qwen4, all_moe):
 def test_weak_link_share_bound_per_family(arch, qwen4, all_moe, drafter, expected):
     backend = _backend(arch, qwen4, all_moe)
     assert backend._moe_cache_weak_link_max_share("m.gguf", drafter = drafter) == expected
+
+
+@pytest.mark.parametrize(
+    "env, switch, expected",
+    [
+        ({}, {}, "48"),
+        ({"A": "1"}, {"UNSLOTH_MOE_SHORT_CPU": "1"}, "48"),
+        ({}, {"UNSLOTH_MOE_SHORT_CPU": "0"}, None),
+        ({}, {"UNSLOTH_MOE_SHORT_CPU": "off"}, None),
+        ({"GGML_OP_OFFLOAD_MIN_BATCH": "41"}, {}, None),
+        ({"GGML_OP_OFFLOAD_MIN_BATCH": ""}, {}, None),
+    ],
+)
+def test_short_cpu_env_scopes_the_offload_threshold_to_the_child(env, switch, expected):
+    out = lc._moe_short_cpu_env(env, switch)
+    if expected is None:
+        assert out is None
+        return
+    assert out == {**env, "GGML_OP_OFFLOAD_MIN_BATCH": expected}
+    assert "GGML_OP_OFFLOAD_MIN_BATCH" not in env
+
+
+@pytest.mark.parametrize(
+    "thin, switch, override, expected",
+    [
+        (True, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {}, "48"),
+        (False, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, "48"),
+        (True, {"UNSLOTH_MOE_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {"GGML_OP_OFFLOAD_MIN_BATCH": "35"}, None),
+    ],
+)
+def test_short_cpu_thin_cache_opt_in(thin, switch, override, expected):
+    env = {"A": "1", **override}
+    out = lc._moe_short_cpu_env(env, switch, thin = thin)
+    assert env == {"A": "1", **override}
+    if expected is None:
+        assert out is None
+    else:
+        assert out == {**env, "GGML_OP_OFFLOAD_MIN_BATCH": expected}
+
+
+_NEW = {"ngram_mod_flavor": "new"}
+_STOCK_NGRAM = ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW)]
+
+
+@pytest.mark.parametrize(
+    "caps, flags, env, engaged",
+    [
+        (_NEW, _STOCK_NGRAM, {}, True),
+        (_NEW, _STOCK_NGRAM, {"UNSLOTH_INKLING_CPU_NGRAM": "1"}, True),
+        (_NEW, _STOCK_NGRAM, {"UNSLOTH_INKLING_CPU_NGRAM": "0"}, False),
+        (_NEW, _STOCK_NGRAM, {"GGML_OP_OFFLOAD_MIN_BATCH": "32"}, False),
+        ({"ngram_mod_flavor": "legacy"}, _STOCK_NGRAM, {}, False),
+        (_NEW, ["--spec-type", "none"], {}, False),
+        (_NEW, ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_max = 16)], {}, False),
+    ],
+)
+def test_inkling_cpu_ngram_keeps_the_verify_batch_under_32_rows(caps, flags, env, engaged):
+    out = lc._inkling_cpu_ngram_flags(caps, flags, env)
+    if not engaged:
+        assert out is None
+        return
+    assert out == ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_min = 30, n_max = 30)]
+    assert 1 + int(out[out.index("--spec-ngram-mod-n-max") + 1]) < 32

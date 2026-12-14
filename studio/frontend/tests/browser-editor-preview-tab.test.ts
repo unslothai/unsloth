@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 test("the editor preview is a browser tab, opened once per chat", () => {
@@ -32,7 +33,8 @@ test("the browser menu, its chord and the new tab card open the editor tab", () 
 
 test("off mobile the chat header has no editor preview button of its own", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /\{view\.mode === "single" && isMobile \? \(\s*<Tooltip>\s*<TooltipPrimitive\.Trigger asChild=\{true\}>\s*<button\s*type="button"\s*aria-label="Editor preview"/);
+  assert.equal(enText("chatPage.editorPreview"), "Editor preview");
+  assert.match(page, /\{view\.mode === "single" && isMobile \? \(\s*<Tooltip>\s*<TooltipPrimitive\.Trigger asChild=\{true\}>\s*<button\s*type="button"\s*aria-label=\{t\("chatPage\.editorPreview"\)\}/);
   assert.match(page, /if \(isMobile\) setEditorPreviewOpen\(true\);\s*else useBrowserStore\.getState\(\)\.openInternal\("editor"\);/);
 });
 

@@ -1547,9 +1547,14 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
@@ -2483,24 +2488,27 @@ def _wan_batched_tiled_decode(
             del tile
         return frames.result()
 
-    for members in groups.values():
-        s = 0
-        while s < len(members):
-            chunk = members[s : s + cap]
-            try:
-                out = decode_tiles(chunk)
-            except Exception as exc:  # noqa: BLE001
-                if len(chunk) == 1 or not _is_oom(exc):
-                    raise
-                self.clear_cache()
-                torch.cuda.empty_cache()
-                cap = 1
-                continue
-            for n, key in enumerate(chunk):
-                tiles[key] = out[n : n + 1]
-            del out
-            s += len(chunk)
-    self.clear_cache()
+    try:
+        for members in groups.values():
+            s = 0
+            while s < len(members):
+                chunk = members[s : s + cap]
+                try:
+                    out = decode_tiles(chunk)
+                except Exception as exc:  # noqa: BLE001
+                    if len(chunk) == 1 or not _is_oom(exc):
+                        raise
+                    self.clear_cache()
+                    torch.cuda.empty_cache()
+                    cap = 1
+                    continue
+                for n, key in enumerate(chunk):
+                    tiles[key] = out[n : n + 1]
+                del out
+                s += len(chunk)
+    finally:
+        # also on an error: the resident VAE would hold the causal cache until the next decode
+        self.clear_cache()
     rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
     dec = _assemble_tiles(
         rows, blend_h, blend_w, out_sh, out_sw, sample_height, sample_width, patch
@@ -2534,6 +2542,15 @@ def wan_paired_decode(
     return_dict: bool = True,
     frames_per_call: int = 2,
 ) -> Any:
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
+    try:
+        return _wan_paired_decode(vae, z, return_dict, frames_per_call)
+    except BaseException:
+        _clear_decoder_cache(vae)
+        raise
+
+
+def _wan_paired_decode(vae: Any, z: Any, return_dict: bool, frames_per_call: int) -> Any:
     """Stock ``AutoencoderKLWan._decode`` (untiled) with ``frames_per_call`` latent frames per decoder call after the
     first. The first call stays one frame (the temporal upsamplers mark their first call and skip its time conv); each
     causal conv's cache is the last two frames of its padded input, which is the same tensor whether those frames
@@ -3115,7 +3132,14 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # the chunks read the child conv's weights directly: a hooked child (offload, LoRA, output transforms)
+        # keeps the stock call, which runs its hooks
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None

@@ -8,6 +8,7 @@ import * as displayName from "../src/features/npu/display-name.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
+import { enText } from "./helpers/en-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const api = loadWithStubs<typeof NpuApi>(
@@ -18,6 +19,7 @@ const api = loadWithStubs<typeof NpuApi>(
     "@/lib/format-fastapi-error": formatFastApiError,
     "@/lib/search-match": searchMatch,
     "@/lib/sse-json-events": sseJsonEvents,
+    "@/i18n": { translate: enText },
     "./display-name": displayName,
   },
 );

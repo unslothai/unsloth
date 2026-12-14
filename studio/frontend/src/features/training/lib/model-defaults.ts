@@ -197,6 +197,12 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
+  if (Object.hasOwn(training ?? {}, "qat_distill")) {
+    const qatDistill = training?.qat_distill == null ? 0 : toNumber(training.qat_distill);
+    if (qatDistill !== undefined && qatDistill >= 0 && qatDistill <= 1) {
+      patch.qatDistill = qatDistill;
+    }
+  }
   const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
     .trim()
     .toLowerCase();

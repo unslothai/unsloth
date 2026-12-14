@@ -721,3 +721,86 @@ def test_16gb_later_loads_keep_the_wider_encoder_room_over_a_decode_lend(qwen_pi
     old = _refine(qwen_pipe, plan)
     assert old.estimates.get("decode_lend_text_encoder_mib", 0) > 0
     assert old.resident_text_encoder_mib < later.resident_text_encoder_mib
+
+
+class _SplitGuardTorch(_GuardTorch):
+    """``_GuardTorch`` plus the allocator's split-block counter and an ``empty_cache`` call log."""
+
+    def __init__(
+        self,
+        free_mib,
+        reserved_mib = 0,
+        allocated_mib = 0,
+        split_mib = 0,
+    ):
+        super().__init__(free_mib, reserved_mib, allocated_mib)
+        outer = self
+        self.emptied = 0
+
+        def _empty_cache():
+            outer.emptied += 1
+
+        self.cuda.memory_stats = staticmethod(
+            lambda dev = None: {"inactive_split_bytes.all.current": split_mib << 20}
+        )
+        self.cuda.empty_cache = staticmethod(_empty_cache)
+
+
+def test_decode_release_does_not_count_split_cache_and_returns_the_released_segments(monkeypatch):
+    """7900 XTX, Qwen-Image-2.1 int8 with four queued requests: 2.98 GiB of the cache sat in split segments, so the
+    decode's single 5 GiB allocation OOMed after a release sized as if that cache were usable."""
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace()
+    pipe._unsloth_decode_lend = (4040, 5900, 1024 * 1024, False)
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 1500)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is not None
+    # only the 500 MiB of whole free cache counts: 6785 + slack - (6000 + 500)
+    assert calls == [6785 + dm._DECODE_SLACK_MIB - 6500]
+    assert fake.emptied == 1
+    # no split blocks: the whole cache counts and nothing is released, nor the cache emptied
+    calls.clear()
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 0)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is None
+    assert calls == [] and fake.emptied == 0
+
+
+def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blocks(monkeypatch):
+    """Split blocks of a partly used fixed segment and graph pools never back the decode; on the expandable
+    segments streamed NVIDIA loads use, the OOM retry unmaps free blocks, so they count."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    G = 1 << 30
+    segments = [
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": 4 * G, "active_size": 3 * G},
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": G, "active_size": 0},
+        {"device": 0, "segment_pool_id": (1, 0), "total_size": 2 * G, "active_size": 0},
+        {"device": 1, "segment_pool_id": (0, 0), "total_size": 8 * G, "active_size": 0},
+        {
+            "device": 0,
+            "segment_pool_id": (0, 0),
+            "is_expandable": True,
+            "total_size": 6 * G,
+            "active_size": 3 * G,
+            "blocks": [
+                {"size": 2 * G, "state": "inactive"},
+                {"size": 3 * G, "state": "active_allocated"},
+                {"size": G, "state": "inactive"},
+            ],
+        },
+    ]
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: segments)
+    assert dm._decode_usable_cache_bytes(0) == G + 3 * G
+
+    def _broken():
+        raise RuntimeError("no snapshot")
+
+    monkeypatch.setattr(cg, "_allocator_segments", _broken)
+    assert dm._decode_usable_cache_bytes(0) is None

@@ -1639,6 +1639,8 @@ def prepare_gguf_int8(model):
         # Kept: int8 codes + fp32 row scales. Transient while quantizing the largest layer: its 16-bit decode
         # plus quantize_weight's fp32 row chunks (copy, rotation and rounding, 4096 rows each).
         need[device] = need.get(device, 0) + out_features * (in_features + 4)
+        if getattr(_int8_kernels(), "_CACHE_T", False):
+            need[device] += out_features * in_features  # the kept wq.T
         transient = in_features * (2 * out_features + 12 * min(out_features, 4096))
         peak[device] = max(peak.get(device, 0), transient)
     for device, nbytes in need.items():
@@ -1698,7 +1700,57 @@ def prepare_gguf_int8(model):
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB)."
         )
     _report_gguf_int8(model, lines)
+    _mark_int8_layer_dims(model)
     return len(bases)
+
+
+_INT8_LAYER_LINEARS = "_unsloth_gguf_int8_linears"
+
+
+def _packed_2d(m):
+    packed = m._parameters.get("weight_packed")
+    return packed if isinstance(packed, torch.Tensor) and packed.dim() == 2 else None
+
+
+def _mark_int8_layer_dims(model):
+    """Mixed-width int8 layers of one class share a compiled block: the int8 kernels never read the packed blocks.
+    `model`: a module, or the compiled layers (block compile calls it too: adapter loads prepare int8 first)."""
+    groups = {}
+    for layer in model.modules() if isinstance(model, nn.Module) else model:
+        # Compiled decoder layers only; a shared-graph layer already runs with dynamic parameter shapes.
+        if layer.__dict__.get("_unsloth_gguf_shared_graph", True):
+            continue
+        linears = tuple(m for m in layer.modules() if isinstance(m, UnslothGGUFLinear))
+        if linears:
+            groups.setdefault(type(layer), []).append((layer, linears))
+    for group in groups.values():
+        if any(_packed_2d(m) is None for _, linears in group for m in linears):
+            continue
+        widths = {tuple(tuple(_packed_2d(m).shape) for m in linears) for _, linears in group}
+        # Only the ggml type may differ: other real shapes must keep static graphs (relaxed guards would make them dynamic).
+        if len(widths) < 2 or len({tuple(m.shape for m in linears) for _, linears in group}) > 1:
+            continue
+        for layer, linears in group:
+            if not all(_gguf_int8_wanted(m) for m in linears):
+                continue
+            try:
+                for m in linears:
+                    torch._dynamo.maybe_mark_dynamic(_packed_2d(m), 1)
+            except Exception:
+                continue
+            # Weak: a densified layer must not keep its replaced Linears (packed blocks, int8 codes) alive.
+            layer.__dict__[_INT8_LAYER_LINEARS] = tuple(weakref.ref(m) for m in linears)
+
+
+def int8_layer_dynamic(layer):
+    refs = layer.__dict__.get(_INT8_LAYER_LINEARS)
+    if not refs:
+        return False
+    for ref in refs:
+        m = ref()
+        if m is None or not _gguf_int8_wanted(m):
+            return False
+    return True
 
 
 # Set on a model FSDP wraps: from then on only bases under the fused LoRA kernels run int8, also under =1.
@@ -1802,11 +1854,22 @@ class GgufInt8PackedState(GgufPackedState):
                 torch.autocast(_packed_home(self.module).type, enabled = False),
             ):
                 w = self.module.dequantize_weight(self.dtype)
-                wq, ws = _int8_kernels().quantize_weight(w)
+                i8 = _int8_kernels()
+                wq, ws = i8.quantize_weight(w)
                 del w
-            codes = (packed, version, wq, ws)
+                # UNSLOTH_INT8_LORA_CACHE_T=1: also keep wq.T for the input gradient (+1 byte per weight), as the
+                # 16-bit bases do, instead of transposing it in every dgrad call.
+                wqt = i8._fp8.fp8_transpose(wq) if getattr(i8, "_CACHE_T", False) else None
+            codes = (packed, version, wq, ws, wqt)
             self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
         return codes[2], codes[3]
+
+    def _codes_t(self):
+        """The kept wq.T of `_codes()` (UNSLOTH_INT8_LORA_CACHE_T=1), else None: dgrad transposes per call."""
+        codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
+        if codes is None or len(codes) < 5 or codes[0] is not self.packed:
+            return None
+        return codes[4]
 
     def _int8(self, X):
         if not (
@@ -1867,7 +1930,7 @@ class GgufInt8PackedState(GgufPackedState):
         X2 = X.reshape(-1, shape[-1])
         wq, ws = self._codes()
         if W is not None and _is_transposed(W):
-            y = i8.int8_lora_dgrad(X2, wq, ws, None, None)
+            y = i8.int8_lora_dgrad(X2, wq, ws, self._codes_t(), None)
         else:
             y = i8.int8_lora_fwd(X2, wq, ws)
         y = y.view(*shape[:-1], y.shape[-1])
@@ -1889,7 +1952,7 @@ class GgufInt8PackedState(GgufPackedState):
             i8 = _int8_kernels()
             wq, ws = self._codes()
             if W is not None and _is_transposed(W):
-                result = i8.int8_lora_dgrad(X, wq, ws, None, delta)
+                result = i8.int8_lora_dgrad(X, wq, ws, self._codes_t(), delta)
             else:
                 result = i8.int8_lora_fwd(X, wq, ws, delta)
         else:
@@ -1900,7 +1963,7 @@ class GgufInt8PackedState(GgufPackedState):
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
             wq, ws = self._codes()
-            return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
+            return _int8_kernels().int8_lora_dgrad(dY, wq, ws, self._codes_t(), delta)
         if _compiling():
             return delta.add_(self._packed_matmul(dY, W.t()))
         # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
@@ -1917,7 +1980,7 @@ class GgufInt8PackedState(GgufPackedState):
             W = self.packed
         if self._int8(dY2):
             wq, ws = self._codes()
-            result = _int8_kernels().int8_lora_dgrad(dY2, wq, ws, None, None)
+            result = _int8_kernels().int8_lora_dgrad(dY2, wq, ws, self._codes_t(), None)
         else:
             result = self._packed_matmul(dY2, W.t())
         return result.view(*shape[:-1], result.shape[-1])
@@ -3987,6 +4050,21 @@ def _weight_scale_targets(quantizer):
     return targets, converters
 
 
+def _keep_registered_attention(model, before):
+    # transformers caches a hub attention name before its import fails; restore the pre-load impl if unregistered.
+    after = getattr(getattr(model, "config", None), "_attn_implementation", None)
+    if (
+        not isinstance(before, str)
+        or not isinstance(after, str)
+        or after in (before, "eager", "sdpa")
+    ):
+        return
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    if after not in ALL_ATTENTION_FUNCTIONS:
+        model.set_attn_implementation(before)
+
+
 def _apply_weight_scales(quantizer, model):
     """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
     scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
@@ -5356,7 +5434,9 @@ def _gguf_packed_patches():
             if hooks is not None and hooks[3] is not None:
                 hooks[3](model)
             _apply_weight_scales(self, model)
+            attention = getattr(getattr(model, "config", None), "_attn_implementation", None)
             model = saved_after(self, model, **kwargs)
+            _keep_registered_attention(model, attention)
             convert_gguf_packed_model(model, self.dtype)
             _record_gguf_base(
                 model,
@@ -6131,6 +6211,31 @@ def _check_host_room(name, out_dtype, nbytes):
         )
 
 
+_NGRAM_TABLE_SUFFIX = ".ple_embedding.ngram_embedding.weight"
+
+
+def _ngram_table_shards(name, value, parts):
+    """Host (name, tensor) pairs: the Qwen4 n-gram table as the checkpoint's row chunks `shard_<i>`, which
+    llama.cpp's qwen4exp converter needs (#22973); any other tensor as is."""
+    if not name.endswith(_NGRAM_TABLE_SUFFIX):
+        yield name, value.cpu()
+        return
+    prefix = name[: -len("weight")]
+    # Copied one at a time so shard flushes bound the extra host memory; safetensors refuses shared storage.
+    # torch.chunk (as transformers' save) may return fewer than `parts`.
+    for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0)):
+        yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
+
+
+def _set_ngram_parts(config, parts):
+    holders = [config]
+    if isinstance(config.get("text_config"), dict):
+        holders.append(config["text_config"])
+    declared = [h for h in holders if "split_ngram_parts" in h or h.get("ple_layer_ids")]
+    for holder in declared or holders[:1]:
+        holder["split_ngram_parts"] = parts
+
+
 _CHECKPOINT_FILES = (
     "model.safetensors",
     "model-*.safetensors",
@@ -6177,6 +6282,8 @@ def write_gguf_dense_base(
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory; written shards are kept as file names.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+    ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
+    ngram_written = None
 
     def flush():
         nonlocal shard, size
@@ -6197,10 +6304,18 @@ def write_gguf_dense_base(
         if size and size + nbytes > max_shard_bytes:
             # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
             flush()
-        value = value.contiguous().cpu()
-        shard[name] = value
-        size += nbytes
-        total += nbytes
+        for written, (piece, value) in enumerate(
+            _ngram_table_shards(name, value.contiguous(), ngram_parts), 1
+        ):
+            nbytes = value.numel() * value.element_size()
+            if size and size + nbytes > max_shard_bytes:
+                flush()
+            shard[piece] = value
+            size += nbytes
+            total += nbytes
+        del value
+        if piece != name:
+            ngram_written = written
     flush()
     count = len(shards)
     renamed = {}
@@ -6216,6 +6331,8 @@ def write_gguf_dense_base(
     config.pop("quantization_config", None)
     config.pop("unsloth_gguf_packed", None)
     config["torch_dtype"] = config["dtype"] = str(dtype).replace("torch.", "")
+    if ngram_written is not None:
+        _set_ngram_parts(config, ngram_written)
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, default = str)
     return directory

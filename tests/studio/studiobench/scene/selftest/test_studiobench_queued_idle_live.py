@@ -258,7 +258,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         f"{region_label!r}, so dom.promptQueue() finds nothing and generating() silently "
         "reads a queued-idle thread as streaming"
     )
-    assert 'aria-label="Stop queued message"' in src
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in src
 
 
 #: Overlays are walked from `document`, outside `.aui-thread-root`, so they skip the stream.
