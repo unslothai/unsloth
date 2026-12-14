@@ -10,7 +10,7 @@ import { toast } from "@/lib/toast";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
 import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
-import { generatorName, useCreateImageStore } from "./stores/create-image-store";
+import { generatorName, useCreateImageConfirmStore, useCreateImageStore } from "./stores/create-image-store";
 
 let preparing = 0;
 let ejects = 0;
@@ -78,6 +78,7 @@ export async function loadedImageModel(): Promise<string | null> {
 }
 
 export async function ejectCreateImage(): Promise<void> {
+  useCreateImageConfirmStore.setState({ latest: null, pending: null });
   useCreateImageStore.getState().setEnabled(false);
   ejects += 1;
   const status = await getDiffusionStatus().catch(() => null);

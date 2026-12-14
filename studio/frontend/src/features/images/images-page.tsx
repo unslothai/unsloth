@@ -262,6 +262,7 @@ import {
 } from "@/lib/int8-attention";
 import {
   diffusionPipelineLoadTarget,
+  canChooseImageEncoder,
   diffusionStagingEntries,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
@@ -387,6 +388,7 @@ import {
   unloadDiffusionModel,
 } from "./api";
 import { GenerationQueuePanel } from "./generation-queue-panel";
+import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
@@ -1751,6 +1753,8 @@ type LoadAdvanced = Pick<
   | "speed_mode"
   | "transformer_quant"
   | "text_encoder_quant"
+  | "require_cached_text_encoder"
+  | "local_files_only"
   | "attention_backend"
   | "int8_attention"
   | "lora_fuse"
@@ -2149,6 +2153,7 @@ export function ImagesPage({
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
   const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced) => Promise<boolean>) | null>(null);
+  const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
   const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
@@ -2396,6 +2401,8 @@ export function ImagesPage({
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
+  const { requestConsent, consentDialog } = useImageDownloadConsent();
+  const pendingConsent = useRef<AbortController | null>(null);
   // handleLoad overwrites lastLoad.current at load start.
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
   const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
@@ -2537,6 +2544,7 @@ export function ImagesPage({
   const loadTrackingRestored = useRef(false);
 
   const dropResidentState = useCallback(() => {
+    pendingConsent.current?.abort();
     pickGuard.cancel();
     pickToast.dismissAll();
     // Clearing the timer stops the next tick, not requests already awaiting a response.
@@ -3675,6 +3683,7 @@ export function ImagesPage({
     isMounted.current = true;
     return () => {
       isMounted.current = false;
+      pendingConsent.current?.abort();
     };
   }, []);
 
@@ -4268,7 +4277,22 @@ export function ImagesPage({
       // A staged download plans its files at pick time, so the load must use those values.
       pinned?: LoadAdvanced,
       pickToastId?: string,
+      reload = false,
     ): Promise<boolean> => {
+      if (reload && pinned) {
+        // Recall and LoRA reloads carry their own settings. An explicit precision can require a
+        // different file even when the engine stays the same. Keep this exact snapshot for the plan.
+        if (pinned.text_encoder_quant || pinned.transformer_quant ||
+          status?.resolved?.text_encoder_quant?.source === "explicit" ||
+          status?.resolved?.transformer_quant?.source === "explicit") {
+          const pending = pendingRecalledGeneration.current;
+          if (pending) pending.load = "next";
+          const started = await replanReloadRef.current?.(repoId, opts, pinned) ?? false;
+          if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
+          return started;
+        }
+        pinned = { ...pinned, local_files_only: true };
+      }
       setExternalModelId(null);
       // Cancel any prior poll loop so two cannot run at once.
       if (pollTimer.current) clearTimeout(pollTimer.current);
@@ -4351,6 +4375,8 @@ export function ImagesPage({
             ? advanced.transformer_quant
             : undefined,
           text_encoder_quant: advanced.text_encoder_quant,
+          require_cached_text_encoder: advanced.require_cached_text_encoder,
+          local_files_only: advanced.local_files_only,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
           lora_fuse: advanced.lora_fuse,
@@ -4402,7 +4428,7 @@ export function ImagesPage({
       void pollLoadProgress();
       return settle(true);
     },
-    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway],
+    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, status],
   );
 
   const handleInitChange = useCallback((dataUrl: string | null) => {
@@ -4569,6 +4595,7 @@ export function ImagesPage({
         return;
       }
       pendingLoadEntries.current = null;
+      if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
@@ -4691,6 +4718,7 @@ export function ImagesPage({
       downloadSnapshot?: LoadAdvanced,
       // A reload of the resident model loads whatever the picker's Load / Download only action says.
       forceLoad = false,
+      reloadSnapshot?: LoadAdvanced,
     ): Promise<boolean> => {
       const downloadOnly =
         downloadSnapshot !== undefined || (!forceLoad && modelSelectionAction === "download");
@@ -4729,7 +4757,7 @@ export function ImagesPage({
           return true;
         }
       }
-      const picked = downloadSnapshot || downloadOnly ? null : pickComponentFiles({ repoId, ...opts });
+      const picked = reloadSnapshot || downloadSnapshot || downloadOnly ? null : pickComponentFiles({ repoId, ...opts });
       const withPicked = (a: LoadAdvanced): LoadAdvanced =>
         picked
           ? {
@@ -4739,7 +4767,7 @@ export function ImagesPage({
             }
           : a;
       // ONE snapshot for the plan and the load it fires: the download runs for minutes without setting `busy`.
-      let advanced = downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
+      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
       // Only the backend knows if a retired FLUX.3 copy is complete: plan it so an incomplete one stages its base.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
@@ -4749,24 +4777,83 @@ export function ImagesPage({
       if (!advanced.engine && sendsEngine(opts.kind, opts.filename)) {
         advanced = { ...advanced, engine: engineFor(repoId, opts, advanced) ?? "auto" };
       }
-      if (source !== "hub" && !downloadOnly) return handleLoadRef.current(repoId, opts, advanced);
+      if (source !== "hub" && !downloadOnly) {
+        // A local denoiser can still depend on remote companions. A local pipeline is self-contained.
+        if (source !== "local" || opts.kind === "pipeline") {
+          return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
+        }
+      }
       // Label with the repo actually fetched (a vendor id's unsloth mirror), not the picked id.
-      const pickToastId = downloadOnly
-        ? undefined
-        : pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, IMAGE_CATALOG));
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, IMAGE_CATALOG));
+      let pickToastId = downloadOnly ? undefined : showPickToast();
       // Read before the await: a pick made meanwhile replaces quantRevert. Download-only owns no slot.
       const ownRevert = downloadSnapshot || downloadOnly ? null : quantRevert.current;
       // Acted on outside the try: a throwing refusal would otherwise fall through to the load.
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
-      try {
+      const controller = downloadOnly ? null : new AbortController();
+      if (controller) {
+        pendingConsent.current?.abort();
+        pendingConsent.current = controller;
+      }
+      const superseded = () => !downloadOnly && (controller?.signal.aborted || pick !== pickSeq.current || !owns());
+      const planFor = async (advanced: LoadAdvanced) => {
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
             : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced),
         );
+        // A pinned snapshot needs only its companions. A retired snapshot needs every returned file.
+        const entries = retiredSnapshot
+          ? diffusionStagingEntries(plan.entries, repoId, { filename: opts.filename })
+          : diffusionStagingEntries(plan.entries, repoId, opts);
+        return { plan, entries };
+      };
+      let planned = false;
+      try {
+        let { plan, entries } = await planFor(advanced);
+        planned = true;
+        if (controller && !superseded() && !plan.incompatible_reason) {
+          const hasCompanions = entries.some((entry) => !entry.checkpoint);
+          if (plan.plan_failed && entries.length > 0) {
+            pickToast.dismiss(pickToastId);
+            setPlannedPrecisionOptions(null);
+            toast.error("Some required files could not be checked. Try selecting the model again.");
+            return false;
+          }
+          // A pinned pipeline plans by logical id but loads a local folder with its own encoder.
+          const pinnedPipeline = opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot;
+          const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
+            && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
+            && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
+          if (canUpgrade || hasCompanions || (reloadSnapshot && entries.length > 0)) {
+            pickToast.dismiss(pickToastId);
+            pickToastId = undefined;
+            const choice = await requestConsent({
+              model: opts.displayRepoId ?? repoId,
+              plan,
+              entries,
+              signal: controller.signal,
+              getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
+            });
+            if (!choice && !superseded()) {
+              setPlannedPrecisionOptions(null);
+              return false;
+            }
+            if (choice) {
+              ({ plan, entries } = choice);
+              // Once the approved files are staged, the load must not fetch anything else.
+              advanced = { ...advanced, local_files_only: true };
+              if (canUpgrade) {
+                advanced = choice.upgrade
+                  ? { ...advanced, text_encoder_quant: "int8", require_cached_text_encoder: "int8" }
+                  : { ...advanced, require_cached_text_encoder: "fp8" };
+              }
+            }
+          }
+        }
         // Only load intents are superseded; accepted downloads keep their own plans.
-        if (!downloadOnly && (pick !== pickSeq.current || !owns())) {
+        if (superseded()) {
           pickToast.dismiss(pickToastId);
           dropReleasedPick(ownRevert);
           return true;
@@ -4783,8 +4870,10 @@ export function ImagesPage({
         }
         incompatible = plan.incompatible_reason ?? null;
         incompatibleCode = plan.incompatible_code ?? null;
-        if (!incompatible && plan.entries.length > 0) {
+        if (!incompatible && entries.length > 0) {
           if (!downloadOnly) {
+            // An accepted download gets a fresh toast only while this pick still owns the page.
+            pickToastId ??= showPickToast();
             pendingStagedLoad.current = {
               repoId,
               opts,
@@ -4793,16 +4882,6 @@ export function ImagesPage({
               toastId: pickToastId,
             };
             stagedQuantRevert.current = ownRevert;
-          }
-          // Every entry of a retired snapshot's plan is to fetch: the snapshot's own files are not in it.
-          const entries = retiredSnapshot
-            ? diffusionStagingEntries(plan.entries, repoId, { filename: opts.filename })
-            : diffusionStagingEntries(plan.entries, repoId, opts);
-          if (entries.length === 0) {
-            pickToast.dismiss(pickToastId);
-            if (downloadOnly) return true;
-            pendingStagedLoad.current = null;
-            return handleLoadRef.current(repoId, opts, advanced);
           }
           if (downloadOnly) {
             // Same files queued twice would download twice and the second start could come back "busy".
@@ -4827,6 +4906,11 @@ export function ImagesPage({
           return true;
         }
       } catch (error) {
+        if (superseded()) {
+          pickToast.dismiss(pickToastId);
+          dropReleasedPick(ownRevert);
+          return true;
+        }
         // Not a plan failure: the fallback load below would run on the budget the user replaced.
         if (error instanceof VramBudgetSaveError) {
           pickToast.dismiss(pickToastId);
@@ -4844,12 +4928,15 @@ export function ImagesPage({
           });
           return true;
         }
-      }
-      // Re-checked: a plan rejected after a newer pick would otherwise reach the fallback load.
-      if (!downloadOnly && (pick !== pickSeq.current || !owns())) {
-        pickToast.dismiss(pickToastId);
-        dropReleasedPick(ownRevert);
-        return true;
+        // A dialog or staging error must never fall through to an unapproved inline download.
+        if (planned) {
+          pickToast.dismiss(pickToastId);
+          setPlannedPrecisionOptions(null);
+          toast.error("Some required files could not be checked. Try selecting the model again.");
+          return false;
+        }
+      } finally {
+        if (pendingConsent.current === controller) pendingConsent.current = null;
       }
       if (incompatible) {
         pickToast.dismiss(pickToastId);
@@ -4859,7 +4946,7 @@ export function ImagesPage({
           offerLoadAnyway(incompatible, retryWhileCurrent(() => pick === pickSeq.current, () => {
             oversizedLoadOnce.current = true;
             try {
-              void loadOrStageRef.current(repoId, opts, retrySource, undefined, familyOverrideRequired, undefined, true);
+              void loadOrStageRef.current(repoId, opts, retrySource, undefined, familyOverrideRequired, undefined, true, reloadSnapshot);
             } finally {
               oversizedLoadOnce.current = false;
             }
@@ -4873,13 +4960,17 @@ export function ImagesPage({
         toast.info("No downloads were planned for this selection");
         return true;
       }
-      return handleLoadRef.current(repoId, opts, advanced, pickToastId);
+      // An empty or unavailable plan has no approved transfer. Load cached files only, even
+      // if the cache changed after the preview or the Hub has since become reachable.
+      return handleLoadRef.current(repoId, opts, { ...advanced, local_files_only: true }, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
     loadOrStageRef.current = loadOrStage;
+    replanReloadRef.current = (repoId, opts, snapshot) =>
+      loadOrStage(repoId, opts, reloadSource(repoId), undefined, true, undefined, true, snapshot);
   }, [loadOrStage]);
 
   const resolveDownloadFootprint = useCallback(
@@ -4975,7 +5066,10 @@ export function ImagesPage({
 
   // Both pages stay mounted, so a hidden page must not load after the user switched.
   useEffect(() => {
-    if (!active) pickGuard.release();
+    if (!active) {
+      pickGuard.release();
+      pendingConsent.current?.abort();
+    }
   }, [active, pickGuard]);
 
   // Not `strict: false`: that resolves the ROOT match, and /hub uses the same param.
@@ -5113,7 +5207,7 @@ export function ImagesPage({
       ...currentLoadAdvanced(l.repoId, true, keepLoras),
       text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
       vae_file: files.vaeFile || undefined,
-    });
+    }, undefined, true);
     return true;
   }, [currentLoadAdvanced, engineChoice, handleLoad, loadOrStage, pickComponentFiles, status]);
   const handleReapply = useCallback(() => {
@@ -5192,6 +5286,7 @@ export function ImagesPage({
       const downloadOnlyPick = modelSelectionAction === "download";
       // The backend 409s a second load; download-only picks submit none, so allow them.
       if (busy !== null && !downloadOnlyPick) return;
+      if (!downloadOnlyPick || meta.source === "external") pendingConsent.current?.abort();
       if (meta.source === "external") {
         if (busy !== null) return;
         if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
@@ -6398,6 +6493,8 @@ export function ImagesPage({
         text_encoder_file: recalled.textEncoderFiles,
         vae_file: recalled.vaeFile,
       },
+      undefined,
+      true,
     );
     if (!started) pendingRecalledGeneration.current = null;
   }, [
@@ -8300,6 +8397,7 @@ export function ImagesPage({
 
       </div>
       )}
+      {active && consentDialog}
       {loadAnywayDialog}
     </div>
   );

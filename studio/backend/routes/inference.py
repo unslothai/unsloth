@@ -55814,6 +55814,9 @@ async def load_diffusion_model_gated(
     user_initiated: bool = False,
 ):
     """Media auto-switch awaits this so the idle unload can tell API loads from user-picked ones."""
+    # Automatic loads are always cache-only. A manual load can also decline downloads
+    # without giving up its user-selected model or its keep-warm policy.
+    allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_references, request)
@@ -55920,8 +55923,7 @@ async def load_diffusion_model_gated(
             request.gguf_filename,
             request.family_override,
             request.hf_token,
-            # An automatic (API auto-switch) load is cache-only, like the rest of this path.
-            user_initiated,
+            allow_network,
         )
         # Validate cheaply BEFORE touching the GPU: an unloadable pick must not evict a working chat model and then 400. The family also drives engine selection.
         fam = await asyncio.to_thread(
@@ -55957,7 +55959,7 @@ async def load_diffusion_model_gated(
                 model_kind = kind,
                 base_repo = request.base_repo,
                 hf_token = request.hf_token,
-                allow_network = user_initiated,
+                allow_network = allow_network,
             )
 
         # Last refusal before teardown: a gated companion repo. Must precede selection, which unloads the
@@ -55979,6 +55981,25 @@ async def load_diffusion_model_gated(
             )
         except Exception:  # noqa: BLE001 -- a probe failure must not refuse a loadable pick
             pending_name = None
+        required_te = getattr(request, "require_cached_text_encoder", None)
+        if required_te:
+            from core.inference.diffusion_te_prequant import require_cached_te_pick
+
+            if (
+                pending_name != ENGINE_DIFFUSERS
+                or request.text_encoder_quant not in (None, "auto", required_te)
+                or request.supplied_text_encoder_files()
+            ):
+                raise ValueError("The cached text encoder conflicts with these load settings.")
+            # Refuse a stale choice before switching engines or evicting the current model.
+            target = await asyncio.to_thread(resolve_diffusion_device_target, ordinal = gpu_ordinal)
+            await asyncio.to_thread(
+                require_cached_te_pick,
+                fam,
+                request.model_path if kind == "pipeline" else request.base_repo or fam.base_repo,
+                target,
+                required_te,
+            )
         # MLX drives the Apple GPU itself even where torch resolved "cpu": take the arbiter.
         if pending_name == ENGINE_MLX:
             needs_gpu = True
@@ -56035,7 +56056,7 @@ async def load_diffusion_model_gated(
                 gpu_ordinal = gpu_ordinal,
                 repo_id = request.model_path,
                 base_repo = request.base_repo,
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
                 text_encoder_files = request.supplied_text_encoder_files(),
                 gguf_filename = request.gguf_filename,
             )
@@ -56062,7 +56083,7 @@ async def load_diffusion_model_gated(
             request.model_path,
             request.gguf_filename,
             request.hf_token,
-            user_initiated,
+            allow_network,
         )
         # The base a GGUF / single-file pick resolves to is what generate rechecks, so refuse it before any teardown.
         await asyncio.to_thread(
@@ -56138,6 +56159,8 @@ async def load_diffusion_model_gated(
             await asyncio.to_thread(_preflight, engine)
         # Gate on the activated engine: if predict_engine raised, pending_name stayed None and skipped arms
         activated = active_engine_name()
+        if required_te and activated != ENGINE_DIFFUSERS:
+            raise RuntimeError("The selected cached text encoder requires the Diffusers engine.")
         if fam is not None and activated != pending_name:
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
@@ -56160,7 +56183,7 @@ async def load_diffusion_model_gated(
                     gpu_ordinal = gpu_ordinal,
                     repo_id = request.model_path,
                     base_repo = request.base_repo,
-                    local_files_only = not user_initiated,
+                    local_files_only = not allow_network,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
                 )
@@ -56213,8 +56236,7 @@ async def load_diffusion_model_gated(
             started = engine.begin_load(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
-                # A load nobody asked for must not reach the hub.
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,
@@ -56223,6 +56245,7 @@ async def load_diffusion_model_gated(
                 memory_mode = request.memory_mode,
                 speed_mode = request.speed_mode,
                 text_encoder_quant = request.text_encoder_quant,
+                **({"require_cached_text_encoder": required_te} if required_te else {}),
                 transformer_quant = request.transformer_quant,
                 transformer_quant_fast_accum = request.transformer_quant_fast_accum,
                 transformer_prequant_path = request.transformer_prequant_path,

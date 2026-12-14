@@ -210,7 +210,3 @@ export function imageQuantRows(
       : [],
   );
 }
-
-export function stagingBytes(entries: readonly { bytes: number }[]): number {
-  return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
-}

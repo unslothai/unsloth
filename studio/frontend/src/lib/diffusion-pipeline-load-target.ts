@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export function canChooseImageEncoder(plan: {
+  reused_text_encoder?: "fp8" | null;
+  plan_failed?: boolean;
+  incompatible_reason?: string | null;
+}): boolean {
+  return plan.reused_text_encoder === "fp8" && !plan.plan_failed && !plan.incompatible_reason;
+}
+
+const INT8_ENCODER = /(?:^|[-/])text_encoder-INT8-ConvRot\.safetensors$/i;
+
+/** An explicit INT8 request can still resolve to a fallback. Only offer a verified INT8 transfer. */
+export function isInt8EncoderUpgrade(
+  plan: { plan_failed?: boolean; incompatible_reason?: string | null; reused_text_encoder?: string | null },
+  entries: readonly { files: readonly string[]; bytes: number }[],
+): boolean {
+  if (plan.plan_failed || plan.incompatible_reason || plan.reused_text_encoder) {
+    return false;
+  }
+  return entries.every((entry) => Number.isFinite(entry.bytes) && entry.bytes > 0) &&
+    entries.some((entry) => entry.files.some((file) => INT8_ENCODER.test(file)));
+}
+
 type DiffusionPickSource = "hub" | "lora" | "exported" | "local" | "external";
 
 /** `displayRepoId` keeps the logical id for planning. */

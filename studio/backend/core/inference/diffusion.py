@@ -483,6 +483,7 @@ from .diffusion_precision import (
     torchao_quantize_importable,
 )
 from .diffusion_te_prequant import (
+    cached_te_pick_scope,
     fp16_te_pick_scope,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
@@ -7546,6 +7547,7 @@ class DiffusionBackend:
         int8_attention: Optional[str] = None,
         lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        require_cached_text_encoder: Optional[str] = None,
     ) -> dict[str, Any]:
         """Validate, then run the (slow) load on a daemon thread. Returns at once.
 
@@ -7699,6 +7701,7 @@ class DiffusionBackend:
                 memory_mode = memory_mode,
                 speed_mode = speed_mode,
                 text_encoder_quant = text_encoder_quant,
+                require_cached_text_encoder = require_cached_text_encoder,
                 transformer_quant = transformer_quant,
                 transformer_quant_fast_accum = transformer_quant_fast_accum,
                 transformer_prequant_path = transformer_prequant_path,
@@ -8007,6 +8010,7 @@ class DiffusionBackend:
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("image", load = True)
+    @cached_te_pick_scope()
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -8045,6 +8049,13 @@ class DiffusionBackend:
                 if checkpoint_base:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
+            required_te = kwargs.pop("require_cached_text_encoder", None)
+            if required_te:
+                from .diffusion_te_prequant import require_cached_te_pick
+                require_cached_te_pick(
+                    fam, base, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")), required_te
+                )
+                kwargs["text_encoder_quant"] = required_te
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
@@ -8063,7 +8074,11 @@ class DiffusionBackend:
                         self._loading = None
                 return
             discovered = False
-            if not kwargs.get("text_encoder_files") and not kwargs.get("vae_file"):
+            if (
+                not required_te
+                and not kwargs.get("text_encoder_files")
+                and not kwargs.get("vae_file")
+            ):
                 kwargs["text_encoder_files"] = (
                     self._comfy_text_encoders(
                         fam,
@@ -8165,6 +8180,10 @@ class DiffusionBackend:
                     ).items()
                     if c not in replaced
                 }
+            if required_te and not local_files_only and "text_encoder" not in te_prequant_files:
+                raise RuntimeError(
+                    "The selected cached text encoder could not be staged. Review the download options."
+                )
             pipeline_planned = self._pipeline_planned_denoiser_scheme(
                 fam,
                 base = base,
@@ -9016,6 +9035,7 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         local_files_only: bool = False,
         base_repo: Optional[str] = None,
+        reused_out: Optional[set[str]] = None,
     ) -> dict[str, tuple[str, list[tuple[str, int]]]]:
         """Pre-cast text encoders from a hosted checkpoint; empty when unresolvable or local_files_only (no model_info lookups), so dense shards stay."""
         if local_files_only:
@@ -9055,6 +9075,8 @@ class DiffusionBackend:
             if not sources:
                 return {}
             files = te_prequant_hub_files(sources, HfApi(token = hf_token or None), logger)
+            if reused_out is not None:
+                reused_out.update(c for c in files if getattr(sources[c], "cached_bytes", 0))
             return {c: (sources[c].location, f) for c, f in files.items()}
         except Exception as exc:  # noqa: BLE001 -- an unresolvable pre-cast keeps the dense encoder
             logger.warning("diffusion.te_prequant_plan_failed: %s", exc)
@@ -10144,6 +10166,7 @@ class DiffusionBackend:
             if allow_device_probe and not h3_image
             else (None, ())
         )
+        reused_encoders: set[str] = set()
         with fp16_te_pick_scope(te_fp16_pick, te_fp16_supplied):
             te_files = (
                 self._h3_image_te_plan_files(
@@ -10158,6 +10181,7 @@ class DiffusionBackend:
                         hf_token,
                         load_kwargs.get("gpu_ordinal"),
                         base_repo = base,
+                        reused_out = reused_encoders,
                     ).items()
                     if c not in replaced
                 }
@@ -10299,6 +10323,12 @@ class DiffusionBackend:
         # The prequant replacing the dropped transformer/ shards is footprint nothing else reports.
         dit_prequant_bytes = int(dit_prequant[2]) if dit_prequant is not None else 0
         required_total += dit_prequant_bytes
+
+        # Keep the complete footprint, but never let a cache-only encoder join a sibling's Hub job.
+        budget_te_files = te_files
+        reused_encoders.intersection_update(te_files)
+        if reused_encoders:
+            te_files = {c: value for c, value in te_files.items() if c not in reused_encoders}
 
         scoped_files: dict[str, list[str]] = {}
         scoped_gguf: dict[str, Optional[str]] = {}
@@ -10451,7 +10481,7 @@ class DiffusionBackend:
                 if skip_transformer_weights
                 else te_prequant_bytes,
                 extra_bf16_bytes = _predownload_encoder_bf16_bytes(
-                    fam, te_files, pipeline_declared = bool(resident_file_sizes)
+                    fam, budget_te_files, pipeline_declared = bool(resident_file_sizes)
                 ),
                 gguf_filename = gguf_filename,
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
@@ -10465,6 +10495,7 @@ class DiffusionBackend:
             "total_bytes": sum(entry["bytes"] for entry in entries),
             "required_bytes": int(required_total),
             "checkpoint_bytes": checkpoint_bytes,
+            "reused_text_encoder": "fp8" if reused_encoders else None,
             "incompatible_reason": incompatible,
             "incompatible_code": incompatible_code,
             # Companion discovery failed: the file list is partial, the UI stages what it can, the
@@ -11177,6 +11208,9 @@ class DiffusionBackend:
             uncached = 0
             table_priced = 0
             for component, source in sources.items():
+                if getattr(source, "cached_bytes", 0):
+                    total += source.cached_bytes
+                    continue
                 size = 0
                 kind = getattr(source, "kind", None)
                 if kind == "path":
@@ -11247,7 +11281,7 @@ class DiffusionBackend:
                 scale = (
                     te_int8_convrot_budget_scale(fam)
                     if int8_convrot_te_runs_on(target)
-                    or auto_int8_takes_file_only(text_encoder_quant)
+                    or auto_int8_takes_file_only(text_encoder_quant, sources)
                     else TE_PREQUANT_BUDGET_SCALE
                 )
                 from .diffusion_te_prequant import _TE_DENSE_SIBLING_GB
@@ -18015,12 +18049,14 @@ class DiffusionBackend:
         by the generation-time apply path and the quant load-time bake so both produce IDENTICAL
         tuples for the same request (the no-op / weight-only comparisons depend on it)."""
         from core.inference import diffusion_lora
+        from .diffusion_prequant import _LOCAL_FILES_ONLY
 
         resolved = diffusion_lora.resolve_specs(
             specs,
             family = family,
             hf_token = hf_token,
             cancel_event = cancel,
+            local_files_only = _LOCAL_FILES_ONLY.get(),
         )
         # diffusers load_lora_weights takes safetensors only; reject a .gguf adapter as a clean 400.
         bad = [r.id for r in resolved if r.fmt != "safetensors"]
