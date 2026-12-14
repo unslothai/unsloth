@@ -9,6 +9,7 @@ import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
 import {
   buildCharacterPrompt,
+  cleanupFor,
   replyNameOf,
   resumedPrefill,
   shapeReplayMessage,
@@ -40,6 +41,7 @@ export interface CharacterRun {
   stop: string[];
   /** A resumed reply's partial as the model should see it: named like the rest of a group's replies. */
   prefill: (partial: string) => string;
+  assistant: boolean;
   /** Stamped on the reply as `metadata.custom.roleplay`. */
   replyMeta: CharacterReplyMeta;
   built: BuiltPrompt;
@@ -57,6 +59,9 @@ export function toPromptCharacter(character: Character): PromptCharacter {
     postHistoryInstructions: character.postHistoryInstructions,
     depthPrompt: character.depthPrompt,
     characterBook: character.characterBook,
+    assistant: Boolean(character.assistant),
+    contextMessages: character.assistant?.contextMessages,
+    replyLanguage: character.assistant?.replyLanguage,
   };
 }
 
@@ -199,7 +204,8 @@ export async function prepareCharacterRun(args: {
     const meta = roleplayMetaOf(thread);
     const name = replyNameOf(meta, cast, cast[0].name);
     const recorded = meta?.kind === "reply" ? meta.speakerName || name : name;
-    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, options) as unknown as M;
+    const cleanup = cleanupFor(built.assistant, options);
+    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, cleanup) as unknown as M;
   };
   return {
     system: built.system,
@@ -209,6 +215,7 @@ export async function prepareCharacterRun(args: {
     notedIds: new Set(chat.filter((_m, index) => built.noted[index] && built.sent[index]).map((m) => m.id)),
     stop: built.stop,
     prefill: (partial) => resumedPrefill(partial, built.speaker.name, built.namesTurns),
+    assistant: built.assistant,
     replyMeta: {
       kind: "reply",
       speakerId: built.speaker.id,
