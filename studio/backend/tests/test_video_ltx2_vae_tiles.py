@@ -462,7 +462,7 @@ def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch
         vae, width = 1920, height = 1088, frames = 241, free_mib = 9 * 1024, device = cuda_dev
     )
     assert price_banded is not None and price_full is not None
-    # At 6 GiB free on 1920x1088x241, full-clip pricing exceeds the 6 GiB admission ceiling (unbudgeted) while banded admits it.
+    # At 6 GiB free on 1920x1088x241 bands reach only the floor tile: admission prices it exactly as main.
     monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
     price_6g_banded = vt.admission_decode_mib(
         vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
@@ -472,7 +472,7 @@ def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch
         vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
     )
     assert price_6g_banded is not None and price_6g_full is not None
-    assert price_6g_banded <= 6 * 1024 < price_6g_full
+    assert price_6g_banded == price_6g_full
     # At 20 GiB free on 1920x1088x241 (both pick 1x2 = (34, 34)), banded admission drops > 2.5 GiB vs full-clip fp32 pricing.
     monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
     price_20g_banded = vt.admission_decode_mib(
@@ -545,3 +545,10 @@ def test_banded_pricing_keeps_a_reserved_memory_margin(monkeypatch):
     monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 256 * 2**20)
     monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
     assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (16, 19)
+    # 1920x1088x241 at 6 GiB: bands reach only the floor tile, so the plan is main's exactly (unbudgeted).
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    z_1088 = _Z()
+    z_1088.shape = (1, 128, 31, 34, 60)
+    banded_plan = vt._plan(vae, z_1088, free = 6 * GIB)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert banded_plan == vt._plan(vae, z_1088, free = 6 * GIB) == ((16, 16), False)

@@ -385,6 +385,11 @@ def _plan_shape(
         return need + accum <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
+    if banded and tile == (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width)):
+        # Bands reach no wider tile: the full-clip plan (unbudgeted keeps the decoder-dtype accumulator, measured 1.5%
+        # faster than fp32 bands at 28 floor tiles, L4 / A100 1920x1088x241 at 6 GiB free).
+        banded = False
+        tile = choose_tiles(height, width, fits, allow_single)
     return tile, fits(*tile)
 
 
