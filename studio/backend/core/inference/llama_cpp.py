@@ -5510,12 +5510,9 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
-# A cache miss uploads the expert over the host link, so a slow link wants a larger cache. RTX 3090 on PCIe 3 x4
-# (3.1 GiB/s measured), Qwen4-35B-A3B UD-Q4_K_XL, Auto DFlash, 1k/7k/28k prompts: share 0.75 (153K) decoded
-# 144/125/127 tok/s at 99.09% hits, 0.83 (98K) 167/157/139 at 99.69%, 0.875 (64K) 180/175/157 at 99.89%, and prompt
-# processing rose 1.5-3.4x with it.
+# A cache miss uploads the expert over the host link, so a slow link wants a larger cache (RTX 3090 on PCIe 3 x4).
 _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK = 0.875
-# Only the measured link class takes it: PCIe 3 x4 (and its bandwidth twin PCIe 4 x2). PCIe 3 x8 and 4 x4 are unmeasured.
+# PCIe 3 x4 and its bandwidth twin PCIe 4 x2; PCIe 3 x8 and 4 x4 are unmeasured.
 _QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
@@ -6726,8 +6723,7 @@ _QSA_KV_ROWS_MIN_SM = 75
 
 
 def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether libllama beside llama-server attends to the QSA selection through K/V row lists (#33007), and the
-    launch env keeps them on; fails closed, so a build without them keeps the KQ mask in its pricing."""
+    """Whether libllama beside llama-server has the K/V row lists and the launch env keeps them on; fails closed."""
     if _KV_ROWS_DISABLE_ENV in (os.environ if env is None else env):
         return False
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
@@ -14936,8 +14932,7 @@ class LlamaCppBackend:
 
     @classmethod
     def _cuda_ids_running_at_least(cls, binary: Optional[str], floor: int) -> frozenset:
-        """Physical ids whose compute capability was read and whose installed bundle, by its recorded SM list, runs
-        sm_<floor>+ code there. An unreadable card or an unknown SM list proves nothing and is left out."""
+        """Physical ids where the installed bundle runs sm_<floor>+ code; an unreadable card or SM list is left out."""
         sms = cls._installed_llama_cuda_sms(binary)
         if not sms:
             return frozenset()
@@ -17458,9 +17453,7 @@ class LlamaCppBackend:
     @classmethod
     def _spill_cache_share_cuda(cls, gpu_ids) -> float:
         """The expert cache share a spilled Qwen4 keeps on CUDA: larger when a selected GPU has a weak host link.
-
-        nvidia-smi rows are keyed by physical index, so ids that are CUDA ordinals (MIG, the torch or HIP fallbacks)
-        keep the default share, as does any selected GPU without a readable link."""
+        Links are keyed by physical index, so CUDA ordinals and unreadable links keep the default."""
         if cls._GPU_IDS_ARE_PCI_INDICES is not True:
             return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
         links = cls._nvidia_host_links()
@@ -25262,8 +25255,8 @@ class LlamaCppBackend:
         rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
-        rows; uses the drafter's dimensions, or the target's for an embedded head. ``rows_gpu_ids``: the
-        planned cards, for the K/V row-list discount (see _qsa_rows_replace_mask); None keeps the mask."""
+        rows; uses the drafter's dimensions, or the target's for an embedded head. ``rows_gpu_ids``: see
+        _qsa_rows_replace_mask."""
         verify_rows = self._spec_verify_rows_bytes(n_parallel, spec_draft_n_max)
         if n_ctx <= 0:
             return verify_rows
@@ -25470,13 +25463,9 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         draft: bool = False,
     ) -> bool:
-        """Whether a qwen4exp graph attends through K/V row lists, so its reserve holds no cell-wide KQ mask.
-
-        Measured with #33007 on CUDA, one slot, flash attention, 600K cells: target compute 588 / 2107 MiB at ub
-        512 / 2048, 1174 / 4414 MiB with LLAMA_KV_ROWS_DISABLE, so the rows remove the whole f16 mask (2 bytes per
-        cell per ub token) and keep the QSA scorer scratch; the MTP draft context drops the same (579 vs 1162 MiB at
-        ub 512). Only a plan the caller names as one card, by physical id, on a card with proven row-list support
-        qualifies; several cards, tensor parallel, several slots or an unknown placement keep the mask."""
+        """Whether a qwen4exp graph attends through K/V row lists, so its reserve holds no cell-wide f16 KQ mask
+        (ggml-org/llama.cpp#33007). Measured only on one CUDA card with one slot: ``gpu_ids`` are the planned cards by
+        physical id, and several cards or None keep the mask."""
         ids = list(gpu_ids) if gpu_ids is not None else []
         return bool(
             len(ids) == 1
@@ -25943,8 +25932,8 @@ class LlamaCppBackend:
         swa_full: bool = False,
         rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
-        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask. ``rows_gpu_ids``: the
-        planned cards, for the K/V row-list discount (see _qsa_rows_replace_mask); None keeps the mask."""
+        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask. ``rows_gpu_ids``: see
+        _qsa_rows_replace_mask."""
         n_embd = self._embedding_length or 0
         if n_embd <= 0 or n_ctx <= 0:
             return 0
@@ -32976,8 +32965,6 @@ class LlamaCppBackend:
             server_caps = _launch_caps(binary)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
             try:
-                # Measured on CUDA only; llama.cpp's row-list kernels also need Turing MMA (sm_75), else it falls back
-                # to the dense mask. Only cards with a read capability and a known bundle arch of sm_75+ qualify.
                 self._qsa_kv_rows_ids = (
                     self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
                     if "cuda" in self._installed_ggml_backends(binary)
@@ -34359,8 +34346,7 @@ class LlamaCppBackend:
                     _mtp_kv_unsized = False
 
                     def _planned_card_ids() -> list[int]:
-                        # The cards the plan may still use, read at call time. The K/V row-list discount needs this to
-                        # name exactly one card (_qsa_rows_replace_mask); a split or tensor parallel lists several.
+                        # Read at call time: a plan that may still split lists several cards and keeps the KQ mask.
                         return [
                             int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
                         ]
@@ -34455,7 +34441,6 @@ class LlamaCppBackend:
                                     n_ubatch = _n_ubatch,
                                     # Read at call time: defaults go stale on a downgrade.
                                     flash_attn = planned_flash_attn,
-                                    # Read at call time: a plan that may still split keeps the draft's KQ mask.
                                     rows_gpu_ids = _planned_card_ids(),
                                 )
                                 return (v if v is not None else 0) + _scratch
@@ -38836,12 +38821,7 @@ class LlamaCppBackend:
                         _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
-                        # An Auto context gives up to a quarter of itself, never below the floor, for the larger
-                        # micro-batch: on one RTX 6000 Ada 48 GB, Qwen4-35B-A3B UD-Q4_K_XL at 64K processed 1k/7k/28k
-                        # prompts 19/22/37% faster at ub 2048 than at 512 with the same decode.
-                        # Measured only for Qwen4 with one slot on one CUDA card that reads K/V through row lists (the
-                        # predicate names exactly one card and needs qwen4exp QSA layers); a pass-through or env
-                        # context is the user's.
+                        # Measured only where the row lists apply; a pass-through or env context is the user's.
                         if (
                             _res_grows
                             and not _res_fits

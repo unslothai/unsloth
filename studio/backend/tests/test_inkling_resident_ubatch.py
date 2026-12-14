@@ -475,8 +475,7 @@ def _proven_cards(monkeypatch, ids):
 
 @pytest.fixture
 def _cuda_rows(monkeypatch):
-    """A CUDA build with ggml-org/llama.cpp#33007 on sm_75+ cards 0 and 1, listed by physical index: the
-    configuration the Auto shrink was measured on."""
+    """A CUDA build with ggml-org/llama.cpp#33007 on sm_75+ cards 0 and 1, listed by physical index."""
     monkeypatch.setattr(llama_cpp_module, "_llama_lib_has_qsa_kv_rows", lambda *a, **k: True)
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -544,17 +543,16 @@ def test_an_auto_context_keeps_three_quarters_of_itself(
     assert not any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
 
 
-# The shrink's own gates; the eligibility check itself is unit-tested in test_qwen4_qsa_kv_rows.py.
 _KEPT = {
     "explicit_context": dict(n_ctx = 600_000),
     "pass_through_c_0": dict(extra_args = ["-c", "0"]),
     "pass_through_fitc": dict(extra_args = ["-fitc", "65536"]),
     "env_ctx_size": dict(env = {"LLAMA_ARG_CTX_SIZE": "0"}),
-    # A 40 GiB model splits across both cards; without the one-card gate Auto shrinks 731,648 -> 633,344.
+    # A 40 GiB model splits across both cards; without the one-card gate Auto shrinks.
     "two_cards": dict(
         memory = ((0, 40_000, 48_000), (1, 40_000, 48_000)), size_gib = 40, raise_cost_mib = 1024
     ),
-    # The eligibility check fails: GPU 0, which the plan uses, is not proven.
+    # GPU 0, which the plan uses, is not proven.
     "ineligible_card": dict(proven = {1}),
 }
 
