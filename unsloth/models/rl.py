@@ -4095,6 +4095,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += num_train_epochs_check
 
+    if "max_steps" in call_args:
+        extra_args += "if max_steps is None: max_steps = -1\n"
+
     if "max_seq_length" not in call_args and "max_length" in call_args:
         max_seq_length_pre = """max_seq_length : Optional[int] = field(
         default = None,

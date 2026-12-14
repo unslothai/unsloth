@@ -5637,6 +5637,10 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
+# Keyed requests that left Studio: key -> (monotonic time, routed slot, cancelled).
+_RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
+_RECENT_EXIT_TTL_S = 30.0
+
 
 def _account_cancel_key(key):
     # Tuples cannot collide with the legacy string ids of one-account installs.
@@ -5648,6 +5652,9 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
+    # Oldest first, so pruning stops at the first live entry.
+    while _RECENT_EXITS and now - next(iter(_RECENT_EXITS.values()))[0] > _RECENT_EXIT_TTL_S:
+        _RECENT_EXITS.popitem(last = False)
 
 
 class _TrackedCancel:
@@ -5681,6 +5688,7 @@ class _TrackedCancel:
             else None
         )
         self._slot = None
+        self._routed = None
 
     @classmethod
     def for_payload(
@@ -5710,6 +5718,8 @@ class _TrackedCancel:
             for k in self.keys:
                 if k and _PENDING_CANCELS.pop(k, None) is not None:
                     should_cancel = True
+        # Captured here: some paths exit twice, and the first exit clears self._slot.
+        self._routed = routed_slot.get()
         if self._active is not None:
             self._active.__enter__()
             self._slot = routed_slot.get()
@@ -5722,6 +5732,11 @@ class _TrackedCancel:
 
     def __exit__(self, *exc):
         with _CANCEL_LOCK:
+            if self.keys:
+                exited = (time.monotonic(), self._routed, self.event.is_set())
+                for k in self.keys:
+                    _RECENT_EXITS[k] = exited
+                    _RECENT_EXITS.move_to_end(k)
             for k in self.keys:
                 bucket = _CANCEL_REGISTRY.get(k)
                 if bucket is None:
@@ -6336,20 +6351,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, skill_in_scope
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
         cached_at, cached = _AGENT_SKILLS_CACHE.get(key, (0.0, []))
-        if time.monotonic() - cached_at < _AGENT_SKILLS_CACHE_TTL_S:
-            return cached
-        try:
-            current = enabled_skills()
-        except SkillError as exc:
-            logger.warning("Agent Skills unavailable: %s", exc)
-            current = []
-        _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
-        return current
+        if time.monotonic() - cached_at >= _AGENT_SKILLS_CACHE_TTL_S:
+            try:
+                cached = enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                cached = []
+            _AGENT_SKILLS_CACHE[key] = (time.monotonic(), cached)
+    return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
 def _skill_tool_tip(
@@ -6825,10 +6839,11 @@ async def _select_request_tools(
         ]
     if tools_on and payload.enabled_tools is not None:
         from core.inference.computer_use import COMPUTER_TOOL_NAME
+        from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown.
+            can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
-                _computer_use_tool, payload, ui_events and supports_vision, engine, encoder
+                _computer_use_tool, payload, can_show and supports_vision, engine, encoder
             )
             if computer is not None:
                 # First, or a small model with code tools scripts the mouse in Python instead.
@@ -9996,6 +10011,15 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Owner session only (as _refused_repo_cached_gguf); a native lease names one exact artifact.
     if not owner_session or getattr(request, "native_path_lease", None):
         return request
+    strata_import = False
+    if getattr(request, "engine", None) == "strata":
+        from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
+
+        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        if is_qwen4_catalog_selection(identifier, request.gguf_variant):
+            return request
+        # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
+        strata_import = identifier.lower() == QWEN4_REPO.lower()
     wanted = f"{identifier}:{request.gguf_variant}" if request.gguf_variant else identifier
     try:
         resolved = resolve_local_gguf(wanted)
@@ -10007,13 +10031,15 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Only a GGUF snapshot of this repo: its path maps back to the repo id (status, unload, consent).
     if not variant or (hf_cache_repo_id(load_path) or "").lower() != identifier.lower():
         return request
+    if strata_import and is_qwen4_catalog_selection(identifier, variant):
+        return request
     # A repo directly in the active hub cache already loads by repo id without downloading.
     try:
         from hub.utils.hf_cache_state import same_existing_path
         from routes.models import _resolve_hf_cache_dir
 
         repo_dir = next(p for p in Path(load_path).parents if p.name.startswith("models--"))
-        if same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
+        if not strata_import and same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
             return request
     except Exception:
         return request
@@ -24988,6 +25014,73 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    port = getattr(llama_backend, "_port", None)
+    if not getattr(llama_backend, "is_loaded", False) or not port:
+        return None
+    from routes.llama_compat import _upstream_client
+
+    try:
+        async with _upstream_client() as client:
+            response = await client.get(
+                f"http://127.0.0.1:{port}/slots",
+                headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
+                timeout = 2.0,
+            )
+        response.raise_for_status()
+        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+    except Exception as exc:
+        logger.debug("llama-server /slots read failed: %s", exc)
+        return None
+
+
+def _live_requests_on(slot) -> int:
+    """Each model decodes on its own llama-server, so count only requests routed to the same one."""
+    if slot is not None:
+        with model_slots.lock:
+            return len(slot.generations)
+    return active_generations.count(None, model_slots.all_generations(), include_external = False)
+
+
+async def _cancel_id_state(cancel_id: str) -> dict:
+    key = _account_cancel_key(cancel_id)
+    with _CANCEL_LOCK:
+        _prune_pending(time.monotonic())
+        events = list(_CANCEL_REGISTRY.get(key, ()))
+        pending = key in _PENDING_CANCELS
+        exited = _RECENT_EXITS.get(key)
+    if events:
+        state = "cancelling" if all(ev.is_set() for ev in events) else "running"
+    elif pending and exited is None:
+        state = "cancel_pending"
+    else:
+        state = "stopped"
+        if exited is not None and exited[2]:
+            # Slots are unlabeled, so more busy slots than live Studio requests means a dropped one still decodes.
+            slot = exited[1]
+            busy = await _llama_busy_slots(slot.llama if slot is not None else _llama_cpp_backend)
+            if busy is not None and busy > _live_requests_on(slot):
+                state = "cancelling"
+            else:
+                with _CANCEL_LOCK:
+                    if _RECENT_EXITS.get(key) is exited:
+                        _RECENT_EXITS[key] = exited[:2] + (False,)
+    return {"cancel_id": cancel_id, "state": state, "requests": len(events)}
+
+
+@studio_router.get("/cancel/{cancel_id}")
+async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
+    """State of the requests registered under a cancel_id.
+
+    running        - registered and not cancelled.
+    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
+                     decoding it after Studio closed the connection.
+    cancel_pending - cancel stashed before the request registered; applied when it does.
+    stopped        - not running in Studio or llama-server, or the id was never seen.
+    """
+    return await _cancel_id_state(cancel_id)
+
+
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
     request: ToolConfirmRequest,
@@ -30064,7 +30157,6 @@ def _audio_decoder_is_available() -> bool:
 
 def _decode_audio_base64(b64: str) -> "np.ndarray":
     """Decode base64 audio (any format) → float32 numpy array at 16kHz."""
-    import torchaudio
     import tempfile
     import os
     from utils.media_playlist import refuse_playlist
@@ -30073,6 +30165,19 @@ def _decode_audio_base64(b64: str) -> "np.ndarray":
     raw = base64.b64decode(b64)
     # torchaudio and torchcodec open the file through FFmpeg, which follows playlist entries.
     refuse_playlist(raw)
+    try:
+        import torchaudio
+    except (ImportError, OSError) as exc:
+        if sys.platform != "win32":
+            raise
+        from utils.code_integrity import code_integrity_block_reason
+
+        # torch.ops.load_library wraps the Windows loader error in an OSError.
+        if not (code_integrity_block_reason(exc) or code_integrity_block_reason(exc.__cause__)):
+            raise
+        logger.warning("Windows blocked the TorchAudio import. Decoding the attachment with PyAV.")
+        samples, _ = _decode_audio_mono_with_av(raw, target_rate = 16000)
+        return samples
     # torchaudio.load needs a path or file-like with a format hint; write a
     # temp file so it can auto-detect the format.
     with tempfile.NamedTemporaryFile(
@@ -30634,7 +30739,9 @@ def _av_open(av, source, **extra):
         return av.open(source, mode = "r", format = None, **extra)
 
 
-def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
+def _decode_audio_mono_with_av(
+    raw: bytes, *, target_rate: int | None = None
+) -> "tuple[np.ndarray, int]":
     """Decode an audio container with PyAV's bundled FFmpeg libraries."""
     import io
 
@@ -30670,8 +30777,8 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
             raise ValueError("audio container has no audio stream")
         for frame in container.decode(default_audio_stream(container)):
             if resampler is None:
-                sample_rate = int(frame.sample_rate or 0)
-                if sample_rate <= 0:
+                sample_rate = target_rate or int(frame.sample_rate or 0)
+                if not frame.sample_rate or frame.sample_rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
                 ceiling = _decoded_sample_ceiling(sample_rate)
                 joined = np.empty(
@@ -32946,8 +33053,8 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns the
-        # newest one asks about, within the prompt room left, as the evicting fit does.
+        # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
+        recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -32957,6 +33064,7 @@ async def _finish_external_compaction(
             query_messages = branch,
             thread_id = thread_id,
             style = "inline",
+            force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
             recall_budget_tokens = (
                 retrieval_budget(
@@ -33612,7 +33720,11 @@ async def _proxy_to_external_provider(
                 await _stop_local_disconnect_cancel_watcher(disconnect_task)
 
                 with _CANCEL_LOCK:
+                    # Remote provider: no llama-server slot to wait on, so never re-checked.
+                    exited = (time.monotonic(), None, False)
                     for key in cancel_keys:
+                        _RECENT_EXITS[key] = exited
+                        _RECENT_EXITS.move_to_end(key)
                         bucket = _CANCEL_REGISTRY.get(key)
                         if bucket:
                             bucket.discard(cancel_event)

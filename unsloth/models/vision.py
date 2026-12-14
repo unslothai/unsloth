@@ -7254,7 +7254,9 @@ class FastBaseModel:
             _core_name = getattr(model, "_unsloth_text_core", None)
             _core = getattr(model, _core_name, None) if isinstance(_core_name, str) else None
             if target_parameters is None and _core is not None:
-                _core_parameters = get_moe_target_parameters(_core, _moe_module_detect)
+                _core_parameters = get_moe_target_parameters(
+                    _core, _moe_module_detect, path_prefix = f"{_core_name}."
+                )
                 if _core_parameters:
                     target_parameters = [
                         f"{_core_name}.{name}"

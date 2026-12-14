@@ -10,6 +10,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { SystemGpuDevice } from "@/hooks/gpu-selection";
+import { type TranslationKey, useT } from "@/i18n";
 import type { GpuMemoryEstimate, MemoryEstimate } from "../api/memory-estimate";
 import {
   type MemoryFitVerdict,
@@ -43,6 +44,7 @@ function MemoryFigure({
   tone?: string;
   warning?: string;
 }) {
+  const t = useT();
   const candidates = useMemo(
     () => memoryFigureCandidates(bytes, bounded),
     [bytes, bounded],
@@ -109,7 +111,7 @@ function MemoryFigure({
           <button
             ref={buttonRef}
             type="button"
-            aria-label={`${label}: ${value}`}
+            aria-label={t("modelConfigPage.memoryEstimate.figureValue", { label, value })}
             className={`relative inline-flex h-8 w-auto min-w-[calc(64px*var(--ui-space-scale,1))] max-w-full shrink-0 cursor-default! items-center justify-center overflow-hidden rounded-full border-transparent bg-[var(--panel-input-surface)] px-3.5 text-ui-13 font-medium leading-none tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${tone ?? "text-foreground"}`}
           >
             <span aria-hidden="true" className="min-w-0 truncate">
@@ -166,6 +168,7 @@ function gpuPlacementRow(
   estimate: GpuMemoryEstimate,
   device: SystemGpuDevice | undefined,
   residentGpuIds: readonly number[] | null | undefined,
+  t: ReturnType<typeof useT>,
 ) {
   const { gpuId, weightsBytes, cacheBytes, layerCount, outputLayer } = estimate;
   const subtotal = weightsBytes + (cacheBytes ?? 0);
@@ -182,20 +185,22 @@ function gpuPlacementRow(
   const exceedsFree = !mayReleaseMemory && free !== null && subtotal > free;
   const name = `GPU ${gpuId}`;
   const details = [
-    `${layerCount} repeating ${layerCount === 1 ? "layer" : "layers"}`,
-    outputLayer ? "output layer" : null,
-    `${formatMemoryGb(weightsBytes)} weights`,
-    cacheBytes === null ? "cache unknown" : `${formatMemoryGb(cacheBytes)} cache`,
-    free !== null ? `${formatMemoryGb(free)} free` : null,
-    total !== null ? `${formatMemoryGb(total)} total` : null,
+    t(layerCount === 1 ? "modelConfigPage.memoryEstimate.gpu.layersOne" : "modelConfigPage.memoryEstimate.gpu.layersOther", { count: layerCount }),
+    outputLayer ? t("modelConfigPage.memoryEstimate.gpu.outputLayer") : null,
+    t("modelConfigPage.memoryEstimate.gpu.weights", { amount: formatMemoryGb(weightsBytes) }),
+    cacheBytes === null
+      ? t("modelConfigPage.memoryEstimate.gpu.cacheUnknown")
+      : t("modelConfigPage.memoryEstimate.gpu.cache", { amount: formatMemoryGb(cacheBytes) }),
+    free !== null ? t("modelConfigPage.memoryEstimate.gpu.free", { amount: formatMemoryGb(free) }) : null,
+    total !== null ? t("modelConfigPage.memoryEstimate.gpu.total", { amount: formatMemoryGb(total) }) : null,
   ];
   return {
     gpuId,
     warning: exceedsTotal
       ? cacheBytes !== null && subtotal - total >= gib / 100
-        ? `${name} is ${formatMemoryGb(subtotal - total)} over capacity.`
-        : `${name} exceeds capacity.`
-      : exceedsFree ? `${name} exceeds free VRAM.` : null,
+        ? t("modelConfigPage.memoryEstimate.gpu.overCapacity", { name, amount: formatMemoryGb(subtotal - total) })
+        : t("modelConfigPage.memoryEstimate.gpu.exceedsCapacity", { name })
+      : exceedsFree ? t("modelConfigPage.memoryEstimate.gpu.exceedsFree", { name }) : null,
     deviceLabel: device?.name && device.name !== name ? `${name} · ${device.name}` : name,
     value: cacheBytes === null ? memoryFigureCandidates(subtotal, true)[0] : formatMemoryGb(subtotal),
     note: details.filter(Boolean).join(NOTE_SEPARATOR),
@@ -204,16 +209,27 @@ function gpuPlacementRow(
   };
 }
 
-function gpuLayersNote(estimate: MemoryEstimate): string | null {
+function gpuLayersNote(
+  estimate: MemoryEstimate,
+  t: ReturnType<typeof useT>,
+): string | null {
   if (estimate.perGpu.length > 0) {
     // layerCount can include unused draft slots: count placed blocks.
     const layers = estimate.perGpu.reduce((sum, gpu) => sum + gpu.layerCount, 0);
     const output = estimate.perGpu.some((gpu) => gpu.outputLayer);
-    return `${layers} repeating ${layers === 1 ? "layer" : "layers"}${output ? " and the output layer" : ""} on GPU`;
+    return t(
+      layers === 1
+        ? output ? "modelConfigPage.memoryEstimate.layersOnGpu.oneWithOutput" : "modelConfigPage.memoryEstimate.layersOnGpu.one"
+        : output ? "modelConfigPage.memoryEstimate.layersOnGpu.otherWithOutput" : "modelConfigPage.memoryEstimate.layersOnGpu.other",
+      { count: layers },
+    );
   }
   if (estimate.gpuLayers === null || estimate.gpuLayers < 0 || estimate.layerCount === null) return null;
   const slots = estimate.layerCount + 1;
-  return `${Math.min(estimate.gpuLayers, slots)} of ${slots} layers on GPU`;
+  return t("modelConfigPage.memoryEstimate.layersOnGpu.ofSlots", {
+    count: Math.min(estimate.gpuLayers, slots),
+    slots,
+  });
 }
 
 function MemoryEstimateHeader({
@@ -225,21 +241,22 @@ function MemoryEstimateHeader({
   contentId: string;
   onExpandedChange: (next: boolean) => void;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
       onClick={() => onExpandedChange(!expanded)}
       aria-expanded={expanded}
       aria-controls={contentId}
-      aria-label={`Max Memory Usage: ${expanded ? "Hide" : "Show"} breakdown`}
+      aria-label={t(expanded ? "modelConfigPage.memoryEstimate.hideBreakdown" : "modelConfigPage.memoryEstimate.showBreakdown")}
       className="group flex min-h-8 w-full items-center justify-between gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground">
-          Max Memory Usage
+          {t("modelConfigPage.memoryEstimate.title")}
         </span>
         <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
-          Beta
+          {t("modelConfigPage.memoryEstimate.beta")}
         </span>
       </span>
       <HugeiconsIcon
@@ -251,7 +268,11 @@ function MemoryEstimateHeader({
   );
 }
 
-const PLACEHOLDER_LINES = ["Weights", "KV cache", "Compute buffers"];
+const PLACEHOLDER_LINES: readonly (TranslationKey | "KV cache")[] = [
+  "modelConfigPage.memoryEstimate.weights",
+  "KV cache",
+  "modelConfigPage.memoryEstimate.computeBuffers",
+];
 
 export function MemoryEstimateRow({
   estimate,
@@ -304,6 +325,7 @@ export function MemoryEstimateRow({
   onExpandedChange: (next: boolean) => void;
   loaded?: boolean;
 }) {
+  const t = useT();
   const contentId = useId();
   if (!estimate?.available) {
     if (!loading) return null;
@@ -317,7 +339,7 @@ export function MemoryEstimateRow({
         />
         <div aria-busy="true" className="space-y-3">
           {(singleMemoryPool
-            ? [isUnifiedMemory ? "Unified" : "Shared"]
+            ? [isUnifiedMemory ? t("modelConfigPage.memoryEstimate.unified") : t("modelConfigPage.memoryEstimate.shared")]
             : gpuCapacityGb > 0
               ? ["GPU", "GPU+RAM"]
               : ["RAM"]
@@ -338,7 +360,12 @@ export function MemoryEstimateRow({
         </div>
         <div id={contentId} hidden={!expanded} className="mt-3 space-y-3">
           {PLACEHOLDER_LINES.map((label) => (
-            <MemoryBreakdownLine key={label} label={label} value="…" muted />
+            <MemoryBreakdownLine
+              key={label}
+              label={label === "KV cache" ? label : t(label)}
+              value="…"
+              muted
+            />
           ))}
         </div>
       </div>
@@ -360,20 +387,23 @@ export function MemoryEstimateRow({
       reclaimableTotalBytes,
       reclaimableGpuBytes,
     },
+    t,
   );
   const gpuRows = stale
     ? []
     : estimate.perGpu.map((gpu) =>
-        gpuPlacementRow(gpu, gpuDevices?.find((device) => device.index === gpu.gpuId), residentGpuIds),
+        gpuPlacementRow(gpu, gpuDevices?.find((device) => device.index === gpu.gpuId), residentGpuIds, t),
       );
   const overCapacity = gpuRows.find((row) => row.exceedsTotal);
   const pressured = overCapacity ?? gpuRows.find((row) => row.exceedsFree);
-  const kvNote = resolveKvNote(estimate);
+  const kvNote = resolveKvNote(estimate, t);
   const weightsNote = [
-    gpuLayersNote(estimate),
-    estimate.mlxPleOffload ? `PLE ${mlxOffloadPercent(estimate.mlxPleOffload)} on disk` : null,
+    gpuLayersNote(estimate, t),
+    estimate.mlxPleOffload
+      ? t("modelConfigPage.memoryEstimate.pleOnDisk", { percent: mlxOffloadPercent(estimate.mlxPleOffload) })
+      : null,
     estimate.mlxExpertOffload
-      ? `experts ${mlxOffloadPercent(estimate.mlxExpertOffload)} on disk`
+      ? t("modelConfigPage.memoryEstimate.expertsOnDisk", { percent: mlxOffloadPercent(estimate.mlxExpertOffload) })
       : null,
   ]
     .filter(Boolean)
@@ -381,6 +411,7 @@ export function MemoryEstimateRow({
   const draftCacheNote = resolveDraftCacheNote(
     estimate.drafterRuntimeGpuBytes,
     estimate.drafterRuntimeBytes,
+    t,
   );
   return (
     <div data-memory-estimate="" className="flex flex-col border-b border-border pb-5">
@@ -399,8 +430,8 @@ export function MemoryEstimateRow({
               ? "RAM"
               : singleMemoryPool
                 ? isUnifiedMemory
-                  ? "Unified"
-                  : "Shared"
+                  ? t("modelConfigPage.memoryEstimate.unified")
+                  : t("modelConfigPage.memoryEstimate.shared")
                 : "GPU"
           }
           bytes={
@@ -427,7 +458,7 @@ export function MemoryEstimateRow({
       </div>
       <div id={contentId} hidden={!expanded} className="mt-3 space-y-3">
         <MemoryBreakdownLine
-          label="Weights"
+          label={t("modelConfigPage.memoryEstimate.weights")}
           value={formatMemoryGb(estimate.weightsBytes)}
           note={weightsNote || undefined}
         />
@@ -436,25 +467,25 @@ export function MemoryEstimateRow({
           value={
             estimate.kvEstimable
               ? formatMemoryGb(estimate.kvBytes - estimate.kvCheckpointBytes)
-              : "unknown"
+              : t("modelConfigPage.memoryEstimate.unknown")
           }
           note={estimate.kvEstimable ? kvNote : undefined}
           muted={!estimate.kvEstimable}
         />
         {estimate.kvEstimable && estimate.kvCheckpointBytes > 0 && (
           <MemoryBreakdownLine
-            label="Context checkpoints"
+            label={t("modelConfigPage.memoryEstimate.contextCheckpoints")}
             value={formatMemoryGb(estimate.kvCheckpointBytes)}
-            note="host RAM, filled as conversations grow"
+            note={t("modelConfigPage.memoryEstimate.checkpointsNote")}
           />
         )}
         <MemoryBreakdownLine
-          label="Compute buffers"
+          label={t("modelConfigPage.memoryEstimate.computeBuffers")}
           value={formatMemoryGb(estimate.computeBytes)}
         />
         {estimate.projectorRuntimeBytes > 0 && (
           <MemoryBreakdownLine
-            label="Vision encoder"
+            label={t("modelConfigPage.memoryEstimate.visionEncoder")}
             value={formatMemoryGb(estimate.projectorRuntimeBytes)}
           />
         )}
@@ -462,14 +493,14 @@ export function MemoryEstimateRow({
             already inside Weights, so the note says so rather than adding it twice. */}
         {(estimate.lookupTableBytes ?? 0) > 0 && (
           <MemoryBreakdownLine
-            label="Lookup tables"
+            label={t("modelConfigPage.memoryEstimate.lookupTables")}
             value={formatMemoryGb(estimate.lookupTableBytes ?? 0)}
-            note={estimate.lookupTableOnDisk ? "on disk" : "in RAM, part of Weights"}
+            note={estimate.lookupTableOnDisk ? t("modelConfigPage.memoryEstimate.lookupOnDisk") : t("modelConfigPage.memoryEstimate.lookupInRam")}
           />
         )}
         {estimate.drafterRuntimeBytes > 0 && (
           <MemoryBreakdownLine
-            label="Draft cache"
+            label={t("modelConfigPage.memoryEstimate.draftCache")}
             value={formatMemoryGb(estimate.drafterRuntimeBytes)}
             note={draftCacheNote}
           />
@@ -477,7 +508,7 @@ export function MemoryEstimateRow({
         {gpuRows.length > 0 ? (
           <details className="group/placement text-ui-11 leading-relaxed text-muted-foreground">
             <summary className="flex min-h-8 cursor-pointer list-none items-center justify-between gap-3 rounded-md text-ui-12 font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background [&::-webkit-details-marker]:hidden">
-              <span>Weights + cache per GPU</span>
+              <span>{t("modelConfigPage.memoryEstimate.perGpuSummary")}</span>
               <HugeiconsIcon
                 icon={ChevronDownStandardIcon}
                 aria-hidden="true"
@@ -495,16 +526,16 @@ export function MemoryEstimateRow({
                 />
               ))}
               <p>
-                Compute buffers and other runtime allocations need additional memory.
-                {estimate.perGpuBasis === "free_memory" && " The split uses currently free VRAM and can change when a model unloads."}
+                {t("modelConfigPage.memoryEstimate.perGpuFooter")}
+                {estimate.perGpuBasis === "free_memory" && ` ${t("modelConfigPage.memoryEstimate.perGpuFreeBasis")}`}
               </p>
             </div>
           </details>
         ) : placementMode && !stale && !cpuOnly ? (
           <p className="text-ui-12 text-muted-foreground">
             {placementMode === "auto"
-              ? "Per-GPU placement is determined at load time."
-              : "Per-GPU placement is unavailable for these settings."}
+              ? t("modelConfigPage.memoryEstimate.placementAuto")
+              : t("modelConfigPage.memoryEstimate.placementManual")}
           </p>
         ) : null}
       </div>

@@ -108,6 +108,48 @@ def test_a_mapped_denoiser_matches_the_dense_conversion_bit_for_bit():
     assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16
 
 
+def test_zimage_mapped_timestep_uses_the_compute_dtype():
+    import copy
+
+    diffusers = pytest.importorskip("diffusers")
+    from core.inference.diffusion_fp16_guard import install_fp16_guard
+
+    with torch.random.fork_rng(devices = []), torch.no_grad():
+        torch.manual_seed(0)
+        mapped = (
+            diffusers.ZImageTransformer2DModel(
+                all_patch_size = (2,),
+                all_f_patch_size = (1,),
+                in_channels = 4,
+                dim = 32,
+                n_layers = 2,
+                n_refiner_layers = 1,
+                n_heads = 2,
+                n_kv_heads = 2,
+                cap_feat_dim = 16,
+                axes_dims = [4, 6, 6],
+                axes_lens = [64, 32, 32],
+            )
+            .float()
+            .eval()
+        )
+        dense = copy.deepcopy(mapped).half()
+        sh.prepare_streamed_encoder_(
+            mapped, torch.float16, keep_mapping = False, stored_dtype = torch.float32
+        )
+        for model in (mapped, dense):
+            install_fp16_guard(model, "rescale_post_norm", torch.float16)
+        x = [torch.randn(4, 1, 8, 8).half()]
+        cap = [torch.randn(20, 16).half()]
+        for t in (torch.tensor([0.9]), torch.tensor([0.2])):
+            expected = dense(x, t, cap, return_dict = False)[0][0]
+            actual = mapped(x, t, cap, return_dict = False)[0][0]
+            assert torch.isfinite(actual).all()
+            assert torch.equal(actual, expected)
+            assert mapped.layers[0].feed_forward.w1.weight.dtype == torch.float32
+            assert mapped.t_embedder.mlp[2].weight.dtype == torch.float32
+
+
 def test_mapped_denoiser_blocks_lora_and_reports_dense():
     from core.inference.diffusion import _lora_load_block_reason, _small_host_int8
 

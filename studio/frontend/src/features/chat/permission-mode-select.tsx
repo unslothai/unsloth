@@ -6,7 +6,7 @@ import type { ComponentType } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings";
-import { useT } from "@/i18n";
+import { type TranslationKey, useT } from "@/i18n";
 
 import {
   AlertDialog,
@@ -85,32 +85,32 @@ function ShieldCheckGlyph({ className, strokeWidth }: GlyphProps) {
 /** Full access stays last: it disables approval prompts and the sandbox. */
 export const PERMISSION_MODE_OPTIONS: readonly {
   value: PermissionMode;
-  label: string;
-  description: string;
+  labelKey: TranslationKey;
+  descriptionKey: TranslationKey;
   icon: ComponentType<{ className?: string; strokeWidth?: number }>;
 }[] = [
   {
     value: "ask",
-    label: "Ask for approval",
-    description: "Ask before using tools or the internet",
+    labelKey: "settings.general.permissions.names.ask",
+    descriptionKey: "permissionMenu.descriptions.ask",
     icon: ApprovalHandIcon,
   },
   {
     value: "auto",
-    label: "Approve for me",
-    description: "Only ask for actions that look risky",
+    labelKey: "settings.general.permissions.names.auto",
+    descriptionKey: "permissionMenu.descriptions.auto",
     icon: ShieldCheckGlyph,
   },
   {
     value: "off",
-    label: "Run automatically",
-    description: "Never ask. MCP runs outside the sandbox",
+    labelKey: "settings.general.permissions.names.off",
+    descriptionKey: "permissionMenu.descriptions.off",
     icon: SparklesGlyph,
   },
   {
     value: "full",
-    label: "Full access",
-    description: "Full access to your computer",
+    labelKey: "settings.general.permissions.names.full",
+    descriptionKey: "permissionMenu.descriptions.full",
     icon: ShieldAlertGlyph,
   },
 ] as const;
@@ -118,18 +118,18 @@ export const PERMISSION_MODE_OPTIONS: readonly {
 const FULL_ACCESS_SCOPES = [
   {
     icon: Folder01Icon,
-    title: "Files",
-    description: "Read, change or delete any file you can access",
+    titleKey: "permissionMenu.fullAccess.files",
+    descriptionKey: "permissionMenu.fullAccess.filesDescription",
   },
   {
     icon: ComputerTerminal01Icon,
-    title: "Commands",
-    description: "Run terminal and Python code, install packages",
+    titleKey: "permissionMenu.fullAccess.commands",
+    descriptionKey: "permissionMenu.fullAccess.commandsDescription",
   },
   {
     icon: InternetIcon,
-    title: "Internet",
-    description: "Browse, send data and use MCP tools",
+    titleKey: "permissionMenu.fullAccess.internet",
+    descriptionKey: "permissionMenu.fullAccess.internetDescription",
   },
 ] as const;
 
@@ -354,6 +354,7 @@ export function PermissionModeMenuItems({
 }: {
   onRequestFullAccess: () => void;
 }) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
 
@@ -386,9 +387,9 @@ export function PermissionModeMenuItems({
             strokeWidth={2}
           />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-ui-13 leading-tight">{option.label}</span>
+            <span className="text-ui-13 leading-tight">{t(option.labelKey)}</span>
             <span className="text-xs font-normal leading-snug text-muted-foreground">
-              {option.description}
+              {t(option.descriptionKey)}
             </span>
           </span>
           {permissionMode === option.value ? (
@@ -454,6 +455,7 @@ export function FullAccessConfirmContent({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   return (
@@ -470,33 +472,31 @@ export function FullAccessConfirmContent({
       <AlertDialogHeader className="gap-2">
         <AlertDialogTitle className="flex items-center gap-2.5">
           <ShieldAlertGlyph className="size-5 shrink-0" strokeWidth={2} />
-          Turn on Full access?
+          {t("permissionMenu.fullAccess.title")}
         </AlertDialogTitle>
         <AlertDialogDescription className="text-pretty leading-relaxed">
-          Tools will run without asking and outside the sandbox, including:
+          {t("permissionMenu.fullAccess.description")}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <ul className="flex flex-col rounded-xl bg-muted/50 px-5 py-1.5">
         {FULL_ACCESS_SCOPES.map((scope) => (
-          <li key={scope.title} className="flex items-center gap-4 py-3">
+          <li key={scope.titleKey} className="flex items-center gap-4 py-3">
             <HugeiconsIcon
               icon={scope.icon}
               strokeWidth={1.75}
               className="size-5 shrink-0 text-muted-foreground"
             />
             <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-medium">{scope.title}</span>
+              <span className="text-sm font-medium">{t(scope.titleKey)}</span>
               <span className="text-xs leading-relaxed text-muted-foreground">
-                {scope.description}
+                {t(scope.descriptionKey)}
               </span>
             </span>
           </li>
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        Terminal commands use a chat-specific home directory. GitHub CLI commands
-        can use your existing login when you ask. Risks include data loss or
-        exposure and prompt injection. You can turn this off anytime.{" "}
+        {t("permissionMenu.fullAccess.risks")}{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"
@@ -508,13 +508,13 @@ export function FullAccessConfirmContent({
             });
           }}
         >
-          Learn more
+          {t("settings.sandbox.learnMore")}
         </button>
       </p>
       <AlertDialogFooter className="mt-1">
-        <AlertDialogCancel variant="muted">Cancel</AlertDialogCancel>
+        <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
         <AlertDialogAction variant="destructive" onClick={onConfirm}>
-          Confirm
+          {t("permissionMenu.fullAccess.confirm")}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
@@ -559,6 +559,7 @@ export function PermissionModeDropdown({
   /** Off in Settings, which shows the level and the setup in their own rows. */
   sandboxControls?: boolean;
 } = {}) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sandboxSetupOpen, setSandboxSetupOpen] = useState(false);
@@ -573,11 +574,11 @@ export function PermissionModeDropdown({
             variant="picker"
             size="sm"
             className={cn("gap-1.5", triggerClassName)}
-            aria-label="Permission level for tool calls"
+            aria-label={t("permissionMenu.triggerLabel")}
           >
             <ActiveIcon className="size-3.5 shrink-0" strokeWidth={2} />
             <span className="min-w-0 flex-1 truncate text-left">
-              {active.label}
+              {t(active.labelKey)}
             </span>
             <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 shrink-0 opacity-60" />
           </Button>
@@ -618,6 +619,7 @@ export function PermissionModeComposerPill({
 }: {
   side?: "top" | "bottom";
 } = {}) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const setBypassConfirmOpen = useChatRuntimeStore(
     (s) => s.setBypassConfirmOpen,
@@ -631,14 +633,14 @@ export function PermissionModeComposerPill({
         <button
           type="button"
           className="composer-pill-btn composer-pill-permissions"
-          data-pill-label={active.label}
-          aria-label="Permission level for tool calls"
-          title="Change permissions"
+          data-pill-label={t(active.labelKey)}
+          aria-label={t("permissionMenu.triggerLabel")}
+          title={t("permissionMenu.change")}
         >
           <span className="composer-pill-glyph">
             <ActiveIcon className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />
           </span>
-          <span>{active.label}</span>
+          <span>{t(active.labelKey)}</span>
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.5}

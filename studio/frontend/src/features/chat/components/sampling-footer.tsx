@@ -4,6 +4,7 @@
 import { Button } from "@/components/ui/button";
 import type { Checkbox } from "@/components/ui/checkbox";
 import { authFetch } from "@/features/auth";
+import { type TranslationKey, translate, useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
@@ -32,6 +33,12 @@ type Deps = {
 
 const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
 
+const STATUS_KEYS: Record<string, TranslationKey> = {
+  "Saved for this model": "chatExtras.samplingFooter.status.saved",
+  "Unsaved changes": "chatExtras.samplingFooter.status.unsaved",
+  "Saved settings will be forgotten": "chatExtras.samplingFooter.status.willForget",
+};
+
 async function readSavedSampling(
   modelId: string,
   signal: AbortSignal,
@@ -41,7 +48,10 @@ async function readSavedSampling(
   const res = await authFetch(`${DEFAULTS_URL}?${query}`, { signal });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to read saved sampling"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.readFailed"),
+      ),
     );
   }
   const body = (await res.json()) as {
@@ -66,7 +76,10 @@ async function writeSavedSampling(
   });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to save sampling for this model"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.saveFailed"),
+      ),
     );
   }
 }
@@ -78,6 +91,7 @@ export default function SamplingFooter({
   defaults,
   qwenThinking,
 }: Deps) {
+  const t = useT();
   const params = store((state) => state.params);
   const modelId = params.checkpoint;
   const current = samplingPayload(params);
@@ -145,7 +159,7 @@ export default function SamplingFooter({
       ) {
         store.getState().setRememberedParamsForModel(modelId, remembered);
       }
-      notify.success("Sampling saved for this model.");
+      notify.success(translate("chatExtras.samplingFooter.saved"));
     });
 
   const readRecommended = async () => {
@@ -156,7 +170,7 @@ export default function SamplingFooter({
       throw new Error(
         await readFastApiError(
           res,
-          "Failed to read the model's recommended sampling",
+          translate("chatExtras.samplingFooter.recommendedFailed"),
         ),
       );
     }
@@ -193,7 +207,7 @@ export default function SamplingFooter({
       // The moved-value check needs this account's model memory loaded.
       await store.getState().hydratePersistedSettings().catch(() => undefined);
       store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
-      notify.success("Saved sampling forgotten for this model.");
+      notify.success(translate("chatExtras.samplingFooter.forgotten"));
       const read = forgotten && stillOn() ? await readRecommended() : null;
       // Mid-switch the status still describes the outgoing model.
       if (
@@ -240,7 +254,7 @@ export default function SamplingFooter({
             htmlFor={rememberId}
             className="cursor-pointer select-none truncate text-ui-13 text-foreground"
           >
-            Remember for this model
+            {t("chatExtras.samplingFooter.remember")}
           </label>
         </div>
         <p
@@ -249,7 +263,7 @@ export default function SamplingFooter({
           data-state={status === "Unsaved changes" ? "dirty" : undefined}
           className="pt-1 pl-6 text-ui-11 leading-snug text-muted-foreground empty:pt-0 data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
         >
-          {status}
+          {status ? t(STATUS_KEYS[status]) : null}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -261,7 +275,11 @@ export default function SamplingFooter({
             disabled={!loaded || busy}
             onClick={remember ? save : forget}
           >
-            {remember ? "Save settings" : "Forget settings"}
+            {t(
+              remember
+                ? "chatExtras.samplingFooter.saveSettings"
+                : "chatExtras.samplingFooter.forgetSettings",
+            )}
           </Button>
         )}
         <Button
@@ -272,7 +290,7 @@ export default function SamplingFooter({
           disabled={busy}
           onClick={reset}
         >
-          Reset
+          {t("chatExtras.samplingFooter.reset")}
         </Button>
       </div>
     </div>

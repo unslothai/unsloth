@@ -6542,6 +6542,31 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     return restored
 
 
+def patch_trainer_max_steps_none():
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original_init = Trainer.__init__
+    if getattr(original_init, "_unsloth_max_steps_none", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        training_args = (
+            kwargs.get("args") if "args" in kwargs else (args[1] if len(args) > 1 else None)
+        )
+        if training_args is not None and getattr(training_args, "max_steps", -1) is None:
+            training_args.max_steps = -1
+        return original_init(self, *args, **kwargs)
+
+    __init__._unsloth_max_steps_none = True
+    Trainer.__init__ = __init__
+
+
 def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return
@@ -10506,38 +10531,72 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _torchaudio_build_matches_torch():
+    try:
+        torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
+            "torch"
+        )
+        torch_version = str(torch_version)
+        audio_version = importlib_version("torchaudio")
+        if torch_version == audio_version:
+            return True
+        torch_v, audio_v = TrueVersion(torch_version), TrueVersion(audio_version)
+        # torchaudio stopped at 2.11 and from there builds on torch's stable ABI (torch>=2.11).
+        return (
+            torch_v.local is not None
+            and torch_v.local == audio_v.local
+            and audio_v.release[:2] >= (2, 11)
+            and torch_v.release >= audio_v.release
+            and not torch_v.is_prerelease
+        )
+    except Exception:
+        return False
+
+
+def _transformers_imports_torchaudio_at_import():
+    """transformers 5.14 to 5.24 import torchaudio at audio_utils module level, which `import unsloth_zoo` reaches."""
+    try:
+        import ast
+
+        transformers = sys.modules.get("transformers")
+        if transformers is not None:
+            roots = list(transformers.__path__)
+        else:
+            spec = importlib.util.find_spec("transformers")
+            if spec is None:
+                return False
+            roots = list(spec.submodule_search_locations or ())
+        tree = ast.parse(Path(roots[0], "audio_utils.py").read_text(encoding = "utf-8"))
+    except Exception:
+        return True
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Import) and any(
+            alias.name.split(".")[0] == "torchaudio" for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "torchaudio":
+            return True
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    `torchaudio._extension.utils._check_cuda_version` compares the CUDA
-    version torchaudio was BUILT against with torch's, and raises on any
-    difference:
+    Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-        RuntimeError: Detected that PyTorch and TorchAudio were compiled with
-        different CUDA versions.
-
-    That check runs at extension init, so it takes down the whole import --
-    including for callers that only ever wanted CPU-side audio I/O, and
-    including callers that never asked for torchaudio at all and merely
-    imported something that does. Measured on a Kaggle 2xT4 session running
-    `Kaggle-Muse_Glimmer_(30B)-GRPO`, a text model: it died at cell 4 on this,
-    having never reached anything to do with audio.
-
-    Same shape as `disable_torchcodec_if_broken` and for the same reason: the
-    package is present, `find_spec` says so, and the failure is at native
-    init rather than at resolution, so downstream `except ImportError`
-    handlers never get their chance. Seating the sentinel gives them one.
-
-    What this deliberately does NOT do is patch out `_check_cuda_version`.
-    The check is right -- torchaudio's CUDA ops really are unusable against a
-    different runtime -- and silencing it in place would leave those ops
-    reachable and wrong. Making the package absent is the honest version of
-    the same repair, and it is loud: the warning names both versions and the
-    wheel that would fix it.
+    A matched pair is skipped unless transformers imports torchaudio anyway; Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchaudio") is None:
+            return
+        if _torchaudio_build_matches_torch() and not _transformers_imports_torchaudio_at_import():
             return
         import torchaudio  # noqa: F401
     except ImportError:

@@ -10,6 +10,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import json
+import math
 import os
 import re
 import stat
@@ -1266,8 +1267,43 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
         return []
 
 
+_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV = "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S"
+_CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S = 10.0
+# Hub aborts /api/hub/local at 30s: all waits in one listing, retries included, share this budget.
+_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S = 20.0
+_CUSTOM_FOLDER_SCAN_FLOOR_S = 1.0
+_listing_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "custom_folder_listing_deadline", default = None
+)
+
+
+def _custom_folder_scan_timeout_s() -> float:
+    raw = os.environ.get(_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, "")
+    if not raw.strip():
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        logger.warning(
+            "Ignoring %s=%r: not a number of seconds", _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, raw
+        )
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
+    clamped = min(max(value, 1.0), _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S)
+    if clamped != value:
+        logger.warning(
+            "%s=%s is outside 1-%.0fs; using %.0fs",
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV,
+            raw,
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S,
+            clamped,
+        )
+    return clamped
+
+
 # A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
-_CUSTOM_FOLDER_SCAN_TIMEOUT_S = 10.0
+_CUSTOM_FOLDER_SCAN_TIMEOUT_S = _custom_folder_scan_timeout_s()
 _custom_folder_scans: dict[str, tuple[float, concurrent.futures.Future]] = {}
 _custom_folder_scans_lock = threading.Lock()
 
@@ -1307,26 +1343,41 @@ def _submit_custom_folder_scan(row_path: str, work) -> Optional[concurrent.futur
         return future
 
 
-def _abandon_custom_folder_scan(row_path: str, future: concurrent.futures.Future) -> None:
+def _abandon_custom_folder_scan(
+    row_path: str, future: concurrent.futures.Future, waited: float
+) -> None:
     logger.warning(
         "Scan folder %s took over %.0fs; skipped this listing",
         short_path_for_log(row_path),
-        _CUSTOM_FOLDER_SCAN_TIMEOUT_S,
+        waited,
     )
+    with _custom_folder_scans_lock:
+        # Cut short by the shared deadline: mark it past budget, or the next listing rescans the hung mount.
+        if _custom_folder_scans.get(row_path, (0.0, None))[1] is future:
+            _custom_folder_scans[row_path] = (-math.inf, future)
     record_scan_slow(row_path)
     future.add_done_callback(lambda _f: clear_scan_slow(row_path))
 
 
-def run_custom_folder_bounded_sync(row_path: str, work):
+def run_custom_folder_bounded_sync(
+    row_path: str,
+    work,
+    deadline: Optional[float] = None,
+):
     """``work()`` for one custom folder, or None when it was skipped for being slow. Blocks, so call it off the
     event loop."""
     future = _submit_custom_folder_scan(row_path, work)
     if future is None:
         return None
+    timeout = _CUSTOM_FOLDER_SCAN_TIMEOUT_S
+    if deadline is None:
+        deadline = _listing_deadline.get()
+    if deadline is not None:
+        timeout = min(timeout, max(deadline - time.monotonic(), _CUSTOM_FOLDER_SCAN_FLOOR_S))
     try:
-        return future.result(timeout = _CUSTOM_FOLDER_SCAN_TIMEOUT_S)
+        return future.result(timeout = timeout)
     except concurrent.futures.TimeoutError:
-        _abandon_custom_folder_scan(row_path, future)
+        _abandon_custom_folder_scan(row_path, future, timeout)
         return None
 
 
@@ -1404,12 +1455,17 @@ def _collect_models_from_default_sources(
         state_repositories.extend(
             ("model", model_id, cache_dir) for _repo, model_id, _updated in discovered
         )
+    custom_deadline = (
+        _listing_deadline.get() or time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
+    )
     for folder in custom_folders:
         folder_path = Path(normalize_path(folder["path"])).expanduser()
         # Carry the registered path: the status registry is keyed on the row, not on the normalized Path this scan walks.
         row_path = str(folder["path"])
         hf_caches = run_custom_folder_bounded_sync(
-            row_path, lambda path = folder_path: _discover_custom_folder_hf_caches(path)
+            row_path,
+            lambda path = folder_path: _discover_custom_folder_hf_caches(path),
+            custom_deadline,
         )
         if hf_caches is None:
             continue
@@ -1500,6 +1556,7 @@ def _collect_models_from_default_sources(
                 lambda path = folder_path, caches = hf_caches, rec = recursive: scan_folder(
                     path, caches, rec
                 ),
+                custom_deadline,
             )
             if custom_models is None:
                 continue
@@ -1967,34 +2024,43 @@ async def list_local_models_response(
 
     # Discard obsolete results and retry their waiters against the current cache epoch.
     superseded: Optional[LocalModelListResponse] = None
+    deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
-        # Epoch first: the sources and folders below are read after it, so any change to them lands in a later epoch and the post-scan check sees it.
-        epoch = hf_cache_scan.hf_cache_scans_epoch()
-        custom_folders = await _load_custom_folders()
-        sources = requested_sources or _local_inventory_sources()
-        key: _LocalInventoryKey = (
-            _inventory_path_identity(models_dir),
-            sources,
-            tuple(
-                (folder.get("_identity") or _inventory_path_identity(str(folder.get("path", ""))))
-                + ("\x00r" if folder.get("recursive") else "")
-                for folder in custom_folders
-            ),
-            epoch,
-            materialize_ollama_links,
-        )
+        deadline_token = _listing_deadline.set(deadline)
         try:
-            response = await hf_cache_scan.shared_scan(
-                _local_inventory_flights,
-                key,
-                lambda expected_epoch = epoch, folders = custom_folders, roots = sources: (
-                    scan_and_classify(expected_epoch, folders, roots)
+            # Epoch first: a change to anything read below lands in a later epoch, which the post-scan check sees.
+            epoch = hf_cache_scan.hf_cache_scans_epoch()
+            custom_folders = await _load_custom_folders()
+            sources = requested_sources or _local_inventory_sources()
+            key: _LocalInventoryKey = (
+                _inventory_path_identity(models_dir),
+                sources,
+                tuple(
+                    (
+                        folder.get("_identity")
+                        or _inventory_path_identity(str(folder.get("path", "")))
+                    )
+                    + ("\x00r" if folder.get("recursive") else "")
+                    for folder in custom_folders
                 ),
+                epoch,
+                materialize_ollama_links,
             )
-            return await _account_local_response(response)
-        except _LocalCacheChanged as changed:
-            superseded = changed.response
-            continue
+            try:
+                response = await hf_cache_scan.shared_scan(
+                    _local_inventory_flights,
+                    key,
+                    lambda expected_epoch = epoch, folders = custom_folders, roots = sources: (
+                        scan_and_classify(expected_epoch, folders, roots)
+                    ),
+                )
+                return await _account_local_response(response)
+            except _LocalCacheChanged as changed:
+                superseded = changed.response
+                continue
+        finally:
+            _listing_deadline.reset(deadline_token)
+
     # Invalidations are outpacing the walk, so answer with the freshest scan instead of rescanning forever.
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))

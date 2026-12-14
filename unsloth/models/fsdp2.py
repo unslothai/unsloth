@@ -708,6 +708,9 @@ def _localize_or_refuse_bnb(objects):
         if not isinstance(obj, torch.optim.Optimizer):
             continue
         inner = _inner_optimizer(obj)
+        retag = getattr(inner, "_unsloth_retag_token_rows", None)
+        if callable(retag):
+            retag()  # AdamW4bit's PEFT token rows are tagged on the parameters this swap replaced
         if not _is_bnb_optimizer_class(type(inner)):
             continue
         from .fsdp2_bnb_optim import (

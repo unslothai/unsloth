@@ -8117,6 +8117,50 @@ def guard_config_cp_after_patch_failure(trainer_cls, error):
     trainer_cls.__init__ = __init__
 
 
+def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
+    """Upcast before sharding: a later `param.data = ...` on a DTensor changes its dtype but not its local shard."""
+    holder = None
+    for candidate in (model, getattr(model, "base_model", None)):
+        if (
+            candidate is not None
+            and vars(candidate).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+        ):
+            holder = candidate
+            break
+    if holder is None or _prebuilt_optimizer(trainer, init, args, kwargs) is not None:
+        return 0
+    if any(hasattr(p, "placements") for p in model.parameters()):
+        return 0
+    override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+    if isinstance(override, (tuple, list)) and override:
+        torch_adamw = override[0] is torch.optim.AdamW
+    elif override is not None:
+        return 0
+    else:
+        from ..parallel_capabilities import _optimizer_name
+        training_args = _trainer_init_args(trainer, init, args, kwargs)
+        # No args: the Trainer's default optim is torch AdamW.
+        torch_adamw = training_args is None or _optimizer_name(training_args) in (
+            "adamw_torch",
+            "adamw_torch_fused",
+        )
+    try:
+        from unsloth_zoo.cpu.loader import _cast_lora_adapters
+        from unsloth_zoo.cpu.stochastic_rounding import cpu_bf16_stochastic_rounding_enabled
+    except ImportError:
+        return 0
+    if torch_adamw and cpu_bf16_stochastic_rounding_enabled():
+        return 0
+    count = _cast_lora_adapters(model, torch.float32)
+    holder._unsloth_cpu_lora_dtype = None
+    if count:
+        print(
+            f"Unsloth (CPU): this optimizer cannot round bfloat16 updates stochastically here, so the {count} "
+            "LoRA weights train in float32 (lora_dtype = torch.bfloat16 needs torch AdamW)."
+        )
+    return count
+
+
 def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from .. import fsdp2_launch as _launch
 
@@ -8137,6 +8181,10 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)
+    # Upcast before PP resume loads float32 checkpoints: bf16 would round them.
+    pp_env_set = os.environ.get("UNSLOTH_PP_SIZE", "").strip() not in ("", "1")
+    if native_fsdp2 or tp_env_set or pp_env_set:
+        _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model)
     _refuse_unwrapped_config_cp(trainer, init, args, kwargs)
     if not any(
         os.environ.get(name, "").strip() not in ("", "1")
@@ -16438,7 +16486,7 @@ _MOE_FALLBACK_EXPERT_PATHS = tuple(
 _MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
-def _moe_expert_paths(model) -> tuple:
+def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
     """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
     decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
     stacks = {}
@@ -16448,9 +16496,8 @@ def _moe_expert_paths(model) -> tuple:
             stacks.setdefault(matched.group(1), set()).add(
                 f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
             )
-    if not stacks:
-        return _MOE_FALLBACK_EXPERT_PATHS
-    return tuple(sorted(max(stacks.values(), key = len)))
+    paths = sorted(max(stacks.values(), key = len)) if stacks else _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(path_prefix + path for path in paths)
 
 
 @functools.lru_cache(maxsize = 64)
@@ -16469,6 +16516,25 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+    """MLP leaves the regex fullmatches on any expert path (fused, per-expert, or Gemma4 sibling); None if it does not compile."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return None
+    reachable = set()
+    for path in expert_paths:
+        bare = path[: -len("experts.")]
+        blocks = [path, path + "0.", bare]
+        if not bare.endswith("mlp."):
+            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+        for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
+            if any(pattern.fullmatch(block + leaf) for block in blocks):
+                reachable.add(leaf)
+    return frozenset(reachable)
+
+
 def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     return isinstance(target_modules, str) and any(
         re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
@@ -16476,7 +16542,11 @@ def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     )
 
 
-def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
+def _moe_target_set_from_string(
+    target_modules: str,
+    model = None,
+    path_prefix: str = "",
+) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -16489,10 +16559,16 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set()
     if not targets_mlp_path:
         # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
-        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
+        return set(
+            _moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model, path_prefix))
+        )
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
-        return named
+        # A leaf named only under a sibling such as shared_expert is not expert intent.
+        reachable = _moe_regex_reachable_mlp_leaves(
+            target_modules, _moe_expert_paths(model, path_prefix)
+        )
+        return named & reachable if reachable is not None else named
     # A generic projection under an mlp path (".*mlp.*proj"): any proj occurrence that is not an attention leaf name.
     if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
         return set(_MOE_BROAD_MLP_TARGETS)
@@ -16507,6 +16583,7 @@ def get_moe_target_parameters(
     model,
     target_modules = None,
     moe_module_targets = None,
+    path_prefix: str = "",
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
@@ -16534,7 +16611,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules, model)
+        target_set = _moe_target_set_from_string(target_modules, model, path_prefix)
     else:
         target_set = {
             target

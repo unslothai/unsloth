@@ -16,6 +16,7 @@ import {
   createPlusMenuHintLifecycle,
   readPlusMenuHintFrom,
 } from "@/features/chat/plus-menu-hint-state";
+import { type TranslationKey, useT } from "@/i18n";
 import { browserAccountKey } from "@/lib/account-transition";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { FileSearchIcon } from "@/lib/hugeicons-derived";
@@ -26,7 +27,7 @@ import {
   Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type FC,
   type RefObject,
@@ -38,13 +39,16 @@ import {
 
 const SHOW_DELAY_MS = 600;
 
-const FEATURES = [
-  { icon: Attachment01Icon, label: "Add files" },
-  { icon: FileSearchIcon, label: "Chat with files" },
-  { icon: Scroll01Icon, label: "Skills" },
-  { icon: Telescope02Icon, label: "Deep research" },
-  { icon: CursorInWindowIcon, label: "Browser use" },
-  { icon: Cursor02Icon, label: "Computer use" },
+const FEATURES: readonly {
+  icon: IconSvgElement;
+  labelKey: TranslationKey;
+}[] = [
+  { icon: Attachment01Icon, labelKey: "composerModelPicker.plusHint.addFiles" },
+  { icon: FileSearchIcon, labelKey: "composerModelPicker.plusHint.chatWithFiles" },
+  { icon: Scroll01Icon, labelKey: "composerModelPicker.plusHint.skills" },
+  { icon: Telescope02Icon, labelKey: "composerModelPicker.plusHint.deepResearch" },
+  { icon: CursorInWindowIcon, labelKey: "composerModelPicker.plusHint.browserUse" },
+  { icon: Cursor02Icon, labelKey: "composerModelPicker.plusHint.computerUse" },
 ] as const;
 
 const listeners = new Set<() => void>();
@@ -174,48 +178,51 @@ export const PlusMenuHint: FC<{
   open: boolean;
   side: "top" | "bottom";
   anchorRef: RefObject<HTMLButtonElement | null>;
-}> = ({ open, side, anchorRef }) => (
-  <Popover open={open}>
-    <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
-    <PopoverContent
-      side={side}
-      align="start"
-      sideOffset={8}
-      aria-label="More under +"
-      data-plus-menu-hint=""
-      onOpenAutoFocus={(event) => event.preventDefault()}
-      onInteractOutside={(event) => event.preventDefault()}
-      onEscapeKeyDown={finishPlusMenuHint}
-      className="relative w-[calc(300px*var(--ui-space-scale,1))] gap-2.5 py-3 pr-9 pl-4"
-    >
-      <p className="font-medium text-foreground text-sm">More under +</p>
-      <ul className="grid grid-cols-2 gap-x-3 gap-y-2">
-        {FEATURES.map((feature) => (
-          <li
-            key={feature.label}
-            className="flex items-center gap-2 text-muted-foreground text-xs"
-          >
-            <HugeiconsIcon
-              icon={feature.icon}
-              strokeWidth={2}
-              className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-foreground"
-            />
-            {feature.label}
-          </li>
-        ))}
-      </ul>
-      <button
-        type="button"
-        onClick={finishPlusMenuHint}
-        aria-label="Dismiss"
-        className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted-foreground/15 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+}> = ({ open, side, anchorRef }) => {
+  const t = useT();
+  return (
+    <Popover open={open}>
+      <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
+      <PopoverContent
+        side={side}
+        align="start"
+        sideOffset={8}
+        aria-label={t("composerModelPicker.plusHint.title")}
+        data-plus-menu-hint=""
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        onInteractOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={finishPlusMenuHint}
+        className="relative w-[calc(300px*var(--ui-space-scale,1))] gap-2.5 py-3 pr-9 pl-4"
       >
-        <HugeiconsIcon
-          icon={Cancel01Icon}
-          strokeWidth={2.25}
-          className="size-3"
-        />
-      </button>
-    </PopoverContent>
-  </Popover>
-);
+        <p className="font-medium text-foreground text-sm">{t("composerModelPicker.plusHint.title")}</p>
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-2">
+          {FEATURES.map((feature) => (
+            <li
+              key={feature.labelKey}
+              className="flex items-center gap-2 text-muted-foreground text-xs"
+            >
+              <HugeiconsIcon
+                icon={feature.icon}
+                strokeWidth={2}
+                className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-foreground"
+              />
+              {t(feature.labelKey)}
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          onClick={finishPlusMenuHint}
+          aria-label={t("composerModelPicker.plusHint.dismiss")}
+          className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted-foreground/15 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <HugeiconsIcon
+            icon={Cancel01Icon}
+            strokeWidth={2.25}
+            className="size-3"
+          />
+        </button>
+      </PopoverContent>
+    </Popover>
+  );
+};
