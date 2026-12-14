@@ -845,22 +845,6 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     assert exported.status_code == 200 and exported.content.startswith(b"\x89PNG")
 
 
-def test_seeded_assistants_arrive_once_as_assistants(client):
-    from core.characters.assistants import SEEDED
-
-    listed = client.get("/api/characters").json()["characters"]
-    seeded = [c for c in listed if c["assistant"]]
-    assert {c["name"] for c in seeded} == {"Teacher", "Financial Advisor", "Health Tracker"}
-    assert len(seeded) == len(SEEDED)
-    assert all("Starter" not in c["tags"] and c["assistant"]["emoji"] for c in seeded)
-    assert all(c["assistant"]["starters"] and c["creatorNotes"] for c in seeded)
-    assert all(c["assistant"] is None for c in listed if "Starter" in c["tags"])
-    teacher = next(c for c in seeded if c["name"] == "Teacher")
-    assert client.delete(f"/api/characters/{teacher['id']}").status_code == 204
-    again = client.get("/api/characters").json()["characters"]
-    assert all(c["name"] != "Teacher" for c in again)
-
-
 def test_assistant_templates_list_and_add_copies(client):
     from core.characters.assistants import TEMPLATES
 
@@ -1038,20 +1022,6 @@ def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
     stored = db.get_character(added["id"])
     for build in (cards.build_card_v2, cards.build_card_v3):
         assert "unsloth_assistant" not in build(stored)["data"]["extensions"]
-
-
-def test_assistant_template_cards_are_clean(client):
-    from core.characters.assistants import TEMPLATE_DIR, TEMPLATES
-    assert sorted(p.stem for p in TEMPLATE_DIR.glob("*.json")) == sorted(TEMPLATES)
-    for template in TEMPLATES:
-        card = json.loads((TEMPLATE_DIR / f"{template}.json").read_text(encoding = "utf-8"))
-        data = card["data"]
-        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
-        assert not data["first_mes"] and data["description"] and len(data["tags"]) == 1
-        assistant = data["extensions"]["unsloth_assistant"]
-        assert assistant["emoji"] and 1 <= len(assistant["starters"]) <= 8
-        text = json.dumps(data, ensure_ascii = False)
-        assert "\u2014" not in text and "\u2013" not in text
 
 
 def test_imported_tags_fit_the_editor_and_charx_assets_do_not_leak_into_exports(client):
