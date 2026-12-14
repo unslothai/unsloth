@@ -4559,6 +4559,10 @@ def resolve_dit_scheme(
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
     if req == "fp8":
+        from core._torchao_stub import torch_is_rocm
+
+        if torch_is_rocm():
+            return "int8", "fp8 is not supported on ROCm: int8 instead"
         cap = torch.cuda.get_device_capability(dev)
         if tuple(cap) < (8, 9):
             return (
@@ -4816,10 +4820,14 @@ def explicit_scheme_refusal(
             f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
             f"{(os.environ.get(PLACEMENT_ENV) or '').strip().lower()}"
         )
-    if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
-        cap = tuple(torch.cuda.get_device_capability(dev))
-        if cap < (8, 9):
-            return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
+    if scheme == "fp8" and dev.type == "cuda":
+        from core._torchao_stub import torch_is_rocm
+        if torch_is_rocm():
+            return "fp8 is not supported on ROCm; int8 or bf16 runs here"
+        if torch.cuda.is_available():
+            cap = tuple(torch.cuda.get_device_capability(dev))
+            if cap < (8, 9):
+                return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
     return None
 
 
