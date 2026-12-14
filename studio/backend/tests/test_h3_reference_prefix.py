@@ -118,14 +118,11 @@ def test_h3_reference_prefix_matches_the_setup_frames(source_fps):
 
 
 def _sd_cpp_read_frames(frame_count, request_frames):
-    """The reference-video frame indices sd.cpp encodes (sdcpp fork src/pipeline/video.cpp:683-722, upstream
-    src/api/generation_h3.cpp:69-76): 24 fps in, request frames aligned up to 17 k + 5, min, snapped down."""
+    """Frames sd.cpp encodes (sdcpp fork src/pipeline/video.cpp:683-722, upstream src/api/generation_h3.cpp:69-76)."""
     request = max(request_frames, 5)
     while request % 17 != 5:
         request += 1
-    source_fps = (
-        24  # examples/common/common.cpp hands every reference video to the pipeline at 24 fps
-    )
+    source_fps = 24
     normalized = min(round(frame_count * 24.0 / source_fps), request)
     if normalized < 5:
         return None
@@ -154,7 +151,6 @@ def test_h3_native_reference_prefix_is_what_sd_cpp_reads(monkeypatch, length, re
     refs = MiniMaxH3References(videos = ((frames, audio, 32000),))
     trimmed = video._h3_reference_prefix(state, refs, requested)
     kept, kept_audio, kept_rate = trimmed.videos[0]
-    # The frame count Studio passes sd.cpp (_generate_h3_native's ``frames``).
     sent = video.snap_num_frames(state.family, requested or state.family.default_num_frames)
     full = _sd_cpp_read_frames(len(frames), sent)
     assert full is not None
@@ -176,7 +172,6 @@ def test_h3_native_reference_prefix_kill_switch(monkeypatch):
 
 
 def test_h3_native_reference_prefix_stages_only_read_frames(monkeypatch, tmp_path):
-    """A 15 s reference with a default 124-frame clip writes 124 PNGs for sd-cli / sd-server, not 360."""
     pytest.importorskip("PIL")
     from PIL import Image
 

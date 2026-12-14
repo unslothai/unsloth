@@ -3819,13 +3819,7 @@ def _h3_native_reference_prefix_enabled() -> bool:
 
 def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
     """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. Soundtracks keep their full duration.
-
-    sd.cpp (every build with H3 references) takes each reference video at 24 fps and encodes frames
-    ``[0, n)`` with ``n`` = min(frame count, aligned request frames) snapped down to ``17 k + 5``; Studio hands it
-    24 fps frames and a lattice frame count, so the same prefix is all it reads, and the frames past it are no
-    longer written as PNGs, base64 encoded for sd-server or decoded again by sd-cli / sd-server.
-    ``UNSLOTH_H3_NATIVE_REF_PREFIX=0`` sends sd.cpp the whole list again."""
+    clip queues and renders. sd.cpp reads only the first ``count`` frames of each 24 fps reference."""
     if state.family.name != "minimax-h3" or not references.videos:
         return references
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
