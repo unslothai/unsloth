@@ -11593,6 +11593,21 @@ def test_typed_slot_count_equal_to_the_default_stays_defaulted(monkeypatch, defa
     assert _reload(monkeypatch, status, load, named)[0].get("n_parallel") == sent
 
 
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("gpus, kept", [("0,1", True), ("1,0", False), ("0,1,2", False), ("", False)])
+def test_manual_split_is_carried_only_to_the_same_gpu_order(monkeypatch, gpus, kept, named):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "manual",
+        "requested_gpu_ids": [0, 1],
+        "tensor_split": [0.8, 0.2],
+    }
+    load = start.LoadOptions(gpus = gpus, supplied = frozenset({"gpus"}))
+    payload = _reload(monkeypatch, status, load, named)[0]
+    assert payload.get("tensor_split") == ([0.8, 0.2] if kept else None)
+
+
 def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
     seen = []
     monkeypatch.setattr(
