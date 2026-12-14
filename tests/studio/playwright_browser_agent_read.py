@@ -263,5 +263,58 @@ def test_aria_hidden_control_or_unseen_text_stays_out(page, html, word):
     assert page(html, op = "find", query = word).startswith("Nothing on this page matches")
 
 
+SUPPORT = (
+    "<table><thead><tr><th>Feature</th><th>Linux</th><th>macOS</th><th>Windows</th></tr></thead>"
+    "<tbody><tr><td>Training</td><td>✅</td><td>❌</td><td>✅</td></tr>"
+    "<tr><td>Export</td><td>✓</td><td>—</td><td>•</td></tr></tbody></table>"
+)
+PRICING = (
+    "<table><tr><th></th><th>Monthly</th><th>Yearly</th><th>Seats</th></tr>"
+    "<tr><td>Free</td><td>$0</td><td>-</td><td>1</td></tr>"
+    "<tr><td>Team</td><td></td><td>$900</td><td>10</td></tr></table>"
+)
+GRID = (
+    '<div role="grid"><div role="row"><span role="columnheader">Plan</span>'
+    '<span role="columnheader">Monthly</span><span role="columnheader">Yearly</span></div>'
+    '<div role="row" style="display: flex"><div role="rowheader">Team</div>'
+    '<div role="gridcell"></div><div role="gridcell">$900</div></div>'
+    '<div role="row" style="display: flex"><div role="cell">Pro</div>'
+    '<div role="cell">✅</div><div role="cell"><a href="/buy">Buy</a></div></div></div>'
+)
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+def test_table_row_keeps_symbol_and_empty_cells(page, full_page):
+    support = page(SUPPORT, fullPage = full_page).splitlines()
+    assert support == [
+        "Feature | Linux | macOS | Windows",
+        "Training | ✅ | ❌ | ✅",
+        "Export | ✓ | — | •",
+    ]
+    assert page(PRICING, fullPage = full_page).splitlines() == [
+        "| Monthly | Yearly | Seats",
+        "Free | $0 | - | 1",
+        "Team | | $900 | 10",
+    ]
+
+
+def test_aria_grid_row_keeps_its_cells(page):
+    lines = page(GRID).splitlines()
+    assert lines[:2] == ["Plan | Monthly | Yearly", "Team | | $900"]
+    assert lines[2].startswith("Pro | ✅ | [") and lines[2].endswith('link "Buy" -> /buy')
+
+
+def test_layout_table_keeps_its_lines(page):
+    inner = "<table><tr><td>1.</td><td>Story title</td></tr></table>"
+    html = f"<table><tr><td><p>Header</p><p>Intro paragraph</p>{inner}</td></tr></table>"
+    assert page(html).splitlines() == ["Header", "Intro paragraph", "1. | Story title"]
+
+
+def test_row_off_screen_stays_out(page):
+    html = f'<div style="height: 2000px"></div>{SUPPORT}'
+    assert "|" not in page(html)
+    assert "Training | ✅ | ❌ | ✅" in page(html, fullPage = True)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "--confcutdir", str(Path(__file__).parent)]))

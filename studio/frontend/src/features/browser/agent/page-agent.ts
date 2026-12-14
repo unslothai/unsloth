@@ -384,6 +384,7 @@ export function installPageAgent(): PageAgent {
   };
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
+  const CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
 
   // A view snapshot of a block taller than the screen starts at its first line on screen, so scrolling moves on.
   const onScreenPart = (node: Text, keepsLines: boolean): string => {
@@ -430,8 +431,14 @@ export function installPageAgent(): PageAgent {
       spaceEnd = /\s$/.test(text);
     };
     let inPre = 0;
+    let row: string[] | null = null;
+    let cell: string[] | null = null;
     const push = (line: string) => {
       if (cut) return;
+      if (cell || row) {
+        (cell ?? row)?.push(line);
+        return;
+      }
       if (used + line.length + 1 > budget) {
         cut = true;
         return;
@@ -443,13 +450,13 @@ export function installPageAgent(): PageAgent {
       const code = bufferCode;
       const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
-      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
+      if (text && bufferShown && (row || text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
         // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
         let longest = 2;
         if (code) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
         const fence = code ? "`".repeat(longest + 1) : "";
         const room = budget - used - 1 - (code ? 2 * fence.length + 2 : 0);
-        const fits = text.length <= room || room <= 1;
+        const fits = Boolean(row) || text.length <= room || room <= 1;
         const body = fits ? text : `${text.slice(0, room - 1)}…`;
         push(code ? `${fence}\n${body}\n${fence}` : body);
         if (!fits) cut = true;
@@ -461,6 +468,20 @@ export function installPageAgent(): PageAgent {
       lineOpen = false;
       bufferChars = 0;
       spaceEnd = true;
+    };
+    const endRow = () => {
+      flush();
+      if (cell) row?.push(cell.join(" "));
+      const cells = row;
+      row = cell = null;
+      if (!cells?.some(Boolean)) return;
+      const line = cells.map((text) => (text ? ` ${text} ` : " ")).join("|").trim();
+      const room = budget - used - 1;
+      if (line.length <= room) push(line);
+      else {
+        if (room > 1) push(`${line.slice(0, room - 1)}…`);
+        cut = true;
+      }
     };
     const walk = (el: Element) => {
       if (cut) return;
@@ -509,6 +530,20 @@ export function installPageAgent(): PageAgent {
       const codeLine = block && inPre > 0;
       // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
       if (codeLine && !(shown && sized(rect))) return;
+      const ariaRole = el.getAttribute("role")?.trim().split(/\s+/)[0] ?? "";
+      // A row holding a table or a code block is layout, read line by line.
+      const opensRow =
+        !row &&
+        (tag === "tr" || ariaRole === "row") &&
+        !el.querySelector("table, pre, [role=table], [role=grid], [role=treegrid], [role=row]");
+      const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
+      if (opensRow) {
+        flush();
+        row = [];
+      } else if (opensCell) {
+        flush();
+        cell = [];
+      }
       if (block && !codeLine) flush();
       if (codeLine && lineOpen) add("\n");
       if (tag === "pre") {
@@ -546,9 +581,15 @@ export function installPageAgent(): PageAgent {
         if (lineOpen) add("\n");
         bufferKeepsLines = true;
       } else if (block) flush();
+      if (opensCell && cell) {
+        flush();
+        const text = cell.join(" ");
+        cell = null;
+        row?.push(text);
+      } else if (opensRow) endRow();
     };
     walk(root);
-    flush();
+    endRow();
     if (overflow) cut = true;
     return { text: lines.join("\n"), links, cut };
   };
