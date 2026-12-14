@@ -378,11 +378,13 @@ test("a pick asks first, with the size, then downloads with the Images toast and
     /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
   );
   assert.match(dialog, /void loadPick\(done\.pick\)/);
+  // One host in the root layout, outside the per-thread composers.
+  assert.match(readSrc("app/routes/__root.tsx"), /<Suspense fallback=\{null\}>\s*<CreateImageDownloads \/>/);
   for (const file of [
     "components/assistant-ui/thread.tsx",
     "features/chat/shared-composer.tsx",
   ]) {
-    assert.match(readSrc(file), /<CreateImageDownloads \/>/, file);
+    assert.doesNotMatch(readSrc(file), /<CreateImageDownloads \/>/, file);
   }
 });
 
@@ -480,10 +482,11 @@ test("the download dialog links the model's Hub page and its Cancel has no borde
 
 test("the download host survives a thread-switch remount, and StrictMode does not close the picker", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  // Ownership is registered in an effect and read reactively, so the next copy takes over on unmount.
-  assert.doesNotMatch(dialog, /mounted\+\+/);
-  assert.match(dialog, /useSyncExternalStore\(subscribeOwners, firstOwner\) === id/);
-  assert.match(dialog, /return \(\) => setOwners\(owners\.filter\(\(owner\) => owner !== id\)\);/);
+  // A single root host: no per-composer ownership to lose on a thread switch.
+  assert.doesNotMatch(dialog, /mounted\+\+|function DownloadsInner/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /queueMicrotask\(\(\) => \{\s*if \(!alive\.current\) useCreateImagePickerStore\.getState\(\)\.setOpen\(false\);/);
+  // The quantization workers share that guard, so the replay does not stop them either.
+  assert.doesNotMatch(picker, /mountedRef/);
+  assert.match(picker, /while \(next < repos\.length && alive\.current\)/);
 });

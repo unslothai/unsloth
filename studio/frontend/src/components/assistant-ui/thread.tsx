@@ -484,7 +484,6 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
-import { CreateImageDownloads } from "@/features/chat/create-image-download-dialog";
 import { useCreateImagePickerStore } from "@/features/chat/stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import {
@@ -8002,7 +8001,6 @@ const ComposerToolsMenu: FC<{
       />
       {mcpMenu.dialogs}
       <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
-      <CreateImageDownloads />
     </>
   );
 };

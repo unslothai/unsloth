@@ -300,15 +300,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
-      mountedRef.current = false;
-    },
-    [],
-  );
-
-  // StrictMode replays this cleanup on mount; only a real unmount closes the picker.
+  // StrictMode replays this cleanup on mount: setup sets it back, and only a real unmount closes the picker.
   const alive = useRef(false);
   useEffect(() => {
     alive.current = true;
@@ -348,7 +340,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     const repos = ggufKey ? ggufKey.split("|") : [];
     let next = 0;
     const settle = (repoId: string, listing: QuantListing) => {
-      if (!mountedRef.current) return;
+      if (!alive.current) return;
       setQuants((prev) => ({ ...prev, [repoId]: listing }));
       const waiting = awaitingRef.current;
       if (waiting?.repoId !== repoId || listing.status !== "ready") return;
@@ -357,7 +349,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         onPickRef.current(quantPick(waiting, listing.rows[0]));
     };
     const worker = async () => {
-      while (next < repos.length && mountedRef.current) {
+      while (next < repos.length && alive.current) {
         const repoId = repos[next++];
         try {
           settle(repoId, { status: "ready", rows: await readQuants(repoId) });

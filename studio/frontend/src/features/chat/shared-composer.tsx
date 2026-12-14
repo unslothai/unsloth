@@ -62,7 +62,6 @@ import { MicIcon } from "@/lib/mic-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "./create-image-toggle";
 import { CreateImageModelPicker } from "./create-image-model-picker";
-import { CreateImageDownloads } from "./create-image-download-dialog";
 import { useCreateImagePickerStore } from "./stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
@@ -3076,7 +3075,6 @@ export function SharedComposer({
             />
             {mcpMenu.dialogs}
             <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
-            <CreateImageDownloads />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
