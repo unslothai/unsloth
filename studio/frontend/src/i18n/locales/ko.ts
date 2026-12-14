@@ -1681,10 +1681,11 @@ export const ko = {
       remove: "단축키 제거",
       sendMultilineDescription: "한 줄은 Enter, 여러 줄 메시지는 {mod}로 보냅니다",
       groups: {
-        composer: "입력창",
         chat: "채팅",
+        voice: "음성",
         navigation: "탐색",
-        app: "앱",
+        browsers: "브라우저",
+        other: "기타",
       },
       actions: {
         findInPage: {

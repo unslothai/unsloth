@@ -1693,10 +1693,11 @@ export const ar = {
       remove: "إزالة الاختصار",
       sendMultilineDescription: "Enter لإرسال سطر واحد أو {mod} لإرسال رسالة متعددة الأسطر",
       groups: {
-        composer: "محرر الرسائل",
         chat: "الدردشة",
+        voice: "الصوت",
         navigation: "التنقل",
-        app: "التطبيق",
+        browsers: "المتصفحات",
+        other: "أخرى",
       },
       actions: {
         findInPage: {

@@ -1827,10 +1827,11 @@ export const cs = {
       remove: "Odebrat zkratku",
       sendMultilineDescription: "Enter odešle jeden řádek, {mod} odešle víceřádkovou zprávu",
       groups: {
-        composer: "Pole zprávy",
         chat: "Chat",
+        voice: "Hlas",
         navigation: "Navigace",
-        app: "Aplikace",
+        browsers: "Prohlížeče",
+        other: "Ostatní",
       },
       actions: {
         findInPage: {

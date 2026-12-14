@@ -1825,10 +1825,11 @@ export const vi = {
       remove: "Xóa phím tắt",
       sendMultilineDescription: "Enter để gửi một dòng hoặc {mod} để gửi tin nhắn nhiều dòng",
       groups: {
-        composer: "Khung soạn thảo",
         chat: "Trò chuyện",
+        voice: "Giọng nói",
         navigation: "Điều hướng",
-        app: "Ứng dụng",
+        browsers: "Trình duyệt",
+        other: "Khác",
       },
       actions: {
         findInPage: {

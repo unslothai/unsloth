@@ -1755,10 +1755,11 @@ export const th = {
       remove: "ลบทางลัด",
       sendMultilineDescription: "Enter เพื่อส่งบรรทัดเดียว หรือ {mod} เพื่อส่งข้อความหลายบรรทัด",
       groups: {
-        composer: "ช่องเขียนข้อความ",
         chat: "แชท",
+        voice: "เสียง",
         navigation: "การนำทาง",
-        app: "แอป",
+        browsers: "เบราว์เซอร์",
+        other: "อื่นๆ",
       },
       actions: {
         findInPage: {

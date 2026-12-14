@@ -1703,10 +1703,11 @@ export const de = {
       remove: "Kürzel entfernen",
       sendMultilineDescription: "Enter sendet eine einzelne Zeile, {mod} eine mehrzeilige Nachricht",
       groups: {
-        composer: "Eingabefeld",
         chat: "Chat",
+        voice: "Sprache",
         navigation: "Navigation",
-        app: "App",
+        browsers: "Browser",
+        other: "Sonstiges",
       },
       actions: {
         findInPage: {

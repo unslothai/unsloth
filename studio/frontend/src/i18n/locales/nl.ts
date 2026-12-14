@@ -1841,10 +1841,11 @@ export const nl = {
       remove: "Sneltoets verwijderen",
       sendMultilineDescription: "Enter om één regel te versturen of {mod} om een bericht met meerdere regels te versturen",
       groups: {
-        composer: "Invoerveld",
         chat: "Chat",
+        voice: "Spraak",
         navigation: "Navigatie",
-        app: "App",
+        browsers: "Browsers",
+        other: "Overig",
       },
       actions: {
         findInPage: {

@@ -1740,10 +1740,11 @@ export const zhTW = {
       remove: "移除快速鍵",
       sendMultilineDescription: "按 Enter 傳送單行，按 {mod} 傳送多行訊息",
       groups: {
-        composer: "輸入框",
         chat: "聊天",
+        voice: "語音",
         navigation: "導覽",
-        app: "應用程式",
+        browsers: "瀏覽器",
+        other: "其他",
       },
       actions: {
         findInPage: {

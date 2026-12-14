@@ -1697,10 +1697,11 @@ export const ru = {
       remove: "Удалить сочетание",
       sendMultilineDescription: "Enter отправляет одну строку, {mod} отправляет многострочное сообщение",
       groups: {
-        composer: "Поле ввода",
         chat: "Чат",
+        voice: "Голос",
         navigation: "Навигация",
-        app: "Приложение",
+        browsers: "Браузеры",
+        other: "Другое",
       },
       actions: {
         findInPage: {
