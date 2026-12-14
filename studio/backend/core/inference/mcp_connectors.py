@@ -114,17 +114,19 @@ CONNECTORS: tuple[Connector, ...] = (
             "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/gmail.drafts",
         ),
-        allowed_tools = frozenset({
-            "create_draft",
-            "update_draft",
-            "list_drafts",
-            "get_draft",
-            "get_thread",
-            "get_message",
-            "search_threads",
-            "list_labels",
-            "list_filters",
-        }),
+        allowed_tools = frozenset(
+            {
+                "create_draft",
+                "update_draft",
+                "list_drafts",
+                "get_draft",
+                "get_thread",
+                "get_message",
+                "search_threads",
+                "list_labels",
+                "list_filters",
+            }
+        ),
     ),
     Connector(
         "google-drive",
@@ -136,20 +138,20 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/drive.readonly",
+        scopes = ("https://www.googleapis.com/auth/drive.readonly",),
+        allowed_tools = frozenset(
+            {
+                "download_file_content",
+                "get_file_metadata",
+                "get_file_permissions",
+                "get_shared_drive_metadata",
+                "list_file_revisions",
+                "list_recent_files",
+                "list_shared_drives",
+                "read_file_content",
+                "search_files",
+            }
         ),
-        allowed_tools = frozenset({
-            "download_file_content",
-            "get_file_metadata",
-            "get_file_permissions",
-            "get_shared_drive_metadata",
-            "list_file_revisions",
-            "list_recent_files",
-            "list_shared_drives",
-            "read_file_content",
-            "search_files",
-        }),
     ),
     Connector(
         "google-calendar",
@@ -161,16 +163,16 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/calendar.readonly",
+        scopes = ("https://www.googleapis.com/auth/calendar.readonly",),
+        allowed_tools = frozenset(
+            {
+                "list_events",
+                "get_event",
+                "list_calendars",
+                "suggest_time",
+                "search_events",
+            }
         ),
-        allowed_tools = frozenset({
-            "list_events",
-            "get_event",
-            "list_calendars",
-            "suggest_time",
-            "search_events",
-        }),
     ),
     Connector(
         "google-sheets",
@@ -182,9 +184,7 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/spreadsheets",
-        ),
+        scopes = ("https://www.googleapis.com/auth/spreadsheets",),
     ),
     Connector(
         "google-docs",
@@ -196,9 +196,7 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/documents",
-        ),
+        scopes = ("https://www.googleapis.com/auth/documents",),
     ),
     Connector(
         "google-slides",
@@ -210,9 +208,7 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_hint = _GOOGLE_CLIENT_HINT,
         client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/presentations",
-        ),
+        scopes = ("https://www.googleapis.com/auth/presentations",),
     ),
     Connector(
         "vercel",
@@ -407,23 +403,27 @@ def google_approval_handler(entry, tool, session_id, output_callback, cancel_eve
     from utils.account_context import via_api_key_context
 
     def active():
-        return (
-            (cancel_event is None or not cancel_event.is_set())
-            and (config_check is None or config_check())
+        return (cancel_event is None or not cancel_event.is_set()) and (
+            config_check is None or config_check()
         )
 
     async def handle(message, response_type, params, context):
         decline = ElicitResult(action = "decline")
         if (
-            getattr(params, "mode", None) != "form" or not output_callback
-            or via_api_key_context() or not active() or not message
+            getattr(params, "mode", None) != "form"
+            or not output_callback
+            or via_api_key_context()
+            or not active()
+            or not message
         ):
             return decline
         schema = params.requested_schema
         properties = schema.get("properties")
         if (
-            schema.get("type") != "object" or schema.get("required") != ["approval_choice"]
-            or not isinstance(properties, dict) or set(properties) != {"approval_choice"}
+            schema.get("type") != "object"
+            or schema.get("required") != ["approval_choice"]
+            or not isinstance(properties, dict)
+            or set(properties) != {"approval_choice"}
         ):
             return decline
         choice = properties["approval_choice"]
@@ -432,16 +432,24 @@ def google_approval_handler(entry, tool, session_id, output_callback, cancel_eve
         options = choice.get("enum")
         question = choice.get("title", "")
         if (
-            not isinstance(options, list) or "ALLOW_ONCE" not in options
-            or "DENY_ONCE" not in options or not isinstance(question, str)
+            not isinstance(options, list)
+            or "ALLOW_ONCE" not in options
+            or "DENY_ONCE" not in options
+            or not isinstance(question, str)
             or len(message) + len(question) > 65536
         ):
             return decline
 
         approval_id = tool_approvals.new_approval_id()
         slot = tool_approvals.begin_tool_decision(
-            session_id, approval_id,
-            google_preview = {"app": entry.name, "tool": tool, "question": question, "message": message},
+            session_id,
+            approval_id,
+            google_preview = {
+                "app": entry.name,
+                "tool": tool,
+                "question": question,
+                "message": message,
+            },
         )
         try:
             output_callback({"google_approval": approval_id})
@@ -450,7 +458,8 @@ def google_approval_handler(entry, tool, session_id, output_callback, cancel_eve
             )
             if (
                 tool_approvals.decision_reason(slot) != tool_approvals.DECISION_ANSWERED
-                or decision not in ("allow", "deny") or not active()
+                or decision not in ("allow", "deny")
+                or not active()
             ):
                 return decline
             # The MCP action accepts the form. Only the choice authorizes the operation.
@@ -495,7 +504,11 @@ def is_google(connector_id: Optional[str]) -> bool:
 def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
     """One Google client serves every Google connector, so its secret is entered once."""
     for row in rows:
-        if connector_for_row(row) and is_google(row.get("connector_id")) and row.get("oauth_client_id") == client_id:
+        if (
+            connector_for_row(row)
+            and is_google(row.get("connector_id"))
+            and row.get("oauth_client_id") == client_id
+        ):
             if row.get("oauth_client_secret"):
                 return row["oauth_client_secret"]
     return None
@@ -835,7 +848,11 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     Start the SDK's PKCE grant directly with Google's fixed issuer and endpoints.
     """
     from mcp.shared.auth import OAuthMetadata
-    from core.inference.mcp_client import _oauth, _managed_mcp_restricted, _public_http_client_factory
+    from core.inference.mcp_client import (
+        _oauth,
+        _managed_mcp_restricted,
+        _public_http_client_factory,
+    )
 
     if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
         raise SignInError("Set up your Google OAuth client before signing in.")
@@ -852,7 +869,9 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     async def authorize(authorization_url: str):
         # Personal mode only accepts the Google account that created the client.
         # Let the user choose it even if the browser has a different default.
-        await flow.authorize(auth, authorization_url + "&access_type=offline&prompt=select_account%20consent")
+        await flow.authorize(
+            auth, authorization_url + "&access_type=offline&prompt=select_account%20consent"
+        )
 
     auth.context.redirect_handler = authorize
     request = await auth._perform_authorization()
@@ -915,7 +934,11 @@ async def shutdown_flows() -> None:
     pending = []
     for flow in list(_flows.values()):
         cancel_flow(flow)
-        if flow.task and not flow.task.done() and flow.task.get_loop() is asyncio.get_running_loop():
+        if (
+            flow.task
+            and not flow.task.done()
+            and flow.task.get_loop() is asyncio.get_running_loop()
+        ):
             pending.append(flow.task)
     _flows.clear()
     await asyncio.gather(*pending, return_exceptions = True)

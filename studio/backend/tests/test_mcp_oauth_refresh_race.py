@@ -142,12 +142,17 @@ def test_parallel_calls_refresh_a_refused_unexpired_token_once(tmp_path, monkeyp
                 token_endpoint_auth_method = "none",
             )
         )
-        await adapter.set_tokens(OAuthToken(access_token = "revoked", refresh_token = "r0", expires_in = 3600))
+        await adapter.set_tokens(
+            OAuthToken(access_token = "revoked", refresh_token = "r0", expires_in = 3600)
+        )
 
     asyncio.run(seed())
     server = _RotatingServer()
     statuses = []
-    threads = [threading.Thread(target = lambda: statuses.append(asyncio.run(_call(server)))) for _ in range(3)]
+    threads = [
+        threading.Thread(target = lambda: statuses.append(asyncio.run(_call(server))))
+        for _ in range(3)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:

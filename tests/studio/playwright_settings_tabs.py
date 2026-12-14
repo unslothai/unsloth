@@ -750,7 +750,9 @@ def run_connector_navigation(page) -> None:
     if panel.locator("#connector-url").get_attribute("aria-invalid") != "true":
         fail("connectors: invalid server URL was not flagged")
     panel.locator("header button").click()
-    if search.input_value() != "workspace" or not custom.evaluate("el => el === document.activeElement"):
+    if search.input_value() != "workspace" or not custom.evaluate(
+        "el => el === document.activeElement"
+    ):
         fail("connectors: Back lost the query or keyboard focus")
     search.press("Escape")
     if not search.is_visible() or search.input_value():

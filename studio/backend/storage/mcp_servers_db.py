@@ -225,8 +225,13 @@ def _effective_row(row: dict) -> dict:
         from core.inference.mcp_connectors import connector_for_row
         if not connector_for_row(row):
             # A row edited by an older version must never inherit catalog credentials.
-            row.update(connector_id = None, oauth_client_id = None, oauth_client_secret = None,
-                       headers_json = None, oauth_session = None)
+            row.update(
+                connector_id = None,
+                oauth_client_id = None,
+                oauth_client_secret = None,
+                headers_json = None,
+                oauth_session = None,
+            )
     if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
         return resolve_server(row)

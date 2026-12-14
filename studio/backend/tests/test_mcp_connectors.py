@@ -69,7 +69,12 @@ def _create(url: str, **extra) -> str:
     row = asyncio.run(
         routes.create_mcp_server(
             McpServerCreate(
-                display_name = "Acme", url = url, use_oauth = True, oauth_flow = "web", is_enabled = True, **extra
+                display_name = "Acme",
+                url = url,
+                use_oauth = True,
+                oauth_flow = "web",
+                is_enabled = True,
+                **extra,
             ),
             current_subject = "u",
         )
@@ -505,9 +510,13 @@ def _google_row(app = "gmail"):
     return asyncio.run(
         routes.create_mcp_server(
             McpServerCreate(
-                display_name = entry.name, url = entry.url, connector_id = app,
-                use_oauth = True, oauth_flow = "web",
-                oauth_client_id = "client", oauth_client_secret = "secret",
+                display_name = entry.name,
+                url = entry.url,
+                connector_id = app,
+                use_oauth = True,
+                oauth_flow = "web",
+                oauth_client_id = "client",
+                oauth_client_secret = "secret",
             ),
             current_subject = "u",
         )
@@ -542,7 +551,8 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
         assert "https://www.googleapis.com/auth/calendar" not in scopes
         flow.callback = asyncio.get_running_loop().create_future()
         mcp_connectors.complete_callback(
-            flow, {"code": "test-code", "state": query["state"][0], "iss": "https://accounts.google.com"}
+            flow,
+            {"code": "test-code", "state": query["state"][0], "iss": "https://accounts.google.com"},
         )
 
     class Exchange:
@@ -551,8 +561,14 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
             assert str(request.url) == "https://oauth2.googleapis.com/token"
             assert options["follow_redirects"] is False
             return http.Response(
-                200, request = request,
-                json = {"access_token": "a", "refresh_token": "r", "expires_in": 3600, "token_type": "Bearer"},
+                200,
+                request = request,
+                json = {
+                    "access_token": "a",
+                    "refresh_token": "r",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                },
             )
 
     @asynccontextmanager
@@ -608,15 +624,19 @@ def test_google_credentials_follow_only_matching_catalog_rows(studio, monkeypatc
     with pytest.raises(HTTPException, match = "mismatch"):
         _create(other, connector_id = "gmail", oauth_client_id = "client")
     with pytest.raises(HTTPException, match = "mismatch"):
-        asyncio.run(routes.create_mcp_server(
-            McpServerCreate(display_name = "Gmail", connector_id = "gmail", url = row.url),
-            current_subject = "u",
-        ))
-    changed = asyncio.run(routes.update_mcp_server(
-        row.id, McpServerUpdate(url = other), current_subject = "u"
-    ))
+        asyncio.run(
+            routes.create_mcp_server(
+                McpServerCreate(display_name = "Gmail", connector_id = "gmail", url = row.url),
+                current_subject = "u",
+            )
+        )
+    changed = asyncio.run(
+        routes.update_mcp_server(row.id, McpServerUpdate(url = other), current_subject = "u")
+    )
     assert changed.connector_id is None and not changed.has_oauth_client_secret
-    assert "oauth_client_id" not in mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
+    assert "oauth_client_id" not in mcp_client.oauth_client_kwargs(
+        mcp_servers_db.get_server(row.id)
+    )
 
 
 def test_google_app_change_updates_every_saved_app_and_retires_sessions(studio):
@@ -627,7 +647,9 @@ def test_google_app_change_updates_every_saved_app_and_retires_sessions(studio):
     for row in rows:
         mcp_servers_db.update_server(row.id, {"oauth_session": "previous-" + row.id})
         mcp_client.cache_tools(row.id, [{"name": "old"}])
-    change = McpGoogleClientUpdate(previous_client_id = "client", client_id = "new", client_secret = "new-secret")
+    change = McpGoogleClientUpdate(
+        previous_client_id = "client", client_id = "new", client_secret = "new-secret"
+    )
     with pytest.raises(HTTPException):
         asyncio.run(routes.replace_google_client(change, current_subject = "u", via_api_key = True))
     asyncio.run(routes.replace_google_client(change, current_subject = "u"))
@@ -640,7 +662,9 @@ def test_google_app_change_updates_every_saved_app_and_retires_sessions(studio):
 def test_web_logins_at_same_url_are_independent(studio, oauth_server):
     a, b = [_create(f"{oauth_server}/mcp") for _ in range(2)]
     asyncio.run(_sign_in(a, oauth_server))
-    states = lambda: {s.server_id: s.state for s in asyncio.run(routes.list_auth_state(current_subject = "u"))}
+    states = lambda: {
+        s.server_id: s.state for s in asyncio.run(routes.list_auth_state(current_subject = "u"))
+    }
     assert states() == {a: "signed_in", b: "signed_out"}
     asyncio.run(_sign_in(b, oauth_server))
     asyncio.run(routes.sign_out_mcp_server(a, current_subject = "u"))
@@ -651,9 +675,13 @@ def test_disabling_oauth_while_waiting_cancels_the_grant(studio, oauth_server):
     server = _create(f"{oauth_server}/mcp")
 
     async def run():
-        result = await routes.start_oauth_sign_in(server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u")
+        result = await routes.start_oauth_sign_in(
+            server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u"
+        )
         flow = mcp_connectors.get_flow(result["flow_id"])
-        await routes.update_mcp_server(server, McpServerUpdate(use_oauth = False), current_subject = "u")
+        await routes.update_mcp_server(
+            server, McpServerUpdate(use_oauth = False), current_subject = "u"
+        )
         assert flow.status == "cancelled"
         with pytest.raises(mcp_connectors.SignInError):
             mcp_connectors.complete_callback(flow, {"code": "late"})
@@ -665,6 +693,7 @@ def test_disabling_oauth_while_waiting_cancels_the_grant(studio, oauth_server):
 
 def test_manage_server_test_uses_saved_connector_without_opening_a_browser(studio, monkeypatch):
     from models.mcp_servers import McpServerTestRequest
+
     row = _google_row()
     seen = {}
 
@@ -673,10 +702,14 @@ def test_manage_server_test_uses_saved_connector_without_opening_a_browser(studi
         return []
 
     monkeypatch.setattr(routes, "list_tools_async", list_tools)
-    asyncio.run(routes.test_mcp_server(
-        McpServerTestRequest(url = row.url, server_id = row.id, use_oauth = True, oauth_client_id = "client"),
-        current_subject = "u",
-    ))
+    asyncio.run(
+        routes.test_mcp_server(
+            McpServerTestRequest(
+                url = row.url, server_id = row.id, use_oauth = True, oauth_client_id = "client"
+            ),
+            current_subject = "u",
+        )
+    )
     assert seen["oauth_flow"] == "web" and seen["timeout"] < 30
     assert seen["oauth_client_secret"] == "secret" and seen["oauth_scopes"]
 
@@ -692,7 +725,9 @@ def test_cancel_only_discards_unchanged_provisional_rows(studio):
     assert exc.value.status_code == 412
     row = mcp_servers_db.get_server(server)
     assert row["display_name"] == "Keep"
-    asyncio.run(routes.delete_mcp_server(server, current_subject = "u", if_updated_at = row["updated_at"]))
+    asyncio.run(
+        routes.delete_mcp_server(server, current_subject = "u", if_updated_at = row["updated_at"])
+    )
     assert mcp_servers_db.get_server(server) is None
 
 
@@ -704,7 +739,9 @@ def test_cancel_only_discards_unchanged_provisional_rows(studio):
         ("google-drive", "search_files", "share_file"),
     ],
 )
-def test_google_anonymous_tool_catalog_respects_granted_scope(studio, monkeypatch, app, allowed, blocked):
+def test_google_anonymous_tool_catalog_respects_granted_scope(
+    studio, monkeypatch, app, allowed, blocked
+):
     from contextlib import asynccontextmanager
     from mcp.types import Tool
     from core.inference import tools
@@ -729,7 +766,9 @@ def test_google_anonymous_tool_catalog_respects_granted_scope(studio, monkeypatc
     assert not mcp_client.tool_enabled(server, blocked)
     assert "turned off" in tools.execute_tool(f"mcp__{row.id}__{blocked}", {})
     assert not routes._row_still_matches(row.id, server, blocked)
-    assert not mcp_client.tool_enabled({**server, "disabled_tools_json": json.dumps([allowed])}, allowed)
+    assert not mcp_client.tool_enabled(
+        {**server, "disabled_tools_json": json.dumps([allowed])}, allowed
+    )
 
 
 @pytest.mark.parametrize("status", [403, 429])
@@ -783,7 +822,11 @@ def test_connector_chat_access_is_opt_in_and_respects_selection(studio):
 
     assert enabled(None) == {legacy.id}
     assert not enabled(frozenset({connector.id}))
-    asyncio.run(routes.update_mcp_server(connector.id, McpServerUpdate(is_enabled = True), current_subject = "u"))
+    asyncio.run(
+        routes.update_mcp_server(
+            connector.id, McpServerUpdate(is_enabled = True), current_subject = "u"
+        )
+    )
     assert enabled(None) == {legacy.id, connector.id}
     assert enabled(frozenset({legacy.id})) == {legacy.id}
     assert not enabled(frozenset())
@@ -804,12 +847,16 @@ def _google_tokens(row, scope):
 
     kwargs = mcp_client.oauth_client_kwargs(mcp_servers_db.get_server(row.id))
     adapter = mcp_client._oauth(row.url, **kwargs).token_storage_adapter
-    asyncio.run(adapter.set_tokens(OAuthToken(access_token = "test", token_type = "Bearer", scope = scope)))
+    asyncio.run(
+        adapter.set_tokens(OAuthToken(access_token = "test", token_type = "Bearer", scope = scope))
+    )
     return kwargs
 
 
 @pytest.mark.parametrize("grant", ["read", "draft", "both", "unrelated"])
-def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(studio, monkeypatch, grant):
+def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(
+    studio, monkeypatch, grant
+):
     from contextlib import asynccontextmanager
 
     from mcp.types import Tool
@@ -840,7 +887,10 @@ def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(studio,
 
     class Client:
         async def list_tools(self):
-            return [Tool(name = n, inputSchema = {"type": "object"}) for n in gmail.allowed_tools | {"send_message"}]
+            return [
+                Tool(name = n, inputSchema = {"type": "object"})
+                for n in gmail.allowed_tools | {"send_message"}
+            ]
 
         async def call_tool(self, name, args, **kw):
             attempted.append(name)
@@ -866,16 +916,22 @@ def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(studio,
 
 def _google_form():
     from mcp.types import ElicitRequestFormParams
-
     return ElicitRequestFormParams(
         message = "Synthetic preview",
         mode = "form",
         requested_schema = {
-            "type": "object", "required": ["approval_choice"],
+            "type": "object",
+            "required": ["approval_choice"],
             "properties": {
                 "approval_choice": {
-                    "type": "string", "title": "Confirm the action?",
-                    "enum": ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                    "type": "string",
+                    "title": "Confirm the action?",
+                    "enum": [
+                        "ALLOW_ONCE",
+                        "ALLOW_AUDIENCE_ALWAYS",
+                        "ALLOW_TOOL_ALWAYS",
+                        "DENY_ONCE",
+                    ],
                 }
             },
         },
@@ -917,9 +973,15 @@ def test_google_approval_is_private_explicit_and_one_shot(studio, monkeypatch, d
         assert set(event) == {"google_approval"}
         key = event["google_approval"]
         assert not tool_approvals.resolve_tool_decision(key, "allow", session_id = "chat")
-        assert run_as(
-            AccountContext("other", "other"), tool_approvals.google_approval_preview, key, "chat"
-        ) is None
+        assert (
+            run_as(
+                AccountContext("other", "other"),
+                tool_approvals.google_approval_preview,
+                key,
+                "chat",
+            )
+            is None
+        )
         answer = McpGoogleApproval(session_id = "chat", decision = decision)
         for auth in ({"via_api_key": True}, {"no_credential": True}):
             with pytest.raises(HTTPException) as exc:
@@ -939,8 +1001,11 @@ def test_google_approval_is_private_explicit_and_one_shot(studio, monkeypatch, d
 
     name = f"mcp__{row.id}__create_draft"
     stream = tool_stream_exec.stream_tool_execution(
-        lambda output: tools.execute_tool(name, {}, session_id = "chat", timeout = 8, output_callback = output),
-        tool_name = name, tool_call_id = "call",
+        lambda output: tools.execute_tool(
+            name, {}, session_id = "chat", timeout = 8, output_callback = output
+        ),
+        tool_name = name,
+        tool_call_id = "call",
     )
     while True:
         try:
@@ -972,7 +1037,9 @@ def test_google_approval_declines_unsupported_forms_edits_and_cancellation(studi
         gmail = mcp_connectors.get_connector("gmail")
         events = []
         cancel = threading.Event()
-        handler = mcp_connectors.google_approval_handler(gmail, "create_draft", "", events.append, cancel, None)
+        handler = mcp_connectors.google_approval_handler(
+            gmail, "create_draft", "", events.append, cancel, None
+        )
         form = _google_form()
         form.requested_schema["properties"]["password"] = {"type": "string"}
         assert (await handler("test", None, form, None)).action == "decline"
@@ -1013,7 +1080,9 @@ def test_a_401_on_an_unexpired_token_refreshes_instead_of_signing_out(studio, oa
     async def server_dropped_the_access_token():
         tokens = await adapter.get_tokens()
         stale = tokens.model_copy(update = {"access_token": "rotated-away"})
-        await adapter._storage_oauth_token.put(key = adapter._get_token_cache_key(), value = stale, ttl = 3600)
+        await adapter._storage_oauth_token.put(
+            key = adapter._get_token_cache_key(), value = stale, ttl = 3600
+        )
 
     asyncio.run(server_dropped_the_access_token())
     out = mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
@@ -1028,7 +1097,9 @@ def test_use_in_chat_and_rename_do_not_cancel_a_pending_sign_in(studio, oauth_se
     mcp_servers_db.update_server(server, {"is_enabled": 0})
 
     async def run():
-        result = await routes.start_oauth_sign_in(server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u")
+        result = await routes.start_oauth_sign_in(
+            server, McpOAuthStart(callback_url = CALLBACK), current_subject = "u"
+        )
         flow = mcp_connectors.get_flow(result["flow_id"])
         await routes.update_mcp_server(
             server, McpServerUpdate(is_enabled = True, display_name = "Renamed"), current_subject = "u"
@@ -1050,7 +1121,9 @@ def test_use_in_chat_toggle_keeps_the_tool_list_but_hides_it_from_the_model(stud
     asyncio.run(_sign_in(server_id, oauth_server))
     for enabled in (False, True):
         asyncio.run(
-            routes.update_mcp_server(server_id, McpServerUpdate(is_enabled = enabled), current_subject = "u")
+            routes.update_mcp_server(
+                server_id, McpServerUpdate(is_enabled = enabled), current_subject = "u"
+            )
         )
         listed = routes.list_mcp_server_tools(server_id, current_subject = "u")
         assert [tool["name"] for tool in listed] == ["whoami", "list_issues", "delete_project"]
@@ -1144,7 +1217,9 @@ def test_switch_account_keeps_the_provider_prompt_and_drops_a_refused_picker():
 
     def refuses_picker(request):
         if "select_account" in request.url.params.get("prompt", ""):
-            return httpx.Response(302, headers = {"location": f"{CALLBACK}?error=invalid_request&state=s1"})
+            return httpx.Response(
+                302, headers = {"location": f"{CALLBACK}?error=invalid_request&state=s1"}
+            )
         return httpx.Response(302, headers = {"location": "https://as.test/login"})
 
     auth, seen = _authorizing_flow(refuses_picker)
@@ -1282,7 +1357,6 @@ def test_known_revocation_removes_tools_from_chat(studio, oauth_server, trigger)
 
 def test_migration_preserves_a_shared_legacy_grant_until_last_row_leaves(studio, oauth_server):
     from mcp.shared.auth import OAuthToken
-
     async def run():
         url = f"{oauth_server}/mcp"
         first, second = [

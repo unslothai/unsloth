@@ -130,7 +130,12 @@ def new_approval_id() -> str:
     return secrets.token_urlsafe(16)
 
 
-def begin_tool_decision(session_id, approval_id, *, google_preview = None) -> dict:
+def begin_tool_decision(
+    session_id,
+    approval_id,
+    *,
+    google_preview = None,
+) -> dict:
     """Register a pending decision slot and return it. Call this *before* yielding the ``tool_start`` event so the waiter always exists by the time the user's confirmation can arrive."""
     from utils.account_context import current_account_id
 
@@ -156,9 +161,11 @@ def google_approval_preview(approval_id, session_id):
     with _lock:
         slot = _pending.get(approval_id)
         if (
-            slot and slot["account_id"] == current_account_id()
+            slot
+            and slot["account_id"] == current_account_id()
             and slot["session"] == session_id
-            and not slot["event"].is_set() and slot["reason"] is None
+            and not slot["event"].is_set()
+            and slot["reason"] is None
         ):
             return slot.get("google_preview")
     return None
