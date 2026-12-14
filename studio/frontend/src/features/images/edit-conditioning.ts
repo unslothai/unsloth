@@ -163,9 +163,8 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
-/** Ideogram 4.6's edit size: Image 1 on the pipeline's 32 px reference grid (sides floored, area capped at
- *  4096 x 4096). The backend reads this size as "no size given", so the output comes back at Image 1's exact size,
- *  as the pipeline does by default. Mirrors diffusion_ideogram4_6.reference_snap_size. */
+/** Image 1's edit size on the pipeline's 32 px reference grid (area capped at 4096 x 4096), mirroring
+ *  diffusion_ideogram4_6.reference_snap_size. The backend reads it as "no size given". */
 export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));

@@ -571,8 +571,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     ],
   },
   {
-    // One 9.3B DiT that also edits from reference images. All three repos are gated (no unsloth mirror yet); -fp8
-    // widens to bf16 at load (or keeps its fp8 codes on a small host), -nf4 stays bitsandbytes 4-bit.
+    // No unsloth mirror yet. -fp8 widens to bf16 at load (or keeps fp8 codes on a small host); -nf4 is bitsandbytes 4-bit.
     canonicalId: "ideogram-ai/Ideogram-4.6-dev",
     displayName: "Ideogram 4.6",
     description: "Text-to-image and image editing",

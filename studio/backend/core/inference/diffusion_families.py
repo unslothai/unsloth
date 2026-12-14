@@ -438,10 +438,8 @@ _LUMINA2_BF16_WHEN_RESIDENT = (
 _HIDREAM_BF16_WHEN_RESIDENT = (
     "INT8 is barely faster than compiled bf16 on a card that holds bf16 and changes image detail"
 )
-# Ideogram 4.6 conditioning, embedding and final projections, dense for every transformer-quant scheme (the 53248-wide
-# text projection included). L4, 8 prompts, seed 1000, int8 against bf16: median LPIPS 0.032 -> 0.018, the chalkboard
-# lettering prompt 0.057 -> 0.019, at ~1% of the int8 speed (28.3 -> 28.6 s/image). The adaln_modulation Linears are
-# already dense through the generic "modulation" token.
+# Ideogram 4.6 conditioning, embedding and final projections stay dense under every transformer-quant scheme: about
+# halves int8 LPIPS (lettering most) for ~1% of its speed. adaln_modulation is already dense via "modulation".
 _IDEOGRAM46_QUANT_KEEP = (
     "llm_cond_proj",
     "input_proj",
