@@ -238,6 +238,7 @@ def test_studio_quitting_hands_an_open_claude_to_a_process_that_outlives_it(clie
     http.post("/claude-desktop/connect")
     calls["running"] = [4242]
     later = []
+    monkeypatch.setattr(route, "os", SimpleNamespace(name = "posix", getpid = os.getpid))
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30, force = False: pytest.fail("waited for Claude"))
     monkeypatch.setattr(desktop, "switch_back_later", later.append)
 
@@ -295,6 +296,7 @@ def test_studio_quitting_on_windows_forces_claude_closed_itself(client, monkeypa
 def test_a_forced_quit_on_windows_does_not_ask_first(monkeypatch, force):
     commands = []
     monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt"))
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
     monkeypatch.setattr(desktop, "pids", lambda: [] if commands else [4242])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
 
