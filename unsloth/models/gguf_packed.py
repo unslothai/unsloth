@@ -5830,10 +5830,14 @@ def is_gguf_packed_model(model):
     """Whether any Linear or expert stack of `model` (PEFT-wrapped or not) still holds GGUF blocks."""
     if not isinstance(model, nn.Module):
         return False
-    return bool(_merge_densified_bases(model)) or any(
-        isinstance(module, UnslothGGUFLinear)
-        or any(getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values())
-        for module in model.modules()
+    return (
+        bool(_merge_densified_bases(model))
+        or bool(_merge_densified_expert_params(model))
+        or any(
+            isinstance(module, UnslothGGUFLinear)
+            or any(getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values())
+            for module in model.modules()
+        )
     )
 
 
@@ -5908,6 +5912,24 @@ def _merge_densified_bases(model):
     return found
 
 
+def _merge_densified_expert_params(model):
+    """{(id(experts), name): GGUF expert stack} of the stacks a PEFT ParamWrapper merge (merge_adapter) replaced by
+    their dense base + delta while the wrapper is still there; the zoo merge keeps the packed stack beside it."""
+    found = {}
+    for module in model.modules():
+        stashed = module.__dict__.get("_unsloth_mxfp4_packed")
+        if not isinstance(stashed, dict) or not stashed:
+            continue
+        getter = getattr(module, "get_base_layer", None)
+        base = getter() if callable(getter) else module._modules.get("base_layer")
+        if base is None:
+            continue
+        for param_name, packed in stashed.items():
+            if getattr(packed, "packed_format", None) == "gguf":
+                found[(id(base), param_name)] = packed
+    return found
+
+
 def _unmerged_packed_weight(module, dtype = None):
     """The base weight of a Linear a PEFT merge densified in place, decoded from the GGUF blocks it kept: its dense
     `weight` holds the merged value (base + adapter delta)."""
@@ -5959,6 +5981,24 @@ def patch_peft_for_gguf_packed_linears():
 
         merge._unsloth_gguf_patched = unmerge._unsloth_gguf_patched = True
         LoraLinear.merge, LoraLinear.unmerge = merge, unmerge
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        BaseTuner = None
+    original_unload = getattr(BaseTuner, "_unload_and_optionally_merge", None)
+    if original_unload is not None and not getattr(original_unload, "_unsloth_gguf_patched", False):
+
+        @functools.wraps(original_unload)
+        def _unload_and_optionally_merge(self, *args, **kwargs):
+            model = original_unload(self, *args, **kwargs)
+            # Unloaded, a merge is permanent: the GGUF blocks kept for unmerge would stay pinned, and a later LoRA
+            # on this Linear would read them as its base (exports and unmerge would drop the merged weights).
+            for module in model.modules():
+                module.__dict__.pop(_GGUF_PACKED_STATE, None)
+            return model
+
+        _unload_and_optionally_merge._unsloth_gguf_patched = True
+        BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
 
     def refuse(original):
         @functools.wraps(original)
@@ -6106,6 +6146,7 @@ def _base_state_items_of(base, dtype, resident):
     tables = _frozen_tables(base, dtype)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
+    densified_experts = _merge_densified_expert_params(base)
     seen = set()
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
@@ -6141,6 +6182,9 @@ def _base_state_items_of(base, dtype, resident):
         elif leaf == "weight" and id(owner) in densified:
             # merge_adapter() densified this base in place: the merge adds the adapter itself, so write the base.
             value = _unmerged_packed_weight(owner, dtype)
+        elif (id(owner), leaf) in densified_experts:
+            # Likewise for an expert stack: the merge adds the expert adapter itself, so write the packed base.
+            value = densified_experts[(id(owner), leaf)].dequantize(dtype = dtype)
         elif getattr(tensor, "packed_format", None) == "gguf":
             value = tensor.dequantize(dtype = dtype)
         else:
