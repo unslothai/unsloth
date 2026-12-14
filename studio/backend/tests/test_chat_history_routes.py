@@ -1765,6 +1765,7 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     studio_db.reclaim_free_space()
     assert path.stat().st_size < before // 3
 
+
 def test_chat_preset_accepts_persona_avatar_and_display_name():
     from studio.backend.routes.chat_history import ChatPreset
 
