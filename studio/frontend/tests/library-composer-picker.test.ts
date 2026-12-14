@@ -82,11 +82,15 @@ function pickerHarness({
         sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 1 }] }),
       libraryItemFile: read,
       fileKind: () => "document",
+      KIND_ICONS: { document: "FileIcon" },
+      KIND_ICON_CLASS: {},
       LibraryFileTooLarge: class extends Error {},
     },
+    "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
+    "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@/lib/audio-utils": {},
     "@/lib/video-utils": {},
-    "@/i18n": { useT: () => (key: string) => key },
+    "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
   });
   return {
     mount(): Instance {
