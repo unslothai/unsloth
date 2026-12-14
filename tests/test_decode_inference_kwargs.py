@@ -66,7 +66,14 @@ def test_falcon_h1_decode_ignores_extra_generation_kwargs():
         called.append("attn")
         return torch.zeros(1, 1, 16), (torch.zeros(1, 2, 4, 8), torch.zeros(1, 2, 4, 8))
 
-    def stub_mlp(layer, X, temp_gate, temp_up, gate_multiplier = 1.0, down_multiplier = 1.0):
+    def stub_mlp(
+        layer,
+        X,
+        temp_gate,
+        temp_up,
+        gate_multiplier = 1.0,
+        down_multiplier = 1.0,
+    ):
         called.append("mlp")
         return torch.zeros_like(X)
 
