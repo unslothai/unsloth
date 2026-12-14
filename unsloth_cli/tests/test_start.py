@@ -8070,11 +8070,18 @@ def test_hermes_mounts_pastes_itself_reads_the_install(tmp_path, monkeypatch, mo
     launcher = checkout / ".hermes" / "bin" / "hermes"
     launcher.parent.mkdir(parents = True)
     launcher.write_text("", encoding = "utf-8")
-    monkeypatch.setattr(start, "_hermes_user_home", lambda configured = "": tmp_path / "none")
+    stale = tmp_path / "home"
+    (stale / "hermes-agent" / "terminal_backends").mkdir(parents = True)
+    (stale / "hermes-agent" / "terminal_backends" / "credential_files.py").write_text(
+        "_CACHE_DIRS = []\n" if mounted else '_CACHE_DIRS = [("pastes", "pastes")]\n',
+        encoding = "utf-8",
+    )
+    monkeypatch.setattr(start, "_hermes_user_home", lambda configured = "": stale)
     monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: str(launcher))
+    # The launched install wins over a stale default checkout.
     assert start._hermes_mounts_pastes_itself() is mounted
     monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: None)
-    assert start._hermes_mounts_pastes_itself() is False
+    assert start._hermes_mounts_pastes_itself() is not mounted
 
 
 def test_write_hermes_config_keeps_user_fields_on_the_provider(hermes_config):

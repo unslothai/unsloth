@@ -6994,10 +6994,9 @@ _HERMES_VOLUME_TARGET = re.compile(r"^.+:(/[^:]+?)/*(?::[^:]*)?$")
 
 def _hermes_mounts_pastes_itself() -> bool:
     # A second -v onto the same target fails container creation, so defer once Hermes mounts it.
-    roots = [_hermes_user_home() / "hermes-agent"]
     executable = shutil.which("hermes")
-    if executable:
-        roots += list(Path(executable).resolve().parents)[:3]
+    roots = list(Path(executable).resolve().parents)[:3] if executable else []
+    roots.append(_hermes_user_home() / "hermes-agent")
     for root in roots:
         try:
             source = (root / "terminal_backends" / "credential_files.py").read_text(
