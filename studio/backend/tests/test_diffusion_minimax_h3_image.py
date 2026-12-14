@@ -2244,7 +2244,6 @@ def test_explicit_dit_schemes_are_honored_or_refused(h3i, monkeypatch):
 
 @pytest.mark.parametrize("cap", [(9, 4), (9, 5)])
 def test_rocm_mi300_class_keeps_explicit_fp8(h3i, monkeypatch, cap):
-    """torchao's fp8 dynamic activation config supports MI300+ (gfx94x / gfx95x report 9.4 / 9.5): fp8 stays."""
     import torch
     import core._torchao_stub as stub
     from core.inference import diffusion_precision as dp
@@ -2362,8 +2361,7 @@ def test_the_request_ceiling_admits_every_family_side(h3i):
 
 @pytest.mark.parametrize("cap", [(11, 5), (12, 0), (11, 0), (10, 3)])
 def test_rocm_explicit_fp8_is_refused_and_downgraded(h3i, monkeypatch, cap):
-    """ROCm reports gfx versions through get_device_capability (e.g. 11.5 / 12.0 >= 8.9): explicit fp8 must still
-    be rejected by explicit_scheme_refusal and downgraded off fp8 by resolve_dit_scheme."""
+    """ROCm gfx versions show as capability 11.5 / 12.0 (>= 8.9): the ROCm check must refuse fp8 first."""
     import torch
     import core._torchao_stub as stub
     from core.inference import diffusion_precision as dp
@@ -2379,7 +2377,6 @@ def test_rocm_explicit_fp8_is_refused_and_downgraded(h3i, monkeypatch, cap):
     refusal = h3i.explicit_scheme_refusal("fp8", "cuda")
     assert refusal is not None and "rocm" in refusal.lower()
 
-    # NVIDIA sm89+ continues to accept explicit fp8 unchanged.
     monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
     assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)[0] == "fp8"
     assert h3i.explicit_scheme_refusal("fp8", "cuda") is None

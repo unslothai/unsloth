@@ -4515,7 +4515,7 @@ def _auto_scheme_by_fit(
 
 
 def _rocm_fp8_capable(dev: Any) -> bool:
-    """torchao's fp8 dynamic activation config runs on MI300-class ROCm cards (gfx94x / gfx95x report 9.4 / 9.5)."""
+    """MI300-class ROCm cards (gfx94x / gfx95x) report compute capability 9.4 / 9.5."""
     import torch
     try:
         return (9, 4) <= tuple(torch.cuda.get_device_capability(dev)) < (10, 0)
