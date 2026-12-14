@@ -310,3 +310,18 @@ test("resumed readers that keep failing back off instead of spinning", async () 
   const resumes = fetched.filter((f) => f.url.includes("/resume/")).length;
   assert.ok(resumes >= 2 && resumes <= 3, `resumes=${resumes}`);
 });
+
+test("giving up on recovery still ends the server's generation", async () => {
+  deletes.length = 0;
+  nextResponse = (url) => (url.includes("/resume/") ? sse("") : sse(FIRST));
+  await assert.rejects(drainResumable(), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+
+  deletes.length = 0;
+  nextResponse = (url) => {
+    if (url.includes("/resume/")) return new Response(null, { status: 404 });
+    throw new TypeError("Load failed");
+  };
+  await assert.rejects(drainResumable());
+  assert.deepEqual(deletes, [STREAM_ID]);
+});

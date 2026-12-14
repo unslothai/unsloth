@@ -2385,6 +2385,8 @@ export async function* streamChatCompletions(
         : null;
     if (!resumed) {
       signal.removeEventListener("abort", stopStream);
+      // Giving up must not leave a producer the POST may have started running unseen.
+      if (streamId && !signal.aborted) stopStream();
       throw error;
     }
     reader = resumed;
@@ -2433,10 +2435,11 @@ export async function* streamChatCompletions(
         if (!sawTerminalSignal && resumedAt !== received && (await reattach())) {
           continue;
         }
-        completed = true;
+        // Not completed: the finally stops a producer this tab is abandoning.
         if (!sawTerminalSignal) {
           throw new StreamInterruptedError();
         }
+        completed = true;
         lengthCheck.throwIfReasoningOnlyLength();
         break;
       }

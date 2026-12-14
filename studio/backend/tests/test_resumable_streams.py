@@ -228,3 +228,18 @@ def test_the_producer_owns_pre_start_cleanup_and_the_activity_hold():
     assert held == 1 and after == 0
     assert produced == []
     assert cleaned == [True]
+
+
+def test_finished_replies_expire_without_another_turn(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_KEEP_AFTER_DONE_S", 0.05)
+
+    async def run():
+        sid = _id("t")
+        assert resumable_streams.reserve(sid, OWNER)
+        _attach(sid, _reply(["data: a\n\n"], []))
+        await resumable_streams._STREAMS[sid].task
+        await asyncio.sleep(1.2)
+        return sid in resumable_streams._STREAMS, resumable_streams.resume(sid, OWNER, 0)
+
+    kept, resumed = asyncio.run(run())
+    assert not kept and resumed is None

@@ -47,6 +47,11 @@ class _Stream:
         self.done = True
         self.finished_at = time.monotonic()
         self.wake()
+        # An idle server gets no next reservation to sweep, so expire this one on a timer.
+        try:
+            asyncio.get_running_loop().call_later(_KEEP_AFTER_DONE_S + 1, _sweep)
+        except RuntimeError:
+            pass
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -163,6 +168,7 @@ def wrap(
 
 def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[AsyncIterator[bytes]]:
     """Also follows a reservation not yet producing, for a tab that lost the first response."""
+    _sweep()
     stream = _STREAMS.get(stream_id)
     if stream is None or stream.owner != owner or offset > len(stream.data):
         return None
