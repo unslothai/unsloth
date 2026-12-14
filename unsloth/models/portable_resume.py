@@ -1120,7 +1120,10 @@ def _adapt_torchao_adam(inner, saved):
     state = saved.get("state", {})
     groups = saved.get("param_groups", [])
     if not quantized and not (
-        isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+        (
+            isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or isinstance(inner, _adamw_4bit().AdamW4bit)
+        )
         and (
             any(
                 isinstance(entry, dict)
@@ -1147,6 +1150,18 @@ def _adapt_torchao_adam(inner, saved):
                 group[key] = _saved_hyper(live[key], group[key])
         for p, index in zip(live["params"], group["params"]):
             entry = state.get(index)
+            if quantized and entry and ("state1" in entry or _BNB_WRAPPED in entry):
+                # bitsandbytes Adam (wrapped blockwise codes, dense TP shards) or AdamW4bit's 8-bit
+                # embedding state: torchao reads only exp_avg / exp_avg_sq, decode them first.
+                entry = _normalize_entry(entry)
+                if entry is None or any(
+                    key not in entry or entry[key].shape != _local(p).shape
+                    for key in ("exp_avg", "exp_avg_sq")
+                ):
+                    raise RuntimeError(
+                        "Unsloth: the checkpoint's optimizer state has no two Adam moments of this "
+                        "parameter's shape for torchao's low-bit AdamW."
+                    )
             if not entry or "exp_avg" not in entry:
                 continue
             entry = state[index] = dict(entry)
@@ -1158,6 +1173,10 @@ def _adapt_torchao_adam(inner, saved):
                     entry[key] = _requantize(inner, key, value, _local(p))
                 else:
                     entry[key] = _dense(value)
+    if quantized and saved.get("dtensor"):
+        # TP wraps by (slot, key) after this conversion.
+        dtensor = [(i, _TORCH_ADAM_KEYS.get(k, k)) for i, k in saved["dtensor"]]
+        saved = dict(saved, dtensor = dtensor)
     return dict(saved, state = state, param_groups = groups)
 
 
@@ -1440,6 +1459,7 @@ def _remap_embedding_bits(
     state_dict,
     split_groups = None,
     numels = None,
+    portable = False,
 ):
     if numels is None:
         numels = inner._embedding_numels
@@ -1479,6 +1499,20 @@ def _remap_embedding_bits(
             if part:
                 parts.append((part, emb))
     plain = [(g, False) for g in plain]
+    if portable:
+        # A positional one-process save entering TP: name its slots in Trainer order (FP32
+        # embeddings trailing or not); the named loader maps shards, group options, scheduler.
+        split = any(g.get("optim_bits") == 32 for g in saved)
+        if split == (inner.embedding_bits == 32):
+            return state_dict
+        layout = parts if split else plain
+        if [(len(ps), emb) for ps, emb in layout] != signature(saved):
+            return state_dict
+        names = {id(p): n for n, p in trainer.model.named_parameters()}
+        groups = [
+            dict(g, param_names = [names[id(p)] for p in ps]) for g, (ps, _) in zip(saved, layout)
+        ]
+        return dict(state_dict, param_groups = groups)
     if split_groups is not None:
 
         def split(layout):
@@ -1555,7 +1589,7 @@ def _prepare_packed_adam(trainer, inner, saved):
     if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
         return saved
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
-    if not torch_adam and not _is_bnb_adam(inner):
+    if not torch_adam and not _is_bnb_adam(inner) and not _torchao_low_bit(inner):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
     if trainer is not None:
