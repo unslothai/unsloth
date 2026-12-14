@@ -85,10 +85,11 @@ def strips_forced() -> bool:
 
 # (major, minor) compute capabilities where every strip decode measured within A/A noise of the fused one or faster:
 # with the upsample written into the strip and its bias carried (``CARRY_CAPS``: FLUX.1 / SDXL / FLUX.2 decoders at
-# 1024 and 2048 px, 3.5-7.4% faster than the fused decode on T4, A100, L4 and RTX PRO 6000), else the older upsample
-# (``ALWAYS_CAPS``: A100 3% slower). Other cards (H100, B200) take strips only for decodes the fused path would not fit.
+# 1024 and 2048 px, 3.5-7.4% faster than the fused decode on T4, A100, L4, RTX PRO 6000 (sm_120) and Blackwell GB10
+# (sm_121)), else the older upsample (``ALWAYS_CAPS``: A100 3% slower). Other cards (H100, B200) take strips only for
+# decodes the fused path would not fit.
 ALWAYS_CAPS = frozenset({(7, 5), (8, 9)})
-CARRY_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0)})
+CARRY_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)})
 
 
 def strip_caps() -> frozenset:
@@ -616,7 +617,7 @@ def _up_rows(
 # 1.07-1.13x per decode. ``UNSLOTH_VAE_UPSAMPLE_FOLD``: ``0`` off, ``1`` on any device (CUDA, ROCm, MPS, CPU); unset:
 # the measured CUDA cards; other NVIDIA cards with a stored race verdict (applied from the next load); the measured ROCm archs (MPS transposed convs unmeasured).
 UPSAMPLE_FOLD_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD"
-_FOLD_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0)})
+_FOLD_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)})
 # gfx1151 (Radeon 8060S, MIOpen): FLUX.2 VAE whole-map strip decode, fold vs the 2x path, LPIPS 3e-5: Linux ROCm 7.13
 # 2.71 -> 2.56 s at 1024 px, 12.28 -> 11.41 s at 2048 px; Windows ROCm 7.14 2.86 -> 2.70 s, 12.74 -> 11.82 s.
 _FOLD_ROCM_ARCHS = frozenset({"gfx1151"})

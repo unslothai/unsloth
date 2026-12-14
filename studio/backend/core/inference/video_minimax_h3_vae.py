@@ -1538,10 +1538,17 @@ def _install_decode_scope(vae: Any, *, fp16_accum: bool) -> bool:
 
 
 # Skipping the search measured <= 1.4% slower here; a T4 / L4 still gain 17-19% / 2-8% from it, so they keep it.
-_AUDIO_VAE_NO_SEARCH_CAPABILITIES = frozenset({(8, 0), (10, 0), (12, 0)})
+# sm_121 (DGX Spark GB10) shares Blackwell sm_120's cuDNN Conv1d/2d kernels. ``UNSLOTH_H3_AUDIO_VAE_NO_SEARCH=0`` off.
+H3_AUDIO_VAE_NO_SEARCH_ENV = "UNSLOTH_H3_AUDIO_VAE_NO_SEARCH"
+_AUDIO_VAE_NO_SEARCH_CAPABILITIES = frozenset({(8, 0), (10, 0), (12, 0), (12, 1)})
 
 
 def _audio_vae_search_gains_nothing() -> bool:
+    raw = (os.environ.get(H3_AUDIO_VAE_NO_SEARCH_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if raw in ("1", "on", "true", "yes"):
+        return True
     try:
         import torch
         return tuple(torch.cuda.get_device_capability()) in _AUDIO_VAE_NO_SEARCH_CAPABILITIES
