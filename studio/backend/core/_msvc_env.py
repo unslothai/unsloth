@@ -242,8 +242,8 @@ def crt_headers_reachable() -> bool:
     if sys.platform == "win32" and _toolchain_fix_enabled():
         _drop_stray_vcinstalldir()
         # triton outside platlib (user site): its get_cc misses the TinyCC it ships and picks no compiler.
-        if not _triton_picks_a_compiler():
-            _switch_to_bundled_tcc()
+        if not _triton_picks_a_compiler() and _switch_to_bundled_tcc():
+            return True
     return _crt_headers_reachable() or _switch_to_bundled_tcc()
 
 

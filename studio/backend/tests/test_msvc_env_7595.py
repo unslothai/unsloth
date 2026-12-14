@@ -569,6 +569,14 @@ def test_clang_cl_without_headers_switches_to_bundled_tinycc(monkeypatch):
     assert os.environ["CC"] == r"C:\py\triton\runtime\tcc\tcc.exe"
 
 
+def test_a_tinycc_switch_before_the_header_probe_is_reported(monkeypatch):
+    _no_headers(monkeypatch, r"C:\py\triton\runtime\tcc\tcc.exe", builds = True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_msvc_env, "_triton_picks_a_compiler", lambda: False)
+    assert _msvc_env.crt_headers_reachable() is True
+    assert os.environ["CC"] == r"C:\py\triton\runtime\tcc\tcc.exe"
+
+
 def test_tinycc_that_cannot_build_the_driver_still_gates(monkeypatch):
     _no_headers(monkeypatch, r"C:\py\triton\runtime\tcc\tcc.exe", builds = False)
     assert _msvc_env.crt_headers_reachable() is False
