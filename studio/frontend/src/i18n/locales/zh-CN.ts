@@ -6992,9 +6992,9 @@ export const zhCN = {
       startChat: "接下来，选择一个模型下载并开始聊天。",
       tour: "带我看看",
       tourBody: "聊天功能的简短导览。",
-      pickModel: "选择模型",
-      pickModelBody: "浏览适合这台电脑的模型并下载一个。",
-      pickModelAction: "选择",
+      pickModel: "在这台电脑上运行模型",
+      pickModelBody: "下载适合你硬件的模型，立即开始对话，完全离线。",
+      pickModelAction: "选择模型",
       open: "开始聊天",
     },
     connect: {

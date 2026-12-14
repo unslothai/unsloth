@@ -50,17 +50,14 @@ export function ConnectAccounts() {
           {t("onboarding.connect.body")}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
         {ACCOUNTS.map((account) => {
           const provider = providers.find(
             (p) => (p.backendProviderType ?? p.providerType) === account.type,
           );
           const connected = isConnected(provider);
           return (
-            <div
-              key={account.type}
-              className="bg-muted/40 rounded-2xl px-4 py-3"
-            >
+            <div key={account.type}>
               <div className="flex items-center gap-3">
                 <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full">
                   <ApiProviderLogo

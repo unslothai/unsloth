@@ -7355,9 +7355,9 @@ export const sv = {
       startChat: "Välj nu en modell att ladda ned och börja chatta.",
       tour: "Visa mig runt",
       tourBody: "En kort guidad tur i chatten.",
-      pickModel: "Välj en modell",
-      pickModelBody: "Bläddra bland modeller som passar den här datorn och ladda ned en.",
-      pickModelAction: "Välj",
+      pickModel: "Kör en modell på den här datorn",
+      pickModelBody: "Ladda ned en som passar din hårdvara och börja chatta med den direkt, helt offline.",
+      pickModelAction: "Välj en modell",
       open: "Börja chatta",
     },
     connect: {

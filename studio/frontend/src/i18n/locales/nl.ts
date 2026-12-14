@@ -7572,9 +7572,9 @@ export const nl = {
       startChat: "Kies nu een model om te downloaden en begin met chatten.",
       tour: "Laat me rondkijken",
       tourBody: "Een korte rondleiding door Chat.",
-      pickModel: "Kies een model",
-      pickModelBody: "Bekijk modellen die bij deze computer passen en download er een.",
-      pickModelAction: "Kiezen",
+      pickModel: "Een model op deze computer draaien",
+      pickModelBody: "Download er een die bij je hardware past en begin meteen te chatten, volledig offline.",
+      pickModelAction: "Model kiezen",
       open: "Begin met chatten",
     },
     connect: {

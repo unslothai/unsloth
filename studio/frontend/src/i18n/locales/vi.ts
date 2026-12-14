@@ -7513,9 +7513,9 @@ export const vi = {
       startChat: "Tiếp theo, hãy chọn một mô hình để tải xuống và bắt đầu trò chuyện.",
       tour: "Hướng dẫn tôi",
       tourBody: "Một chuyến tham quan ngắn về Trò chuyện.",
-      pickModel: "Chọn mô hình",
-      pickModelBody: "Xem các mô hình phù hợp với máy tính này và tải xuống một mô hình.",
-      pickModelAction: "Chọn",
+      pickModel: "Chạy mô hình trên máy tính này",
+      pickModelBody: "Tải xuống mô hình phù hợp với phần cứng của bạn và bắt đầu trò chuyện ngay, hoàn toàn ngoại tuyến.",
+      pickModelAction: "Chọn mô hình",
       open: "Bắt đầu trò chuyện",
     },
     connect: {

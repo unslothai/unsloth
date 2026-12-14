@@ -7187,9 +7187,9 @@ export const es = {
       startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
       tour: "Enséñame cómo funciona",
       tourBody: "Un breve recorrido guiado por el chat.",
-      pickModel: "Elige un modelo",
-      pickModelBody: "Explora los modelos que funcionan en este ordenador y descarga uno.",
-      pickModelAction: "Elegir",
+      pickModel: "Ejecuta un modelo en este ordenador",
+      pickModelBody: "Descarga uno que se ajuste a tu hardware y empieza a chatear con él al momento, totalmente sin conexión.",
+      pickModelAction: "Elegir un modelo",
       open: "Empezar a chatear",
     },
     connect: {

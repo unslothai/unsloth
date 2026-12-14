@@ -7535,9 +7535,9 @@ export const cs = {
       startChat: "Teď si vyberte model ke stažení a začněte chatovat.",
       tour: "Provést mě",
       tourBody: "Krátká prohlídka chatu.",
-      pickModel: "Vyberte model",
-      pickModelBody: "Projděte modely vhodné pro tento počítač a jeden stáhněte.",
-      pickModelAction: "Vybrat",
+      pickModel: "Spusťte model na tomto počítači",
+      pickModelBody: "Stáhněte model, který se hodí k vašemu hardwaru, a hned s ním začněte chatovat, zcela offline.",
+      pickModelAction: "Vybrat model",
       open: "Začít chatovat",
     },
     connect: {

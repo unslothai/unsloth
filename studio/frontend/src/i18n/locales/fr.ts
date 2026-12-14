@@ -7201,9 +7201,9 @@ export const fr = {
       startChat: "Choisissez ensuite un modèle à télécharger et commencez à discuter.",
       tour: "Faites-moi visiter",
       tourBody: "Une courte visite guidée du chat.",
-      pickModel: "Choisir un modèle",
-      pickModelBody: "Parcourez les modèles adaptés à cet ordinateur et téléchargez-en un.",
-      pickModelAction: "Choisir",
+      pickModel: "Exécuter un modèle sur cet ordinateur",
+      pickModelBody: "Téléchargez-en un adapté à votre matériel et discutez avec lui tout de suite, entièrement hors ligne.",
+      pickModelAction: "Choisir un modèle",
       open: "Commencer à discuter",
     },
     connect: {

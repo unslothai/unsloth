@@ -7569,9 +7569,9 @@ export const pl = {
       startChat: "Teraz wybierz model do pobrania i zacznij czat.",
       tour: "Oprowadź mnie",
       tourBody: "Krótka wycieczka po czacie.",
-      pickModel: "Wybierz model",
-      pickModelBody: "Przejrzyj modele pasujące do tego komputera i pobierz jeden.",
-      pickModelAction: "Wybierz",
+      pickModel: "Uruchom model na tym komputerze",
+      pickModelBody: "Pobierz model dopasowany do Twojego sprzętu i od razu zacznij z nim rozmawiać, całkowicie offline.",
+      pickModelAction: "Wybierz model",
       open: "Zacznij czat",
     },
     connect: {

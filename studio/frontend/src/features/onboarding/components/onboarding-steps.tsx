@@ -407,8 +407,8 @@ export function DoneStep({
         <AcceleratorRow summary={device} />
       </div>
       {/* The step's main next move, so it reads as a card rather than one more row. */}
-      <div className="border-control-accent/40 bg-control-accent/10 mt-6 flex items-center gap-4 rounded-2xl border px-5 py-4">
-        <span className="bg-control-accent text-control-accent-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
+      <div className="border-border bg-muted/40 mt-6 flex items-center gap-4 rounded-2xl border px-5 py-4">
+        <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
           <HugeiconsIcon
             icon={DashboardCircleIcon}
             className="size-5"
@@ -424,7 +424,8 @@ export function DoneStep({
           </div>
         </div>
         <Button
-          className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 h-9 shrink-0 rounded-full px-4 text-sm font-semibold"
+          variant="dark"
+          className="h-9 shrink-0 rounded-full px-4 text-sm font-semibold"
           onClick={onPickModel}
         >
           {t("onboarding.done.pickModelAction")}

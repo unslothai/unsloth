@@ -7190,9 +7190,9 @@ export const de = {
       startChat: "Wähle als Nächstes ein Modell zum Herunterladen und leg los.",
       tour: "Zeig mir alles",
       tourBody: "Eine kurze Tour durch den Chat.",
-      pickModel: "Modell auswählen",
-      pickModelBody: "Modelle ansehen, die zu diesem Computer passen, und eines herunterladen.",
-      pickModelAction: "Auswählen",
+      pickModel: "Ein Modell auf diesem Computer ausführen",
+      pickModelBody: "Lade eines herunter, das zu deiner Hardware passt, und chatte sofort damit, komplett offline.",
+      pickModelAction: "Modell auswählen",
       open: "Chat starten",
     },
     connect: {

@@ -6934,9 +6934,9 @@ export const en = {
       startChat: "Next, pick a model to download and start chatting.",
       tour: "Show me around",
       tourBody: "A short guided tour of Chat.",
-      pickModel: "Pick a model",
-      pickModelBody: "Browse models that fit this computer and download one.",
-      pickModelAction: "Choose",
+      pickModel: "Run a model on this computer",
+      pickModelBody: "Download one that fits your hardware and start chatting with it right away, fully offline.",
+      pickModelAction: "Choose a model",
       open: "Start chatting",
     },
     connect: {
