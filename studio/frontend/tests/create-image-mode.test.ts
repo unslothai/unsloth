@@ -477,5 +477,7 @@ test("the download dialog links the model's Hub page and its Cancel has no borde
     dialog,
     /to: "\/hub",\s+search: \{\s+tab: "discover",\s+kind: "models",\s+model: pending\.repoId,/,
   );
-  assert.match(dialog, /<AlertDialogCancel className="border-0 shadow-none">/);
+  assert.match(dialog, /<DialogClose className="px-3 text-sm/);
+  // A standard dialog: closes on a click outside, like the app's other dialogs.
+  assert.match(dialog, /from "@\/components\/ui\/dialog"/);
 });

@@ -2,15 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -184,20 +183,20 @@ function DownloadsInner() {
   };
 
   return (
-    <AlertDialog
+    <Dialog
       open={pending !== null && needsAnswer}
       onOpenChange={(open) => {
         if (!open) setPending(null);
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle className="break-words">
+      <DialogContent showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle className="break-words">
             {plan.status === "ready" && entries.length === 0 && !refusal
               ? `Load ${title}?`
               : `Download ${title}?`}
-          </AlertDialogTitle>
-          <AlertDialogDescription className="break-words">
+          </DialogTitle>
+          <DialogDescription className="break-words">
             {plan.status === "loading"
               ? "Checking the download…"
               : plan.status === "error"
@@ -207,9 +206,9 @@ function DownloadsInner() {
                   : entries.length === 0
                     ? "Already on this device."
                     : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. It loads once downloaded.`}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
           {/* The model's Hub page, where its files, card and quantizations are; the dialog closes. */}
           <Button
             type="button"
@@ -238,10 +237,12 @@ function DownloadsInner() {
             />
             View model details
           </Button>
-          <AlertDialogCancel className="border-0 shadow-none">
+          {/* Plain text: a second filled button would compete with Download. */}
+          <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
             Cancel
-          </AlertDialogCancel>
-          <AlertDialogAction
+          </DialogClose>
+          <Button
+            variant="dark"
             disabled={plan.status !== "ready" || refusal !== null}
             onClick={(event) => {
               event.preventDefault();
@@ -251,9 +252,9 @@ function DownloadsInner() {
             {plan.status === "ready" && entries.length === 0
               ? "Load"
               : `Download${bytes > 0 ? ` ${formatBytes(bytes)}` : ""}`}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
