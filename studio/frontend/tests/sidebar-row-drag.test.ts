@@ -44,7 +44,7 @@ function plannedDrop(
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
 const HOOK = await readSrcAsync("features/chat/hooks/use-sidebar-drag.ts");
-const EN = await readSrcAsync("i18n/en/startup.ts");
+const EN = await readSrcAsync("i18n/locales/en.ts");
 const CSS = await readSrcAsync("index.css");
 
 // Two folders, "work" pinned and "home" not; c1,c2 in work, c3 in home, r1,r2 in Recents,

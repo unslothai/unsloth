@@ -255,8 +255,8 @@ def _frontend_text(*rel: str) -> str:
 
 
 def _frontend_copy_text() -> str:
-    """Where the sidebar's user-visible strings live: the locales, the English parts, the component."""
-    return _frontend_text("i18n/locales", "i18n/en", "components/app-sidebar.tsx")
+    """Where the sidebar's user-visible strings live: the locales, and the component itself."""
+    return _frontend_text("i18n/locales", "components/app-sidebar.tsx")
 
 
 def _frontend_src_text() -> str:

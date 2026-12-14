@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 const source = readSrc("features/settings/tabs/voice-tab.tsx");
-const en = readSrc("i18n/en/startup.ts");
+const en = readSrc("i18n/locales/en.ts");
 const audioSource = readAudioWorkspaceSource();
 
 test("the studio TTS row offers the Audio page it tells the user to use", () => {

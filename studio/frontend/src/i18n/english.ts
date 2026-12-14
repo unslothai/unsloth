@@ -18,7 +18,7 @@ export function mergeMessageTrees<A extends MessageTree, B extends MessageTree>(
 ): A & B {
   const out: MutableTree = { ...base };
   for (const [key, value] of Object.entries(extra)) {
-    const previous = out[key];
+    const previous = Object.hasOwn(out, key) ? out[key] : undefined;
     const at = path ? `${path}.${key}` : key;
     if (previous === undefined) {
       out[key] = value;
@@ -42,6 +42,6 @@ export function addEnglishMessages(part: MessageTree): void {
   if (added.has(part)) {
     return;
   }
-  added.add(part);
   current = mergeMessageTrees(current, part);
+  added.add(part);
 }

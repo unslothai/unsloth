@@ -31,10 +31,10 @@ import {
   useSidebarOrganizationStore,
 } from "../src/features/chat/stores/sidebar-organization-store.ts";
 import { applySidebarLayout, sidebarLayout } from "../src/features/chat/sidebar-layout.ts";
-import { readLocaleSrc, readSrcAsync } from "./helpers/kit.ts";
+import { readSrcAsync } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
-const EN = await readSrcAsync("i18n/en/startup.ts");
+const EN = await readSrcAsync("i18n/locales/en.ts");
 
 function plannedDrop(outcome: SidebarDropOutcome): SidebarDropPlan {
   assert.ok(
@@ -988,7 +988,7 @@ test("a row's section menu offers Remove from section only when it is in one", a
   );
   assert.match(APP_SIDEBAR, /anyFiled: ids\.some\(\(id\) => !pinned\.has\(id\) && Boolean\(assignments\[id\]\)\),/);
   for (const locale of ["en", "de", "ja"]) {
-    const source = readLocaleSrc(locale);
+    const source = await readSrcAsync(`i18n/locales/${locale}.ts`);
     assert.match(source, /removeFromSection: "/, locale);
     assert.doesNotMatch(source, /noSection:/, locale);
   }

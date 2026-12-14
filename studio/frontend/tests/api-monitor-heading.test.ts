@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readLocaleSrc, readSrc } from "./helpers/kit.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 test("the API tab's monitor card gets its own heading row", () => {
   const src = readSrc("features/settings/components/monitor-link.tsx");
@@ -17,6 +17,6 @@ test("the API tab's monitor card gets its own heading row", () => {
 
 test("every locale has the heading's description", () => {
   for (const locale of ["ar", "de", "en", "es", "fr", "he", "hi", "it", "ja", "ko", "pt-br", "ru", "sv", "zh-CN"]) {
-    assert.match(readLocaleSrc(locale), /\n\s+apiTitle: "[^"]+",\n\s+apiDescription: "[^"]+",/, locale);
+    assert.match(readSrc(`i18n/locales/${locale}.ts`), /\n\s+apiTitle: "[^"]+",\n\s+apiDescription: "[^"]+",/, locale);
   }
 });

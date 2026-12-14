@@ -21,7 +21,7 @@ REASONING_TSX = REPO / "studio/frontend/src/components/assistant-ui/reasoning.ts
 ADAPTER_TS = REPO / "studio/frontend/src/features/chat/api/chat-adapter.ts"
 CHAT_PREFS_TS = REPO / "studio/frontend/src/features/chat/stores/chat-preferences-store.ts"
 CHAT_TAB_TSX = REPO / "studio/frontend/src/features/settings/tabs/chat-tab.tsx"
-EN_LOCALE_TS = REPO / "studio/frontend/src/i18n/en/startup.ts"
+EN_LOCALE_TS = REPO / "studio/frontend/src/i18n/locales/en.ts"
 
 
 # Distinct from None (no className): an unreadable className must not quietly pass.

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 
-import { readLocaleSrc, readSrc } from "./helpers/kit.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const slotHook = readSrc("features/audio/hooks/use-audio-model-slot.ts");
 const chatAdapter = readSrc("features/chat/api/chat-adapter.ts");
@@ -16,7 +16,7 @@ const audioPage = readSrc("features/audio/audio-page.tsx");
 const audioApi = readSrc("features/audio/api.ts");
 const chatRuntime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
 const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
-const en = readSrc("i18n/en/startup.ts");
+const en = readSrc("i18n/locales/en.ts");
 
 test("a speech load from Audio keeps the chat model loaded", () => {
   // Without it, When they fit replaced the chat model and Always refused the load.
@@ -161,7 +161,7 @@ test("read-aloud and memory copy is clear in every language", () => {
   );
   const dir = new URL("../src/i18n/locales/", import.meta.url);
   for (const file of readdirSync(dir)) {
-    const locale = readLocaleSrc(file);
+    const locale = readSrc(`i18n/locales/${file}`);
     assert.doesNotMatch(
       locale,
       /replaces the chat model|load one in Speak/i,

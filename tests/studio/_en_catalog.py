@@ -11,12 +11,15 @@ import re
 import string
 from pathlib import Path
 
-_EN_DIR = Path(__file__).resolve().parents[2] / "studio" / "frontend" / "src" / "i18n" / "en"
-
-# The English catalog is split into the startup part and the part that loads with lazy surfaces
-# (src/i18n/README.md); a key lives in exactly one of them.
-EN_CATALOG_PARTS = (_EN_DIR / "startup.ts", _EN_DIR / "surfaces.ts")
-EN_LOCALE_TS = EN_CATALOG_PARTS[0]
+EN_LOCALE_TS = (
+    Path(__file__).resolve().parents[2]
+    / "studio"
+    / "frontend"
+    / "src"
+    / "i18n"
+    / "locales"
+    / "en.ts"
+)
 
 _QUOTED = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
 
@@ -146,8 +149,8 @@ def _flatten(source: str) -> dict[str, str]:
 
 
 def en_source() -> str:
-    """Source text of the whole English catalog, for checks that read text rather than one key."""
-    return "\n".join(part.read_text(encoding = "utf-8") for part in EN_CATALOG_PARTS)
+    """Source text of the English catalog, for checks that read text rather than one key."""
+    return EN_LOCALE_TS.read_text(encoding = "utf-8")
 
 
 @functools.lru_cache(maxsize = None)
@@ -155,15 +158,9 @@ def _catalog(path: str) -> dict[str, str]:
     return _flatten(Path(path).read_text(encoding = "utf-8"))
 
 
-def en_string(key: str, catalog: Path | None = None) -> str:
+def en_string(key: str, catalog: Path = EN_LOCALE_TS) -> str:
     """Returns English for a dotted key; a missing key raises, as an empty string matches any locator."""
-    if catalog is None:
-        strings: dict[str, str] = {}
-        for part in EN_CATALOG_PARTS:
-            strings.update(_catalog(str(part)))
-        catalog = _EN_DIR
-    else:
-        strings = _catalog(str(catalog))
+    strings = _catalog(str(catalog))
     if key not in strings:
         raise KeyError(f"the en catalog no longer defines {key!r} ({catalog})")
     value = strings[key]

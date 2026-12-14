@@ -166,7 +166,7 @@ def test_the_emitted_pair_stays_recorded_for_the_whole_load():
     # strip its --kv-resident pair, so the record is set once and never cleared within a load.
     import ast
 
-    tree = ast.parse(Path(lc.__file__).read_text())
+    tree = ast.parse(Path(lc.__file__).read_text(encoding = "utf-8"))
     assigned = [
         node.value
         for node in ast.walk(tree)

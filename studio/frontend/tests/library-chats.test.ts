@@ -609,7 +609,7 @@ test("Edit and Pin read the same, with the sidebar's icon, in the project menus"
   assert.doesNotMatch(menu, /Edit project|Pin project|Edit03Icon/);
   const items = readSrc("features/library/chats/chats-items.tsx");
   assert.match(items, /icon=\{Settings01Icon\}\s*label=\{t\("library\.chats\.menu\.edit"\)\}/);
-  assert.match(readSrc("i18n/en/startup.ts"), /\n        edit: "Edit",/);
+  assert.match(readSrc("i18n/locales/en.ts"), /\n        edit: "Edit",/);
 });
 
 test("Import chats sits in the project and section menus", () => {
@@ -675,7 +675,7 @@ test("a chat card's location has its project or section icon; menus leave out Vi
     assert.doesNotMatch(readSrc(file), /viewChats/, file);
   }
   assert.doesNotMatch(readSrc("features/chat/components/project-menu-items.tsx"), /onView/);
-  assert.doesNotMatch(readSrc("i18n/en/startup.ts"), /viewChats/);
+  assert.doesNotMatch(readSrc("i18n/locales/en.ts"), /viewChats/);
 });
 
 test("the Chats library draws every project with the closed project folder", () => {

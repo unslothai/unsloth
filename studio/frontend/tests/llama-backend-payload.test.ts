@@ -206,7 +206,7 @@ test("the picker renders greyed options disabled with the reason in the label", 
   assert.match(source, /disabled=\{\s*unavailableKey !== null/);
   assert.match(source, /settings\.resources\.llamaBackend\.unavailableOption/);
   assert.match(source, /llama-backend-hint-\$\{option\.backend\}/);
-  const en = await readFile(new URL("../src/i18n/en/startup.ts", import.meta.url), "utf8");
+  const en = await readFile(new URL("../src/i18n/locales/en.ts", import.meta.url), "utf8");
   assert.doesNotMatch(en, /Only backends with a build for this machine are listed/);
   for (const key of ["rocmNotInstalled", "rocmNoAccess", "otherRelease", "checkFailed", "noBuild"]) {
     assert.match(en, new RegExp(`${key}: "`));

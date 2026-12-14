@@ -110,7 +110,7 @@ test("an export that carried a DSpark drafter is reported", () => {
 });
 
 test("every locale names the DSpark picker", () => {
-  const en = readSrc("i18n/en/startup.ts");
+  const en = readSrc("i18n/locales/en.ts");
   for (const key of [
     "drafterDspark",
     "drafterStrategy",

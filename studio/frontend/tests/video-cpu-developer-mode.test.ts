@@ -57,7 +57,7 @@ test("the sidebar waives only the plain no-GPU hint, and only when opted in", ()
 });
 
 test("the confirm dialog carries the issue's warning text verbatim", () => {
-  const en = readSrc("i18n/en/startup.ts");
+  const en = readSrc("i18n/locales/en.ts");
   assert.ok(
     en.includes(
       "CPU video generation may take hours, consume large amounts of RAM, and may freeze your system. Continue at your own risk.",

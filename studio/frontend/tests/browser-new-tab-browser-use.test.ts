@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readLocaleSrc, readSrc } from "./helpers/kit.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const PAGE = readSrc("features/browser/new-tab-page.tsx");
 
@@ -30,7 +30,7 @@ test("the switch sits under the leading section, outside both show settings", ()
 test("every locale has the switch's strings", () => {
   for (const locale of ["ar", "de", "en", "es", "fr", "he", "hi", "it", "ja", "ko", "pt-br", "ru", "sv", "zh-CN"]) {
     assert.match(
-      readLocaleSrc(locale),
+      readSrc(`i18n/locales/${locale}.ts`),
       /\n {4}browserUse: \{\n {6}label: "[^"]+",\n {6}description: "[^"]+",\n {6}unavailable: "[^"]+",\n {4}\},/,
       locale,
     );

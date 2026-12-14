@@ -16,7 +16,6 @@ import {
   detailsFor,
 } from "../src/features/settings/components/coding-agent-list.ts";
 import { en } from "../src/i18n/locales/en.ts";
-import { readLocaleSrc } from "./helpers/kit.ts";
 
 const TAB = readFileSync(
   fileURLToPath(
@@ -266,7 +265,7 @@ test("every locale lists Pi among the --as-subagent agents", async () => {
   const { readdirSync } = await import("node:fs");
   const dir = fileURLToPath(new URL("../src/i18n/locales/", import.meta.url));
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts"))) {
-    const source = readLocaleSrc(file);
+    const source = readFileSync(`${dir}${file}`, "utf8");
     const at = source.indexOf("asSubagent:");
     assert.ok(at !== -1, file);
     assert.match(source.slice(at, at + 400), /OpenCode[^"]*Pi/, file);

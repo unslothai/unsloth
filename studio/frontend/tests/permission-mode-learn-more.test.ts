@@ -132,7 +132,7 @@ const DICTATION = await readFile(
   new URL("../src/features/chat/bypass-permissions-menu-item.tsx", import.meta.url),
   "utf8",
 );
-const EN = await readFile(new URL("../src/i18n/en/startup.ts", import.meta.url), "utf8");
+const EN = await readFile(new URL("../src/i18n/locales/en.ts", import.meta.url), "utf8");
 
 test("the dictation submenu has the heading and the Sandbox picker too", () => {
   assert.match(DICTATION, /<PermissionMenuLabel sandboxControls \/>\s*<PermissionModeMenuItems/);
