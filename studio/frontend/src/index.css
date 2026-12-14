@@ -4197,19 +4197,15 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu.sidebar-row-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) {
 		border-radius: 9999px;
 	}
-	/* A tight contact shadow plus a wider falloff, so the submenu lifts clearly off the panel. */
+	/* A faint 1px rim marks the submenu's edge; the shadow stays soft. */
 	.unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
-		box-shadow:
-			0 1px 2px rgb(0 0 0 / 0.05),
-			0 8px 24px -6px rgb(0 0 0 / 0.14) !important;
+		border: 1px solid rgb(0 0 0 / 0.07) !important;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
 		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
 		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
-		/* The panel's colour taken darker: a tight contact shadow plus a wider, deeper falloff. */
-		box-shadow:
-			0 1px 4px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 70%, black),
-			0 8px 24px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 65%, black) !important;
+		border-color: rgb(255 255 255 / 0.07) !important;
+		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
