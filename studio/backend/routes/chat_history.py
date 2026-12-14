@@ -2831,13 +2831,13 @@ async def get_memory_context(
     window = None
     if provider_type or provider_id:
         from routes.inference import connection_memory_window
-        window = await asyncio.to_thread(
+        window = await run_in_threadpool(
             connection_memory_window, provider_type, provider_id, model
         )
         if window is None and provider_id and model:
             from routes.providers import chat_served_window
             window = await chat_served_window(provider_id, model, thread_id, request)
     requested = context_length or window or 4096
-    return await asyncio.to_thread(
+    return await run_in_threadpool(
         context, thread_id, min(requested, window) if window else requested
     )

@@ -443,6 +443,9 @@ def test_connection_memory_is_sized_without_a_request_window(
 _LLAMA_CPP = {
     "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 32768}}]}
 }
+_LLAMA_CPP_8K = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 8192}}]}
+}
 _VLLM = {"/v1/models": {"data": [{"id": "m", "owned_by": "vllm", "max_model_len": 32768}]}}
 _LM_STUDIO = {
     "/v1/models": {"data": [{"id": "m", "owned_by": "organization_owner"}]},
@@ -455,20 +458,21 @@ _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
 
 
 @pytest.mark.parametrize(
-    "provider_type, routes, auto_compact, expected_window",
+    "provider_type, routes, auto_compact, expected_window, threshold",
     [
-        ("llama_cpp", _LLAMA_CPP, False, 32768),
-        ("llama_cpp", _LLAMA_CPP, True, 24576),
-        ("vllm", _VLLM, False, 32768),
-        ("custom", _LM_STUDIO, False, 32768),
-        ("ollama", _OLLAMA, True, 24576),
-        ("llama_cpp", _SILENT, False, 4096),
-        ("custom", _SILENT, False, 4096),
-        ("unsloth_studio", _SILENT, False, 4096),
+        ("llama_cpp", _LLAMA_CPP, False, 32768, None),
+        ("llama_cpp", _LLAMA_CPP, True, 24576, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 8192, 8192),
+        ("vllm", _VLLM, False, 32768, None),
+        ("custom", _LM_STUDIO, False, 32768, None),
+        ("ollama", _OLLAMA, True, 24576, None),
+        ("llama_cpp", _SILENT, False, 4096, None),
+        ("custom", _SILENT, False, 4096, None),
+        ("unsloth_studio", _SILENT, False, 4096, None),
     ],
 )
 def test_self_hosted_connection_memory_follows_the_served_window(
-    db, monkeypatch, provider_type, routes, auto_compact, expected_window
+    db, monkeypatch, provider_type, routes, auto_compact, expected_window, threshold
 ):
     import json
     import threading
@@ -541,6 +545,7 @@ def test_self_hosted_connection_memory_follows_the_served_window(
         provider_base_url = base_url,
         messages = [{"role": "user", "content": "What do you remember about me?"}],
         **({"context_overflow": "truncate_oldest"} if auto_compact else {}),
+        **({"compaction_threshold": threshold} if threshold else {}),
     )
 
     async def receive():
@@ -589,6 +594,40 @@ def test_self_hosted_connection_memory_follows_the_served_window(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_memory_preview_reads_the_connection_and_key_under_one_guard(monkeypatch):
+    from routes import inference as inf
+    from routes import providers
+
+    store = {"conn": dict(id = "conn", provider_type = "llama_cpp", base_url = "http://old/v1")}
+    keys = {"conn": "old-key"}
+    seen = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        async def served_context_window(self, model):
+            return 8192
+
+    monkeypatch.setattr(providers.providers_db, "get_provider", lambda _id: dict(store[_id]))
+    monkeypatch.setattr(providers.credential_secrets, "get_provider_api_key", keys.get)
+    monkeypatch.setattr(providers, "ExternalProviderClient", Client)
+    monkeypatch.setattr(inf, "_request_may_use_saved_provider_key", lambda _request: True)
+
+    async def run():
+        guard = providers.provider_config_guard("conn")
+        async with guard:
+            preview = asyncio.create_task(providers.chat_served_window("conn", "m", "chat", None))
+            while not guard._waiters:
+                await asyncio.sleep(0)
+            store["conn"]["base_url"] = "http://new/v1"
+            keys["conn"] = "new-key"
+        return await preview
+
+    assert asyncio.run(run()) == 8192
+    assert (seen["base_url"], seen["api_key"]) == ("http://new/v1", "new-key")
 
 
 def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db):

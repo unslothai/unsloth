@@ -33922,7 +33922,11 @@ async def _proxy_to_external_provider(
     if size_memory:
         # The served window and auto-compact trigger compaction below uses.
         memory_window = await client.served_context_window(model)
-        if memory_window and payload.context_overflow == "truncate_oldest":
+        if (
+            memory_window
+            and payload.context_overflow == "truncate_oldest"
+            and (provider_type == "ollama" or not payload.compaction_threshold)
+        ):
             memory_window = min(
                 _EXTERNAL_COMPACTION_THRESHOLD_MAX, int(memory_window * _compaction_share(payload))
             )
@@ -36409,10 +36413,15 @@ async def produce_openai_chat_completions(
             payload.provider_id,
             payload.external_model or payload.model,
         )
-        if memory_window:
+        from core.chat_memory import thread_context
+
+        size_memory = not memory_window and bool(
+            await asyncio.to_thread(thread_context, payload.thread_id)
+        )
+        if not size_memory:
             apply_to_request(payload, memory_window)
         return await _proxy_to_external_provider(
-            payload, request, current_subject, size_memory = not memory_window
+            payload, request, current_subject, size_memory = size_memory
         )
 
     _mcp_image = await _request_mcp_image(payload, _ui_events)
