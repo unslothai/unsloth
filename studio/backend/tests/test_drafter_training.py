@@ -638,10 +638,12 @@ def test_drafter_gguf_names_preserve_version_dots_and_strip_shards():
     from utils.models.drafters.common import _drafter_matches_weight
 
     assert (
-        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "dspark-Qwen3.5-9B-F16.gguf"
+        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"])
+        == "dspark-Qwen3.5-9B-F16.gguf"
     )
     assert (
-        drafter_export.eagle3_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "eagle3-Qwen3.5-9B-F16.gguf"
+        drafter_export.eagle3_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"])
+        == "eagle3-Qwen3.5-9B-F16.gguf"
     )
     assert (
         drafter_export.dspark_gguf_name(["Llama-3.2-3B-Instruct-Q4_K_M.gguf"])
@@ -658,6 +660,22 @@ def test_drafter_gguf_names_preserve_version_dots_and_strip_shards():
     assert (
         drafter_export.dspark_gguf_name(["Qwen3.8-27B-NVFP4-MTP-HIGH-Q4_K_M.gguf"])
         == "dspark-Qwen3.8-27B-NVFP4-MTP-HIGH-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["model.v1.2-00001-of-00003.gguf"])
+        == "dspark-model.v1.2-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.GGUF"])
+        == "dspark-Qwen3.5-9B-F16.gguf"
+    )
+    assert (
+        drafter_export.eagle3_gguf_name(["my-run-Q8_0.gguf"])
+        == "eagle3-my-run-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["MyVLM.F16-mmproj.gguf", "MyVLM.Q4_K_M.gguf"])
+        == "dspark-MyVLM-F16.gguf"
     )
 
     qwen_name = drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"])

@@ -218,18 +218,28 @@ def package_merged(
 def _gguf_model_stem(ggufs: list[str]) -> str:
     if not ggufs:
         return "model"
-    stem = re.sub(r"\.gguf$", "", os.path.basename(ggufs[0]), flags = re.IGNORECASE)
-    stem = re.sub(r"-\d{3,}-of-\d{3,}$", "", stem, flags = re.IGNORECASE)
+    first = ggufs[0]
     try:
-        from utils.gguf_names import GGUF_QUANT_RE
-        stem = re.sub(
-            rf"[.-](?:{GGUF_QUANT_RE.pattern})(?:-\d+(?:\.\d+)?bpw)?$",
-            "",
-            stem,
-            flags = re.IGNORECASE,
+        from utils.gguf_names import GGUF_QUANT_RE, is_mmproj_filename
+
+        first = next(
+            (g for g in ggufs if not is_mmproj_filename(os.path.basename(g))),
+            ggufs[0],
         )
-    except Exception:
-        pass
+    except ImportError:
+        GGUF_QUANT_RE = None
+    stem = re.sub(r"\.gguf$", "", os.path.basename(first), flags = re.IGNORECASE)
+    stem = re.sub(r"-\d{3,}-of-\d{3,}$", "", stem, flags = re.IGNORECASE)
+    if GGUF_QUANT_RE is not None:
+        try:
+            stem = re.sub(
+                rf"[.-](?:{GGUF_QUANT_RE.pattern})(?:-\d+(?:\.\d+)?bpw)?$",
+                "",
+                stem,
+                flags = re.IGNORECASE,
+            )
+        except re.error as exc:
+            logger.warning("drafter_export: could not strip GGUF quant from %s: %s", first, exc)
     return stem or "model"
 
 
