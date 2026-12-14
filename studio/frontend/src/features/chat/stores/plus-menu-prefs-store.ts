@@ -20,7 +20,8 @@ export type PlusMenuItemId =
   | "compareChat"
   | "exportChat"
   | "projects"
-  | "characters";
+  | "characters"
+  | "assistants";
 
 // Default order; Settings > Chat lets the user reorder it.
 export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
@@ -36,6 +37,7 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "compareChat",
   "projects",
   "characters",
+  "assistants",
   "exportChat",
 ];
 
@@ -53,6 +55,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   compareChat: false,
   exportChat: false,
   characters: false,
+  assistants: false,
 };
 
 export function plusMenuAtDefaults(

@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { en } from "../src/i18n/locales/en.ts";
+import { enText } from "./helpers/en-text.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PAGE = readFileSync(
@@ -25,19 +27,19 @@ function bodyOf(name: string): string {
 }
 
 test("the save status covers every Remember state and is always rendered", () => {
-  for (const label of [
-    "Saved for this model",
-    "Unsaved changes",
-    "Saved settings will be forgotten",
-    "Using the default settings",
+  for (const [key, label] of [
+    ["savedForModel", "Saved for this model"],
+    ["unsaved", "Unsaved changes"],
+    ["willForget", "Saved settings will be forgotten"],
+    ["usingDefault", "Using the default settings"],
   ]) {
-    assert.ok(CONFIG_PAGE.includes(`"${label}"`), `missing status: ${label}`);
+    const full = `modelConfigPage.saveStatus.${key}`;
+    assert.ok(CONFIG_PAGE.includes(`"${full}"`), `missing status: ${label}`);
+    assert.equal(enText(full), label);
   }
+  const statuses = Object.values(en.modelConfigPage.saveStatus) as string[];
   for (const label of ["Not saved yet", "Not remembered for this model"]) {
-    assert.ok(
-      !CONFIG_PAGE.includes(`"${label}"`),
-      `redundant status: ${label}`,
-    );
+    assert.ok(!statuses.includes(label), `redundant status: ${label}`);
   }
   // Mounted on demand it would push Load down under the cursor on the click that saves.
   assert.match(CONFIG_PAGE, /\{saveStatus\}/);
@@ -87,8 +89,14 @@ test("Reasoning Budget shows unlimited as a blank box", () => {
 
 test("GGUF Advanced rows sit in titled groups, the llama-server ones hidden for diffusion", () => {
   const gguf = bodyOf("GgufAdvancedSettings");
-  const order = ["Memory", "Speed", "Output", "Server"].map((title) =>
-    gguf.indexOf(`<AdvancedGroup title="${title}">`),
+  const order = ["memory", "speed", "output", "server"].map((title) =>
+    gguf.indexOf(`<AdvancedGroup title={t("modelConfigPage.groups.${title}")}>`),
+  );
+  assert.deepEqual(
+    ["memory", "speed", "output", "server"].map((title) =>
+      enText(`modelConfigPage.groups.${title}`),
+    ),
+    ["Memory", "Speed", "Output", "Server"],
   );
   assert.ok(
     order.every((at) => at !== -1),

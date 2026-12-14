@@ -9,6 +9,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { createContext, useContext } from "react";
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import {
   DropdownGlowContext,
@@ -99,6 +100,7 @@ function DialogContent({
   overlayTone?: "strong" | "dense";
 }) {
   const resolvedContainer = container ?? null;
+  const t = useT();
   const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   const inheritedGlow = useContext(DropdownGlowContext);
   const glow =
@@ -155,7 +157,7 @@ function DialogContent({
                 size="icon-sm"
               >
                 <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                <span className="sr-only">Close</span>
+                <span className="sr-only">{t("common.close")}</span>
               </Button>
             </DialogPrimitive.Close>
           )}

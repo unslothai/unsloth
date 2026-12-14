@@ -3,6 +3,8 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import type { TranslationKey } from "../../i18n/messages.ts";
+
 /** One row of GET /api/npu/compat: a GGUF architecture and shape FastFlowLM runs. */
 export interface NpuCompatShape {
   architecture: string;
@@ -32,11 +34,11 @@ export interface NpuCompat {
 
 export type NpuTag = "runs" | "convertRuns" | "convertOnly" | "unsupported";
 
-export const NPU_TAG_TEXT: Record<NpuTag, string> = {
-  runs: "Runs on NPU",
-  convertRuns: "Convert, then runs",
-  convertOnly: "Converts, won't run",
-  unsupported: "Not supported",
+export const NPU_TAG_TEXT: Record<NpuTag, TranslationKey> = {
+  runs: "composerModelPicker.npu.tags.runs",
+  convertRuns: "composerModelPicker.npu.tags.convertRuns",
+  convertOnly: "composerModelPicker.npu.tags.convertOnly",
+  unsupported: "composerModelPicker.npu.tags.unsupported",
 };
 
 /** A FastFlowLM catalog model: FastFlowLM ships it. */
