@@ -194,6 +194,24 @@ def test_windows_sysmem_fallback_keeps_a_larger_slider_margin(tmp_path, monkeypa
     assert _fit_target(cmd) == str(int(1024 + 0.17 * 16303))
 
 
+def test_windows_sysmem_margin_is_per_card_on_mixed_sizes(tmp_path, monkeypatch):
+    # A 12 GB card beside a 16 GB one keeps 1024; a broadcast would give it 2048.
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(B, "_SMI_MIG_INDICES", None, raising = False)
+    monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
+    _b, cmd = _launch(tmp_path, [(0, 11800, 12282), (1, 15700, 16303)], 40 * GIB)
+    assert _fit_target(cmd) == "1024,2048"
+
+
+def test_windows_sysmem_margin_broadcasts_the_larger_without_a_device_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "_fit_target_per_device_ok", staticmethod(lambda **_kw: False))
+    _b, cmd = _launch(tmp_path, [(0, 11800, 12282), (1, 15700, 16303)], 40 * GIB)
+    assert _fit_target(cmd) == "2048"
+
+
 def test_windows_integrated_gpu_gets_no_sysmem_margin(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: {0}))

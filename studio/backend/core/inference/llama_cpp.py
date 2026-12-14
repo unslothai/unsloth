@@ -33601,22 +33601,33 @@ class LlamaCppBackend:
                             for _idx, _free in gpus
                             if _idx not in _integrated_gpus and _idx not in _shared_pool_gpus
                         }
-                        if any(_d > 0 for _d in _sysmem_delta_by_idx.values()):
-                            # Raises a margin only: a lowered slider that already keeps more stays.
+                        _base_delta_by_idx = {
+                            int(_idx): (_fit_target_delta_by_idx or {}).get(
+                                int(_idx), _fit_target_delta_mib
+                            )
+                            for _idx, _free in gpus
+                        }
+                        # Raises a margin only: a lowered slider that already keeps more stays.
+                        _raised_by_idx = {
+                            _i: max(_base, _sysmem_delta_by_idx.get(_i, _base))
+                            for _i, _base in _base_delta_by_idx.items()
+                        }
+                        if _raised_by_idx != _base_delta_by_idx:
+                            # A single broadcast value must hold every card's margin.
+                            _fit_target_delta_mib = max(_raised_by_idx.values())
                             if _fit_target_delta_by_idx:
                                 _fit_target_delta_by_idx = {
                                     **_fit_target_delta_by_idx,
-                                    **{
-                                        _i: max(
-                                            _fit_target_delta_by_idx.get(_i, _fit_target_delta_mib),
-                                            _d,
-                                        )
-                                        for _i, _d in _sysmem_delta_by_idx.items()
-                                    },
+                                    **_raised_by_idx,
                                 }
-                            _fit_target_delta_mib = max(
-                                _fit_target_delta_mib, max(_sysmem_delta_by_idx.values())
-                            )
+                            elif len(set(_raised_by_idx.values())) > 1 and (
+                                self._fit_target_per_device_ok(
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    extra_args = extra_args,
+                                    env = os.environ,
+                                )
+                            ):
+                                _fit_target_delta_by_idx = dict(_raised_by_idx)
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
