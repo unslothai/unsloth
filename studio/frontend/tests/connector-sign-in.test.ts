@@ -269,3 +269,19 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   ]);
   harness.unmount();
 });
+
+test("a provisional sign-in records the server it created so its detail view can find it", async (context) => {
+  browserWindow(context);
+  const harness = hookHarness();
+  const { useConnectorSignIn } = loadSignIn(harness, {
+    tauri: true,
+    translate: () => (key) => key,
+    poll: () => new Promise(() => undefined),
+  });
+  const useSignIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(useSignIn).start("new:gmail", { create: async () => "srv" });
+  const states = harness.render(useSignIn).states;
+  assert.equal(states["new:gmail"]?.status, "waiting");
+  assert.equal(states["new:gmail"]?.target, "srv");
+  harness.unmount();
+});

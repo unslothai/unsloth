@@ -21,6 +21,7 @@ import {
   probeRequiresSignIn,
   sameConnectorView,
   setToolsEnabled,
+  signInKeyFor,
   tokenHeaders,
   toolsSummary,
 } from "../src/features/connectors/connector-model.ts";
@@ -283,4 +284,12 @@ test("manual checks report their result even when chat access is off", () => {
   assert.equal(connectorStatus(t, off, { probe }).label, "Connected");
   assert.equal(connectorStatus(t, off, { probe: { ...probe, ok: false, error: "Offline" } }).detail, "Offline");
   assert.equal(off.is_enabled, false);
+});
+
+test("a server's sign-in key follows its provisional attempt while that attempt runs", () => {
+  const waiting = { status: "waiting", target: "srv" };
+  assert.equal(signInKeyFor({ "new:gmail": waiting }, "srv"), "new:gmail");
+  assert.equal(signInKeyFor({ "new:gmail": waiting, srv: { status: "waiting" } }, "srv"), "srv");
+  assert.equal(signInKeyFor({ "new:gmail": { status: "failed", target: "srv" } }, "srv"), "srv");
+  assert.equal(signInKeyFor({ "new:gmail": waiting }, "other"), "other");
 });

@@ -23,6 +23,7 @@ export interface SignInState {
   authorizationUrl: string | null;
   error: string | null;
   popupBlocked: boolean;
+  target?: string;
 }
 
 export interface SignInResult {
@@ -291,6 +292,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
           return;
         }
         attempt.target = target;
+        if (target !== serverId) {
+          setStates((current) =>
+            current[serverId] ? { ...current, [serverId]: { ...current[serverId], target } } : current,
+          );
+        }
         flow = await startConnectorSignIn(
           target,
           connectorCallbackUrl(),
@@ -345,6 +351,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         authorizationUrl: url,
         error: null,
         popupBlocked: blocked,
+        target: attempt.target,
       });
       poll(serverId, flow.flow_id);
     },

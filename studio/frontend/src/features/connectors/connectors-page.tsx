@@ -67,6 +67,7 @@ import {
   probeRequiresSignIn,
   sameConnectorView,
   serverHost,
+  signInKeyFor,
   tokenHeaders,
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
@@ -459,7 +460,8 @@ export function ConnectorsPage() {
 
   async function remove(server: McpServerConfig) {
     await withBusy(server.id, async () => {
-      if (signIn.states[server.id]) await signIn.cancel(server.id);
+      const signInKey = signInKeyFor(signIn.states, server.id);
+      if (signIn.states[signInKey]) await signIn.cancel(signInKey);
       await deleteMcpServer(server.id);
       resetConnection(server.id);
       setServers((current) => current.filter((row) => row.id !== server.id));
@@ -588,12 +590,17 @@ export function ConnectorsPage() {
     }
   }
 
+  const signingIn = (serverId: string) => {
+    const state = signIn.states[signInKeyFor(signIn.states, serverId)];
+    return Boolean(state && state.status !== "failed");
+  };
+
   const statusFor = (server: McpServerConfig) =>
     connectorStatus(t, server, {
       authState: authState[server.id],
       probe: probes[server.id],
       checking: checking.has(server.id),
-      signingIn: Boolean(signIn.states[server.id] && signIn.states[server.id].status !== "failed"),
+      signingIn: signingIn(server.id),
     });
 
   const deleteDialog = (
@@ -727,6 +734,7 @@ export function ConnectorsPage() {
     const server = servers.find((row) => row.id === view.serverId);
     if (server) {
       const entry = entryFor(server);
+      const signInKey = signInKeyFor(signIn.states, server.id);
       return (
         <div ref={topRef} className="max-sm:-mx-6">
           <ConnectorDetail
@@ -741,7 +749,7 @@ export function ConnectorsPage() {
             toolsFailed={toolsFailed.has(server.id)}
             busy={busyIds.has(server.id)}
             checking={checking.has(server.id)}
-            signIn={signIn.states[server.id]}
+            signIn={signIn.states[signInKey]}
             signInPrompted={signInPrompt === server.id}
             onBack={() => {
               signIn.dismiss(server.id);
@@ -761,8 +769,8 @@ export function ConnectorsPage() {
             }}
             onDelete={() => setPendingDelete(server)}
             onToolsChange={(disabled) => void setDisabledTools(server, disabled)}
-            onReopen={() => signIn.reopen(server.id)}
-            onCancelSignIn={() => void signIn.cancel(server.id)}
+            onReopen={() => signIn.reopen(signInKey)}
+            onCancelSignIn={() => void signIn.cancel(signInKey)}
           />
           {deleteDialog}
         </div>
@@ -841,7 +849,7 @@ export function ConnectorsPage() {
                   source={entry && entry.name === server.display_name ? "" : serverHost(server.url)}
                   busy={busyIds.has(server.id)}
                   checking={checking.has(server.id)}
-                  signingIn={Boolean(signIn.states[server.id] && signIn.states[server.id].status !== "failed")}
+                  signingIn={signingIn(server.id)}
                   onOpen={() => openServer(server)}
                   onSignIn={() => {
                     openServer(server);

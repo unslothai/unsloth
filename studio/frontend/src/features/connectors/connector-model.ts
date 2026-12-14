@@ -44,6 +44,17 @@ export function connectorForServer(
   );
 }
 
+export function signInKeyFor(
+  states: Record<string, { status: string; target?: string }>,
+  serverId: string,
+): string {
+  if (states[serverId]) return serverId;
+  const provisional = Object.entries(states).find(
+    ([, state]) => state.target === serverId && state.status !== "failed",
+  );
+  return provisional ? provisional[0] : serverId;
+}
+
 export type ConnectorView =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }

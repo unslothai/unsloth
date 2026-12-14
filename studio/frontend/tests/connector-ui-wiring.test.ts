@@ -84,3 +84,11 @@ test("nothing calls URL.canParse, which throws on WebKit before 17", () => {
     assert.doesNotMatch(readFileSync(file, "utf8"), /URL\.canParse/, file);
   }
 });
+
+test("a connector opened mid sign-in shows and controls that sign-in instead of starting another", () => {
+  const detail = between(PAGE, 'if (view.kind === "detail")', "{deleteDialog}");
+  assert.match(detail, /const signInKey = signInKeyFor\(signIn\.states, server\.id\)/);
+  assert.match(detail, /signIn=\{signIn\.states\[signInKey\]\}/);
+  assert.match(detail, /onReopen=\{\(\) => signIn\.reopen\(signInKey\)\}/);
+  assert.match(detail, /onCancelSignIn=\{\(\) => void signIn\.cancel\(signInKey\)\}/);
+});
