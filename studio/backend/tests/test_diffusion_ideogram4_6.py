@@ -395,6 +395,41 @@ def test_fp8_checkpoint_converts_onto_the_46_transformer(tmp_path):
         assert torch.equal(loaded[key], want), key
 
 
+def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
+    """The fp8 path casts the module to the compute dtype; RoPE ``inv_freq`` (fp32, non persistent) must survive it,
+    since image positions sit past 65536 where a bf16 table is far off."""
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion_ideogram4_6 as m
+
+    tmod, _ = _vendored()
+    torch.manual_seed(0)
+    ref = tmod.Ideogram46Transformer2DModel(**_TINY).eval()
+    hidden = _TINY["attention_head_dim"] * _TINY["num_attention_heads"]
+    state = {k: v for k, v in ref.state_dict().items() if not k.endswith("inv_freq")}
+
+    def quant(key, w):
+        codes, scale = _quant_fp8(w)
+        return {key: codes, key + "_scale": scale}
+
+    (tmp_path / "transformer").mkdir()
+    save_file(
+        _vendor_layout(state, hidden, quant),
+        str(tmp_path / "transformer" / "diffusion_pytorch_model.safetensors"),
+    )
+    (tmp_path / "transformer" / "config.json").write_text(json.dumps(_TINY))
+    model = m.load_ideogram46_transformer(str(tmp_path), torch.bfloat16)
+    buffers = {n: b for n, b in model.named_buffers() if n.endswith("inv_freq")}
+    want = {n: b for n, b in ref.named_buffers() if n.endswith("inv_freq")}
+    assert buffers and buffers.keys() == want.keys()
+    for name, buf in buffers.items():
+        assert buf.dtype == torch.float32, name
+        assert torch.equal(buf, want[name]), name
+    assert (
+        next(p for n, p in model.named_parameters() if n.endswith("weight")).dtype == torch.bfloat16
+    )
+
+
 def _nf4_quantize(w: "torch.Tensor", blocksize: int = 64):
     """Plain (not double-quantised) bitsandbytes NF4: per-block absmax, nearest code, two codes per byte (high nibble
     first), row-major. Pure torch, so the split is checked without bitsandbytes."""

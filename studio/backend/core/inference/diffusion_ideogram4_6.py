@@ -421,17 +421,24 @@ def load_ideogram46_transformer(
     fmt = checkpoint_format(repo_id, hf_token, check_cancelled = check_cancelled)
     check_cancelled()
     if fmt == "nf4":
-        return _load_nf4_transformer(repo_id, dtype, hf_token, check_cancelled)
-    storage_kwargs = {"fp8_storage": True} if fp8_storage and fmt == "fp8" else {}
-    return load_ideogram4_transformer(
-        repo_id,
-        "transformer",
-        dtype,
-        hf_token = hf_token,
-        check_cancelled = check_cancelled,
-        model_class = transformer_class(),
-        **storage_kwargs,
-    )
+        model = _load_nf4_transformer(repo_id, dtype, hf_token, check_cancelled)
+    else:
+        storage_kwargs = {"fp8_storage": True} if fp8_storage and fmt == "fp8" else {}
+        model = load_ideogram4_transformer(
+            repo_id,
+            "transformer",
+            dtype,
+            hf_token = hf_token,
+            check_cancelled = check_cancelled,
+            model_class = transformer_class(),
+            **storage_kwargs,
+        )
+    # The fp8 path ends in ``model.to(dtype)``, which rounds the fp32 RoPE ``inv_freq``; image positions start past
+    # 65536, where a bf16 table is far off. Rebuild it before any offload hook holds a reference.
+    from .diffusion_init_buffers import restore_fp32_init_buffers
+
+    restore_fp32_init_buffers(model, logger)
+    return model
 
 
 def load_ideogram46_pipeline(
