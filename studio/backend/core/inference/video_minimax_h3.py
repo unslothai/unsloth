@@ -1017,6 +1017,8 @@ def _decode_h3_video_by_timestamp(
         last_relative = None
         last_duration = None
 
+        correct_rounding = os.environ.get("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", "1") != "0"
+
         def _fill_until(relative_limit: float) -> None:
             nonlocal fitted_size
             if candidate is None:
@@ -1046,12 +1048,13 @@ def _decode_h3_video_by_timestamp(
                 raise _H3MediaTimestampsUnavailable
             time_base = getattr(frame, "time_base", None)
             if candidate is not None:
-                # At the target rate, a rounded timestamp can fall just after its output slot.
-                tolerance = (
-                    min(float(time_base), 1 / H3_FPS) / 2
-                    if whole_clip and source_fps == H3_FPS and time_base
-                    else 0.0
-                )
+                # Matroska/WebM store 1/24 s as 42 ms: half a tick of slack, only on nominal source frames.
+                tolerance = 0.0
+                if time_base and (correct_rounding or (whole_clip and source_fps == H3_FPS)):
+                    slot = round((relative - start) * H3_FPS)
+                    source_frame = (start + slot / H3_FPS) * source_fps
+                    if abs(source_frame - round(source_frame)) <= 1e-6:
+                        tolerance = min(float(time_base), 1 / H3_FPS) / 2
                 _fill_until(relative - tolerance)
                 if not whole_clip and len(frames) >= target_count:
                     return frames, timeline_start, end - start

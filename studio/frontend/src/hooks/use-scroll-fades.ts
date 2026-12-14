@@ -33,6 +33,8 @@ export function useScrollFades() {
   }, [node, update]);
 
   return {
+    scrolled,
+    moreBelow,
     attach: setNode,
     onScroll: (e: UIEvent<HTMLElement>) => update(e.currentTarget),
     refresh: useCallback(() => {
