@@ -320,8 +320,7 @@ def get_physical_gpu_count() -> Optional[int]:
         count = sum(isinstance(row, dict) for row in rows)
         return count if count or not rows else None
     if isinstance(data, dict) and any(
-        key in data and _parse_numeric(data[key]) is not None
-        for key in ("gpu", "gpu_id", "id")
+        key in data and _parse_numeric(data[key]) is not None for key in ("gpu", "gpu_id", "id")
     ):
         return 1
     return None
