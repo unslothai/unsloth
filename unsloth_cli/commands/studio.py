@@ -2783,7 +2783,7 @@ def run(
         model = parsed_repo
         gguf_variant = gguf_variant or embedded_variant
     if engine == "strata":
-        # Strata loads the GGUF quant at its stored precision and sizes its own concurrency.
+        # Strata sets its own precision, concurrency, drafting and GPU split; these never reach it.
         unused = [
             flag
             for flag, given in (
@@ -2792,6 +2792,10 @@ def run(
                 ("--engine-precision", engine_precision != "auto"),
                 ("--engine-parallelism", engine_parallelism != "tensor"),
                 ("--parallel", parallel != _PARALLEL_DEFAULT_RUN),
+                ("--speculative-type", speculative_type is not None),
+                ("--spec-draft-n-max", spec_draft_n_max is not None),
+                ("--tensor-parallel", tensor_parallel),
+                ("--gpu-memory-mode", gpu_memory_mode != "auto"),
             )
             if given
         ]

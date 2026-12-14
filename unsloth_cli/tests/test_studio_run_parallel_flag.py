@@ -527,6 +527,10 @@ def test_strata_takes_a_gguf_variant_either_way(monkeypatch, model):
         (["--engine-precision", "fp8"], "does not use --engine-precision."),
         (["--engine-parallelism", "data"], "does not use --engine-parallelism."),
         (["--parallel", "8"], "does not use --parallel."),
+        (["--speculative-type", "off"], "does not use --speculative-type."),
+        (["--spec-draft-n-max", "5"], "does not use --spec-draft-n-max."),
+        (["--tensor-parallel"], "does not use --tensor-parallel."),
+        (["--gpu-memory-mode", "manual"], "does not use --gpu-memory-mode."),
     ],
 )
 def test_strata_refuses_options_it_does_not_use(monkeypatch, extra, message):
