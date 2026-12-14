@@ -61,7 +61,8 @@ export function ConnectAccounts({ children }: { children?: ReactNode }) {
                 providerType={account.type}
                 className="size-5 shrink-0"
               />
-              <div className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium">
+              {/* Up 1px: centred on capitals, a mostly lowercase label reads low beside the icon. */}
+              <div className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
                 {t(account.label)}
               </div>
               {connected ? (

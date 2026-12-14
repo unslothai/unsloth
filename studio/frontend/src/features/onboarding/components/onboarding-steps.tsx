@@ -440,7 +440,7 @@ export function DoneStep({
           />
           <span
             id="onboarding-tour-label"
-            className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium"
+            className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium"
           >
             {t("onboarding.done.tour")}
           </span>
@@ -456,7 +456,7 @@ export function DoneStep({
             className="size-5 shrink-0"
             strokeWidth={1.75}
           />
-          <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium">
+          <span className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
             {t("onboarding.done.createImage")}
           </span>
           <Button
