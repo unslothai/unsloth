@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fast_inference + use_async must refuse before vLLM is imported or started.
-
-vLLM's async engine runs its engine core in a separate process, so the loader cannot read or
-share its weights: the load used to fail late with "'coroutine' object is not subscriptable"
-after the engine had already taken GPU memory."""
-
 import ast
 import sys
 import types
@@ -99,7 +93,6 @@ def test_guard_runs_before_vllm_is_imported(path, class_name):
     parents = _parents(function)
     branch = _enclosing_if(loads[0], parents)
     assert branch is not None and _enclosing_if(guard, parents) is branch
-    # Before load_vllm and before the vllm_utils import in that branch (which imports vLLM).
     assert guard.lineno < loads[0].lineno
     same_branch_imports = [node for node in zoo_imports if _enclosing_if(node, parents) is branch]
     assert same_branch_imports and all(guard.lineno < node.lineno for node in same_branch_imports)
@@ -110,7 +103,6 @@ class _EngineReached(Exception):
 
 
 def _fake_vllm_utils():
-    """Stands in for unsloth_zoo.vllm_utils (which imports vLLM): any engine work raises _EngineReached."""
     module = types.ModuleType("unsloth_zoo.vllm_utils")
 
     def reached(*args, **kwargs):
@@ -129,7 +121,6 @@ def _fake_vllm_utils():
 
 @pytest.mark.parametrize("use_async", [True, False])
 def test_from_pretrained_refuses_use_async_before_the_engine(tmp_path, monkeypatch, use_async):
-    """Public loader path: FastLlamaModel.from_pretrained(fast_inference = True, use_async = True) on CPU, vLLM mocked."""
     import torch
     from transformers import LlamaConfig
     from unsloth.models import llama

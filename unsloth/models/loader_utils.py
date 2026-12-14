@@ -5212,7 +5212,6 @@ def refuse_fast_inference_load_in_8bit(
 
 
 def refuse_fast_inference_use_async(use_async):
-    """Refuse vLLM's async engine under fast_inference: its engine core runs in another process, so no weight sharing."""
     if not use_async:
         return
     raise NotImplementedError(
