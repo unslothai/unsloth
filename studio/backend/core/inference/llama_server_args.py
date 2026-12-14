@@ -432,6 +432,8 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
         ):
             # Log dropped flags, not just skip them; a silently vanished flag is harder to explain later.
             dropped.append(flag)
+            dropped.append("<value>")
+            skip_next = True
             continue
         kept.append(token)
 
