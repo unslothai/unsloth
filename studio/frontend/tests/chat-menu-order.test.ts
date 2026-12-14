@@ -32,16 +32,16 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: files, skills, browser, MCP, research, computer, memory", () => {
+test("the default Tools order: files, skills, browser, MCP, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   // An older save without memory gains it after its default neighbour.
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
   const restored = normalizePlusMenuOrder(saved);
-  assert.equal(restored[restored.indexOf("computerUse") + 1], "memory");
+  assert.equal(restored[restored.indexOf("savedPrompts") + 1], "memory");
 });
 
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
@@ -381,11 +381,32 @@ test("the + panel opens above the composer when only a sliver is left below, or 
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /side=\{placement\?\.side \?\? side\}/);
 });
 
-test("from the panel's rows a submenu opens well clear of the chevron", () => {
+test("from the panel's rows a submenu clears the words it sits over, else overlaps only the panel's outer edge", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /const PLUS_SUB_CHEVRON_GAP = 56;/);
-  // Well past the chevron, but always overlapping the panel's right edge a little.
-  assert.match(parts, /panel\.getBoundingClientRect\(\)\.right - PLUS_SUB_PANEL_OVERLAP \* scale,/);
+  // Only rows level with the submenu count.
+  assert.match(parts, /return box\.height > 0 && box\.bottom > top && box\.top < bottom;/);
+  // Short of the row's rounded end and the scrollbar, clear of labels and descriptions.
+  assert.match(parts, /const inside = rowRight - PLUS_SUB_ROW_END \* scale;/);
+  assert.match(parts, /let wanted = spot\(reach\("\.plus-item-text"\)\);\s*if \(wanted > inside\) \{/);
+  assert.match(parts, /wanted = panel\.getBoundingClientRect\(\)\.right - PLUS_SUB_EDGE_OVERLAP \* scale;/);
   // Never past the composer's right edge, never closer to the chevron than the tight gap.
-  assert.match(parts, /next = Math\.max\(tight, Math\.min\(wanted, limit - width - rowRight\)\);/);
+  assert.match(parts, /next = Math\.max\(tight, Math\.min\(wanted, limit - width\) - rowRight\);/);
+});
+
+test("Memory sits in Chat, with Character and Assistant Chat above Compare chat; the first headed default moves there", () => {
+  assert.deepEqual(section(PLUS_MENU_ORDER, "heading:chat"), [
+    "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
+  ]);
+  const headedV1: Order = [
+    "heading:add", "addFiles", "library", "projects",
+    "heading:tools", "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+    "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
+  ];
+  assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
+  // Saved before Assistants existed, still on that default: the same.
+  assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
+  // Rearranged: kept as arranged.
+  const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
+  assert.deepEqual(normalizePlusMenuOrder(moved), moved);
 });

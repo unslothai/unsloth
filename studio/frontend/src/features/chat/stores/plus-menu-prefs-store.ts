@@ -70,14 +70,22 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "mcp",
   "deepResearch",
   "computerUse",
-  "memory",
   "heading:chat",
   "enhancePrompt",
   "savedPrompts",
-  "compareChat",
-  "exportChat",
+  "memory",
   "characters",
   "assistants",
+  "compareChat",
+  "exportChat",
+];
+
+// The first headed layout: a menu still on it moves to the one above, a rearranged one stays.
+const HEADED_V1_ORDER: PlusMenuEntry[] = [
+  "heading:add", "addFiles", "library", "projects",
+  "heading:tools", "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp",
+  "deepResearch", "computerUse", "memory",
+  "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
 export const PLUS_MENU_ITEMS = PLUS_MENU_ORDER.filter((entry): entry is PlusMenuItemId => !isPlusMenuHeading(entry));
@@ -193,6 +201,10 @@ export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
     if ((isPlusMenuHeading(entry) || known.has(entry as string)) && !order.includes(entry as PlusMenuEntry)) {
       order.push(entry as PlusMenuEntry);
     }
+  }
+  const headedV1 = HEADED_V1_ORDER.filter((id) => order.includes(id));
+  if (order.length === headedV1.length && order.every((id, i) => id === headedV1[i]) && order.includes("heading:chat")) {
+    return [...PLUS_MENU_ORDER];
   }
   PLUS_MENU_ORDER.forEach((id, index) => {
     if (order.includes(id) || isPlusMenuHeading(id)) return;

@@ -247,7 +247,7 @@ export const PlusMenuAnnouncement: FC<{ className?: string }> = ({
               </li>
             ))}
           </ul>
-          <div className="mt-6 flex justify-center">{openMenuButton}</div>
+          <div className="mt-6 mb-3 flex justify-center">{openMenuButton}</div>
         </DialogContent>
       </Dialog>
     </>
@@ -316,7 +316,11 @@ const HERO_ROWS = [
     description: "Find real-time news, info and sources",
     active: true,
   },
-  { icon: CodeIcon, labelKey: "settings.chat.menu.tools", description: "Run code and call tools" },
+  {
+    icon: CodeIcon,
+    labelKey: "settings.chat.menu.tools",
+    description: "Run code and call tools",
+  },
   {
     icon: FileSearchIcon,
     labelKey: "chatComposer.chatWithFiles",
@@ -330,7 +334,7 @@ const DialogHero: FC = () => {
   return (
     <div
       aria-hidden="true"
-      className="mx-auto mt-2 flex w-full max-w-[calc(460px*var(--ui-space-scale,1))] flex-col gap-2"
+      className="mx-auto mt-2 flex w-full max-w-[calc(436px*var(--ui-space-scale,1))] flex-col gap-2"
     >
       <div className="relative z-10 flex flex-col rounded-[calc(18px*var(--ui-space-scale,1))] bg-white px-2 py-1.5 shadow-[var(--popup-shadow)] dark:bg-card">
         {HERO_ROWS.map((row, index) =>
@@ -338,7 +342,7 @@ const DialogHero: FC = () => {
             <span
               key={row.section}
               className={cn(
-                "px-2.5 pb-1 text-muted-foreground text-ui-11",
+                "px-2.5 pb-0.5 text-muted-foreground text-ui-10",
                 index > 0 ? "pt-2" : "pt-1",
               )}
             >
@@ -357,7 +361,9 @@ const DialogHero: FC = () => {
                 strokeWidth={1.75}
                 className="size-3.5 shrink-0 text-foreground"
               />
-              <span className="shrink-0 text-foreground">{t(row.labelKey)}</span>
+              <span className="shrink-0 text-foreground">
+                {t(row.labelKey)}
+              </span>
               {"description" in row ? (
                 <span className="min-w-0 truncate text-muted-foreground">
                   {row.description}
@@ -367,21 +373,21 @@ const DialogHero: FC = () => {
           ),
         )}
       </div>
-      <div className="flex flex-col gap-3 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white px-3 pt-3 pb-2.5 shadow-[var(--composer-shadow)] dark:bg-card">
-        <span className="px-1.5 text-muted-foreground text-xs">
+      <div className="flex flex-col gap-2 rounded-[calc(20px*var(--ui-space-scale,1))] bg-white px-2.5 pt-2.5 pb-2 shadow-[var(--composer-shadow)] dark:bg-card">
+        <span className="px-1.5 text-muted-foreground text-ui-11">
           {t("chatComposer.placeholder")}
         </span>
         <div className="flex items-center gap-1.5 text-muted-foreground">
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted-foreground/10 text-foreground">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted-foreground/10 text-foreground">
             <HugeiconsIcon
               icon={PlusSignIcon}
-              className="size-4.5 stroke-[1.75px]"
+              className="size-4 stroke-[1.75px]"
             />
           </span>
           <span className="flex-1" />
-          <MicIcon className="mx-1 size-4.5 shrink-0" />
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-            <ArrowUpIcon className="size-4 stroke-2" />
+          <MicIcon className="mx-1 size-4 shrink-0" />
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <ArrowUpIcon className="size-3.5 stroke-2" />
           </span>
         </div>
       </div>
