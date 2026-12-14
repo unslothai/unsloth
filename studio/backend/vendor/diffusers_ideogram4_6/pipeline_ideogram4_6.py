@@ -216,6 +216,11 @@ def _get_text_encoder_hidden_states_layerwise(
         hook.pre_forward(text_encoder)
 
     language_model = text_encoder.language_model
+    # A resident encoder on another card (multi-GPU placement routes only its forward()): compute there, return here.
+    home = token_ids.device
+    te_device = language_model.embed_tokens.weight.device
+    if te_device.type not in ("cpu", "meta") and te_device != home:
+        token_ids, attention_mask, pos_2d = (t.to(te_device) for t in (token_ids, attention_mask, pos_2d))
     inputs_embeds = language_model.embed_tokens(token_ids)
     position_ids_4d = pos_2d[None, ...].expand(4, pos_2d.shape[0], -1)
     text_position_ids = position_ids_4d[0]
@@ -251,7 +256,7 @@ def _get_text_encoder_hidden_states_layerwise(
             hidden_states = hidden_states[0]
         if layer_idx in taps:
             captured[layer_idx] = hidden_states
-    return [captured[i] for i in QWEN3_VL_ACTIVATION_LAYERS]
+    return [captured[i].to(home) for i in QWEN3_VL_ACTIVATION_LAYERS]
 
 
 def _reference_position_ids(grids: list[tuple[int, int]], start_position: int) -> torch.Tensor:
