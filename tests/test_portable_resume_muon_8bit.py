@@ -4,9 +4,7 @@
 """Unsloth Muon's 8-bit momentum (momentum_q codes + momentum_absmax block scales) through portable resume.
 
 A pipeline / expert parallel save converts each rank's optimizer state to the 1-GPU form (_local_state); a 1-GPU
-(int-keyed) optimizer.pt resumed on another layout is loaded by name (portable_load_optimizer). A float momentum
-receiver gets the decoded float32 momentum_buffer exactly; a by-name 8-bit receiver keeps a whole weight's saved codes
-and block scales. Native FSDP2 (as_named_state) keeps the codes for its own loader."""
+(int-keyed) optimizer.pt resumed on another layout is loaded by name (portable_load_optimizer)."""
 
 import os
 import sys
@@ -90,13 +88,10 @@ def test_one_gpu_8bit_checkpoint_loads_by_name(eight_bit):
     portable.portable_load_optimizer(model, dst, saved)
     for p, q in zip(src_model.parameters(), model.parameters()):
         if eight_bit:
-            # The saved codes and block scales as they are (packing a decoded copy can move a scale by an ulp).
             for key in ("momentum_q", "momentum_absmax"):
                 assert torch.equal(dst.state[q][key], src.state[p][key]), key
         else:
             assert torch.equal(dst.state[q]["momentum_buffer"], _decoded(src, p))
-    # One more step with the same gradients: an 8-bit receiver steps as the uninterrupted 8-bit run, a float one
-    # as a float run handed the decoded values.
     if eight_bit:
         ref_model, ref = src_model, src
     else:
@@ -140,9 +135,6 @@ def test_bf16_8bit_receiver_keeps_the_saved_blocks():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_8bit_receiver_loads_the_saved_codes_and_scales(dtype):
-    # Decoding the codes and packing the float32 momentum back on the first step recomputes each block scale as
-    # max |code * (scale / 127)|, which is not always the saved scale (here it is not), and on GPUs the next steps
-    # then moved away from the uninterrupted run. The 8-bit receiver keeps the saved codes and scales.
     scale = 0.007796948775649071
     s = torch.tensor(scale, dtype = torch.float32)
     assert (torch.tensor(127.0) * (s / 127)) != s
