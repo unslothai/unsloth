@@ -63,6 +63,8 @@ def _low_ram_spilled_moe(
             classmethod(lambda cls, *a, **k: ["CPU", "ROCm0"]),
         )
     else:
+        # Pins the CUDA signals too: a ROCm torch or AMD host running the suite reads as ROCm.
+        _rocm_without_torch(monkeypatch, "cuda_lib")
         monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 1))
         monkeypatch.setattr(
             LlamaCppBackend,
