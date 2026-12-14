@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import base64
 import json
 import sqlite3
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from core.external_import import hermes, project_id_for, run_import
 from core.external_import.setup import MCP_READERS
 
+from .test_external_import import PNG
 from .test_external_import_other_apps import _chat, _texts
 from .test_external_import_sources import isolated_project_workspaces  # noqa: F401
 
@@ -166,6 +168,57 @@ def test_hermes_reimport_keeps_turns_between_two_undos(home):
     conn.commit()
     run_import(hermes.SOURCE)
     assert {"New answer", "Thanks", "Revised"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
+
+
+def _attached(*paths):
+    notes = "\n".join(f"[Image attached at: {path}]" for path in paths)
+    return f"What is wrong here?\n\n{notes}" + "\n[screenshot]" * len(paths)
+
+
+def test_hermes_keeps_images_attached_by_path(home, tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(base64.b64decode(PNG))
+    pasted = home / "images" / "clip_1.png"
+    pasted.parent.mkdir()
+    pasted.write_bytes(base64.b64decode(PNG))
+    notes = tmp_path / "notes.png"
+    notes.write_text("not an image")
+    conn = _db(home / "state.db")
+    _session(conn, "v", 1000.0, cwd = _APP)
+    _message(conn, "v", "user", _attached(shot, pasted), 1001.0)
+    _message(conn, "v", "assistant", "A red square.", 1002.0)
+    _message(conn, "v", "user", _attached(shot, tmp_path / "gone.png", notes), 1003.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    rows = _chat(hermes.SOURCE, "v")[1]
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    assert rows[0]["content"] == [image, image, {"type": "text", "text": "What is wrong here?"}]
+    kept = f"What is wrong here?\n\n[Image attached at: {tmp_path / 'gone.png'}]\n"
+    kept += f"[Image attached at: {notes}]\n[screenshot]\n[screenshot]"
+    assert rows[2]["content"] == [image, {"type": "text", "text": kept}]
+    assert hermes.SOURCE.read_transcript(home / "state.db" / "v", "t", "v").title == (
+        "What is wrong here?"
+    )
+
+
+def test_hermes_reimport_adds_images_to_chats_imported_without_them(home, tmp_path):
+    shot = tmp_path / "shot.png"
+    conn = _db(home / "state.db")
+    _session(conn, "v", 1000.0, cwd = _APP)
+    _message(conn, "v", "user", _attached(shot), 1001.0)
+    _message(conn, "v", "assistant", "A red square.", 1002.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert _chat(hermes.SOURCE, "v")[1][0]["content"] == [{"type": "text", "text": _attached(shot)}]
+    shot.write_bytes(base64.b64decode(PNG))
+    run_import(hermes.SOURCE)
+    rows = _chat(hermes.SOURCE, "v")[1]
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    assert rows[0]["content"] == [image, {"type": "text", "text": "What is wrong here?"}]
+    assert _texts(rows) == [None, "What is wrong here?", "A red square."]
+    shot.unlink()
+    assert run_import(hermes.SOURCE).messages == 0
+    assert _chat(hermes.SOURCE, "v")[1][0]["content"][0] == image
 
 
 def test_hermes_reads_profiles(home):
