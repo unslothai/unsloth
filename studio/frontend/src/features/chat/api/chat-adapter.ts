@@ -5642,11 +5642,9 @@ export function createOpenAIStreamAdapter(
       const supportsStudioToolsForThisTurn = isExternalRequest
         ? externalUsesStudioTools
         : supportsTools;
-      // Create image reaches the image tool through MCP, so it switches the built-in MCP row on and the
-      // request's MCP tools with it, whatever the MCP pill says.
+      // Create image turns MCP on for the turn, whatever the MCP pill says.
       let createImageServerId: string | null = null;
       if (useCreateImageStore.getState().enabled && supportsStudioToolsForThisTurn) {
-        // Unknown (the status read failed) still sends: the tool reports what is missing.
         if ((await createImageModelReady()) === false) {
           toast.error("Select and load an image model to create an image");
           useCreateImagePickerStore.getState().setOpen(true);

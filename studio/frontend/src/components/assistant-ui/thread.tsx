@@ -7474,8 +7474,7 @@ const ComposerToolsMenu: FC<{
       search.reset();
     }
   };
-  // Create image without an image model shows the model picker in place of the menu; a send in that
-  // state asks for it too, opening the panel.
+  // A send with Create image on and no image model opens the panel on the picker.
   const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   useEffect(() => {
     if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);

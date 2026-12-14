@@ -54,7 +54,6 @@ function loadRequest(pick: CreateImagePick) {
 
 async function loadPick(pick: CreateImagePick): Promise<void> {
   try {
-    // The load notice shows its own progress.
     await loadDiffusionModel(loadRequest(pick));
   } catch (error) {
     toast.error(`Couldn't load ${pick.name}`, {
@@ -63,11 +62,9 @@ async function loadPick(pick: CreateImagePick): Promise<void> {
   }
 }
 
+// Two composers can be mounted; only the first one's copy acts.
 let mounted = 0;
 
-/** Asks before a picked image model downloads (with its size) or loads, then downloads it with the
- *  Images page's progress toast and loads it. Kept beside the composer, not in the panel, so the
- *  download outlives the panel; one copy acts when two composers are mounted. */
 export function CreateImageDownloads() {
   const [primary] = useState(() => mounted++ === 0);
   useEffect(
@@ -83,15 +80,14 @@ function DownloadsInner() {
   const navigate = useNavigate();
   const pending = useCreateImageConfirmStore((s) => s.pending);
   const setPending = useCreateImageConfirmStore((s) => s.setPending);
-  // Keyed to its pick, so a new pick never reads the previous pick's plan.
   const [planned, setPlanned] = useState<{
     pick: CreateImagePick;
     plan: PlanState;
   } | null>(null);
+  // Keyed to its pick, so a new pick never reads the last pick's plan.
   const plan: PlanState =
     planned && planned.pick === pending ? planned.plan : { status: "loading" };
   const pickToast = useDiffusionPickToast();
-  // The pick whose download is running, loaded when it completes.
   const staged = useRef<{
     pick: CreateImagePick;
     toastId: string | undefined;
@@ -152,7 +148,6 @@ function DownloadsInner() {
     ? `${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`
     : "";
 
-  // Nothing to download: load at once, no question to ask.
   const needsAnswer =
     plan.status === "error" ||
     (plan.status === "ready" && (refusal !== null || entries.length > 0));
@@ -209,7 +204,6 @@ function DownloadsInner() {
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          {/* The model's Hub page, where its files, card and quantizations are; the dialog closes. */}
           <Button
             type="button"
             variant="muted"
@@ -237,7 +231,6 @@ function DownloadsInner() {
             />
             View model details
           </Button>
-          {/* Plain text: a second filled button would compete with Download. */}
           <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
             Cancel
           </DialogClose>

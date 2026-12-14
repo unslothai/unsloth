@@ -191,7 +191,6 @@ test("the built-in MCP server still offers generate_image to chats", () => {
   const images = read("studio_mcp/tools/images.py");
   assert.match(images, /^async def generate_image\(/m);
   assert.match(images, /^TOOLS = \(\(generate_image,/m);
-  // A FACTS entry could withhold it from the CHAT profile the chat's MCP row serves.
   assert.doesNotMatch(images, /^FACTS = /m);
   assert.match(
     read("core/inference/studio_tools_mcp.py"),
@@ -263,7 +262,6 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
     [
       ["p/P", "P-row", "", "checkpoint", 20_100_000_000],
       ["a/A", "A", "BF16", "checkpoint", 6_150_000_000],
-      // A GGUF the catalog gives no count borrows its group's.
       ["a/A-GGUF", "A-GGUF-row", "", "gguf", 6_150_000_000],
     ],
   );
@@ -287,7 +285,6 @@ test("without an image model, Create image swaps the panel for the model picker"
     toggle,
     /useCreateImagePickerStore\.getState\(\)\.setOpen\(true\)/,
   );
-  // The same glyph as the Images row and pill.
   assert.match(toggle, /icon=\{ImageIcon\}/);
   assert.doesNotMatch(toggle, /AiImageIcon/);
   for (const file of [
@@ -308,15 +305,12 @@ test("without an image model, Create image swaps the panel for the model picker"
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Pick a model to create images:/);
-  // The loaded model gets its own heading, ahead of On device and Recommended.
   assert.match(
     picker,
     /\{loadedChoice \? <PickerSection>Loaded<\/PickerSection> : null\}/,
   );
   assert.match(picker, /choices\.filter\(\(c\) => !isLoaded\(c\)\)/);
-  // Rendered straight into the panel: a wrapper left the sticky headings without a background.
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
-  // Rows read like the Images picker's: its labeller, format dot, parameter chip, on-device mark.
   assert.match(
     picker,
     /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
@@ -362,7 +356,6 @@ test("a pick asks first, with the size, then downloads with the Images toast and
     picker,
     /useCreateImageConfirmStore\.getState\(\)\.setPending\(pick\)/,
   );
-  // A GGUF row opens its quantizations; a quant row picks that file.
   assert.match(picker, /if \(gguf && !loaded\) \{\s+onToggle\(\);/);
   assert.match(picker, /filename: quant\.filename/);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
@@ -384,7 +377,6 @@ test("a pick asks first, with the size, then downloads with the Images toast and
 
 test("clicking Create image or its pill while on reopens the picker; Eject turns it off and unloads", () => {
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  // The row only switches on directly when a model is ready and it is off.
   assert.match(
     toggle,
     /if \(!enabled && useChatRuntimeStore\.getState\(\)\.localImageModelReady\)/,
@@ -409,13 +401,11 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
 
 test("nothing to download loads at once, the loaded model just turns on, one quant picks itself", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  // The dialog opens only for a download, a refusal or a failed check.
   assert.match(dialog, /open=\{pending !== null && needsAnswer\}/);
   assert.match(
     dialog,
     /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+entries\.length === 0;/,
   );
-  // A plan belongs to its pick, so a new pick never reads the previous one's.
   assert.match(dialog, /planned && planned\.pick === pending/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
@@ -427,13 +417,10 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
     picker,
     /if \(listing\.rows\.length === 1\)\s+onPickRef\.current\(quantPick\(waiting, listing\.rows\[0\]\)\)/,
   );
-  // The chevron is the panel's ">" and only shows when there is more than one quant to choose.
   assert.match(picker, /gguf && quantCount !== null && quantCount > 1/);
   assert.match(picker, /icon=\{ChevronRightStandardIcon\}/);
-  // Fixed status, parameter and chevron columns line every count up.
   assert.match(picker, /w-\[calc\(42px\*var\(--ui-space-scale,1\)\)\]/);
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  // The model picker's eject: always "Eject", red, never a Loaded / On label.
   assert.doesNotMatch(
     toggle,
     /<CreateImageEject label|"Loaded"|CheckmarkCircle/,
@@ -447,7 +434,6 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
 
 test("the pill's glyph ejects like the MCP pill's, and stays visible when pills collapse to icons", () => {
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  // A composer-pill-glyph of its own: the compact rule hides every other span, which hid a wrapped glyph.
   assert.match(toggle, /className="composer-pill-glyph cursor-pointer"/);
   assert.match(
     toggle,
@@ -478,6 +464,5 @@ test("the download dialog links the model's Hub page and its Cancel has no borde
     /to: "\/hub",\s+search: \{\s+tab: "discover",\s+kind: "models",\s+model: pending\.repoId,/,
   );
   assert.match(dialog, /<DialogClose className="px-3 text-sm/);
-  // A standard dialog: closes on a click outside, like the app's other dialogs.
   assert.match(dialog, /from "@\/components\/ui\/dialog"/);
 });

@@ -10,7 +10,6 @@ import { toast } from "@/lib/toast";
 import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 
-/** Whether an image model can draw for Create image now (loaded, or swappable in); null when unknown. */
 export async function createImageModelReady(): Promise<boolean | null> {
   try {
     return localMediaReadyFromStatus(await getDiffusionStatus(), null).image;
@@ -19,7 +18,6 @@ export async function createImageModelReady(): Promise<boolean | null> {
   }
 }
 
-/** The image model loaded now (repo and GGUF file), or null. */
 export async function loadedImageInfo(): Promise<{
   repoId: string;
   filename: string | null;
@@ -35,12 +33,10 @@ export async function loadedImageInfo(): Promise<{
   }
 }
 
-/** The repo id of the image model loaded now, or null. */
 export async function loadedImageModel(): Promise<string | null> {
   return (await loadedImageInfo())?.repoId ?? null;
 }
 
-/** Eject: turns Create image off and unloads the image model with it, saying which. */
 export async function ejectCreateImage(): Promise<void> {
   useCreateImageStore.getState().setEnabled(false);
   const name = await loadedImageModel();

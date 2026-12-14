@@ -7,7 +7,6 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
 export const CREATE_IMAGE_STORAGE_KEY = "unsloth_create_image_mode";
 
-/** The composer's Create image mode: while on, every send asks the built-in MCP server for an image. */
 export interface CreateImageState {
   enabled: boolean;
   setEnabled: (enabled: boolean) => void;
@@ -25,7 +24,6 @@ export const useCreateImageStore = create<CreateImageState>()(
 
 syncAcrossWindows(useCreateImageStore);
 
-/** Whether the + panel shows the image model picker in place of its menu. Not saved: it closes with the panel. */
 export interface CreateImagePickerState {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -38,13 +36,11 @@ export const useCreateImagePickerStore = create<CreateImagePickerState>()(
   }),
 );
 
-/** A picked image model waiting on the download / load confirmation. */
 export type CreateImagePick = {
   repoId: string;
   name: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
-  /** The GGUF quant label, for the dialog's title. */
   quant?: string;
 };
 

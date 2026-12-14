@@ -59,7 +59,6 @@ const FORMAT_DOT = {
   checkpoint: "bg-format-checkpoint",
 } as const;
 
-/** A heading in the panel's style that scrolls with the list: pinned, it sat over the rows under it. */
 function PickerSection({ children }: { children: string }) {
   return (
     <DropdownMenuLabel
@@ -81,9 +80,6 @@ function OnDeviceDot() {
   );
 }
 
-/** One row as the Images picker draws it: format dot, name, precision chips, then on-device mark and
- *  parameter count on the right; the description is its hover title. A GGUF row opens its
- *  quantizations below it instead of picking. */
 function ImageModelRow({
   choice,
   downloaded,
@@ -99,7 +95,6 @@ function ImageModelRow({
   expanded: boolean;
   onToggle: () => void;
   onPick: (pick: CreateImagePick) => void;
-  /** Known once its listing arrives; the chevron shows only when there is a choice to make. */
   quantCount: number | null;
 }) {
   const params = choice.totalParams
@@ -109,12 +104,10 @@ function ImageModelRow({
   return (
     <DropdownMenuItem
       className="create-image-row"
-      // On hover only, as the Images picker shows it: in the row it took the name's room.
       title={choice.description}
       aria-expanded={gguf ? expanded : undefined}
       onSelect={(event) => {
         event.preventDefault();
-        // The loaded model is picked as it is; any other GGUF opens its quantizations.
         if (gguf && !loaded) {
           onToggle();
           return;
@@ -140,17 +133,14 @@ function ImageModelRow({
         />
       </span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        {/* On a narrow panel the name truncates rather than running under the columns. */}
         <span className="min-w-0 truncate">{choice.name}</span>
         {choice.tags.map((tag) => (
           <span key={tag} className={QUANT_CHIP}>
             {tag}
           </span>
         ))}
-        {/* Inline after the name, where the Images picker puts its Loaded tag. */}
         {loaded ? <CreateImageEject /> : downloaded ? <OnDeviceDot /> : null}
       </span>
-      {/* Two fixed columns, sized to the chip, so every parameter count lines up and the name keeps the rest. */}
       <span className="ml-auto flex shrink-0 items-center gap-1">
         <span className="flex w-[calc(42px*var(--ui-space-scale,1))] shrink-0 items-center justify-end">
           {params ? (
@@ -167,8 +157,7 @@ function ImageModelRow({
         <span className="flex w-[calc(14px*var(--ui-space-scale,1))] shrink-0 items-center justify-center">
           {gguf && quantCount !== null && quantCount > 1 ? (
             <HugeiconsIcon
-              // The submenu ">" drawn centred in its box (the menu's own sits at the box's right edge), so
-              // turning it down for an open list keeps it in place.
+              // Centred in its box, unlike the menu's own chevron, so rotating it keeps it in place.
               icon={ChevronRightStandardIcon}
               strokeWidth={1.75}
               className={cn(
@@ -200,7 +189,6 @@ function QuantRow({
         onPick(quantPick(choice, quant));
       }}
     >
-      {/* The format dot's slot, so the chip lines up under the model name. */}
       <span
         aria-hidden="true"
         className="w-[calc(10px*var(--ui-space-scale,1))] shrink-0"
@@ -210,7 +198,6 @@ function QuantRow({
       {quant.isDefault ? (
         <span className="plus-item-desc">Recommended</span>
       ) : null}
-      {/* The model rows' columns: the size sits under the parameter counts. */}
       <span className="ml-auto flex shrink-0 items-center gap-1">
         <span className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 text-right font-mono text-ui-10 text-muted-foreground tabular-nums">
           {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
@@ -229,7 +216,6 @@ type QuantListing =
   | { status: "ready"; rows: ImageQuantRow[] }
   | { status: "error"; message: string };
 
-// Per session: a repo's quantizations do not change while the app is open.
 const quantCache = new Map<string, Promise<ImageQuantRow[]>>();
 
 function readQuants(repoId: string): Promise<ImageQuantRow[]> {
@@ -240,7 +226,6 @@ function readQuants(repoId: string): Promise<ImageQuantRow[]> {
     }).then((listing) =>
       imageQuantRows(listing?.variants ?? [], listing?.default_variant),
     );
-    // A failed read is retried next time the picker opens.
     rows.catch(() => quantCache.delete(repoId));
     quantCache.set(repoId, rows);
   }
@@ -256,15 +241,12 @@ async function readDownloaded(): Promise<Set<string>> {
   const ids = new Set<string>();
   for (const result of [models, ggufs]) {
     if (result.status !== "fulfilled") continue;
-    // A cancelled or unfinished download is not on device yet.
     for (const repo of result.value)
       if (!repo.partial) ids.add(repo.repo_id.toLowerCase());
   }
   return ids;
 }
 
-/** The + panel's body while Create image picks its image model, laid out like the Images page's
- *  picker. A pick asks to download (with the size) or load before anything starts. */
 function quantPick(
   choice: ImageModelChoice,
   quant: ImageQuantRow,
@@ -278,7 +260,6 @@ function quantPick(
   };
 }
 
-/** `onClose` closes the + panel. */
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const host = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
@@ -305,7 +286,6 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null && loaded.repoId.toLowerCase() === c.repoId.toLowerCase();
   const loadedChoice = choices.find(isLoaded) ?? null;
-  // The loaded model heads the list on its own; the other sections leave it out.
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),
     downloaded,
@@ -328,14 +308,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     [],
   );
 
-  // Closing the panel puts the menu back for next time.
   useEffect(
     () => () => useCreateImagePickerStore.getState().setOpen(false),
     [],
   );
 
-  // The loaded model just turns Create image on; anything else asks to download, or loads at once when
-  // it is already here. The question opens once the panel has gone, or the closing panel takes its focus.
   const onPick = (pick: CreateImagePick) => {
     const same =
       loaded !== null &&
@@ -344,6 +321,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     if (same) {
       useCreateImageStore.getState().setEnabled(true);
     } else {
+      // Opened at once, the closing panel would take the dialog's focus.
       afterPlusPanelCloses(() =>
         useCreateImageConfirmStore.getState().setPending(pick),
       );
@@ -353,10 +331,8 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
 
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
-  // The GGUF row the user opened before its listing arrived: picked outright if it has one quant.
   const awaitingRef = useRef<ImageModelChoice | null>(null);
 
-  // Every GGUF row's quantizations, read up front so a one-quant repo shows no chevron and picks at once.
   const ggufKey = choices
     .filter((c) => c.kind === "gguf" && !c.filename)
     .map((c) => c.repoId)
@@ -373,7 +349,6 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       if (listing.rows.length === 1)
         onPickRef.current(quantPick(waiting, listing.rows[0]));
     };
-    // A few at a time: each uncached repo is a Hub listing.
     const worker = async () => {
       while (next < repos.length && mountedRef.current) {
         const repoId = repos[next++];
@@ -394,7 +369,6 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     const repoId = choice.repoId;
     const next = expanded === repoId ? null : repoId;
     const known = quants[repoId];
-    // A single quantization is picked straight away: there is nothing to choose between.
     if (next && known?.status === "ready" && known.rows.length === 1) {
       onPick(quantPick(choice, known.rows[0]));
       return;
@@ -450,14 +424,13 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       ];
     });
 
-  // Children of the panel itself, not a wrapper: the sticky headings paint the panel's background.
+  // Children of the panel, not a wrapper: the headings take the panel's background.
   return (
     <>
       <div
         className="plus-menu-empty flex items-center gap-1"
         data-create-image-picker=""
       >
-        {/* Back to the + menu; the panel stays open. */}
         <button
           type="button"
           aria-label="Back to the menu"

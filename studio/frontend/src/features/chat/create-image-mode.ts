@@ -11,10 +11,9 @@ import {
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
 
-/** The built-in MCP server's image tool (studio_mcp/tools/images.py). */
 export const CREATE_IMAGE_MCP_TOOL = "generate_image";
 
-/** As the backend composes it (tools.py `_mcp_tool_prefix`): the row is not a managed editor, so its id. */
+// Matches tools.py _mcp_tool_prefix: an unmanaged row is keyed by its id.
 export function createImageToolName(serverId: string): string {
   return `mcp__${serverId}__${CREATE_IMAGE_MCP_TOOL}`;
 }
@@ -22,7 +21,6 @@ export function createImageToolName(serverId: string): string {
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
 ): McpServerConfig | undefined {
-  // Rows saved under older ports normalize alike; an enabled one wins over a stale duplicate.
   const rows = servers.filter((s) => normalizeMcpUrl(s.url) === "studio:tools");
   return rows.find((s) => s.is_enabled) ?? rows[0];
 }
@@ -37,10 +35,9 @@ export type CreateImageMcpApi = {
   enable: (serverId: string) => Promise<McpServerConfig>;
 };
 
+// Single-flight: two compare panes sending at once would add the row twice.
 let inFlight: Promise<string> | null = null;
 
-/** The built-in MCP row's id, adding or switching it on first, as picking it in the MCP menu does.
- *  Single-flight: two compare panes sending at once would otherwise add the row twice. */
 export function ensureUnslothToolsServer(
   api: CreateImageMcpApi,
 ): Promise<string> {
@@ -66,8 +63,7 @@ async function ensureOnce(api: CreateImageMcpApi): Promise<string> {
   return existing.id;
 }
 
-/** Forces the first tool call of the turn onto the image tool; both tool loops free the choice after
- *  that call, so the reply after the image is prose. A payload without the tool loop is left alone. */
+// Both tool loops free a forced choice after its first call, so the reply after the image is prose.
 export function withCreateImageToolChoice<
   T extends {
     enable_tools?: boolean | null;
@@ -88,20 +84,15 @@ export function withCreateImageToolChoice<
 
 export type ImageModelChoice = {
   repoId: string;
-  /** The Images picker's row name and chips (precision, resolution, a needed package). */
   name: string;
   tags: string[];
   description: string;
-  /** Parameter count, from this artifact or, for a GGUF the catalog leaves blank, its group. */
   totalParams?: number;
-  /** The format dot: GGUF, or a full checkpoint. */
   format: "gguf" | "checkpoint";
   kind: LoadKind;
   filename?: string;
 };
 
-/** Every artifact this host can run of the text-to-image models, as the Images picker lists them,
- *  pinned groups first. `label` is that picker's row labeller (curatedRowLabelFor). */
 export function imageModelChoices(
   catalog: readonly CatalogGroup[],
   offerable: ReadonlySet<string>,
@@ -113,7 +104,7 @@ export function imageModelChoices(
   ];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
-    // Edit-only models need an input image the chat's prompt never carries.
+    // Edit-only models need an input image a chat prompt never carries.
     if (
       group.scope !== "image" ||
       !group.description.startsWith("Text-to-image")
@@ -138,7 +129,6 @@ export function imageModelChoices(
   return choices;
 }
 
-/** Downloaded rows first, as the picker's On device list, then the rest in catalog order. */
 export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
@@ -158,8 +148,6 @@ export type ImageQuantRow = {
   isDefault: boolean;
 };
 
-/** A GGUF repo's quantizations as its expanded picker row lists them, in the listing's order, with the
- *  repo's default marked. */
 export function imageQuantRows(
   variants: readonly {
     filename?: string | null;
@@ -184,7 +172,6 @@ export function imageQuantRows(
   );
 }
 
-/** Bytes a staged plan downloads; a negative (unknown) entry counts as nothing. */
 export function stagingBytes(entries: readonly { bytes: number }[]): number {
   return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
 }

@@ -22,7 +22,6 @@ import {
   useCreateImageStore,
 } from "./stores/create-image-store";
 
-/** The image tool is reached through tool calling, so a loaded model without it cannot ask for one. */
 function useCreateImageDisabled(): boolean {
   return useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading && !s.supportsTools,
@@ -34,8 +33,7 @@ const stop = (event: SyntheticEvent) => {
   event.preventDefault();
 };
 
-/** Turns Create image off and unloads the image model. The model picker's eject: a red remove icon and
- *  "Eject" with its round hover wash. A span, not a button: it sits inside a menu row. */
+// A span, not a button: it sits inside a menu row.
 export function CreateImageEject() {
   return (
     <span
@@ -71,7 +69,6 @@ export function CreateImageMenuItem() {
       disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={(event) => {
-        // On, or with no image model to draw on: the panel turns into the image model picker.
         if (!enabled && useChatRuntimeStore.getState().localImageModelReady) {
           useCreateImageStore.getState().setEnabled(true);
           return;
@@ -100,8 +97,6 @@ export function CreateImageMenuItem() {
   );
 }
 
-/** Shown while Create image is on: a click opens the image model picker. Its glyph ejects, the way
- *  the MCP pill's glyph turns MCP off; collapsed to an icon, the whole pill opens the picker. */
 export function CreateImagePill() {
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);

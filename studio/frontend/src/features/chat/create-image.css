@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* The eject keeps the model picker's destructive red (its "Eject model" button) inside a panel row. The row's highlight and green "on" text recolour every
-   descendant with !important from the utilities layer; an !important in an earlier layer (base) outranks it. */
+/* The panel row recolours descendants with !important in the utilities layer; base-layer !important wins. */
 @layer base {
 	.unsloth-plus-menu .create-image-eject,
 	.unsloth-plus-menu .create-image-eject svg {
@@ -10,16 +9,13 @@
 	}
 }
 
-/* Picker rows give their width to the model name: tighter insets than the panel's other rows. */
 @layer base {
 	.unsloth-plus-menu :is(.create-image-row, .create-image-quant) {
-		/* More room after the chevron than before the format dot. */
 		padding-inline: calc(4px * var(--ui-space-scale, 1)) calc(8px * var(--ui-space-scale, 1)) !important;
 		gap: calc(6px * var(--ui-space-scale, 1)) !important;
 	}
 }
 
-/* A highlighted row's wash matches the parameter chip's border, so the border lifts with it. */
 @layer base {
 	.unsloth-plus-menu .create-image-row:is(:hover, :focus, [data-highlighted]) .create-image-params {
 		border-color: color-mix(in srgb, var(--foreground) 24%, transparent) !important;
