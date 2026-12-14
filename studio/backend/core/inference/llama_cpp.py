@@ -10118,6 +10118,12 @@ _GEMMA_FA_POS_MASK_ENV = "UNSLOTH_GEMMA_FA_POS_MASK"
 _LLAMA_FA_POS_MASK_ENV = "LLAMA_FA_POS_MASK"
 _GEMMA_MOE_SCALE_REDUCE_ENV = "UNSLOTH_GEMMA_MOE_SCALE_REDUCE"
 _CUDA_MOE_SCALE_REDUCE_ENV = "GGML_CUDA_MOE_SCALE_REDUCE"
+# Opt-in sm_120 F32-activation MMVQ path for fully GPU-resident Gemma-4 MTP: RTX 5090 32 GB
+# +7.0% d0 / +4.8% d16k / +1.5% chat (text byte-identical); spilled 16 GB RTX 5070 Ti regressed
+# -6.0% d0, so gate strictly to fully resident sm_120 Gemma-4 MTP. Kill switch: UNSLOTH_GEMMA_MMVQ_F32_ACT=0.
+_GEMMA_MMVQ_F32_ACT_ENV = "UNSLOTH_GEMMA_MMVQ_F32_ACT"
+_CUDA_MMVQ_F32_ACT_ENV = "GGML_CUDA_MMVQ_F32_ACT"
+_CUDA_DISABLE_MMVQ_F32_ACT_ENV = "GGML_CUDA_DISABLE_MMVQ_F32_ACT"
 _INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
 _MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
 _MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
@@ -10228,6 +10234,42 @@ def _argv_moe_cpu_share(cmd: Sequence[str]) -> float:
     return share if math.isfinite(share) else 0.0
 
 
+def _argv_fully_gpu_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Whether ``cmd`` + ``env`` keeps the target model and KV cache fully on the GPU (explicit
+    ``--fit off``, no CPU tensor offload, no MoE cache, no finite/zero ``-ngl``, no CPU device)."""
+    if (
+        fit_is_effectively_on(cmd, env)
+        or _device_selection_is_cpu(cmd, env)
+        or _args_place_tensors_on_cpu(cmd)
+        or _env_places_tensors_on_cpu(env)
+        or not _kv_offload_from_args(cmd, env = env)
+        or _extra_args_set_any_flag(cmd, ("--moe-cache-mib",))
+        or bool(str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "").strip())
+    ):
+        return False
+    raw_ngl = _last_flag_value(cmd, _GPU_LAYER_FLAGS)
+    if raw_ngl is None:
+        raw_ngl = env.get("LLAMA_ARG_N_GPU_LAYERS")
+    if raw_ngl is not None:
+        val = str(raw_ngl).strip().lower()
+        if val not in _LLAMA_ARG_AUTO_VALUES and val != "all":
+            try:
+                if int(val) >= 0:
+                    return False
+            except ValueError:
+                return False
+    raw_draft_ngl = _extra_args_draft_gpu_layers(cmd, env)
+    if raw_draft_ngl is not None:
+        val = str(raw_draft_ngl).strip().lower()
+        if val not in _LLAMA_ARG_AUTO_VALUES and val != "all":
+            try:
+                if int(val) >= 0:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10243,6 +10285,7 @@ def _cuda_pin_env(
     switch_env: Optional[Mapping[str, str]] = None,
     qwen35moe: bool = False,
     lib_dir: Optional[Path] = None,
+    gpu_sm: Optional[Union[int, Callable[[], Optional[int]]]] = None,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
@@ -10285,6 +10328,19 @@ def _cuda_pin_env(
         and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MOE_SCALE_REDUCE_ENV)
     ):
         added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
+    if (
+        gemma4
+        and _extra_args_requests_mtp(cmd, env)
+        and _argv_fully_gpu_resident(cmd, env)
+        and _moe_switch(_GEMMA_MMVQ_F32_ACT_ENV, switch_env) != "off"
+        and _CUDA_MMVQ_F32_ACT_ENV not in env
+        and _CUDA_DISABLE_MMVQ_F32_ACT_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MMVQ_F32_ACT_ENV)
+    ):
+        # sm_120 only (RTX 5090 measured): DGX Spark (sm_121) was never measured with it.
+        _sm = gpu_sm() if callable(gpu_sm) else gpu_sm
+        if _sm == 120:
+            added[_CUDA_MMVQ_F32_ACT_ENV] = "1"
     if (
         (qwen4 or qwen35moe)
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
@@ -18876,6 +18932,24 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"compute_cap probe failed: {e}")
             return {}
+
+    @classmethod
+    def _single_cuda_gpu_sm(cls, gpu_idx: int) -> Optional[int]:
+        """SM (120 for sm_120) of physical CUDA GPU ``gpu_idx``, or None when unknown."""
+        caps = cls._cuda_compute_caps()
+        if gpu_idx in caps:
+            return caps[gpu_idx]
+        if caps:
+            return None
+        try:
+            from utils.hardware import nvidia
+            raw = nvidia.get_compute_capabilities()
+            if len(raw) == 1:
+                major, minor = next(iter(raw.values()))
+                return int(major) * 10 + int(minor)
+        except Exception as e:  # noqa: BLE001 -- unknown SM fails closed
+            logger.debug("Single-GPU SM probe failed: %s", e)
+        return None
 
     @classmethod
     def _cuda_sm_gate_error(
@@ -43585,6 +43659,14 @@ class LlamaCppBackend:
                                 "(set %s=0 to keep the planned ubatch).",
                                 _QWEN4_IQ3_PASSES_ENV,
                             )
+                        _pin_gpu_ids = [
+                            int(_idx)
+                            for _idx in (
+                                gpu_indices
+                                or [_g[0] for _g in gpus]
+                                or [_g[0] for _g in _detected_gpus]
+                            )
+                        ]
                         _pin_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus
@@ -43602,15 +43684,13 @@ class LlamaCppBackend:
                                 cpu_share = "--moe-cache-cpu-share"
                                 in (getattr(self, "_moe_cache_flags", None) or ()),
                                 gpu_total_mib = min(
-                                    (
-                                        total_by_idx.get(int(_idx)) or 0
-                                        for _idx in (
-                                            gpu_indices
-                                            or [_g[0] for _g in gpus]
-                                            or [_g[0] for _g in _detected_gpus]
-                                        )
-                                    ),
+                                    (total_by_idx.get(_idx) or 0 for _idx in _pin_gpu_ids),
                                     default = 0,
+                                ),
+                                gpu_sm = (
+                                    (lambda _i = _pin_gpu_ids[0]: self._single_cuda_gpu_sm(_i))
+                                    if len(_pin_gpu_ids) == 1
+                                    else None
                                 ),
                             )
                         )
