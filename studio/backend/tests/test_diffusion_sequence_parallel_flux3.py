@@ -772,7 +772,19 @@ def test_the_replica_build_is_priced_against_the_cards_free_memory(monkeypatch, 
 
 @pytest.mark.parametrize(
     "case",
-    ["loan", "cancel", "short", "off", "fits", "still_short", "edit", "small", "lost", "rollback"],
+    [
+        "loan",
+        "default",
+        "cancel",
+        "short",
+        "off",
+        "fits",
+        "still_short",
+        "edit",
+        "small",
+        "lost",
+        "rollback",
+    ],
 )
 def test_klein_split_encoder_loan(monkeypatch, case):
     from core.inference import diffusion_flux3 as f3
@@ -792,7 +804,10 @@ def test_klein_split_encoder_loan(monkeypatch, case):
     router, built = _router(model)
     mg._CFG_ROUTERS[pipe] = router
     parked, returned = [], []
-    monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
+    if case == "default":
+        monkeypatch.delenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
     monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
     monkeypatch.setattr(recovery, "_host_free_mib", lambda: 1024 if case == "short" else 8192)
 
@@ -830,11 +845,11 @@ def test_klein_split_encoder_loan(monkeypatch, case):
             assert case == "cancel"
         _assert_split_matches(result, _loop(_model()))
         assert router._lend_split_room is None
-        count = 16 if case in ("loan", "cancel", "still_short", "lost") else 0
+        count = 16 if case in ("loan", "default", "cancel", "still_short", "lost") else 0
         assert parked == list(encoder[0])[: (3 if case == "rollback" else count)]
         assert returned == parked[::-1]
         assert router.stats["sequence_splits"] == (
-            STEPS if case in ("loan", "cancel", "fits") else 0
+            STEPS if case in ("loan", "default", "cancel", "fits") else 0
         )
         assert len(built) == 1
     finally:

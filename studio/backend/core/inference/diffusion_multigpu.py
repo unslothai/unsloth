@@ -6251,7 +6251,7 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
 def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
     """A large Klein call may borrow space from the replica card's idle encoder until this modular call ends."""
     if (
-        os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN") != "1"
+        os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
         or steps < 8
         or kwargs.get("height") not in (1536, 2048)
         or kwargs.get("height") != kwargs.get("width")
