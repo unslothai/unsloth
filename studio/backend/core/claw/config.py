@@ -127,7 +127,6 @@ def is_paired(config: dict) -> bool:
 
 
 def redact(text: str, token: Optional[str]) -> str:
-    """Remove a bot token from text bound for logs or the owner."""
     if not text:
         return text
     if token:

@@ -95,5 +95,4 @@ def note_entry(output: str, first_ms: Optional[int], last_ms: Optional[int], tz:
 
 
 def recent_history(max_chars: int = 2000) -> str:
-    """HISTORY.md's notes, for the chat system prompt."""
     return "\n".join(workspace.history_entries()[-workspace.HISTORY_KEEP :])[-max_chars:]

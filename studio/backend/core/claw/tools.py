@@ -198,9 +198,6 @@ def execute(name: str, arguments: dict) -> Optional[str]:
     return None
 
 
-# --- send_file ---------------------------------------------------------------------------------
-
-
 def _first(args: dict, *names: str) -> Any:
     for key in names:
         value = args.get(key)
@@ -299,7 +296,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
         return error
     size_error = _size_error(raw, path.stat().st_size)
     if size_error:
-        return size_error  # before copying anything
+        return size_error
     try:
         path = _stage(context, path)
     except (FileNotFoundError, OSError):
@@ -338,9 +335,6 @@ def _send_file(context: ClawContext, args: dict) -> str:
         else "with this run's message if it is delivered"
     )
     return f"Queued {raw} ({kind}, {max(1, size // 1024)} KB); it will be sent {when}."
-
-
-# --- memory, job_done, heartbeat ---------------------------------------------------------------
 
 
 def _bool(value: Any) -> bool:

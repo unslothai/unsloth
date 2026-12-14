@@ -197,9 +197,6 @@ def test_validate_schedule():
             validate_schedule(bad)
 
 
-# --- next run -------------------------------------------------------------------------------
-
-
 def test_interval_next_run_is_anchored_elapsed_time():
     schedule = {"kind": "interval", "minutes": 30}
     start = ms("2026-12-12T00:00:00+00:00")

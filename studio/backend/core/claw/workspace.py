@@ -160,9 +160,6 @@ def persona_sections(include_memory: bool) -> list[tuple[str, str]]:
     return sections
 
 
-# --- memory ------------------------------------------------------------------------------------
-
-
 def history_entries() -> list[str]:
     text = _read(HISTORY_FILE)
     return [
@@ -176,9 +173,6 @@ def append_history(entry: str) -> None:
     if entry:
         kept = [*history_entries(), entry][-HISTORY_KEEP:]
         _write(HISTORY_FILE, "# History\n\n" + "\n\n".join(kept) + "\n")
-
-
-# --- heartbeat ---------------------------------------------------------------------------------
 
 
 _TASK_RE = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")
@@ -266,9 +260,6 @@ def _insert_in_section(text: str, heading: str, line: str) -> str:
     return text
 
 
-# --- jobs --------------------------------------------------------------------------------------
-
-
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -345,9 +336,6 @@ def remove_job_files(slug: str) -> None:
         os.replace(directory, target)
     except OSError:
         pass
-
-
-# --- the Claw project (tool workspace) ---------------------------------------------------------
 
 
 def write_new_file(rel: str, data: bytes) -> str:

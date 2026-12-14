@@ -71,9 +71,6 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-# --- rendering ------------------------------------------------------------------------------
-
-
 def markdown_to_telegram_html(md: str) -> str:
     """Markdown as Telegram HTML (parse_mode HTML); may exceed one message."""
     return _join(SyntaxTreeNode(_MARKDOWN.parse(_clean(md))).children, lambda node: _block(node))
@@ -214,9 +211,6 @@ def _table_text(rows: list[list[str]]) -> str:
 def plain_from_html(text: str) -> str:
     """Visible text of Telegram HTML: tags dropped, entities decoded."""
     return html.unescape(re.sub(r"<[^<>]*>", "", text))
-
-
-# --- splitting ------------------------------------------------------------------------------
 
 
 def _split(text: str, limit: int, is_html: bool) -> list[str]:

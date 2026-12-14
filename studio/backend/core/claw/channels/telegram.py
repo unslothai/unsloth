@@ -58,7 +58,6 @@ _UNSAFE_NAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
 
 def redact_token(text: str, token: Optional[str] = None) -> str:
-    """Text with the bot token removed, whether it appears in a URL or on its own."""
     text = redact(str(text), token)
     text = _BOT_PATH.sub(r"\1<token>", text)
     return _BARE_TOKEN.sub("<token>", text)
@@ -180,8 +179,6 @@ class TelegramClient:
     async def close(self) -> None:
         await self._http.aclose()
 
-    # --- transport ------------------------------------------------------------------------
-
     async def call(
         self,
         method: str,
@@ -270,8 +267,6 @@ class TelegramClient:
                 )
             return body.get("result")
 
-    # --- updates --------------------------------------------------------------------------
-
     async def get_me(self) -> dict:
         return await self.call("getMe")
 
@@ -291,8 +286,6 @@ class TelegramClient:
             params["offset"] = offset
         result = await self.call("getUpdates", params, timeout = timeout + 15)
         return result if isinstance(result, list) else []
-
-    # --- sending --------------------------------------------------------------------------
 
     async def send_html_chunk(self, chat_id: int, chunk: str) -> int:
         """Send one chunk from render_chunks; if Telegram cannot parse its HTML, as plain text."""
@@ -394,8 +387,6 @@ class TelegramClient:
             params["caption"] = plain[0] if plain else None
             result = await self.call(method, params, files)
         return int(result["message_id"])
-
-    # --- downloads ------------------------------------------------------------------------
 
     async def download_bytes(
         self,

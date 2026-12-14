@@ -110,9 +110,6 @@ def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-# --- key/value state ---------------------------------------------------------------------------
-
-
 def get_state(key: str, default: Any = None) -> Any:
     with connect() as conn:
         row = conn.execute("SELECT value FROM claw_state WHERE key = ?", (key,)).fetchone()
@@ -131,9 +128,6 @@ def set_state(key: str, value: Any) -> None:
             " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, json.dumps(value)),
         )
-
-
-# --- inbound queue -----------------------------------------------------------------------------
 
 
 def _inbound_from_row(row: sqlite3.Row) -> dict:
@@ -237,9 +231,6 @@ def record_answer(inbound_ids: list[str], entry: dict) -> None:
         )
 
 
-# --- outbox ------------------------------------------------------------------------------------
-
-
 def _insert_outbox(conn: sqlite3.Connection, entry: dict) -> None:
     conn.execute(
         "INSERT INTO claw_outbox (id, created_at, bot_id, chat_id, source, run_id, payload_json)"
@@ -296,9 +287,6 @@ def outbox_progress(outbox_id: str, steps: list[dict], sent: int) -> None:
 def outbox_done(outbox_id: str) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM claw_outbox WHERE id = ?", (outbox_id,))
-
-
-# --- jobs --------------------------------------------------------------------------------------
 
 
 def _job_from_row(row: sqlite3.Row) -> dict:
@@ -441,9 +429,6 @@ def next_due_at() -> Optional[int]:
             " AND next_run_at IS NOT NULL"
         ).fetchone()
     return row["due"] if row else None
-
-
-# --- job runs ----------------------------------------------------------------------------------
 
 
 def _run_from_row(row: sqlite3.Row) -> dict:

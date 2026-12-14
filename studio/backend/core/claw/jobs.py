@@ -336,9 +336,6 @@ def manage(
         return f"Error: {exc}"
 
 
-# --- one run ------------------------------------------------------------------------------------
-
-
 def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
     goal, focus = workspace.read_job_goal(job["slug"])
     state = workspace.read_job_state(job["slug"])

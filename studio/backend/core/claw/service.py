@@ -116,8 +116,6 @@ class ClawService:
         self._lock = asyncio.Lock()
         self._memory_lock = asyncio.Lock()
 
-    # --- events ----------------------------------------------------------------------------
-
     def emit(
         self,
         kind: str,
@@ -153,8 +151,6 @@ class ClawService:
 
     def recent_events(self, after: int = 0) -> list[dict]:
         return [event for event in self._events if event["seq"] > after]
-
-    # --- lifecycle ---------------------------------------------------------------------------
 
     def status(self) -> dict:
         try:
@@ -303,7 +299,7 @@ class ClawService:
 
     def _prepare(self) -> None:
         workspace.ensure_project()
-        workspace.seed_templates()  # into the workspace, which the project provides
+        workspace.seed_templates()
         self._ensure_thread()
         # Nothing runs yet: a message or job run cut short by the last stop is taken up again.
         messages, runs = store.requeue_running(), store.requeue_running_runs()
@@ -381,8 +377,6 @@ class ClawService:
                     self.stop(reason = "stopped (its terminal went away)")
                 )
                 return
-
-    # --- telegram ------------------------------------------------------------------------------
 
     @property
     def owner_chat(self) -> int:
@@ -630,8 +624,6 @@ class ClawService:
             saved.append(await asyncio.to_thread(_describe_file, relative, data, mime))
         return saved
 
-    # --- the chat thread -----------------------------------------------------------------------
-
     def _ensure_thread(self) -> str:
         from storage import studio_db
 
@@ -719,8 +711,6 @@ class ClawService:
         branch = _shown_branch(studio_db.list_chat_messages(thread_id))
         matching = [message for message in branch if role is None or message["role"] == role]
         return matching[-1]["id"] if matching else None
-
-    # --- model state -----------------------------------------------------------------------------
 
     def _internal_request(self, path: str) -> Any:
         """A request object for calling Studio's own route functions in-process, shaped like a
@@ -925,8 +915,6 @@ class ClawService:
         except Exception as exc:
             return False, str(exc)[:400]
         return True, ""
-
-    # --- the chat lane ---------------------------------------------------------------------------
 
     async def _lane_loop(self) -> None:
         while self.running:
@@ -1278,8 +1266,6 @@ class ClawService:
         self.emit("status", "History note written for the previous conversation.")
         return True
 
-    # --- jobs ------------------------------------------------------------------------------------
-
     def _sync_heartbeat_job(self) -> None:
         settings = self.config.get("heartbeat") or {}
         minutes = max(5, min(1440, int(settings.get("every_minutes") or 30)))
@@ -1567,7 +1553,6 @@ class ClawService:
                     entry = self._outbox_entry(
                         header + message.strip(), files, f"job {job['slug']}"
                     )
-        # The result and its message for the owner are recorded together.
         await asyncio.to_thread(
             store.finish_run,
             run["id"],
@@ -1594,8 +1579,6 @@ class ClawService:
             message = message,
             error = error,
         )
-
-    # --- commands --------------------------------------------------------------------------------
 
     def status_text_sync(self) -> str:
         info = self.status()

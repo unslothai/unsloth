@@ -87,9 +87,6 @@ def _write_paired_config(api_base: str = "http://127.0.0.1:9") -> None:
     cfg.save_config(config)
 
 
-# --- registration ---------------------------------------------------------------------
-
-
 def test_help_lists_claw_and_its_commands():
     runner = CliRunner()
     top = runner.invoke(app, ["--help"])
@@ -105,9 +102,6 @@ def test_path_prints_claw_home(home):
     result = CliRunner().invoke(app, ["claw", "path"])
     assert result.exit_code == 0, result.output
     assert result.output.strip() == str(home)
-
-
-# --- setup and pairing ----------------------------------------------------------------
 
 
 def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
@@ -283,9 +277,6 @@ def test_pairing_attempt_classification(text, chat_type, verdict):
     assert claw._pairing_attempt(update, CODE, "fake_claw_bot") is verdict
 
 
-# --- status ---------------------------------------------------------------------------
-
-
 def test_status_from_local_files_when_studio_is_down(home):
     _write_paired_config()
     result = CliRunner().invoke(app, ["claw", "status"])
@@ -304,9 +295,6 @@ def test_status_unconfigured(home):
     assert result.exit_code == 0, result.output
     assert "Configured: no" in result.output
     assert "Paired:     no" in result.output
-
-
-# --- running --------------------------------------------------------------------------
 
 
 def test_run_without_config_off_a_terminal_exits_2(home):
@@ -679,9 +667,6 @@ def test_status_from_a_running_studio(home, studio):
     assert f"yes (Studio at {studio.base})" in result.output
     assert "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL" in result.output
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output
-
-
-# --- formatting -----------------------------------------------------------------------
 
 
 def test_format_event_clips_unless_verbose():

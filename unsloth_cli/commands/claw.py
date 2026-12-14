@@ -106,9 +106,6 @@ def _stdin_is_tty() -> bool:
         return False
 
 
-# --- Telegram Bot API ---------------------------------------------------------------
-
-
 class TelegramError(Exception):
     def __init__(
         self,
@@ -264,9 +261,6 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
                     )
 
 
-# --- local config -------------------------------------------------------------------
-
-
 def _stored_api_base(cfg) -> Optional[str]:
     """The api_base written in claw.json, ignoring the env override load_config applies."""
     try:
@@ -377,9 +371,6 @@ def _read_token(cfg, token_stdin: bool, interactive: bool) -> str:
         _fail("No token entered.", code = 2)
 
 
-# --- Studio HTTP ----------------------------------------------------------------------
-
-
 class _StudioAuthError(RuntimeError):
     pass
 
@@ -476,9 +467,6 @@ def _refuse_while_running() -> None:
             f"The claw is running in Unsloth Studio at {base}. Stop it first (Ctrl+C in its "
             "`unsloth claw` terminal), then run this again."
         )
-
-
-# --- setup and pairing ----------------------------------------------------------------
 
 
 def _pair_and_save(
@@ -653,9 +641,6 @@ def status():
                 f"  {job.get('slug')}  {job.get('schedule') or ''}  "
                 f"({state}, deliver {job.get('deliver') or 'on_finding'}{when})"
             )
-
-
-# --- running ------------------------------------------------------------------------
 
 
 def _clock(value, with_date: bool = False) -> str:

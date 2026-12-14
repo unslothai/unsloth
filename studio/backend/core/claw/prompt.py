@@ -80,9 +80,6 @@ def system_prompt(kind: str, access: str, tz: str, workspace_dir: Optional[str])
     return "\n\n".join(blocks)
 
 
-# --- time prefix -------------------------------------------------------------------------------
-
-
 def _gap(ms: int) -> str:
     minutes = max(0, ms) // 60000
     if minutes < 1:
@@ -112,9 +109,6 @@ def time_prefix(sent_ms: int, tz: str, previous_ms: Optional[int]) -> str:
         else "first message"
     )
     return f"[{stamp} {tz} ({offset}); {gap}]"
-
-
-# --- history -----------------------------------------------------------------------------------
 
 
 def _text_of(content: Any) -> str:

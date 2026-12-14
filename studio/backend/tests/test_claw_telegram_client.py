@@ -70,9 +70,6 @@ def _image(
     return path
 
 
-# --- basics -----------------------------------------------------------------------------------
-
-
 def test_get_me_and_delete_webhook(fake):
     async def body(client):
         me = await client.get_me()
@@ -104,9 +101,6 @@ def test_get_updates_offset_semantics(fake):
         return [u["message"]["text"] for u in polled]
 
     assert run(_with_client(fake, body)) == ["four"]
-
-
-# --- text -------------------------------------------------------------------------------------
 
 
 def _long_reply() -> str:
@@ -166,9 +160,6 @@ def test_plain_text_is_split_without_parse_mode(fake):
     assert len(ids) == 3
     assert all(m["parse_mode"] is None for m in fake.sent)
     assert fake.sent[0]["text"] == "plain <b>not html</b> &"
-
-
-# --- files ------------------------------------------------------------------------------------
 
 
 def test_upload_routes_by_type(fake, tmp_path):
@@ -255,9 +246,6 @@ def test_file_over_50_mb_is_refused_before_upload(fake, tmp_path):
     error = run(_with_client(fake, body))
     assert error.code == 413 and "50 MB" in error.description
     assert fake.sent == []
-
-
-# --- retries and errors -----------------------------------------------------------------------
 
 
 def test_429_is_retried_after_retry_after(fake):
@@ -415,9 +403,6 @@ def test_httpx_request_log_is_redacted(caplog):
     )
     assert "bot<token>/getUpdates" in caplog.text
     assert TOKEN not in caplog.text
-
-
-# --- downloads --------------------------------------------------------------------------------
 
 
 def _document_file_id(update: dict) -> str:

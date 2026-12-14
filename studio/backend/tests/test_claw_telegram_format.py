@@ -71,9 +71,6 @@ def html(md: str) -> str:
     return out
 
 
-# --- conversion -------------------------------------------------------------------------------
-
-
 def test_escapes_text():
     assert html("a < b && c > d") == "a &lt; b &amp;&amp; c &gt; d"
     assert html("<script>alert(1)</script>") == "&lt;script&gt;alert(1)&lt;/script&gt;"
@@ -181,9 +178,6 @@ def test_blank_lines_collapse():
     assert render_chunks("   \n\n  ") == []
 
 
-# --- splitting --------------------------------------------------------------------------------
-
-
 def test_split_prefers_blank_lines():
     paragraphs = [f"Paragraph {n} " + "word " * 150 for n in range(12)]
     chunks = render_chunks("\n\n".join(paragraphs))
@@ -243,8 +237,6 @@ def test_split_plain():
     assert split_plain("a" * 100, 40) == ["a" * 40, "a" * 40, "a" * 20]
     assert split_plain("") == []
 
-
-# --- property-style ---------------------------------------------------------------------------
 
 _PIECES = [
     "**",

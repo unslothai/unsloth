@@ -701,7 +701,7 @@ def test_a_lightly_reworded_long_finding_is_a_repeat():
         "tuning library they wrote for block sizes, and compare their kernel with the earlier "
         "version by running both on the same eight models."
     )
-    reworded = base.replace("about forty thousand", "roughly forty thousand")  # was 0.54
+    reworded = base.replace("about forty thousand", "roughly forty thousand")
     assert len(base) > 300
     assert jobs.is_repeat(reworded, base, 0.97)
     assert not jobs.is_repeat(

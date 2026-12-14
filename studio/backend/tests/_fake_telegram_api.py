@@ -69,7 +69,6 @@ class FakeTelegram:
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
-    # --- test control ---------------------------------------------------------------
     def _push(self, update: dict) -> dict:
         with self._lock:
             update["update_id"] = next(self._update_id)
@@ -171,7 +170,6 @@ class FakeTelegram:
                     return out
                 self._lock.wait(min(left, 1.0))
 
-    # --- bot API --------------------------------------------------------------------
     def _record(self, method: str, params: dict, files: dict) -> dict:
         with self._lock:
             mid = next(self._message_id)
@@ -295,7 +293,6 @@ class FakeTelegram:
             return 200, {"ok": True, "result": self._record(method, params, files)}
         return 404, {"ok": False, "error_code": 404, "description": f"Not Found: method {method}"}
 
-    # --- server ---------------------------------------------------------------------
     def start(self, port: int = 0) -> str:
         fake = self
 
