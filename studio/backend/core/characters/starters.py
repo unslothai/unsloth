@@ -17,23 +17,20 @@ from utils.image_files import sniff_image_type
 logger = logging.getLogger(__name__)
 
 STARTER_DIR = Path(__file__).resolve().parents[2] / "assets" / "characters"
-# Seeded in this order; the library lists newest first, so the last entry shows first.
-STARTERS = (
-    "valentin-ashcombe",
-    "ashvin-varendra",
-    "brannoc-steele",
-    "kael-ardent",
-    "elowen",
-    "leo",
-    "magnus-fairweather",
-    "kip",
-    "rin-takeda",
-)
+STARTERS = ("leo",)
 # No longer bundled: copies an account never edited or chatted with are removed once.
 RETIRED_STARTERS = {
-    "sloane-mercer": "Sloane Mercer",
+    "valentin-ashcombe": "Valentin Ashcombe",
     "vivienne-hart": "Dr. Vivienne Hart",
     "julian-cross": "Julian Cross",
+    "ashvin-varendra": "Ashvin Varendra",
+    "brannoc-steele": "Brannoc Steele",
+    "sloane-mercer": "Sloane Mercer",
+    "kael-ardent": "Kael Ardent",
+    "elowen": "Elowen",
+    "magnus-fairweather": "Magnus Fairweather",
+    "kip": "Kip",
+    "rin-takeda": "Rin Takeda",
 }
 # Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()

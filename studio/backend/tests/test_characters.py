@@ -775,32 +775,19 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
-    assert {c["name"] for c in starters} == {
-        "Leo",
-        "Rin Takeda",
-        "Valentin Ashcombe",
-        "Kip",
-        "Brannoc Steele",
-        "Elowen",
-        "Kael Ardent",
-        "Magnus Fairweather",
-        "Ashvin Varendra",
-    }
-    assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
-    rin = next(c for c in starters if c["name"] == "Rin Takeda")
-    full = client.get(f"/api/characters/{rin['id']}").json()
-    assert full["firstMes"] and full["alternateGreetings"] and full["characterBook"]["entries"]
-    assert client.get(f"/api/characters/{rin['id']}/avatar").headers["content-type"] == "image/webp"
+    assert [c["name"] for c in starters] == ["Leo"]
+    leo = starters[0]
+    assert leo["hasAvatar"] and leo["creator"] == "Unsloth"
+    full = client.get(f"/api/characters/{leo['id']}").json()
+    assert full["firstMes"] and full["alternateGreetings"]
+    assert client.get(f"/api/characters/{leo['id']}/avatar").headers["content-type"] == "image/webp"
     # The tutor replaces the roleplay instructions with its own.
-    leo = next(c for c in starters if c["name"] == "Leo")
-    tutor = client.get(f"/api/characters/{leo['id']}").json()
-    assert "language tutor" in tutor["systemPrompt"] and tutor["postHistoryInstructions"]
+    assert "language tutor" in full["systemPrompt"] and full["postHistoryInstructions"]
 
     # A second load adds nothing, and a deleted starter does not come back.
-    assert client.delete(f"/api/characters/{rin['id']}").status_code == 204
+    assert client.delete(f"/api/characters/{leo['id']}").status_code == 204
     again = client.get("/api/characters").json()["characters"]
-    assert len([c for c in again if "Starter" in c["tags"]]) == len(STARTERS) - 1
-    assert all(c["name"] != "Rin Takeda" for c in again)
+    assert not [c for c in again if "Starter" in c["tags"]]
 
 
 def test_retired_starters_leave_only_when_never_edited_or_chatted_with(client):
