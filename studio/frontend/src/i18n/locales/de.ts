@@ -7190,6 +7190,9 @@ export const de = {
       startChat: "Wähle als Nächstes ein Modell zum Herunterladen und leg los.",
       tour: "Zeig mir alles",
       tourBody: "Eine kurze Tour durch den Chat.",
+      pickModel: "Modell auswählen",
+      pickModelBody: "Modelle ansehen, die zu diesem Computer passen, und eines herunterladen.",
+      pickModelAction: "Auswählen",
       open: "Chat starten",
     },
     connect: {

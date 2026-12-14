@@ -7201,6 +7201,9 @@ export const he = {
       startChat: "עכשיו כדאי לבחור מודל להורדה ולהתחיל לשוחח.",
       tour: "סיור קצר",
       tourBody: "סיור מודרך קצר בצ׳אט.",
+      pickModel: "בחירת מודל",
+      pickModelBody: "עיון במודלים שמתאימים למחשב הזה והורדת אחד מהם.",
+      pickModelAction: "בחירה",
       open: "התחלת צ׳אט",
     },
     connect: {

@@ -7512,6 +7512,9 @@ export const tr = {
       startChat: "Şimdi indirmek için bir model seçin ve sohbete başlayın.",
       tour: "Bana etrafı göster",
       tourBody: "Sohbet için kısa bir rehberli tur.",
+      pickModel: "Bir model seçin",
+      pickModelBody: "Bu bilgisayara uygun modellere göz atın ve birini indirin.",
+      pickModelAction: "Seç",
       open: "Sohbete başla",
     },
     connect: {

@@ -7045,6 +7045,9 @@ export const ja = {
       startChat: "次に、ダウンロードするモデルを選んでチャットを始めましょう。",
       tour: "使い方を見る",
       tourBody: "チャットの短いガイドツアー。",
+      pickModel: "モデルを選ぶ",
+      pickModelBody: "このコンピューターに合うモデルを見て、1 つダウンロードします。",
+      pickModelAction: "選択",
       open: "チャットを始める",
     },
     connect: {

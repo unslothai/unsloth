@@ -7141,6 +7141,9 @@ export const ptBR = {
       startChat: "Agora escolha um modelo para baixar e comece a conversar.",
       tour: "Mostre como funciona",
       tourBody: "Um tour guiado rápido pelo chat.",
+      pickModel: "Escolha um modelo",
+      pickModelBody: "Veja os modelos adequados a este computador e baixe um.",
+      pickModelAction: "Escolher",
       open: "Começar a conversar",
     },
     connect: {

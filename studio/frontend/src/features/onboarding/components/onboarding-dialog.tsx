@@ -126,12 +126,13 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     close();
   }, [close]);
 
-  const finish = useCallback(() => {
+  // The Pick a model row skips the tour: the picker is what the user asked for.
+  const finish = useCallback((pickModel = false) => {
     for (const p of pages) seen.current.add(p);
     record(page, true);
     close();
     void navigate({ to: "/chat" });
-    if (tour) {
+    if (tour && !pickModel) {
       whenReady(() => {
         if (!isTourListening(CHAT_TOUR)) return false;
         window.dispatchEvent(
@@ -185,7 +186,12 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     ) : id === "look" ? (
       <LookStep />
     ) : (
-      <DoneStep device={device} tour={tour} onTourChange={setTour} />
+      <DoneStep
+        device={device}
+        tour={tour}
+        onTourChange={setTour}
+        onPickModel={() => finish(true)}
+      />
     );
 
   const primaryLabel =

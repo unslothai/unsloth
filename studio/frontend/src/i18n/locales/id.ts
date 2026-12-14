@@ -7516,6 +7516,9 @@ export const id = {
       startChat: "Selanjutnya, pilih model untuk diunduh dan mulai mengobrol.",
       tour: "Ajak saya berkeliling",
       tourBody: "Tur singkat Obrolan.",
+      pickModel: "Pilih model",
+      pickModelBody: "Jelajahi model yang cocok untuk komputer ini dan unduh salah satunya.",
+      pickModelAction: "Pilih",
       open: "Mulai mengobrol",
     },
     connect: {

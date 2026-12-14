@@ -7610,6 +7610,9 @@ export const es419 = {
       startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
       tour: "Muéstrame cómo funciona",
       tourBody: "Un breve recorrido guiado por el chat.",
+      pickModel: "Elige un modelo",
+      pickModelBody: "Explora los modelos que funcionan en esta computadora y descarga uno.",
+      pickModelAction: "Elegir",
       open: "Empezar a chatear",
     },
     connect: {

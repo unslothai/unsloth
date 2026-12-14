@@ -7168,6 +7168,9 @@ export const zhTW = {
       startChat: "接下來，選擇一個模型下載並開始聊天。",
       tour: "帶我看看",
       tourBody: "聊天功能的簡短導覽。",
+      pickModel: "選擇模型",
+      pickModelBody: "瀏覽適合這台電腦的模型並下載一個。",
+      pickModelAction: "選擇",
       open: "開始聊天",
     },
     connect: {

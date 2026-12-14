@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { publicAssetUrl } from "@/components/mascot-img";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { UserAvatar } from "@/features/profile/components/user-avatar";
@@ -18,6 +19,7 @@ import { cn } from "@/lib/utils";
 import {
   CpuIcon,
   CursorInfo02Icon,
+  DashboardCircleIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -370,10 +372,12 @@ export function DoneStep({
   device,
   tour,
   onTourChange,
+  onPickModel,
 }: {
   device: DeviceSummary;
   tour: boolean;
   onTourChange: (next: boolean) => void;
+  onPickModel: () => void;
 }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
@@ -402,6 +406,23 @@ export function DoneStep({
       <div aria-live="polite">
         <AcceleratorRow summary={device} />
       </div>
+      <Group className="mt-10">
+        <Row
+          lead={<Tile icon={DashboardCircleIcon} />}
+          label={t("onboarding.done.pickModel")}
+          description={t("onboarding.done.pickModelBody")}
+          trailing={
+            <Button
+              variant="muted"
+              size="sm"
+              className="h-7 rounded-full px-3.5 text-xs font-medium"
+              onClick={onPickModel}
+            >
+              {t("onboarding.done.pickModelAction")}
+            </Button>
+          }
+        />
+      </Group>
       <ConnectAccounts />
       <Group className="mt-10">
         <Row

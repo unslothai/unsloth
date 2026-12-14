@@ -7083,6 +7083,9 @@ export const ko = {
       startChat: "이제 다운로드할 모델을 고르고 채팅을 시작하세요.",
       tour: "둘러보기",
       tourBody: "채팅을 짧게 안내해 드립니다.",
+      pickModel: "모델 선택",
+      pickModelBody: "이 컴퓨터에 맞는 모델을 살펴보고 하나를 다운로드하세요.",
+      pickModelAction: "선택",
       open: "채팅 시작",
     },
     connect: {
