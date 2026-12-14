@@ -583,6 +583,38 @@ def test_send_file_sends_what_was_checked_even_if_swapped_afterwards(ws, tmp_pat
         tools.deactivate(token)
 
 
+def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
+    """A message can wait days for Telegram (an outage, a blocked bot); Studio prunes its staging
+    cache after a day. The claw's own copy stays while a waiting message carries it."""
+    from core.claw import service
+    from utils.paths.path_utils import _prune_open_staging
+    from utils.paths.storage_roots import cache_root
+
+    context = _context(ws)
+    token = tools.activate(context)
+    try:
+        for name in ("waiting.txt", "sent.txt"):
+            (ws / "out" / name).write_text(name)
+            assert tools.execute("send_file", {"path": f"out/{name}"}).startswith("Queued")
+    finally:
+        tools.deactivate(token)
+    waiting, sent = (Path(item["path"]) for item in context.files)
+    store.queue_outbox(
+        {
+            "bot_id": 7,
+            "chat_id": 1,
+            "source": "reply",
+            "steps": [{"file": str(waiting), "caption": ""}],
+        }
+    )
+    two_days_ago = os.path.getmtime(waiting) - 2 * 24 * 3600
+    for folder in [*(cache_root() / "open-staging").iterdir(), waiting.parent, sent.parent]:
+        os.utime(folder, (two_days_ago, two_days_ago))
+    _prune_open_staging(cache_root() / "open-staging")
+    service._prune_outbox_files()
+    assert waiting.read_text() == "waiting.txt" and not sent.exists()
+
+
 def test_claw_tools_need_the_claw_request_context(ws):
     """A request naming a claw thread id gets nothing: only the claw's own request has the context."""
     assert tools.offered() is None

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -23,6 +24,7 @@ logger = get_logger(__name__)
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SEND_BYTES = 50 * 1024 * 1024
+OUTBOX_DIR = "outbox"
 
 
 @dataclass
@@ -235,11 +237,21 @@ def _resolve(context: ClawContext, raw: str) -> tuple[Optional[Path], str]:
 def _stage(context: ClawContext, path: Path) -> Path:
     """A private copy of exactly the file that passed the checks, made from one open handle that
     refuses a symlink and is checked against the workspace (Studio's open-in-app staging). The
-    upload reads this copy, so swapping the workspace file afterwards changes nothing."""
+    upload reads this copy, so swapping the workspace file afterwards changes nothing. It is kept
+    in the claw home, not Studio's staging cache, which is pruned after a day: a message can wait
+    longer than that for Telegram."""
+    import uuid
+
+    from core.claw import config as claw_config
     from utils.paths.path_utils import _stage_for_open
 
     root = None if context.full_access or not context.workspace else Path(context.workspace)
-    return _stage_for_open(path, root)
+    staged = _stage_for_open(path, root)
+    folder = claw_config.claw_home() / OUTBOX_DIR / uuid.uuid4().hex
+    folder.mkdir(parents = True)
+    target = folder / staged.name
+    shutil.copyfile(staged, target)
+    return target
 
 
 def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
@@ -304,7 +316,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
     size = path.stat().st_size
     size_error = _size_error(raw, size)
     if size_error:
-        path.unlink(missing_ok = True)  # it changed after the first check
+        shutil.rmtree(path.parent, ignore_errors = True)  # it changed after the first check
         return size_error
     if path.suffix.lower() in PHOTO_EXTS and str(raw) not in context.refused_images:
         colour = _flat_colour(path)

@@ -23,7 +23,7 @@ from loggers import get_logger
 from core.claw import config as claw_config
 from core.claw import jobs, memory, prompt, store, workspace
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling, run_turn
-from core.claw.tools import ClawContext
+from core.claw.tools import OUTBOX_DIR, ClawContext
 
 logger = get_logger(__name__)
 
@@ -434,8 +434,12 @@ class ClawService:
     async def _sender_loop(self) -> None:
         """Send queued messages oldest first. While Telegram cannot be reached the rest wait, and
         sending is tried again every OUTBOX_RETRY_S or when something new is queued."""
+        next_prune = 0.0
         while self.running:
             self._outbox_wake.clear()
+            if time.monotonic() >= next_prune:
+                next_prune = time.monotonic() + 3600
+                await asyncio.to_thread(_prune_outbox_files)
             waiting = False
             for row in await asyncio.to_thread(store.pending_outbox):
                 if not await self._deliver(row):
@@ -1217,6 +1221,11 @@ class ClawService:
             for thread_id, failures in list(
                 (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).items()
             ):
+                # Its last messages are still being answered: the note waits for their reply.
+                if await asyncio.to_thread(
+                    store.thread_busy, self.bot_id, self.owner_chat, thread_id
+                ):
+                    continue
                 done = await self._write_note(thread_id, budget)
                 if not done and failures >= 2:
                     self.emit("notice", "Gave up on a history note after three failed tries.")
@@ -1818,6 +1827,28 @@ class ClawConflict(Exception):
 
 class ClawNotConfigured(Exception):
     pass
+
+
+def _prune_outbox_files() -> None:
+    """Delete the files queued for sending that no waiting message carries, once a day old."""
+    import shutil
+
+    root = claw_config.claw_home() / OUTBOX_DIR
+    if not root.is_dir():
+        return
+    needed = {
+        Path(step["file"]).parent.name
+        for row in store.pending_outbox()
+        for step in row["steps"]
+        if "file" in step
+    }
+    cutoff = time.time() - 24 * 3600
+    for folder in root.iterdir():
+        try:
+            if folder.name not in needed and folder.lstat().st_mtime < cutoff:
+                shutil.rmtree(folder, ignore_errors = True)
+        except OSError:
+            continue
 
 
 def _detail_text(detail: Any) -> str:

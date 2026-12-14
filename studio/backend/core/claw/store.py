@@ -195,6 +195,19 @@ def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
     return [_inbound_from_row(row) for row in rows]
 
 
+def thread_busy(bot_id: Optional[int], chat_id: int, thread_id: str) -> bool:
+    """Whether messages sent in this conversation are still queued or being answered."""
+    with connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM claw_inbound WHERE status IN ('queued', 'running') AND bot_id IS ?"
+                " AND chat_id = ? AND thread_id = ? LIMIT 1",
+                (bot_id, chat_id, thread_id),
+            ).fetchone()
+            is not None
+        )
+
+
 def mark_inbound(ids: list[str], status: str) -> None:
     with connect() as conn:
         conn.executemany(

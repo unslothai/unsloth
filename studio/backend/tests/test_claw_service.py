@@ -1047,10 +1047,19 @@ def _thread_texts(thread_id: str) -> list[tuple[str, str]]:
 @pytest.mark.asyncio
 async def test_follow_up_sent_before_new_stays_in_its_conversation(claw):
     """A is being answered; the owner sends B, then /new, then C. B belongs to A's conversation
-    and is answered there; C starts the new one on its own."""
+    and is answered there; C starts the new one on its own. The old conversation's note is
+    written once both answers are in."""
     service, script, fake = claw
     script.delay = 1.0
-    script.reply = lambda messages, context, thread: f"answer to {_last_user_text(messages)[-1:]}"
+    notes = []
+
+    def reply(messages, context, thread):
+        if context is None:
+            notes.append(messages[-1]["content"])
+            return "Asked A and B."
+        return f"answer to {_last_user_text(messages)[-1:]}"
+
+    script.reply = reply
     old_thread = store.get_state(claw_service.THREAD_STATE_KEY)
     fake.inject_text("question A")
     deadline = time.time() + 10
@@ -1067,8 +1076,12 @@ async def test_follow_up_sent_before_new_stays_in_its_conversation(claw):
     assert any("follow-up B" in t for t in old) and "answer to B" in old
     assert not any("follow-up B" in t for t in new)
     assert any("question C" in t for t in new) and "answer to C" in new
-    c_call = script.calls[-1]["messages"]
+    c_call = [c for c in script.calls if c["kind"] == "chat"][-1]["messages"]
     assert not any("follow-up B" in str(m.get("content")) for m in c_call)
+    deadline = time.time() + 10
+    while time.time() < deadline and store.get_state(claw_service.PENDING_KEY):
+        await asyncio.sleep(0.05)
+    assert len(notes) == 1 and "answer to A" in notes[0] and "answer to B" in notes[0]
 
 
 @pytest.mark.asyncio
