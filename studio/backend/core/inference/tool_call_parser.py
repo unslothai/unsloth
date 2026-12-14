@@ -219,9 +219,8 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
     if not 0 < len(stripped) < REPROMPT_MAX_CHARS or INTENT_SIGNAL.search(stripped) is None:
         return False
-    # A nudge would answer a request shown to the user as yes (#21660); one left only in reasoning is still nudged.
+    # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""
-    # Sentences after the request with no plan ("Thanks!", "(yes/no)") do not hide it.
     while tail:
         question = _ENDS_WITH_QUESTION.search(tail)
         if question is not None:
