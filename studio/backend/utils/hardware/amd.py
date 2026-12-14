@@ -306,12 +306,14 @@ def get_physical_gpu_count() -> Optional[int]:
         return None
     if isinstance(data, list):
         return len(data)
-    # Some versions return a dict with a "gpu"/"gpus" key; guard with isinstance so a malformed scalar/string response can't raise AttributeError.
     if not isinstance(data, dict):
         return None
-    gpus = data.get("gpu", data.get("gpus", []))
-    if isinstance(gpus, list):
-        return len(gpus)
+    for key in ("gpu_data", "gpus", "gpu"):
+        gpus = data.get(key)
+        if isinstance(gpus, list):
+            return len(gpus)
+    if any(key in data and _parse_numeric(data[key]) is not None for key in ("gpu", "gpu_id", "id")):
+        return 1
     return None
 
 
