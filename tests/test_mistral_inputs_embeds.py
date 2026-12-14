@@ -47,9 +47,7 @@ def test_mistral_inputs_embeds_matches_input_ids_across_sliding_window():
     with torch.no_grad():
         ref = M.MistralForCausalLM_fast_forward(model, input_ids = ids)
         got = M.MistralForCausalLM_fast_forward(model, inputs_embeds = embeds)
-        ref_masked = M.MistralForCausalLM_fast_forward(
-            model, input_ids = ids, attention_mask = mask
-        )
+        ref_masked = M.MistralForCausalLM_fast_forward(model, input_ids = ids, attention_mask = mask)
         got_masked = M.MistralForCausalLM_fast_forward(
             model, inputs_embeds = embeds, attention_mask = mask
         )
@@ -164,9 +162,7 @@ def test_mistral_inputs_embeds_validation_continuation_and_logits_to_keep():
                 M.MistralForCausalLM_fast_forward(model, **kwargs)
 
         keep_ref = M.MistralForCausalLM_fast_forward(model, input_ids = ids, logits_to_keep = 1)
-        keep_got = M.MistralForCausalLM_fast_forward(
-            model, inputs_embeds = embeds, logits_to_keep = 1
-        )
+        keep_got = M.MistralForCausalLM_fast_forward(model, inputs_embeds = embeds, logits_to_keep = 1)
         assert keep_got.logits.shape == (1, 1, 64)
         assert torch.allclose(keep_got.logits, keep_ref.logits, atol = 1e-6)
 
