@@ -825,10 +825,11 @@ jobs:
 
   # WebKit leg of the long-chat gate (tests/studio/_webkit_leg.py), in parallel with the build job so
   # its WebKit install and run stay off that job's critical path. Times opening and closing the
-  # browser pane, Settings, shortcuts, palette, composer menu, sidebar and a thread scroll at 1 and 150
-  # turns in Playwright WebKit with a macOS and a Linux user agent (Safari, the macOS app, the Linux
-  # desktop app): fails when the long chat is over 2.5x the short one and over 200 ms, or has a frame
-  # over 250 ms and over 2.5x the short chat's, beyond the known costs pinned in that file.
+  # browser pane, Settings, shortcuts, palette, composer menu and sidebar at 1 and 150 turns, and a
+  # thread scroll of the same distance at 10 and 150, in Playwright WebKit with a macOS and a Linux
+  # user agent (Safari, the macOS app, the Linux desktop app): fails when the long chat is over 2.5x
+  # the short one and over 200 ms, or has a frame over 250 ms and over 2.5x the short chat's, beyond
+  # the known costs pinned in that file.
   webkit:
     name: Long-chat gate (WebKit)
     runs-on: ubuntu-latest

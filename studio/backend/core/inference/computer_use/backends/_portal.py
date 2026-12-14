@@ -32,6 +32,13 @@ _NO_PORTAL = (
     "portal, but {what}. Install xdg-desktop-portal with your desktop's backend "
     "(xdg-desktop-portal-kde or xdg-desktop-portal-gnome), or sign in with an X11 (Xorg) session."
 )
+_NO_REMOTE = (
+    "This is a Wayland session, and computer use there needs the desktop portal's RemoteDesktop "
+    "interface (org.freedesktop.portal.RemoteDesktop) to control the mouse and keyboard. The "
+    "desktop portal is running, but the portal backend for {desktop} does not provide that "
+    "interface. KDE Plasma (xdg-desktop-portal-kde) and GNOME (xdg-desktop-portal-gnome) provide "
+    "it; an X11 (Xorg) session works too."
+)
 
 
 @dataclass(frozen = True)
@@ -82,11 +89,14 @@ def probe() -> tuple[Optional[str], int]:
         return _NO_PORTAL.format(what = "the desktop session bus could not be reached"), 0
     try:
         try:
-            version = int(_property(conn, _REMOTE, "version"))
-            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
             sources = int(_property(conn, _CAST, "AvailableSourceTypes"))
         except Exception:  # noqa: BLE001 - not activatable, no such interface, timeout
             return _NO_PORTAL.format(what = "no remote desktop portal answered"), 0
+        try:
+            version = int(_property(conn, _REMOTE, "version"))
+            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
+        except Exception:  # noqa: BLE001
+            return _NO_REMOTE.format(desktop = _desktop_name()), 0
     finally:
         conn.close()
     if devices & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
@@ -94,6 +104,11 @@ def probe() -> tuple[Optional[str], int]:
     if not sources & MONITOR:
         return _NO_PORTAL.format(what = "it can't share a screen"), version
     return None, version
+
+
+def _desktop_name() -> str:
+    name = os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")[0].strip()
+    return name or "this desktop"
 
 
 def _sender_path(unique_name: str) -> str:

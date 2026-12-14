@@ -4823,11 +4823,9 @@ def test_run_tools_code_task_runs_sandboxed_unless_it_has_full_access(monkeypatc
     assert not inference_routes._confirm_gate_needs_stream(payload)
     full = _sent(monkeypatch, id = "task-2", tools = ["code"], access = "full")
     assert full.permission_mode == "full" and full.bypass_permissions is True
-
-
-def test_run_tools_full_access_without_code_or_computer_bypasses_nothing(monkeypatch):
-    payload = _sent(monkeypatch, tools = ["web_search"], access = "full")
-    assert payload.permission_mode == "off" and payload.bypass_permissions is False
+    # Full access without Code or computer use bypasses nothing.
+    search = _sent(monkeypatch, id = "task-3", tools = ["web_search"], access = "full")
+    assert search.permission_mode == "off" and search.bypass_permissions is False
 
 
 @pytest.mark.parametrize(
@@ -4883,7 +4881,8 @@ def test_run_tools_disabled_tools_fail_a_task_that_needs_them(monkeypatch, task)
 
 
 def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
+    # Long enough for admission on a loaded host: the hung producer must start before the limit.
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 1.0)
     hung, cancel_event = FakeProducer(hang = True), threading.Event()
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, hung, task = make_task(maxRunMinutes = 1), cancel_event = cancel_event)
@@ -4894,6 +4893,7 @@ def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", never_admitted)
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
     waiting = FakeProducer(completion("unused"))
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, waiting, task = make_task(id = "task-2", maxRunMinutes = 1))

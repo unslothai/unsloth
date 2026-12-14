@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -136,7 +137,7 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
         <ul
           ref={fades.attach}
           onScroll={fades.onScroll}
-          className={cn("panel-scroll-fade-action -mx-2 grid min-h-0 flex-1 gap-1 overflow-y-auto px-2 sm:grid-cols-2", fades.className)}
+          className={cn("panel-scroll-fade-action -mx-2.5 grid min-h-0 flex-1 gap-1 overflow-y-auto sm:grid-cols-2", fades.className)}
         >
           {failed ? (
             <li className="sm:col-span-2">
@@ -147,26 +148,26 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
           ) : (
             shown.map((template) => {
               return (
-                <li key={template.id} className="flex items-start gap-1 rounded-2xl hover:bg-muted/70 dark:hover:bg-card" data-template={template.id}>
+                <li key={template.id} className="flex items-center gap-1 rounded-2xl hover:bg-muted/70 dark:hover:bg-card" data-template={template.id}>
                   <button
                     type="button"
                     onClick={() => setPreviewing(template)}
                     aria-label={t("characters.assistants.preview", { name: template.name })}
-                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-2xl p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-2xl p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Portrait
                       subject={{ id: null, name: template.name, hasAvatar: false, avatarRev: 0, assistant: template }}
-                      className="size-11 rounded-[14px] text-[1.15rem]"
+                      className="size-10 rounded-full text-[1.05rem]"
                     />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-baseline gap-2">
                         <span className="truncate text-ui-15 font-semibold text-foreground">{template.name}</span>
                         <span className="shrink-0 text-ui-12 text-muted-foreground">{template.category}</span>
                       </span>
-                      <span className="line-clamp-2 text-ui-13 leading-snug text-muted-foreground">{template.summary}</span>
+                      <span className="truncate text-ui-13 leading-snug text-muted-foreground">{template.summary}</span>
                     </span>
                   </button>
-                  {action(template, "mr-2.5 mt-2.5")}
+                  {action(template, "mr-2.5")}
                 </li>
               );
             })

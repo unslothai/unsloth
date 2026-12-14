@@ -901,14 +901,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             elif final or self._prev_total is None:
                 total = seen
             elif self.clip == "lagged":
-                total = torch.maximum(seen, self._prev_total.to(norms.device))
+                # A non-finite previous norm (float32 squares overflowed) is no reference.
+                prev_total = self._prev_total.to(norms.device)
+                total = torch.where(
+                    torch.isfinite(prev_total), torch.maximum(seen, prev_total), seen
+                )
             else:
                 # (exact without a measuring pass, as when the step cannot be repeated, estimates the same way)
                 prev_seen = sum(
                     (v.to(norms.device) for v in self._prev_seen.values()), torch.zeros_like(seen)
                 )
                 ratio = self._prev_total.to(norms.device) / prev_seen.clamp_min(1e-30)
-                total = torch.where(prev_seen > 0, torch.maximum(seen, seen * ratio), seen)
+                # As cpu_offload_step's estimate: a non-finite ratio (inf / inf) falls back to seen.
+                usable = (prev_seen > 0) & torch.isfinite(ratio)
+                total = torch.where(usable, torch.maximum(seen, seen * ratio), seen)
             coef = torch.clamp(max_norm / (total.sqrt() + 1e-6), max = 1.0)
             per_tensor = False
             try:
