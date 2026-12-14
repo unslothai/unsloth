@@ -13,11 +13,10 @@ import {
 import { initialsFromName } from "@/features/profile/utils/avatar-initials";
 import { resizeImageFileToDataUrl } from "@/features/profile/utils/resize-image-file";
 import { type TranslationKey, useT } from "@/i18n";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { AssistantIcon, ChipIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
-  AiChat02Icon,
   CpuIcon,
   CursorInfo02Icon,
   Upload01Icon,
@@ -410,7 +409,7 @@ export function DoneStep({
       <div className="bg-muted/40 mt-6 flex items-center gap-4 rounded-2xl px-5 py-4">
         <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
           <HugeiconsIcon
-            icon={AiChat02Icon}
+            icon={AssistantIcon}
             className="size-5"
             strokeWidth={1.75}
           />

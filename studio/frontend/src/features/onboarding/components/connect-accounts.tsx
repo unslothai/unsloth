@@ -55,17 +55,17 @@ export function ConnectAccounts() {
           const connected = isConnected(provider);
           return (
             <div key={account.type} className="flex items-center gap-3">
-              <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full">
+              <span className="bg-muted flex size-10 shrink-0 items-center justify-center rounded-full">
                 <ApiProviderLogo
                   providerType={account.type}
-                  className="size-4"
+                  className="size-5"
                 />
               </span>
-              <div className="min-w-0 flex-1 truncate text-sm font-medium">
+              <div className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium">
                 {t(account.label)}
               </div>
               {connected ? (
-                <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-sm font-medium">
                   <HugeiconsIcon
                     icon={Tick02Icon}
                     className="size-3.5"
@@ -77,7 +77,7 @@ export function ConnectAccounts() {
                 <Button
                   variant="muted"
                   size="sm"
-                  className="h-7 shrink-0 rounded-full px-3.5 text-xs font-medium"
+                  className="h-8 shrink-0 rounded-full px-4 text-sm font-medium"
                   onClick={() =>
                     useSettingsDialogStore
                       .getState()
