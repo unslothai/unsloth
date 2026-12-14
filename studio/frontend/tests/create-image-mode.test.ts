@@ -490,3 +490,11 @@ test("the download host survives a thread-switch remount, and StrictMode does no
   assert.doesNotMatch(picker, /mountedRef/);
   assert.match(picker, /while \(next < repos\.length && alive\.current\)/);
 });
+
+test("Eject cancels a download's pending auto-load, and the open picker forgets the ejected model", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /pickToast\.dismiss\(done\.toastId\);[\s\S]{0,140}if \(!useCreateImageStore\.getState\(\)\.enabled\) return;\s*void loadPick\(done\.pick\);/);
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /subscribeModelEjected\("image", \(\) => live && setLoaded\(null\)\)/);
+  assert.match(picker, /live = false;\s*unsubscribe\(\);/);
+});

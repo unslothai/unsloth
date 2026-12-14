@@ -39,6 +39,7 @@ import {
   imageQuantRows,
   splitDownloaded,
 } from "./create-image-mode";
+import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { loadedImageInfo } from "./create-image-ready";
 import { CreateImageEject } from "./create-image-toggle";
 import {
@@ -295,8 +296,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     let live = true;
     void readDownloaded().then((ids) => live && setDownloaded(ids));
     void loadedImageInfo().then((info) => live && setLoaded(info));
+    // Eject keeps the picker open, so picking that row again must load it.
+    const unsubscribe = subscribeModelEjected("image", () => live && setLoaded(null));
     return () => {
       live = false;
+      unsubscribe();
     };
   }, []);
 
