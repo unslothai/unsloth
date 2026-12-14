@@ -354,7 +354,6 @@ class _Builder(ast.NodeVisitor):
             else:
                 self._visit_expr(node.elt, child)
             return
-        # pytest.mark.usefixtures("fx") resolves an imported fixture by its string name.
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
