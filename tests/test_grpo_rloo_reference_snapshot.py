@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO default reference (beta > 0, full finetuning): the in-memory policy, like DPO / KTO."""
-
 import ast
 import json
 import os
@@ -125,7 +123,6 @@ def test_reference_is_in_memory_policy(monkeypatch, shape):
     ref = _run(hook("__init__", source), policy, monkeypatch)
     assert ref is not policy and torch.equal(ref.lin.weight, policy.lin.weight)
     assert ref.lin.weight.data_ptr() != policy.lin.weight.data_ptr()
-    # A path still loads the checkpoint.
     ref = _run(hook("__init__", source), "hub/id", monkeypatch)
     assert torch.equal(ref.lin.weight, _Policy().lin.weight)
 
@@ -304,7 +301,7 @@ def test_sft_then_rl_full_finetune_reference_is_live_policy(tmp_path, kind, trai
     result = _probe(tmp_path, kind, False, trainer)
     if trainer == "generated":
         assert "Unsloth" in result["trainer"], result
-    assert result["trained"] > 0, result  # SFT moved the weights, so the check can fail
+    assert result["trained"] > 0, result
     ref = result["0.1"]
     assert ref["ref"] and ref["differs_from_live"] == 0, result
     assert ref["shared_storage"] == 0, result

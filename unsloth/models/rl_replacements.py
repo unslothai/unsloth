@@ -1087,8 +1087,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
         return function
     # TRL reloads the checkpoint, dropping in-memory training: copy the policy's weights into it.
     # Not deepcopy: instance forward patches (block-compiled experts, packing) close over the policy's modules.
-    # DPO / KTO reload ref_model_path. GRPO / RLOO reload get_config_model_id (GRPO 0.26+, RLOO 0.27+), before that
-    # architecture.from_pretrained(model_id); GRPO < 0.20 deep-copies the policy (create_reference_model) already.
+    # GRPO 0.26+ / RLOO 0.27+ reload get_config_model_id, older architecture.from_pretrained; GRPO < 0.20 deep-copies.
     function, count = re.subn(
         r"(?m)^(?P<indent>[ \t]*)(?:ref_model_init_kwargs = [^\n]+\n"
         r"(?:(?P=indent)[^\n]*\n)*?"
