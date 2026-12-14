@@ -133,9 +133,12 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/** Only the name macros, for text that must read the same on every send. */
+/**
+ * Only the name macros, for text that must read the same on every send.
+ * No <CHAR>: in a typed user turn, Vec<char> or vector<char> is code, not a name.
+ */
 export function applyNameMacros(text: string, char: string, user: string): string {
-  return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|CHAR|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>
+  return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>
     /^(char|bot)$/i.test(braced ?? angled ?? "") ? char : user,
   );
 }
