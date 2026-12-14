@@ -7573,6 +7573,7 @@ export const nl = {
       more: "Meer ontdekken",
       moreBody: "Een paar plekken om te beginnen. Er is nog veel meer te proberen.",
       tour: "Laat me rondkijken",
+      tourAction: "Start",
       createImage: "Een afbeelding maken",
       createImageAction: "Maken",
       pickModel: "Een model op deze computer draaien",

@@ -108,7 +108,6 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
   const device = useDeviceSummary();
   const [index, setIndex] = useState(0);
   const [direction, setDirection] = useState(1);
-  const [tour, setTour] = useState(false);
   const seen = useRef(new Set<OnboardingPageId>());
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
@@ -126,8 +125,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     close();
   }, [close]);
 
-  // The last page's model and image buttons skip the tour: they name where the user wants to go.
-  const finish = useCallback((next: "chat" | "model" | "image" = "chat") => {
+  const finish = useCallback((next: "chat" | "model" | "image" | "tour" = "chat") => {
     for (const p of pages) seen.current.add(p);
     record(page, true);
     close();
@@ -136,7 +134,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
       return;
     }
     void navigate({ to: "/chat" });
-    if (tour && next === "chat") {
+    if (next === "tour") {
       whenReady(() => {
         if (!isTourListening(CHAT_TOUR)) return false;
         window.dispatchEvent(
@@ -148,7 +146,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
       armPlusMenuHint();
       whenReady(() => triggerShortcut("openModelPicker"));
     }
-  }, [close, navigate, page, pages, record, tour]);
+  }, [close, navigate, page, pages, record]);
 
   // The exiting step stays clickable: one move per swap, or a double click skips a step.
   const swapping = useRef(false);
@@ -192,8 +190,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     ) : (
       <DoneStep
         device={device}
-        tour={tour}
-        onTourChange={setTour}
+        onTour={() => finish("tour")}
         onPickModel={() => finish("model")}
         onCreateImage={() => finish("image")}
       />

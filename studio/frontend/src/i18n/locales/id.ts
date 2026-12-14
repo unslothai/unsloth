@@ -7517,6 +7517,7 @@ export const id = {
       more: "Jelajahi lainnya",
       moreBody: "Beberapa titik awal. Masih banyak lagi yang bisa dicoba.",
       tour: "Ajak saya berkeliling",
+      tourAction: "Mulai",
       createImage: "Buat gambar",
       createImageAction: "Buat",
       pickModel: "Jalankan model di komputer ini",

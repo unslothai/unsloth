@@ -70,14 +70,14 @@ test("onboarding arms it only on the path without the tour", async () => {
   const source = await readSrcAsync(
     "features/onboarding/components/onboarding-dialog.tsx",
   );
-  const at = source.indexOf('if (tour && next === "chat") {');
+  const at = source.indexOf('if (next === "tour") {');
   assert.notEqual(at, -1);
   const tourBranch = source.slice(at, source.indexOf("} else {", at));
   assert.ok(!tourBranch.includes("armPlusMenuHint"));
   assert.equal(source.match(/armPlusMenuHint\(\)/g)?.length, 2);
 });
 
-test("the last onboarding page's Pick a model row finishes into the model picker, tour or not", async () => {
+test("the last onboarding page's buttons finish into the model picker, Images or the tour", async () => {
   const dialog = await readSrcAsync(
     "features/onboarding/components/onboarding-dialog.tsx",
   );
@@ -97,6 +97,9 @@ test("the last onboarding page's Pick a model row finishes into the model picker
   );
   assert.match(steps, /onClick=\{onPickModel\}/);
   assert.match(steps, /onClick=\{onCreateImage\}/);
+  // Show me around is a button that starts the tour, not a switch read at Start chatting.
+  assert.match(dialog, /onTour=\{\(\) => finish\("tour"\)\}/);
+  assert.match(steps, /onClick=\{onTour\}/);
 });
 
 test("opening the + menu finishes the hint", async () => {

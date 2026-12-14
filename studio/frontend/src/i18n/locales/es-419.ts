@@ -7611,6 +7611,7 @@ export const es419 = {
       more: "Más para explorar",
       moreBody: "Algunos puntos de partida. Hay mucho más para probar.",
       tour: "Muéstrame cómo funciona",
+      tourAction: "Ir",
       createImage: "Crea una imagen",
       createImageAction: "Crear",
       pickModel: "Ejecuta un modelo en esta computadora",

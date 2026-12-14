@@ -7514,6 +7514,7 @@ export const vi = {
       more: "Khám phá thêm",
       moreBody: "Vài điểm để bắt đầu. Còn nhiều thứ khác để thử.",
       tour: "Hướng dẫn tôi",
+      tourAction: "Đi",
       createImage: "Tạo hình ảnh",
       createImageAction: "Tạo",
       pickModel: "Chạy mô hình trên máy tính này",

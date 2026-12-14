@@ -6935,6 +6935,7 @@ export const en = {
       more: "More to explore",
       moreBody: "A few places to start. There's lots more to try.",
       tour: "Show me around",
+      tourAction: "Go",
       createImage: "Create an image",
       createImageAction: "Create",
       pickModel: "Run a model on this computer",

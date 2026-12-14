@@ -7570,6 +7570,7 @@ export const pl = {
       more: "Więcej do odkrycia",
       moreBody: "Kilka miejsc na start. Do wypróbowania jest dużo więcej.",
       tour: "Oprowadź mnie",
+      tourAction: "Start",
       createImage: "Utwórz obraz",
       createImageAction: "Utwórz",
       pickModel: "Uruchom model na tym komputerze",

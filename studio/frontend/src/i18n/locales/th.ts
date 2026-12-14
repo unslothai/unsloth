@@ -7233,6 +7233,7 @@ export const th = {
       more: "สิ่งที่น่าลองเพิ่มเติม",
       moreBody: "จุดเริ่มต้นไม่กี่อย่าง ยังมีอีกมากให้ลอง",
       tour: "พาชมรอบ ๆ",
+      tourAction: "ไป",
       createImage: "สร้างภาพ",
       createImageAction: "สร้าง",
       pickModel: "รันโมเดลบนคอมพิวเตอร์เครื่องนี้",

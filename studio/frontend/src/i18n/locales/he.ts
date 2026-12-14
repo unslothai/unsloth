@@ -7202,6 +7202,7 @@ export const he = {
       more: "עוד לגלות",
       moreBody: "כמה נקודות פתיחה. יש עוד הרבה לנסות.",
       tour: "סיור קצר",
+      tourAction: "קדימה",
       createImage: "יצירת תמונה",
       createImageAction: "יצירה",
       pickModel: "הפעלת מודל במחשב הזה",

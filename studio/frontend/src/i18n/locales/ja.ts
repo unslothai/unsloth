@@ -7046,6 +7046,7 @@ export const ja = {
       more: "ほかにもできること",
       moreBody: "まずはここから。試せることはほかにもたくさんあります。",
       tour: "使い方を見る",
+      tourAction: "開始",
       createImage: "画像を作成",
       createImageAction: "作成",
       pickModel: "このコンピューターでモデルを実行",

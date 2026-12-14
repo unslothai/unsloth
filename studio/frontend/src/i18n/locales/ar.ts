@@ -7112,6 +7112,7 @@ export const ar = {
       more: "المزيد لاستكشافه",
       moreBody: "بعض نقاط البداية. وهناك الكثير لتجربته.",
       tour: "خذني في جولة",
+      tourAction: "ابدأ",
       createImage: "أنشئ صورة",
       createImageAction: "إنشاء",
       pickModel: "شغّل نموذجًا على هذا الجهاز",

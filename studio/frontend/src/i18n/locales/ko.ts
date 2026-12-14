@@ -7084,6 +7084,7 @@ export const ko = {
       more: "더 둘러보기",
       moreBody: "시작하기 좋은 몇 가지입니다. 해 볼 수 있는 것이 훨씬 많아요.",
       tour: "둘러보기",
+      tourAction: "시작",
       createImage: "이미지 만들기",
       createImageAction: "만들기",
       pickModel: "이 컴퓨터에서 모델 실행",

@@ -7513,6 +7513,7 @@ export const tr = {
       more: "Keşfedilecek daha fazlası",
       moreBody: "Başlamak için birkaç yer. Denenecek çok daha fazlası var.",
       tour: "Bana etrafı göster",
+      tourAction: "Başla",
       createImage: "Görsel oluştur",
       createImageAction: "Oluştur",
       pickModel: "Bu bilgisayarda bir model çalıştırın",

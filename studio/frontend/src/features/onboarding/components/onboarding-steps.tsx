@@ -4,7 +4,6 @@
 import { publicAssetUrl } from "@/components/mascot-img";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { UserAvatar } from "@/features/profile/components/user-avatar";
 import {
   PROFILE_TEXT_MAX_LENGTH,
@@ -370,14 +369,12 @@ function Capabilities({ summary }: { summary: ReadySummary }) {
 
 export function DoneStep({
   device,
-  tour,
-  onTourChange,
+  onTour,
   onPickModel,
   onCreateImage,
 }: {
   device: DeviceSummary;
-  tour: boolean;
-  onTourChange: (next: boolean) => void;
+  onTour: () => void;
   onPickModel: () => void;
   onCreateImage: () => void;
 }) {
@@ -438,17 +435,17 @@ export function DoneStep({
             className="size-5 shrink-0"
             strokeWidth={1.75}
           />
-          <span
-            id="onboarding-tour-label"
-            className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium"
-          >
+          <span className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
             {t("onboarding.done.tour")}
           </span>
-          <Switch
-            aria-labelledby="onboarding-tour-label"
-            checked={tour}
-            onCheckedChange={onTourChange}
-          />
+          <Button
+            variant="muted"
+            size="sm"
+            className="h-8 shrink-0 rounded-full px-3.5 text-sm font-medium"
+            onClick={onTour}
+          >
+            {t("onboarding.done.tourAction")}
+          </Button>
         </div>
         <div className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
           <HugeiconsIcon

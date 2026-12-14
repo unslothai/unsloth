@@ -7169,6 +7169,7 @@ export const zhTW = {
       more: "更多探索",
       moreBody: "先從這裡開始，還有更多可以嘗試。",
       tour: "帶我看看",
+      tourAction: "開始",
       createImage: "產生圖片",
       createImageAction: "產生",
       pickModel: "在這台電腦上執行模型",

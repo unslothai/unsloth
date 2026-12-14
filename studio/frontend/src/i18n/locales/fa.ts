@@ -7487,6 +7487,7 @@ export const fa = {
       more: "موارد بیشتر",
       moreBody: "چند نقطهٔ شروع. چیزهای خیلی بیشتری برای امتحان هست.",
       tour: "به من نشان بده",
+      tourAction: "برو",
       createImage: "ساخت تصویر",
       createImageAction: "ساختن",
       pickModel: "یک مدل را روی این رایانه اجرا کنید",

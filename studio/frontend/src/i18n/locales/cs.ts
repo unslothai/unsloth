@@ -7536,6 +7536,7 @@ export const cs = {
       more: "Další možnosti",
       moreBody: "Pár míst, kde začít. Vyzkoušet můžete mnohem víc.",
       tour: "Provést mě",
+      tourAction: "Jít",
       createImage: "Vytvořit obrázek",
       createImageAction: "Vytvořit",
       pickModel: "Spusťte model na tomto počítači",

@@ -7142,6 +7142,7 @@ export const ptBR = {
       more: "Mais para explorar",
       moreBody: "Alguns pontos de partida. Tem muito mais para experimentar.",
       tour: "Mostre como funciona",
+      tourAction: "Ir",
       createImage: "Crie uma imagem",
       createImageAction: "Criar",
       pickModel: "Execute um modelo neste computador",

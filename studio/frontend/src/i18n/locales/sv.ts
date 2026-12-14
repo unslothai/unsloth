@@ -7356,6 +7356,7 @@ export const sv = {
       more: "Mer att utforska",
       moreBody: "Några ställen att börja på. Det finns mycket mer att testa.",
       tour: "Visa mig runt",
+      tourAction: "Kör",
       createImage: "Skapa en bild",
       createImageAction: "Skapa",
       pickModel: "Kör en modell på den här datorn",

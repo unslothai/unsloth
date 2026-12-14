@@ -7191,6 +7191,7 @@ export const de = {
       more: "Mehr entdecken",
       moreBody: "Ein paar Startpunkte. Es gibt noch viel mehr auszuprobieren.",
       tour: "Zeig mir alles",
+      tourAction: "Los",
       createImage: "Ein Bild erstellen",
       createImageAction: "Erstellen",
       pickModel: "Ein Modell auf diesem Computer ausführen",

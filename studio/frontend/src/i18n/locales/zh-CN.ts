@@ -6993,6 +6993,7 @@ export const zhCN = {
       more: "更多探索",
       moreBody: "先从这里开始，还有更多可以尝试。",
       tour: "带我看看",
+      tourAction: "开始",
       createImage: "生成图片",
       createImageAction: "生成",
       pickModel: "在这台电脑上运行模型",

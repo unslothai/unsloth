@@ -7122,6 +7122,7 @@ export const hi = {
       more: "और भी देखें",
       moreBody: "शुरुआत के कुछ तरीके। आज़माने को और भी बहुत कुछ है।",
       tour: "मुझे घुमाकर दिखाएँ",
+      tourAction: "चलें",
       createImage: "इमेज बनाएँ",
       createImageAction: "बनाएँ",
       pickModel: "इस कंप्यूटर पर मॉडल चलाएँ",
