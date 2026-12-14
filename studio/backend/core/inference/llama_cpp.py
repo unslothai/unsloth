@@ -9999,9 +9999,7 @@ def _cuda_pin_env(
 
 # The 12 GB Qwen4 UD-IQ3_XXS MTP plan prefills at -ub 1536 under the default 2048 batch, so each batch runs a
 # 1536-row and a 512-row pass; a 3072 batch runs two 1536-row passes (and lets a layer-major build group them).
-# RTX 3060: pp8k and pp16k 1.07x; RTX 5070 with layer-major prefill: pp8k 1.16x, pp16k 1.23x; decode flat. Greedy
-# text at 8-16K differs (the ubatch boundaries move), stays deterministic, and its teacher-forced KL is that of any
-# other ubatch width. UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
+# Greedy text moves like any other ubatch width (teacher-forced KL in #23418). UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
 _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
