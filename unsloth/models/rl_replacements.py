@@ -3590,6 +3590,17 @@ def grpo_trainer__generate(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
 
 
+def rloo_trainer_truncation_check(function_name, function):
+    # RLOO has GRPO's last-token truncation check: a stop-string completion would lose its gradient
+    # under mask_truncated_completions.
+    if function_name not in ("_generate", "_generate_and_score_completions"):
+        return function
+    return _unsloth_patch_grpo_truncation_check(function)
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_truncation_check)
+
+
 def _unsloth_wrap_vllm_generate_with_sleep(function):
     """Wake a standby (enable_sleep_mode) engine around each self.llm.generate line, then sleep it again."""
     pattern = re.compile(r".*self\.llm\.generate\(.*\).*", re.MULTILINE)
@@ -9148,6 +9159,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_state
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_mm_token_id))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_fix_mm_token_type_ids))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_tail_cut_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_accumulation_steps))
