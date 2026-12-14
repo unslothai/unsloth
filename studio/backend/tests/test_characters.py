@@ -422,6 +422,21 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     assert created["voice"] == {"providerVoice": "nova"}
 
 
+def test_model_is_kept_in_extensions_and_never_exports(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    model = {"id": "unsloth/Qwen3-0.6B-GGUF", "variant": "Q4_K_M"}
+    patched = client.patch(f"/api/characters/{character_id}", json = {"model": model}).json()
+    assert patched["model"] == model
+
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_model" not in exported["data"]["extensions"]
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
+    imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
+    assert imported["model"] is None
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()

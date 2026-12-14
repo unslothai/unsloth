@@ -50,6 +50,9 @@ MAX_STARTER_CHARS = 500
 MAX_EMOJI_CHARS = 16
 MAX_CONTEXT_MESSAGES = 200
 REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+# Names this install's models and connections, so never exported either.
+MODEL_EXTENSION = "unsloth_model"
+LOCAL_EXTENSIONS = (VOICE_EXTENSION, MODEL_EXTENSION)
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {
@@ -468,7 +471,7 @@ def normalize_card(
             "This file is not a character card: it has a name but no description, personality, scenario or greeting."
         )
     extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
-    extensions = {k: v for k, v in extensions.items() if k != VOICE_EXTENSION}
+    extensions = {k: v for k, v in extensions.items() if k not in LOCAL_EXTENSIONS}
     talkativeness = extensions.get("talkativeness", card.get("talkativeness", 0.5))
     try:
         talkativeness = float(talkativeness)
@@ -695,7 +698,8 @@ def _overlay(character: dict, data: dict) -> dict:
     data["tags"] = list(character.get("tags") or [])
     extensions = dict(data["extensions"]) if isinstance(data.get("extensions"), dict) else {}
     extensions.update(character.get("extensions") or {})
-    extensions.pop(VOICE_EXTENSION, None)
+    for key in LOCAL_EXTENSIONS:
+        extensions.pop(key, None)
     if ASSISTANT_EXTENSION not in (character.get("extensions") or {}):
         extensions.pop(ASSISTANT_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
