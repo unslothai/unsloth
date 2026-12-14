@@ -90,7 +90,7 @@ def test_recasting_the_attached_head_keeps_fp32_rope_and_router_bias():
     pytest.importorskip("transformers.models.glm4_moe")
     mtp = pytest.importorskip("unsloth_zoo.speculative.mtp")
     if not hasattr(mtp, "cast_mtp_head"):
-        pytest.skip("unsloth_zoo without cast_mtp_head")
+        pytest.skip("needs unsloth_zoo with cast_mtp_head (unslothai/unsloth-zoo#3754)")
     root = Path(__file__).resolve().parents[1]
     script = textwrap.dedent("""
         import sys, types
@@ -129,9 +129,14 @@ def test_recasting_the_attached_head_keeps_fp32_rope_and_router_bias():
         cast = speculative.get_mtp_head(model, dtype = torch.bfloat16)
         assert cast is model._unsloth_mtp_head
         assert next(cast.parameters()).dtype == torch.bfloat16
+        # Same dtypes as a head built in bf16; the router bias is fp32 only where transformers keeps it so.
+        from unsloth_zoo.speculative.mtp import build_mtp_head
+        built = build_mtp_head(config, dtype = torch.bfloat16).state_dict()
+        assert {n: t.dtype for n, t in cast.state_dict().items()} == {n: t.dtype for n, t in built.items()}
         buffers = dict(cast.named_buffers())
         for name, value in keep.items():
-            assert buffers[name].dtype == torch.float32 and torch.equal(buffers[name], value), name
+            if "inv_freq" in name or built[name].dtype == torch.float32:
+                assert buffers[name].dtype == torch.float32 and torch.equal(buffers[name], value), name
     """)
     env = {
         **os.environ,
