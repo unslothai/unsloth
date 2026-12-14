@@ -35,7 +35,6 @@ function isConnected(provider: ExternalProviderConfig | undefined): boolean {
     : provider.hasApiKey === true;
 }
 
-/** The accounts, then *children* in the same grid; the heading covers all of them. */
 export function ConnectAccounts({ children }: { children?: ReactNode }) {
   const t = useT();
   const providers = useExternalProvidersStore((s) => s.providers);
@@ -61,7 +60,7 @@ export function ConnectAccounts({ children }: { children?: ReactNode }) {
                 providerType={account.type}
                 className="size-5 shrink-0"
               />
-              {/* Up 1px: centred on capitals, a mostly lowercase label reads low beside the icon. */}
+              {/* Up 1px: centred on capitals, mostly lowercase labels read low. */}
               <div className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
                 {t(account.label)}
               </div>

@@ -405,7 +405,6 @@ export function DoneStep({
       <div aria-live="polite">
         <AcceleratorRow summary={device} />
       </div>
-      {/* The step's main next move, so it reads as a card rather than one more row. */}
       <div className="bg-muted/40 mt-8 flex items-center gap-4 rounded-2xl px-5 py-4">
         <HugeiconsIcon
           icon={AssistantIcon}

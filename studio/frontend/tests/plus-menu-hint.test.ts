@@ -82,7 +82,6 @@ test("the last onboarding page's buttons finish into the model picker, Images or
     "features/onboarding/components/onboarding-dialog.tsx",
   );
   assert.match(dialog, /onPickModel=\{\(\) => finish\("model"\)\}/);
-  // Create an image goes straight to Images, with neither the tour nor the picker.
   assert.match(dialog, /onCreateImage=\{\(\) => finish\("image"\)\}/);
   assert.match(
     dialog,
@@ -97,7 +96,6 @@ test("the last onboarding page's buttons finish into the model picker, Images or
   );
   assert.match(steps, /onClick=\{onPickModel\}/);
   assert.match(steps, /onClick=\{onCreateImage\}/);
-  // Show me around is a button that starts the tour, not a switch read at Start chatting.
   assert.match(dialog, /onTour=\{\(\) => finish\("tour"\)\}/);
   assert.match(steps, /onClick=\{onTour\}/);
 });
