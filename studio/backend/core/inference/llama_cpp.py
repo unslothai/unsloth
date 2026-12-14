@@ -10012,14 +10012,14 @@ _LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
 # unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
-# unslothai/llama.cpp#669: Qwen3.8-27B Q packing.
+# unslothai/llama.cpp#669
 _QWEN38_PACK_Q_ENV = "UNSLOTH_QWEN38_PACK_Q"
 _ALLOC_PACK_Q_ENV = "GGML_ALLOC_PACK_Q"
-# unslothai/llama.cpp#656: Qwen3.8-27B verify KV placement.
+# unslothai/llama.cpp#656
 _QWEN38_VERIFY_KV_ENV = "UNSLOTH_QWEN38_VERIFY_KV"
 _MTP_VERIFY_KV_ENV = "LLAMA_MTP_VERIFY_KV"
 _QWEN38_PACK_MAX_FIT_TARGET_MIB = 512.0
-# Measured on 12 and 16 GB cards only; smaller cards stay unpinned.
+# Measured on 12 and 16 GB cards only.
 _QWEN38_PACK_MIN_TOTAL_MIB = 11.5 * 1024
 
 

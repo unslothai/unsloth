@@ -460,7 +460,7 @@ def test_inherited_qwen38_pack_and_verify_kv_win(value):
     [
         lambda c: [a if a != "on" else "off" for a in c],
         lambda c: c[:-2],
-        lambda c: [*c[:-1], "592"],  # elevated --fit-target (>512 prefetch-drop risk)
+        lambda c: [*c[:-1], "592"],
         lambda c: [*c[:-1], "512,512"],
         lambda c: [*c, "-md", "draft.gguf"],
         lambda c: [a if a != "draft-mtp" else "none" for a in c],
