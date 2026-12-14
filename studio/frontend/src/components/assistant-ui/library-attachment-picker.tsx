@@ -218,7 +218,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                     <HugeiconsIcon
                       icon={KIND_ICONS[kind]}
                       strokeWidth={1.75}
-                      className={cn("size-[18px]", KIND_ICON_CLASS[kind])}
+                      className={cn("size-[calc(18px*var(--ui-space-scale,1))]", KIND_ICON_CLASS[kind])}
                     />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
