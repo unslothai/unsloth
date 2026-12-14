@@ -44,8 +44,12 @@
       .replace(/\b[a-z]+:\/\/[^/\s]+/gi, "")
       .replace(ID_RE, "#ID");
 
+  // A token rate is tokens over a wall-clock interval, as volatile as the interval itself. Since
+  // #16506 API replies (the pacer included) show `81.0 tok/s` from Studio's own clock, flipping
+  // 81.0/81.1 between runs of one build. The unit is kept, so a lost or reworded badge still moves it.
   const normText = (s) =>
     (s || "")
+      .replace(/\b\d[\d,.]*\s?tok\/s\b/gi, "#R tok/s")
       .replace(/\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi, "#T")
       .replace(/\b(just now|a few seconds ago|yesterday)\b/gi, "#T")
       .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s?(am|pm)?\b/gi, "#T")
