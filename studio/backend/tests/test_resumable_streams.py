@@ -383,6 +383,35 @@ def test_a_reply_finished_without_its_post_still_claims_the_model_slot(monkeypat
     assert claims == [1]
 
 
+def test_a_stopped_reply_does_not_let_its_attached_post_claim_the_slot(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    claims = []
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: claims.append(1))
+
+    async def app(scope, receive, send):
+        sid = _id("q")
+        assert resumable_streams.reserve(sid, OWNER)
+        response = resumable_streams.wrap(
+            sid, StreamingResponse(_reply(["data: a\n\n"] * 3, [], asyncio.Event())), scope
+        )
+        stream = resumable_streams._STREAMS[sid]
+        await asyncio.sleep(0)
+        resumable_streams.cancel(sid, OWNER)
+        await response(scope, receive, send)
+        assert stream.done
+
+    async def _receive():
+        await asyncio.Event().wait()
+
+    async def _send(message):
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions"}
+    asyncio.run(llama_keepwarm.LlamaKeepWarmMiddleware(app)(scope, _receive, _send))
+    assert claims == []
+
+
 def test_a_failed_reply_marks_the_request_scope_the_middleware_reads(monkeypatch):
     from core.inference import llama_keepwarm
 

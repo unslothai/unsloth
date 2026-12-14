@@ -149,6 +149,9 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             # the producer adopts the model as that would; before the count drops, as there.
             if completed and not scope.get(llama_keepwarm._RESPONSE_FAILED_SCOPE_KEY):
                 llama_keepwarm._claim_non_preview_slot()
+            elif not completed:
+                # Stopped or crashed: the POST still attached then sees a clean end, which must not claim.
+                llama_keepwarm.mark_response_failed(scope)
             activity.finish()
         stream.finish()
 
