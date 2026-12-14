@@ -7140,7 +7140,7 @@ export const ptBR = {
       titleName: "Tudo pronto, {name}",
       startChat: "Agora escolha um modelo para baixar e comece a conversar.",
       more: "Mais para explorar",
-      moreBody: "Alguns pontos de partida. Tem muito mais lá dentro.",
+      moreBody: "Alguns pontos de partida. Tem muito mais para experimentar.",
       tour: "Mostre como funciona",
       createImage: "Crie uma imagem",
       createImageAction: "Criar",

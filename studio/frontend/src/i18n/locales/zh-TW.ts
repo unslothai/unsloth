@@ -7167,7 +7167,7 @@ export const zhTW = {
       titleName: "一切就緒，{name}",
       startChat: "接下來，選擇一個模型下載並開始聊天。",
       more: "更多探索",
-      moreBody: "先從這裡開始，還有更多等你發現。",
+      moreBody: "先從這裡開始，還有更多可以嘗試。",
       tour: "帶我看看",
       createImage: "產生圖片",
       createImageAction: "產生",

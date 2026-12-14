@@ -7568,7 +7568,7 @@ export const pl = {
       titleName: "Wszystko gotowe, {name}",
       startChat: "Teraz wybierz model do pobrania i zacznij czat.",
       more: "Więcej do odkrycia",
-      moreBody: "Kilka miejsc na start. W środku jest dużo więcej.",
+      moreBody: "Kilka miejsc na start. Do wypróbowania jest dużo więcej.",
       tour: "Oprowadź mnie",
       createImage: "Utwórz obraz",
       createImageAction: "Utwórz",

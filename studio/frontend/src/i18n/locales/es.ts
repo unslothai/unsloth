@@ -7186,7 +7186,7 @@ export const es = {
       titleName: "Todo listo, {name}",
       startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
       more: "Más para explorar",
-      moreBody: "Algunos puntos de partida. Hay mucho más dentro.",
+      moreBody: "Algunos puntos de partida. Hay mucho más que probar.",
       tour: "Enséñame cómo funciona",
       createImage: "Crea una imagen",
       createImageAction: "Crear",

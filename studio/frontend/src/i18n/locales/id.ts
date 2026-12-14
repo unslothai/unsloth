@@ -7515,7 +7515,7 @@ export const id = {
       titleName: "Semua siap, {name}",
       startChat: "Selanjutnya, pilih model untuk diunduh dan mulai mengobrol.",
       more: "Jelajahi lainnya",
-      moreBody: "Beberapa titik awal. Masih banyak lagi di dalam.",
+      moreBody: "Beberapa titik awal. Masih banyak lagi yang bisa dicoba.",
       tour: "Ajak saya berkeliling",
       createImage: "Buat gambar",
       createImageAction: "Buat",

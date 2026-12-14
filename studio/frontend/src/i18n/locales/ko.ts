@@ -7082,7 +7082,7 @@ export const ko = {
       titleName: "모든 준비가 끝났습니다, {name}님",
       startChat: "이제 다운로드할 모델을 고르고 채팅을 시작하세요.",
       more: "더 둘러보기",
-      moreBody: "시작하기 좋은 몇 가지입니다. 이 밖에도 훨씬 많아요.",
+      moreBody: "시작하기 좋은 몇 가지입니다. 해 볼 수 있는 것이 훨씬 많아요.",
       tour: "둘러보기",
       createImage: "이미지 만들기",
       createImageAction: "만들기",

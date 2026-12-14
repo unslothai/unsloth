@@ -7512,7 +7512,7 @@ export const vi = {
       titleName: "Mọi thứ đã sẵn sàng, {name}",
       startChat: "Tiếp theo, hãy chọn một mô hình để tải xuống và bắt đầu trò chuyện.",
       more: "Khám phá thêm",
-      moreBody: "Vài điểm để bắt đầu. Bên trong còn nhiều hơn nữa.",
+      moreBody: "Vài điểm để bắt đầu. Còn nhiều thứ khác để thử.",
       tour: "Hướng dẫn tôi",
       createImage: "Tạo hình ảnh",
       createImageAction: "Tạo",

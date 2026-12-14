@@ -7534,7 +7534,7 @@ export const cs = {
       titleName: "Vše je připraveno, {name}",
       startChat: "Teď si vyberte model ke stažení a začněte chatovat.",
       more: "Další možnosti",
-      moreBody: "Pár míst, kde začít. Uvnitř je toho mnohem víc.",
+      moreBody: "Pár míst, kde začít. Vyzkoušet můžete mnohem víc.",
       tour: "Provést mě",
       createImage: "Vytvořit obrázek",
       createImageAction: "Vytvořit",

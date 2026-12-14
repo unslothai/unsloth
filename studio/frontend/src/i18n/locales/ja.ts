@@ -7044,7 +7044,7 @@ export const ja = {
       titleName: "準備ができました、{name} さん",
       startChat: "次に、ダウンロードするモデルを選んでチャットを始めましょう。",
       more: "ほかにもできること",
-      moreBody: "まずはここから。ほかにもたくさんあります。",
+      moreBody: "まずはここから。試せることはほかにもたくさんあります。",
       tour: "使い方を見る",
       createImage: "画像を作成",
       createImageAction: "作成",

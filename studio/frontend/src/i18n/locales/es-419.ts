@@ -7609,7 +7609,7 @@ export const es419 = {
       titleName: "Todo listo, {name}",
       startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
       more: "Más para explorar",
-      moreBody: "Algunos puntos de partida. Hay mucho más adentro.",
+      moreBody: "Algunos puntos de partida. Hay mucho más para probar.",
       tour: "Muéstrame cómo funciona",
       createImage: "Crea una imagen",
       createImageAction: "Crear",

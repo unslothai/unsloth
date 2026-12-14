@@ -7571,7 +7571,7 @@ export const nl = {
       titleName: "Alles is klaar, {name}",
       startChat: "Kies nu een model om te downloaden en begin met chatten.",
       more: "Meer ontdekken",
-      moreBody: "Een paar plekken om te beginnen. Er is nog veel meer.",
+      moreBody: "Een paar plekken om te beginnen. Er is nog veel meer te proberen.",
       tour: "Laat me rondkijken",
       createImage: "Een afbeelding maken",
       createImageAction: "Maken",

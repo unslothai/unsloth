@@ -7200,7 +7200,7 @@ export const fr = {
       titleName: "Tout est prêt, {name}",
       startChat: "Choisissez ensuite un modèle à télécharger et commencez à discuter.",
       more: "À découvrir aussi",
-      moreBody: "Quelques points de départ. Il y a bien plus à découvrir.",
+      moreBody: "Quelques points de départ. Il y a bien plus à essayer.",
       tour: "Faites-moi visiter",
       createImage: "Créer une image",
       createImageAction: "Créer",

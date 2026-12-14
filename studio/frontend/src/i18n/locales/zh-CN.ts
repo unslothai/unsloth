@@ -6991,7 +6991,7 @@ export const zhCN = {
       titleName: "一切就绪，{name}",
       startChat: "接下来，选择一个模型下载并开始聊天。",
       more: "更多探索",
-      moreBody: "先从这里开始，还有更多等你发现。",
+      moreBody: "先从这里开始，还有更多可以尝试。",
       tour: "带我看看",
       createImage: "生成图片",
       createImageAction: "生成",

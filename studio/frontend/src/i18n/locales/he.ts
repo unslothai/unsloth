@@ -7200,7 +7200,7 @@ export const he = {
       titleName: "הכול מוכן, {name}",
       startChat: "עכשיו כדאי לבחור מודל להורדה ולהתחיל לשוחח.",
       more: "עוד לגלות",
-      moreBody: "כמה נקודות פתיחה. יש עוד הרבה בפנים.",
+      moreBody: "כמה נקודות פתיחה. יש עוד הרבה לנסות.",
       tour: "סיור קצר",
       createImage: "יצירת תמונה",
       createImageAction: "יצירה",
