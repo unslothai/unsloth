@@ -207,6 +207,22 @@ def test_short_or_headed_controls_add_no_repeated_text(page, html):
     assert sum("Zanzibar" in line for line in lines) <= 1
 
 
+@pytest.mark.parametrize("role", ["searchbox", "combobox"])
+def test_edited_textarea_shows_only_its_live_value(page, role):
+    html = (
+        f'<textarea id="q" role="{role}" aria-label="Search" cols="80">{HEADLINE}</textarea>'
+        "<script>q.value = 'cats'</script>"
+    )
+    text = page(html)
+    assert 'value="cats"' in text
+    assert "Zanzibar" not in text
+
+
+def test_long_contenteditable_searchbox_stays_one_line(page):
+    html = f'<div contenteditable role="searchbox" aria-label="Search">{HEADLINE}</div>'
+    assert len(page(html).splitlines()) == 1
+
+
 AMAZON = (
     '<a href="/p1"><span style="position: absolute; opacity: 0">$9.26</span>'
     '<span aria-hidden="true">$9.26</span></a>'

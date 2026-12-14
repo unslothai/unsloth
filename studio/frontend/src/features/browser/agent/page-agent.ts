@@ -484,13 +484,15 @@ export function installPageAgent(): PageAgent {
           }
         }
         // Its words are its name unless they run past it or hold controls (a linked card); a custom combobox wraps its field.
+        const field = tag === "select" || tag === "textarea";
         const more =
           !inHeading &&
+          !field &&
           role !== "textbox" &&
-          tag !== "select" &&
+          role !== "searchbox" &&
           (((el.textContent ?? "").length > 80 && clean(visibleText(el), Infinity).length > 80) ||
             Array.from(el.querySelectorAll(CONTROL)).some((child) => roleOf(child) && sized(child.getBoundingClientRect())));
-        if (!more && (role !== "combobox" || tag === "select")) return;
+        if (!more && (role !== "combobox" || field)) return;
       }
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
         if (shown && sized(rect)) {
