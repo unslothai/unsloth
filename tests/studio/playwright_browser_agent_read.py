@@ -155,6 +155,55 @@ def test_boxless_wrapper_in_code_keeps_its_text(page):
     )
 
 
+CARD = (
+    '<a href="/p/boots" style="display: block"><h3>Trail boots for wet weather walking</h3>'
+    "<p>Full grain leather upper with a breathable waterproof membrane and a Vibram outsole.</p>"
+    "<p>Price: $189</p><button>Add to cart</button></a>"
+)
+HEADLINE = (
+    "Council approves the new riverside cycle path after a two year consultation,"
+    " with building work starting on Zanzibar Road next March"
+)
+TREE = (
+    '<ul role="tree"><li role="treeitem" aria-expanded="true">src<ul role="group">'
+    '<li role="treeitem">main.py</li><li role="treeitem">utils.py</li></ul></li></ul>'
+)
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+def test_linked_card_reads_whole_with_its_button(page, full_page):
+    lines = page(CARD, fullPage = full_page).splitlines()
+    assert "Full grain leather upper with a breathable waterproof membrane and a Vibram outsole." in lines
+    assert "Price: $189" in lines
+    assert any(line.endswith('] button "Add to cart"') for line in lines)
+
+
+def test_long_link_reads_and_is_found_whole(page):
+    html = f'<li><a href="/news/1">{HEADLINE}</a></li>'
+    assert HEADLINE in page(html).splitlines()
+    assert 'link "Council approves' in page(html, op = "find", query = "Zanzibar")
+
+
+def test_files_in_an_open_folder_get_refs(page):
+    lines = page(TREE).splitlines()
+    assert any(line.endswith('] treeitem "main.py"') for line in lines)
+    assert any(line.endswith('] treeitem "utils.py"') for line in lines)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p><a href="/docs">Docs</a></p><button>Save</button>',
+        f'<h2><a href="/news/1">{HEADLINE}</a></h2>',
+        '<a href="/home"><svg role="img" width="20" height="20"></svg>Home</a>',
+    ],
+)
+def test_short_or_headed_controls_add_no_repeated_text(page, html):
+    lines = page(html).splitlines()
+    assert all(line.startswith(("[r", "#")) for line in lines)
+    assert sum("Zanzibar" in line for line in lines) <= 1
+
+
 AMAZON = (
     '<a href="/p1"><span style="position: absolute; opacity: 0">$9.26</span>'
     '<span aria-hidden="true">$9.26</span></a>'
