@@ -6198,8 +6198,7 @@ def tp_clip_grad_norm_(
     params = [p for p in parameters if p.grad is not None]
     if not params:
         return torch.tensor(0.0)
-    # 2-D (dp, tp) gradients, or 1-D ones on different meshes (tp trainables kept out of FSDP2 by
-    # ignored_params next to FSDP2's dp shards): one tp group cannot reduce them all.
+    # One tp group can't reduce 2-D grads or grads spread over several meshes.
     meshes = {p.grad.device_mesh for p in params if _is_dtensor(p.grad)}
     if len(meshes) > 1 or any(m.ndim > 1 for m in meshes):
         return _clip_over_world(params, max_norm, eps)

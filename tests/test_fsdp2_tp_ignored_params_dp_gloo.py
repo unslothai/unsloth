@@ -35,7 +35,6 @@ def _ignored_names(
         if p.requires_grad
         and (
             ignore_all
-            # Every tp sharded trainable: only plain parameters are left for FSDP2 (1-D dp mesh).
             or (ignore_tp and isinstance(p, DTensor))
             or ("layers.0." in n and ("q_proj" in n or "down_proj" in n))
         )
@@ -65,7 +64,7 @@ def _case_tp_fsdp2_ignored(
     ids = _batch(ref, bsz = 4)
     mine = ids[2 * dp : 2 * dp + 2]
     if ignore_tp:
-        # Trainable root parameters (like modules_to_save) that FSDP2 shards over the 1-D dp mesh.
+        # Keep some plain trainables so FSDP2 still has dp-sharded params beside the ignored tp ones.
         for m in (ref, model):
             for n, p in m.named_parameters():
                 if n.endswith(("model.norm.weight", "lm_head.weight")):
@@ -209,15 +208,12 @@ def test_tp_param_in_ignored_params_is_averaged_over_dp(ignore_all):
 
 
 def test_tp_clip_grad_norm_mixed_1d_dp_and_tp_meshes_agrees_on_every_rank():
-    # Every tp trainable ignored by FSDP2 (1-D tp mesh) next to FSDP2 sharded plain ones (1-D dp mesh): no
-    # 2-D gradient, so tp_clip_grad_norm_ must still count the dp shards over dp and the tp shards over tp.
     results = _spawn(4, ignore_tp = True, clip = "tp")
     if results[0].get("unsupported"):
         pytest.skip("torch < 2.7: no fully_shard(ignored_params)")
     assert results[0]["meshes"] == [("dp",), ("tp",)], results[0]["meshes"]
     for res in results:
         print(f"dp {res['dp']} tp {res['tp']} norms {res['norms']} ref {res['ref_norms']}")
-    # Every rank must clip by the same norm (else dp replicas diverge), and it is the 1-GPU norm.
     assert all(res["norms"] == results[0]["norms"] for res in results), [
         (res["dp"], res["tp"], res["norms"]) for res in results
     ]
