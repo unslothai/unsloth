@@ -82,7 +82,9 @@ def gr33n(monkeypatch):
         return None if state["listed"] is None else list(state["listed"])
 
     monkeypatch.setattr(B, "_run_list_device_rows", staticmethod(_rows))
-    return state
+    token = llama_cpp._TORCH_GPU_READ_FAILED.set(False)
+    yield state
+    llama_cpp._TORCH_GPU_READ_FAILED.reset(token)
 
 
 def _hip_error(ordinal):
@@ -135,3 +137,10 @@ def test_the_no_torch_inventory_still_declines_on_a_rocm_torch_host(gr33n):
     # #22093's chat-only arm stays off when ROCm torch is installed; only a failed read opens it.
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert gr33n["list_calls"] == 0
+
+
+def test_no_torch_is_not_a_failed_read(gr33n, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "torch", None)  # `import torch` raises ImportError
+    assert LlamaCppBackend._get_gpu_memory_torch(BINARY, True) == []
+    assert llama_cpp._TORCH_GPU_READ_FAILED.get() is False
+    assert "torch GPU probe failed" not in capsys.readouterr().out

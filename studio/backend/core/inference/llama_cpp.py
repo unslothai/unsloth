@@ -20097,7 +20097,10 @@ class LlamaCppBackend:
         """The torch arm of ``_get_gpu_memory``."""
         try:
             import torch
-
+        except ImportError:
+            # A chat-only install has no torch: not a failure, #22093's inventory covers it.
+            return []
+        try:
             if not hasattr(torch, "cuda") or not torch.cuda.is_available():
                 return []
             if not hasattr(torch.cuda, "mem_get_info"):
