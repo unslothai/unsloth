@@ -366,9 +366,7 @@ class TestResidentFileGb:
     def test_tensor_parallel_subtraction_matches_required_gb_with_fa_and_ngl(
         self, tmp_path, monkeypatch
     ):
-        # With tensor_parallel=True, -fa on, -ngl 99, --fit on, and a vision-raised ubatch=2048,
-        # _estimate_gguf_required_gb keeps FA on while omitting tensor_parallel in the subtraction
-        # flips FA off and blows up the subtracted compute reserve past the weights (clamping to 0).
+        # TP keeps flash-attn on under -ngl; a TP-off subtraction dropped it and zeroed the weights.
         model_path = _write_gguf(
             tmp_path,
             "llama",
@@ -423,8 +421,6 @@ class TestResidentFileGb:
         assert files_gb == pytest.approx(weight_gb, rel = 1e-4)
 
     def test_remote_arm_forwards_tensor_parallel_to_compute_reserve(self, monkeypatch):
-        # Exercise the real _remote_gguf_compute_reserve_gb (multi-device scales flat_bytes
-        # by n_devices when tensor_parallel=True and mask_bytes by split_mult when False).
         reserve_tp = ri._remote_gguf_compute_reserve_gb(
             max_seq_length = 4096, n_devices = 2, tensor_parallel = True
         )
