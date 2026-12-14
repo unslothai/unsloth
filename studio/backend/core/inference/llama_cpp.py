@@ -20266,8 +20266,15 @@ class LlamaCppBackend:
                 os.environ.get(name) is not None for name in _HIP_ORDINAL_MASK_ENV
             ):
                 return []
-            if LlamaCppBackend._rocm_visibility_masks_are_stacked():
+            # GPU_DEVICE_ORDINAL renumbers HIP on top of the mask: the ids would be unprovable.
+            if (
+                LlamaCppBackend._rocm_visibility_masks_are_stacked()
+                or LlamaCppBackend._gpu_device_ordinal_active()
+            ):
                 return []
+            from utils.hardware import rocm_windows_free_is_untrusted
+
+            cap_by_reserved = rocm_windows_free_is_untrusted()
             rows = LlamaCppBackend._hip_listed_discrete_rows(
                 LlamaCppBackend._run_list_device_rows(binary)
             )
@@ -20281,8 +20288,17 @@ class LlamaCppBackend:
                     idx = physical_ids[ordinal]
                 else:
                     idx = ordinal
-                if arch_keeps(idx):
-                    gpus.append((idx, row["free_mib"], row["total_mib"]))
+                if not arch_keeps(idx):
+                    continue
+                free_mib = row["free_mib"]
+                if cap_by_reserved:
+                    # A fresh child's WDDM free misses what this process holds: cap as trusted_mem_get_info does.
+                    try:
+                        reserved_mib = int(torch.cuda.memory_reserved(ordinal)) // (1024 * 1024)
+                        free_mib = min(free_mib, max(0, row["total_mib"] - reserved_mib))
+                    except Exception as e:
+                        logger.debug(f"memory_reserved({ordinal}) failed: {e}")
+                gpus.append((idx, free_mib, row["total_mib"]))
         except Exception as e:
             logger.warning(f"llama-server --list-devices fallback failed: {type(e).__name__}: {e}")
             return []

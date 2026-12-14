@@ -36,6 +36,7 @@ def gr33n(monkeypatch):
         "read": lambda ordinal: (32473 << 20, 32624 << 20),
         "listed": [("ROCm0", R9700), ("ROCm1", R9700), ("ROCm2", IGPU)],
         "list_calls": 0,
+        "reserved": {},
     }
     torch = types.SimpleNamespace(
         __version__ = "2.11.0+rocm7.14",
@@ -44,6 +45,7 @@ def gr33n(monkeypatch):
             is_available = lambda: True,
             mem_get_info = object(),
             device_count = lambda: state["count"],
+            memory_reserved = lambda ordinal = 0: state["reserved"].get(ordinal, 0),
         ),
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -82,6 +84,7 @@ def gr33n(monkeypatch):
         return None if state["listed"] is None else list(state["listed"])
 
     monkeypatch.setattr(B, "_run_list_device_rows", staticmethod(_rows))
+    monkeypatch.setattr(hardware, "rocm_windows_free_is_untrusted", lambda: True)
     token = llama_cpp._TORCH_GPU_READ_FAILED.set(False)
     yield state
     llama_cpp._TORCH_GPU_READ_FAILED.reset(token)
@@ -144,3 +147,21 @@ def test_no_torch_is_not_a_failed_read(gr33n, monkeypatch, capsys):
     assert LlamaCppBackend._get_gpu_memory_torch(BINARY, True) == []
     assert llama_cpp._TORCH_GPU_READ_FAILED.get() is False
     assert "torch GPU probe failed" not in capsys.readouterr().out
+
+
+def test_listed_free_is_capped_by_what_this_process_reserved(gr33n):
+    # WDDM: the child's free reading cannot see the parent's allocator, so cap at total - reserved.
+    gr33n["read"] = _hip_error
+    gr33n["reserved"] = {1: 20000 << 20}
+    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
+        (0, 32472, 32624),
+        (1, 12624, 32624),
+    ]
+
+
+def test_gpu_device_ordinal_declines_the_fallback(gr33n, monkeypatch):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setenv("GPU_DEVICE_ORDINAL", "1")
+    gr33n["read"] = _hip_error
+    assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == []
+    assert gr33n["list_calls"] == 0
