@@ -10107,6 +10107,13 @@ _ALLOC_PACK_Q_ENV = "GGML_ALLOC_PACK_Q"
 # unslothai/llama.cpp#656
 _QWEN38_VERIFY_KV_ENV = "UNSLOTH_QWEN38_VERIFY_KV"
 _MTP_VERIFY_KV_ENV = "LLAMA_MTP_VERIFY_KV"
+# unslothai/llama.cpp#682 (fused DFlash2 conv) and #683 (restricted-vocab DFlash2 head view): Qwen4 IQ3_XXS + DFlash2
+# on RTX 5070 Ti 16 GB: #683 +3.1..+3.5% (+47 MiB MoE cache), #682 +1.1..+1.6%, combined +3.7..+5.1%, target text
+# identical. Set only when libllama carries the env name. Kill switches: UNSLOTH_DFLASH2_CONV_FUSE=0, UNSLOTH_DFLASH2_HEAD_VIEW=0.
+_DFLASH2_CONV_FUSE_ENV = "UNSLOTH_DFLASH2_CONV_FUSE"
+_LLAMA_DFLASH2_CONV_FUSE_ENV = "LLAMA_DFLASH2_CONV_FUSE"
+_DFLASH2_HEAD_VIEW_ENV = "UNSLOTH_DFLASH2_HEAD_VIEW"
+_LLAMA_DFLASH2_HEAD_VIEW_ENV = "LLAMA_DFLASH2_HEAD_VIEW"
 _QWEN38_PACK_MAX_FIT_TARGET_MIB = 512.0
 # Measured on 12 and 16 GB cards only.
 _QWEN38_PACK_MIN_TOTAL_MIB = 11.5 * 1024
@@ -10332,6 +10339,21 @@ def _cuda_pin_env(
         and _MTP_VERIFY_KV_ENV not in env
     ):
         added[_MTP_VERIFY_KV_ENV] = "1"
+    qwen4_dflash = qwen4 and _extra_args_requests_dflash(cmd, env)
+    if (
+        qwen4_dflash
+        and _moe_switch(_DFLASH2_CONV_FUSE_ENV, switch_env) != "off"
+        and _LLAMA_DFLASH2_CONV_FUSE_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_DFLASH2_CONV_FUSE_ENV)
+    ):
+        added[_LLAMA_DFLASH2_CONV_FUSE_ENV] = "1"
+    if (
+        qwen4_dflash
+        and _moe_switch(_DFLASH2_HEAD_VIEW_ENV, switch_env) != "off"
+        and _LLAMA_DFLASH2_HEAD_VIEW_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_DFLASH2_HEAD_VIEW_ENV)
+    ):
+        added[_LLAMA_DFLASH2_HEAD_VIEW_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -43534,6 +43556,8 @@ class LlamaCppBackend:
                                             _LLAMA_MOE_CPU_POOL_ENV,
                                             _ALLOC_PACK_Q_ENV,
                                             _MTP_VERIFY_KV_ENV,
+                                            _LLAMA_DFLASH2_CONV_FUSE_ENV,
+                                            _LLAMA_DFLASH2_HEAD_VIEW_ENV,
                                         )
                                     )
                                 ),
