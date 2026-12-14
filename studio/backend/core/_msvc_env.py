@@ -11,7 +11,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# ``0`` keeps triton-windows' own compiler discovery.
 TRITON_TOOLCHAIN_FIX_ENV = "UNSLOTH_WINDOWS_TRITON_TOOLCHAIN_FIX"
 
 
@@ -219,7 +218,7 @@ def _switch_to_bundled_tcc() -> bool:
 
 
 def _drop_stray_vcinstalldir() -> None:
-    """triton-windows' find_msvc_env joins VCINSTALLDIR with VCToolsVersion, so one alone raises TypeError in get_cc."""
+    """triton-windows' get_cc raises TypeError when VCINSTALLDIR is set without VCToolsVersion."""
     if os.environ.get("VCINSTALLDIR") and not os.environ.get("VCToolsVersion"):
         stale = os.environ.pop("VCINSTALLDIR", None)
         _clear_compiler_cache()
@@ -242,7 +241,7 @@ def crt_headers_reachable() -> bool:
     """Whether Triton's JIT can build its C helpers here, switching to the bundled TinyCC when clang-cl cannot."""
     if sys.platform == "win32" and _toolchain_fix_enabled():
         _drop_stray_vcinstalldir()
-        # triton outside platlib (user site): its own get_cc misses the TinyCC it ships and finds no compiler at all.
+        # triton outside platlib (user site): its get_cc misses the TinyCC it ships and picks no compiler.
         if not _triton_picks_a_compiler():
             _switch_to_bundled_tcc()
     return _crt_headers_reachable() or _switch_to_bundled_tcc()

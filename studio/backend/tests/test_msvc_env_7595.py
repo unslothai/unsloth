@@ -683,7 +683,6 @@ def test_gate_survives_the_torch_preload_raising(monkeypatch):
 
 
 def _fake_triton_cc(monkeypatch, tmp_path, get_cc, *, tcc_beside_build):
-    """triton-windows' get_cc, with its runtime dir outside sysconfig's platlib (a user-site install)."""
     import sysconfig
 
     runtime_dir = tmp_path / "user_site" / "triton" / "runtime"
@@ -713,16 +712,12 @@ def _fake_triton_cc(monkeypatch, tmp_path, get_cc, *, tcc_beside_build):
 
 
 def _stock_get_cc(tcc_in_platlib):
-    """triton-windows 3.7 / 3.9: find_msvc_env joins VCINSTALLDIR with VCToolsVersion before any fallback."""
-
     def get_cc():
         if os.environ.get("CC"):
             return os.environ["CC"]
         if os.environ.get("VCINSTALLDIR"):
             from pathlib import Path
-            Path(os.environ["VCINSTALLDIR"]) / os.environ.get(
-                "VCToolsVersion"
-            )  # TypeError when unset
+            Path(os.environ["VCINSTALLDIR"]) / os.environ.get("VCToolsVersion")
         if tcc_in_platlib:
             return tcc_in_platlib
         raise RuntimeError("Failed to find C compiler. Please specify via CC environment variable.")
@@ -739,7 +734,6 @@ def test_a_stray_vcinstalldir_is_cleared_before_triton_picks_its_compiler(tmp_pa
     assert _msvc_env._triton_cc() == tcc
     assert "CC" not in os.environ
 
-    # Kill switch: the stray value stays and Triton's own pick keeps raising.
     monkeypatch.setenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, "0")
     monkeypatch.setenv("VCINSTALLDIR", "C:\\stale\\VC\\")
     _msvc_env.crt_headers_reachable()
