@@ -25,7 +25,13 @@ def _scratch_cwd(tmp_path, monkeypatch):
 
 def _tokenizer(prepends_bos = True, bos_token = BOS):
     words = ["user", "assistant", "system", "hi", "there", "hello"]
-    vocab = {"<unk>": 0, BOS: 1, EOS: 2, "<|im_start|>": 3, **{w: i + 4 for i, w in enumerate(words)}}
+    vocab = {
+        "<unk>": 0,
+        BOS: 1,
+        EOS: 2,
+        "<|im_start|>": 3,
+        **{w: i + 4 for i, w in enumerate(words)},
+    }
     tk = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
     tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tk.add_special_tokens([AddedToken(t, special = True) for t in (BOS, EOS, "<|im_start|>")])
@@ -54,9 +60,7 @@ def _prompt_ids(tokenizer, messages):
 
 @pytest.mark.parametrize("map_eos_token", [True, False])
 def test_chatml_training_and_chat_prompt_start_with_one_bos(map_eos_token, tmp_path):
-    tok = get_chat_template(
-        _tokenizer(), "chatml", mapping = SHAREGPT, map_eos_token = map_eos_token
-    )
+    tok = get_chat_template(_tokenizer(), "chatml", mapping = SHAREGPT, map_eos_token = map_eos_token)
     text = tok.apply_chat_template(ROW, tokenize = False, add_generation_prompt = False)
     train = _sft_ids(tok, text)
     bos_id = tok.bos_token_id
