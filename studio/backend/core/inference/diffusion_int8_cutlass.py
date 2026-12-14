@@ -1269,9 +1269,8 @@ _NATIVE_DEFERRED: dict = {}
 _NATIVE_INLINE: set = set()
 # back-to-back renders before a never-idle client's queued shapes race one per render end
 _NATIVE_TRICKLE_AFTER = 3
-# "0": host-offloaded sm75 native weights skip idle staging and fall back to inline racing on the next forward.
+# "0": a host-offloaded weight is not staged for the idle race; its shape races inline, as before
 NATIVE_DEFER_STAGE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_STAGE"
-# Free VRAM required beyond one staged [N, K] int8 weight so idle racing never pressures resident state.
 _NATIVE_STAGE_HEADROOM_BYTES = 256 << 20
 
 
@@ -1280,8 +1279,18 @@ def native_defer_stage_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def _native_stageable(weight_q: Any) -> bool:
+    import torch
+    return (
+        native_defer_stage_enabled()
+        and isinstance(weight_q, torch.Tensor)
+        and weight_q.device.type == "cpu"
+        and weight_q.dtype == torch.int8
+        and weight_q.ndim == 2
+    )
+
+
 def _native_stage_fits(card: int, weight_q: Any) -> bool:
-    """True when ``cuda:<card>`` has free memory for ``weight_q`` plus ``_NATIVE_STAGE_HEADROOM_BYTES``."""
     import torch
 
     need = int(weight_q.numel()) * int(weight_q.element_size()) + _NATIVE_STAGE_HEADROOM_BYTES
@@ -1297,21 +1306,14 @@ def _native_stage_fits(card: int, weight_q: Any) -> bool:
 
 
 def _native_stage_weight(card: int, weight_q: Any) -> Any:
-    """Copy a host-offloaded int8 weight onto ``cuda:<card>`` for one idle race; None if unstageable or tight."""
+    """A temporary ``cuda:<card>`` copy of a host-offloaded weight for one idle race; None = race it inline."""
     import torch
 
-    if not (
-        native_defer_stage_enabled()
-        and isinstance(weight_q, torch.Tensor)
-        and weight_q.device.type == "cpu"
-        and weight_q.dtype == torch.int8
-        and weight_q.ndim == 2
-        and _native_stage_fits(card, weight_q)
-    ):
+    if not (_native_stageable(weight_q) and _native_stage_fits(card, weight_q)):
         return None
     try:
         return weight_q.detach().to(device = torch.device("cuda", card))
-    except Exception:  # noqa: BLE001 - OOM or device error falls back to inline race on the next forward
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1405,13 +1407,7 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
 
     card = key[0] if key[0] is not None else 0
     needs_stage = not weight_q.is_cuda
-    if needs_stage and not (
-        native_defer_stage_enabled()
-        and isinstance(weight_q, torch.Tensor)
-        and weight_q.device.type == "cpu"
-        and weight_q.dtype == torch.int8
-        and weight_q.ndim == 2
-    ):
+    if needs_stage and not _native_stageable(weight_q):
         _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
         _NATIVE_DEFERRED.pop(key, None)
         return 0

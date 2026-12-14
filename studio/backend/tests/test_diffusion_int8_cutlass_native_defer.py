@@ -363,12 +363,10 @@ def test_the_layer_forward_calls_the_request_path_hook():
 
 
 def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env, monkeypatch):
-    """Streamed sm75 weights sit on CPU between renders: idle defer stages one weight onto the card,
-    populates _NATIVE_PLAN before render 2 (no inline stall), and respects the kill switch & VRAM guard."""
+    """A streamed sm75 weight on the host at idle is staged and raced before render 2; kill switch = inline."""
     table, raced, _ = env
     monkeypatch.delenv(cut.NATIVE_DEFER_STAGE_ENV, raising = False)
 
-    # Real CPU int8 weight (simulates group offload returning weight_q to CPU after render 1).
     cpu_w = torch.zeros((64, 64), dtype = torch.int8, device = "cpu")
     staged_calls = []
 
@@ -377,7 +375,6 @@ def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env,
         return _Wq(*wq.shape)
 
     monkeypatch.setattr(cut, "_native_stage_weight", fake_stage)
-    # Queue as if render 1 saw weight_q on cuda:0, then offloaded it back to CPU before idle.
     key = (0, 64, 64)
     cut._NATIVE_DEFERRED[key] = 0
     import weakref
@@ -401,7 +398,6 @@ def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env,
     assert key not in cut._NATIVE_INLINE
     assert cpu_w.device.type == "cpu"
 
-    # Kill switch restores the pre-fix _NATIVE_INLINE fallback cleanly.
     cut._NATIVE_PLAN.clear()
     cut._NATIVE_RACES.clear()
     raced.clear()
@@ -426,7 +422,7 @@ def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env,
 
 
 def test_native_stage_fits_checks_free_vram_headroom(monkeypatch):
-    w = torch.zeros((4096, 4096), dtype = torch.int8)  # 16 MiB
+    w = torch.zeros((4096, 4096), dtype = torch.int8)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card = 0: (512 << 20, 16 << 30))
     import sys
     import types
