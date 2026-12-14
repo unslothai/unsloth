@@ -10,6 +10,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import json
+import math
 import os
 import re
 import stat
@@ -1266,22 +1267,39 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
         return []
 
 
-# A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
+_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV = "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S"
+_CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S = 10.0
+# The Hub aborts /api/hub/local at 30s and rows from a slow folder are classified after its scan, so a longer
+# budget would fail the whole list instead of skipping one folder.
+_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S = 20.0
+
+
 def _custom_folder_scan_timeout_s() -> float:
-    """Per-folder scan budget (#23342): default 10s; slow network mounts (SMB/NAS)
-    can raise it via UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S (clamped 1..300)."""
-    raw = os.environ.get("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S")
-    if raw is None or not raw.strip():
-        return 10.0
+    raw = os.environ.get(_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, "")
+    if not raw.strip():
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
     try:
         value = float(raw)
     except ValueError:
-        return 10.0
-    if value != value or value in (float("inf"), float("-inf")):
-        return 10.0
-    return min(max(value, 1.0), 300.0)
+        value = math.nan
+    if not math.isfinite(value):
+        logger.warning(
+            "Ignoring %s=%r: not a number of seconds", _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, raw
+        )
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
+    clamped = min(max(value, 1.0), _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S)
+    if clamped != value:
+        logger.warning(
+            "%s=%s is outside 1-%.0fs; using %.0fs",
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV,
+            raw,
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S,
+            clamped,
+        )
+    return clamped
 
 
+# A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
 _CUSTOM_FOLDER_SCAN_TIMEOUT_S = _custom_folder_scan_timeout_s()
 _custom_folder_scans: dict[str, tuple[float, concurrent.futures.Future]] = {}
 _custom_folder_scans_lock = threading.Lock()

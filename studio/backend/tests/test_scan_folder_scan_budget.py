@@ -6,8 +6,11 @@
 import asyncio
 import concurrent.futures
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -188,3 +191,47 @@ def test_a_hung_folder_cannot_stall_the_hub_folder_list(monkeypatch, tmp_path):
         assert _status("/mnt/nas") == STATUS_SLOW
     finally:
         release.set()
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, 10.0),
+        ("  ", 10.0),
+        ("15", 15.0),
+        ("2.5", 2.5),
+        ("0", 1.0),
+        ("-5", 1.0),
+        ("120", 20.0),
+        ("garbage", 10.0),
+        ("inf", 10.0),
+        ("nan", 10.0),
+    ],
+)
+def test_custom_folder_scan_timeout_from_env(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raw)
+    assert local_inventory._custom_folder_scan_timeout_s() == expected
+
+
+def test_scan_timeout_env_sets_the_folder_budget_at_startup(tmp_path):
+    probe = (
+        "import time\n"
+        "from hub.services.models import local_inventory as li\n"
+        "start = time.monotonic()\n"
+        "out = li.run_custom_folder_bounded_sync('/mnt/nas', lambda: time.sleep(3) or 'rows')\n"
+        "print(out, time.monotonic() - start < 2.5)\n"
+    )
+    env = {
+        **os.environ,
+        "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S": "1",
+        "UNSLOTH_STUDIO_HOME": str(tmp_path / "home"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+    run = subprocess.run(
+        [sys.executable, "-c", probe], env = env, capture_output = True, text = True, timeout = 120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip().splitlines()[-1].split() == ["None", "True"]
