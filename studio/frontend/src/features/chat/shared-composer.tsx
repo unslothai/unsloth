@@ -839,6 +839,9 @@ export function SharedComposer({
     }
   }, []);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
+  const plusPins = usePlusMenuPrefsStore((s) => s.pins);
+  const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
+  const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueProgress, setQueueProgress] = useState({ current: 0, total: 0 });
   const queueRef = useRef<string[]>([]);
@@ -2788,7 +2791,7 @@ export function SharedComposer({
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
   const flatMenu = plusOrderCustomized(plusOrder);
   const sections = sectionPlusItems(plusOrder, { projectsLast: true, flat: flatMenu });
-  const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
+  const visible = (id: PlusMenuItemId) => plusPins[id] !== false && plusMenuNodes[id] != null && shows(id);
   const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
   const chatPlusItems = sections.chat.filter(visible);
@@ -2955,12 +2958,13 @@ export function SharedComposer({
                 avoidCollisions={!placement}
                 style={
           placement
-            ? ({ width: placement.width, "--plus-radius": placement.radius } as CSSProperties)
+            ? ({ width: (placement.width * plusWidth) / 100, "--plus-radius": placement.radius } as CSSProperties)
             : undefined
         }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
                 ref={search.contentRef}
                 data-plus-flat={flatMenu && !query ? "" : undefined}
+                data-plus-plain={plusDescriptions ? undefined : ""}
                 onKeyDown={search.onKeyDown}
                 {...search.contentProps}
                 onCloseAutoFocus={(event) => {
@@ -2968,7 +2972,7 @@ export function SharedComposer({
                   runAfterPlusPanelCloses();
                 }}
               >
-                {/* No MenuDismissGuard: like ChatGPT's, a click outside the panel also lands where it was aimed. */}
+                {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
                 {query || flatMenu ? null : <PlusMenuSection>Add</PlusMenuSection>}
                 {noResults ? <PlusMenuNoResults query={query} /> : null}

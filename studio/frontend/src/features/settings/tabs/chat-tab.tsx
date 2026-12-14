@@ -66,7 +66,7 @@ import {
   ComposerPositionSliderRow,
   SentAttachmentsSelect,
 } from "../components/appearance-custom-controls";
-import { ChatMenuOrderList } from "../components/chat-menu-order-list";
+import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
 import { SettingsResetButton } from "../components/settings-reset-button";
@@ -342,7 +342,7 @@ export function ChatTab() {
   const navigate = useNavigate();
   const resetPlusMenu = usePlusMenuPrefsStore((state) => state.resetMenu);
   const plusMenuPristine = usePlusMenuPrefsStore((state) =>
-    plusMenuAtDefaults(state.pins, state.order),
+    plusMenuAtDefaults(state.pins, state.order, state),
   );
   const chatMenuRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -1021,6 +1021,7 @@ export function ChatTab() {
           />
         }
       >
+        <PlusMenuLookRows />
         <div className="pt-3">
           <ChatMenuOrderList
           items={Object.fromEntries(

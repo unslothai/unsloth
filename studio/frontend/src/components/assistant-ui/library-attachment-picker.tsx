@@ -171,7 +171,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
         if (!open) onClose();
       }}
     >
-      {/* Laid out like ChatGPT's "Add from Space": an outlined search, then roomy rows. */}
+      {/* An outlined search, then roomy rows: the file's type, name and date. */}
       <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add from Library</DialogTitle>

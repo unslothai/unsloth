@@ -39,27 +39,31 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "characters",
 ];
 
+// A pin is whether the item shows in the + menu at all; every item shows until switched off.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,
-  computerUse: false,
+  computerUse: true,
   mcp: true,
   skills: true,
-  memory: false,
-  projects: false,
-  enhancePrompt: false,
-  savedPrompts: false,
-  compareChat: false,
-  exportChat: false,
-  characters: false,
+  memory: true,
+  projects: true,
+  enhancePrompt: true,
+  savedPrompts: true,
+  compareChat: true,
+  exportChat: true,
+  characters: true,
 };
 
 export function plusMenuAtDefaults(
   pins: Record<PlusMenuItemId, boolean>,
   order: readonly PlusMenuItemId[],
+  look: { showDescriptions?: boolean; widthPercent?: number } = {},
 ): boolean {
   return (
+    look.showDescriptions !== false &&
+    (look.widthPercent ?? PLUS_MENU_WIDTH.default) === PLUS_MENU_WIDTH.default &&
     order.length === PLUS_MENU_ORDER.length &&
     order.every((id, index) => id === PLUS_MENU_ORDER[index]) &&
     PLUS_MENU_ORDER.every((id) => pins[id] === DEFAULT_PINS[id])
@@ -73,7 +77,11 @@ const V1_ORDER: PlusMenuItemId[] = [
   "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
   "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
 ];
-const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = { ...DEFAULT_PINS, computerUse: true, mcp: false };
+const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = {
+  deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true,
+  memory: false, projects: false, enhancePrompt: false, savedPrompts: false, compareChat: false,
+  exportChat: false, characters: false,
+};
 
 // The v2 order (MCP up front, Computer use under More): an order still on it moves to the panel's.
 const V2_ORDER: PlusMenuItemId[] = [
@@ -102,15 +110,21 @@ export function migrateV2Order<T extends { order?: unknown }>(saved: T): T {
   return { ...saved, order: [...PLUS_MENU_ORDER] };
 }
 
-/** Both older layouts, oldest first. */
+/** Saved v3 pins placed items in "More" (off) or on top (on); they now hide an item, so all turn on. */
+export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>> }>(saved: T): T {
+  if (!saved.pins || Object.values(saved.pins).every((on) => on !== false)) return saved;
+  return { ...saved, pins: { ...DEFAULT_PINS } };
+}
+
+/** Every older layout, oldest first. */
 export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(
   saved: T,
 ): T {
-  return migrateV2Order(migrateV1Defaults(saved));
+  return migrateV3Pins(migrateV2Order(migrateV1Defaults(saved)));
 }
 
 /** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
-export const PLUS_MENU_LAYOUT = 3;
+export const PLUS_MENU_LAYOUT = 4;
 
 /** Drops unknown ids; ids missing from an older save go after their default predecessor. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuItemId[] {
@@ -190,12 +204,26 @@ export function plusOrderCustomized(order: readonly PlusMenuItemId[]): boolean {
   return order.length !== PLUS_MENU_ORDER.length || order.some((id, index) => id !== PLUS_MENU_ORDER[index]);
 }
 
+/** The panel's width as a share of the composer's; under 40% the rows' labels no longer fit. */
+export const PLUS_MENU_WIDTH = { min: 40, max: 100, default: 100 } as const;
+
+export function clampPlusMenuWidth(value: unknown): number {
+  const n = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : PLUS_MENU_WIDTH.default;
+  return Math.min(PLUS_MENU_WIDTH.max, Math.max(PLUS_MENU_WIDTH.min, n));
+}
+
 export interface PlusMenuPrefsState {
   pins: Record<PlusMenuItemId, boolean>;
   setPin: (id: PlusMenuItemId, value: boolean) => void;
   togglePin: (id: PlusMenuItemId) => void;
   order: PlusMenuItemId[];
   setOrder: (order: PlusMenuItemId[]) => void;
+  /** The short line after each item's name. */
+  showDescriptions: boolean;
+  setShowDescriptions: (on: boolean) => void;
+  /** Percent of the composer's width, 40 to 100. */
+  widthPercent: number;
+  setWidthPercent: (percent: number) => void;
   /** Default order and pins; saved prompt and list pins are kept. */
   resetMenu: () => void;
   layout: number;
@@ -218,9 +246,18 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         set((state) => ({ pins: { ...state.pins, [id]: !state.pins[id] } })),
       order: [...PLUS_MENU_ORDER],
       setOrder: (order) => set({ order: normalizePlusMenuOrder(order) }),
+      showDescriptions: true,
+      setShowDescriptions: (on) => set({ showDescriptions: on }),
+      widthPercent: PLUS_MENU_WIDTH.default,
+      setWidthPercent: (percent) => set({ widthPercent: clampPlusMenuWidth(percent) }),
       resetMenu: () =>
-        forcePending("plusMenu", ["pins", "order"], () =>
-          set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
+        forcePending("plusMenu", ["pins", "order", "showDescriptions", "widthPercent"], () =>
+          set({
+            pins: { ...DEFAULT_PINS },
+            order: [...PLUS_MENU_ORDER],
+            showDescriptions: true,
+            widthPercent: PLUS_MENU_WIDTH.default,
+          }),
         ),
       layout: PLUS_MENU_LAYOUT,
       upgradeSyncedLayout: (remote) => {
@@ -255,12 +292,12 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 3,
+      version: 4,
       // Saved pins hold every default, so older installs would keep the old layout without this.
       migrate: (persisted, version) => {
         let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
         if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
-        if (version < 3) saved = { ...migrateLayoutDefaults(saved), layout: PLUS_MENU_LAYOUT };
+        if (version < 4) saved = { ...migrateLayoutDefaults(saved), layout: PLUS_MENU_LAYOUT };
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a
@@ -271,6 +308,8 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           ...current,
           pins: { ...DEFAULT_PINS, ...(saved?.pins ?? {}) },
           order: normalizePlusMenuOrder(saved?.order),
+          showDescriptions: typeof saved?.showDescriptions === "boolean" ? saved.showDescriptions : true,
+          widthPercent: clampPlusMenuWidth(saved?.widthPercent),
           layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],

@@ -194,7 +194,7 @@ test("page and section resets sit beside their title and only appear once someth
     menu,
     /^title=\{t\("settings\.chat\.groups\.menu\.title"\)\}\s+description=\{t\("settings\.chat\.menu\.description"\)\}\s+action=\{\s*<SettingsResetButton\s+size="sm"\s+pristine=\{plusMenuPristine\}/,
   );
-  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order\)/);
+  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order, state\)/);
 
   // No page keeps the old ruled footer.
   for (const source of [appearanceTab, tab, shortcuts, characters]) {

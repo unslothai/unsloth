@@ -28,7 +28,7 @@ const UNGUARDED = new Map<string, string>([
   ],
   [
     "components/assistant-ui/thread.tsx <DropdownMenu>",
-    "the composer's + panel: like ChatGPT's, the click that closes it also lands where it was aimed.",
+    "the composer's + panel: the click that closes it also lands where it was aimed.",
   ],
   [
     "features/chat/shared-composer.tsx <DropdownMenu>",

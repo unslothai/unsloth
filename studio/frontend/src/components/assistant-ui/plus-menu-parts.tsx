@@ -27,7 +27,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-/** Label with ChatGPT's muted inline description after it. */
+/** Label with a muted inline description after it. */
 export function PlusItemText({
   label,
   description,
@@ -167,7 +167,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   permissions: "Sandbox and approval mode",
 } as const;
 
-/** An on toggle's description: what picking it now does, as ChatGPT's rows say. */
+/** An on toggle's description: what picking it now does. */
 export function plusOffText(label: string): string {
   return `Turn ${/^[A-Z]{2,}/.test(label) ? label : label.toLowerCase()} off`;
 }
@@ -236,7 +236,7 @@ const RESULT_ROWS =
   '[role="menuitem"]:not([data-disabled]):not(.plus-customize-btn)';
 const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
-/** Typing with the panel open searches it, ChatGPT style: the caret stays in the composer and the
+/** Typing with the panel open searches it: the caret stays in the composer and the
  *  query is whatever was typed there since the panel opened. Up/Down move a highlight, Enter (or
  *  Right on a submenu row) picks it. Picking takes the query back out of the draft; closing without
  *  a pick leaves it there as typed. */
@@ -410,7 +410,7 @@ export function usePlusMenuSearch(
     return () => cancelAnimationFrame(frame);
   }, [open, query, rows, setActive, focusInput]);
 
-  // Fade the bottom edge while rows sit below it, as ChatGPT's panel does.
+  // Fade the bottom edge while rows sit below it.
   useEffect(() => {
     if (!open) return;
     let detach: (() => void) | undefined;
@@ -533,7 +533,7 @@ export function usePlusMenuPlacement(
 }
 
 /** Composer settings on the left, key hints on the right. */
-/** ChatGPT's quiet hint line ending the list, then the dock pinned to the panel's bottom edge:
+/** A quiet hint line ending the list, then the dock pinned to the panel's bottom edge:
  *  the more-below fade and a small Customize button in the corner. */
 export function PlusMenuFooter() {
   const t = useT();

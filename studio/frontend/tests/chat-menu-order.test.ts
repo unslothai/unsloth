@@ -69,7 +69,8 @@ test("an install that saved pins before ordering existed gets the default order 
   await usePlusMenuPrefsStore.persist.rehydrate();
   const state = usePlusMenuPrefsStore.getState();
   assert.deepEqual(state.order, PLUS_MENU_ORDER);
-  assert.equal(state.pins.chatWithFiles, false);
+  // Its off switch meant "under More"; switches now hide an item, so it shows again.
+  assert.equal(state.pins.chatWithFiles, true);
   assert.equal(state.pins.browserUse, true);
   state.setOrder(["projects", ...PLUS_MENU_ORDER]);
   assert.equal(usePlusMenuPrefsStore.getState().order[0], "projects");
@@ -91,7 +92,7 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
   // A hard stop at the list: the row no longer slides over the fixed rows or the heading.
   assert.match(src, /dragConstraints=\{bounds\}\s*dragElastic=\{0\}/);
   // Swaps go to a local draft; the persisted store (read by both + menus) only takes the drop.
-  assert.match(src, /onReorder=\{setDraft\} onDrop=\{drop\}/);
+  assert.match(src, /const reorder = \(ids: PlusMenuItemId\[\]\) => setDraft\(reorderPlusSection\(draftRef\.current \?\? order, ids\)\);/);
   assert.match(src, /onDragEnd=\{onDrop\}/);
   assert.match(src, /if \(draftRef\.current\) \{\s*setOrder\(draftRef\.current\);/);
   // layoutScroll on the settings pane would double-count its scroll against the constraints.
@@ -104,13 +105,23 @@ test("Deep research has no fixed slot in the panel; it follows the saved order",
   assert.match(src, /const toolPlusItems = sections\.tools\.filter\(visible\);/);
 });
 
-test("Settings arranges every item in one list under the fixed rows", () => {
+test("Settings shows the panel's sections at the default order and one list once arranged; switches stay", () => {
   const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
-  const tools = src.indexOf('label={t("settings.chat.menu.tools")}');
-  const list = src.indexOf("<MovableSection ids={draft ?? order}");
-  assert.ok(tools > 0 && list > tools, "the movable list is not under the fixed rows");
-  assert.ok(!src.includes("<Switch"));
-  assert.ok(!src.includes("sectionPlusItems"));
+  const sectioned = src.slice(src.indexOf("if (!plusOrderCustomized(order))"), src.lastIndexOf("return ("));
+  for (const key of ["groupAdd", "groupTools", "groupChat"]) {
+    assert.ok(sectioned.includes(`t("settings.chat.menu.${key}")`), key);
+  }
+  const list = src.slice(0, src.indexOf("export function PlusMenuLookRows"));
+  assert.match(list.slice(list.lastIndexOf("return (")), /<MovableSection ids=\{shown\}/);
+  // Every movable row, in either layout, has its show / hide switch.
+  const row = src.slice(src.indexOf("function MovableRow"), src.indexOf("function MovableSection"));
+  assert.match(row, /<Switch[^>]*checked=\{shown\}[^>]*onCheckedChange=\{\(\) => togglePin\(id\)\}/);
+});
+
+test("a switched-off item is gone from both panels, search included", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /const visible = \(id: PlusMenuItemId\) =>\s*plusPins\[id\] !== false &&/, file);
+  }
 });
 
 test("a custom order shows the panel as one list without headings; the default keeps its sections", () => {
@@ -193,7 +204,7 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
     assert.match(src, /usePlusMenuPlacement\(plusRef, /);
     // A flip would put the panel over the composer, so it never collides once placed.
     assert.match(src, /avoidCollisions=\{!placement\}/);
-    assert.match(src, /\{ width: placement\.width, "--plus-radius": placement\.radius \}/);
+    assert.match(src, /\{ width: \(placement\.width \* plusWidth\) \/ 100, "--plus-radius": placement\.radius \}/);
     const add = src.indexOf("<PlusMenuSection>Add</PlusMenuSection>");
     const tools = src.indexOf("<PlusMenuSection>Tools</PlusMenuSection>");
     assert.ok(add > 0 && tools > add, `${file}: Add must lead, then Tools`);
@@ -281,7 +292,15 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
   const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
-  assert.equal(PLUS_MENU_LAYOUT, 3);
+  assert.equal(PLUS_MENU_LAYOUT, 4);
+});
+
+test("v3 switches (top level or More) all turn on, since a switch now hides its item", async () => {
+  const { migrateV3Pins } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const saved = { pins: { mcp: true, memory: false, characters: false } };
+  assert.ok(Object.values(migrateV3Pins(saved).pins).every(Boolean));
+  const allOn = { pins: { mcp: true, memory: true } };
+  assert.equal(migrateV3Pins(allOn), allOn);
 });
 
 test("Projects leads Add only in a new chat, and drops to the very bottom anywhere else", () => {
@@ -302,5 +321,26 @@ test("panel rows open their dialog only once the panel has gone, so the dialog k
     assert.match(src, /onCloseAutoFocus=\{\(event\) => \{\s*event\.preventDefault\(\);\s*runAfterPlusPanelCloses\(\);/, file);
     assert.match(src, /onSelect=\{\(\) => afterPlusPanelCloses\(\(\) => setNewProjectOpen\(true\)\)\}/, file);
     assert.match(src, /useMcpMenu\(\{ watch: false, openDialog: afterPlusPanelCloses \}\)/, file);
+  }
+});
+
+test("the + panel's width stays between 40% and 100% of the composer, and descriptions can be hidden", async () => {
+  const { clampPlusMenuWidth, PLUS_MENU_WIDTH } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  assert.equal(PLUS_MENU_WIDTH.min, 40);
+  assert.equal(clampPlusMenuWidth(20), 40);
+  assert.equal(clampPlusMenuWidth(140), 100);
+  assert.equal(clampPlusMenuWidth("wide"), 100);
+  usePlusMenuPrefsStore.getState().setWidthPercent(10);
+  assert.equal(usePlusMenuPrefsStore.getState().widthPercent, 40);
+  usePlusMenuPrefsStore.getState().setShowDescriptions(false);
+  const state = usePlusMenuPrefsStore.getState();
+  assert.equal(plusMenuAtDefaults(state.pins, state.order, state), false);
+  state.resetMenu();
+  const reset = usePlusMenuPrefsStore.getState();
+  assert.deepEqual([reset.widthPercent, reset.showDescriptions], [100, true]);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /width: \(placement\.width \* plusWidth\) \/ 100/, file);
+    assert.match(src, /data-plus-plain=\{plusDescriptions \? undefined : ""\}/, file);
   }
 });

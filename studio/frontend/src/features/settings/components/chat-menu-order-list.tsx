@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type PlusMenuItemId, reorderPlusSection, usePlusMenuPrefsStore } from "@/features/chat";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
+import { PLUS_MENU_WIDTH } from "@/features/chat/stores/plus-menu-prefs-store";
+import { SettingsRow } from "./settings-row";
+import {
+  type PlusMenuItemId,
+  plusOrderCustomized,
+  reorderPlusSection,
+  sectionPlusItems,
+  usePlusMenuPrefsStore,
+} from "@/features/chat";
 import { useT } from "@/i18n";
 import {
   Attachment01Icon,
@@ -15,6 +26,10 @@ import { Reorder, useDragControls } from "motion/react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 type ItemMeta = { label: string; icon: ReactNode };
+
+function SectionLabel({ children }: { children: ReactNode }) {
+  return <div className="px-2 pt-2.5 pb-1 text-ui-12 text-muted-foreground">{children}</div>;
+}
 
 // Same row as the Profile menu customizer (sidebar-menu-customizer.tsx).
 function FixedRow({ icon, label }: { icon: ReactNode; label: string }) {
@@ -47,6 +62,8 @@ function MovableRow({
   const t = useT();
   const controls = useDragControls();
   const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
+  const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
+  const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
   return (
     <Reorder.Item
       value={id}
@@ -91,6 +108,8 @@ function MovableRow({
         {meta.icon}
       </span>
       <span className="text-ui-13 text-foreground">{meta.label}</span>
+      {/* Shows or hides the item in the menu; hiding is not a custom order, so sections stay. */}
+      <Switch className="ml-auto" aria-label={meta.label} checked={shown} onCheckedChange={() => togglePin(id)} />
     </Reorder.Item>
   );
 }
@@ -124,8 +143,8 @@ function MovableSection({
   );
 }
 
-/** The "+" menu's fixed rows, then every other item in one list. Arranging it is what turns the
- *  menu into a single list without section headings; Reset brings the sections back. */
+/** The "+" menu as it shows: at the default order, its Add, Tools and Chat sections; once arranged,
+ *  one list under the fixed rows, as the menu then is. Every movable row keeps its switch. */
 export function ChatMenuOrderList({ items }: { items: Record<PlusMenuItemId, ItemMeta> }) {
   const t = useT();
   const order = usePlusMenuPrefsStore((s) => s.order);
@@ -138,20 +157,90 @@ export function ChatMenuOrderList({ items }: { items: Record<PlusMenuItemId, Ite
     draftRef.current = ids;
     setDraftState(ids);
   };
+  const shown = draft ?? order;
+  const reorder = (ids: PlusMenuItemId[]) => setDraft(reorderPlusSection(draftRef.current ?? order, ids));
   const drop = () => {
     if (draftRef.current) {
       setOrder(draftRef.current);
     }
     setDraft(null);
   };
+  const addFiles = <FixedRow icon={fixedIcon(Attachment01Icon)} label={t("settings.chat.menu.addFiles")} />;
+  const library = <FixedRow icon={fixedIcon(LibrariesIcon)} label={t("settings.chat.menu.library")} />;
+  const webSearch = <FixedRow icon={fixedIcon(InternetIcon)} label={t("settings.chat.menu.webSearch")} />;
+  const tools = <FixedRow icon={fixedIcon(CodeIcon)} label={t("settings.chat.menu.tools")} />;
+  // Sectioned while the order is the default; the drop that arranges it switches both to one list.
+  if (!plusOrderCustomized(order)) {
+    const sections = sectionPlusItems(shown);
+    return (
+      <div data-testid="chat-menu-order" className="flex flex-col rounded-lg border border-border/70 p-1">
+        <SectionLabel>{t("settings.chat.menu.groupAdd")}</SectionLabel>
+        {addFiles}
+        {library}
+        <MovableSection ids={sections.add} items={items} onReorder={reorder} onDrop={drop} />
+        <SectionLabel>{t("settings.chat.menu.groupTools")}</SectionLabel>
+        {webSearch}
+        {tools}
+        <MovableSection ids={sections.tools} items={items} onReorder={reorder} onDrop={drop} />
+        <SectionLabel>{t("settings.chat.menu.groupChat")}</SectionLabel>
+        <MovableSection ids={sections.chat} items={items} onReorder={reorder} onDrop={drop} />
+      </div>
+    );
+  }
   return (
     <div data-testid="chat-menu-order" className="flex flex-col rounded-lg border border-border/70 p-1">
-      <FixedRow icon={fixedIcon(Attachment01Icon)} label={t("settings.chat.menu.addFiles")} />
-      <FixedRow icon={fixedIcon(LibrariesIcon)} label={t("settings.chat.menu.library")} />
-      <FixedRow icon={fixedIcon(InternetIcon)} label={t("settings.chat.menu.webSearch")} />
-      <FixedRow icon={fixedIcon(CodeIcon)} label={t("settings.chat.menu.tools")} />
+      {addFiles}
+      {library}
+      {webSearch}
+      {tools}
       <div className="mx-2 my-1 border-t border-border/70" />
-      <MovableSection ids={draft ?? order} items={items} onReorder={setDraft} onDrop={drop} />
+      <MovableSection ids={shown} items={items} onReorder={reorder} onDrop={drop} />
     </div>
+  );
+}
+
+/** How the "+" menu looks: the line after each name, and its width as a share of the composer's. */
+export function PlusMenuLookRows() {
+  const t = useT();
+  const showDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
+  const setShowDescriptions = usePlusMenuPrefsStore((s) => s.setShowDescriptions);
+  const width = usePlusMenuPrefsStore((s) => s.widthPercent);
+  const setWidth = usePlusMenuPrefsStore((s) => s.setWidthPercent);
+  return (
+    <>
+      <SettingsRow
+        label={t("settings.chat.menu.descriptions")}
+        description={t("settings.chat.menu.descriptionsDescription")}
+      >
+        <Switch
+          aria-label={t("settings.chat.menu.descriptions")}
+          checked={showDescriptions}
+          onCheckedChange={setShowDescriptions}
+        />
+      </SettingsRow>
+      <SettingsRow label={t("settings.chat.menu.width")} description={t("settings.chat.menu.widthDescription")}>
+        <div className="flex w-64 items-center gap-3">
+          <Slider
+            value={[width]}
+            min={PLUS_MENU_WIDTH.min}
+            max={PLUS_MENU_WIDTH.max}
+            step={1}
+            onValueChange={(values: number[]) => setWidth(values[0])}
+            aria-label={t("settings.chat.menu.width")}
+          />
+          <NumericValueInput
+            value={width}
+            min={PLUS_MENU_WIDTH.min}
+            max={PLUS_MENU_WIDTH.max}
+            step={1}
+            onChange={setWidth}
+            ariaLabel={t("settings.chat.menu.width")}
+            className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+            fixedWidth={true}
+            size={4}
+          />
+        </div>
+      </SettingsRow>
+    </>
   );
 }

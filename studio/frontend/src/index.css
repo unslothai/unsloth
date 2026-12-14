@@ -4039,8 +4039,7 @@ html[data-chat-font] .aui-root {
 		box-shadow: 0 4px 14px var(--background);
 	}
 
-	/* Composer "+" panel, ChatGPT style. Sizes are measured off ChatGPT's own panel at 2x: 13px text,
-	   31px pill rows, 18px icons, 18px corners, 8px gutter. */
+	/* Composer "+" panel: 13px text, 31px pill rows, 18px icons, 18px corners, 8px gutter. */
 	.composer-plus-menu {
 		--plus-s: var(--ui-space-scale, 1);
 		/* The composer buttons' size ("Approve for me", Search), so the two follow the text-size setting together. */
@@ -4054,12 +4053,11 @@ html[data-chat-font] .aui-root {
 		margin-inline: 0 !important;
 		/* Collisions are off once placed, so the viewport gap is kept here. */
 		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(374px * var(--plus-s)));
-		/* ChatGPT's 1px rim: 62 on a 45 panel, about 8% ink. */
+		/* A 1px rim, about 8% ink. */
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
-	/* ChatGPT's panel sits a step darker than its composer: 70% of the way from the page to the
-	   composer (16 / 37 / 46 there). */
+	/* The panel sits a step darker than the composer: 70% of the way from the page to the composer. */
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
 		border-color: rgb(255 255 255 / 0.08) !important;
@@ -4096,11 +4094,11 @@ html[data-chat-font] .aui-root {
 	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
 		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
 	}
-	/* Dark inks off ChatGPT's panel: label and icon at 74%, full on hover; description 37%, 53% on hover. */
+	/* Dark inks: label and icon at 74%, full on hover; description 37%, 53% on hover. */
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
 		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
 	}
-	/* Rows sit flush, as ChatGPT's do, rather than 2px apart like other menus. */
+	/* Rows sit flush rather than 2px apart like other menus. */
 	.unsloth-plus-menu.composer-plus-menu :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
 		margin-block: 0;
 	}
@@ -4158,7 +4156,7 @@ html[data-chat-font] .aui-root {
 		white-space: nowrap;
 		font-weight: 500;
 	}
-	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted like ChatGPT's. */
+	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
 		min-width: 0;
 		overflow: hidden;
@@ -4173,7 +4171,7 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) .plus-item-desc {
 		color: color-mix(in oklab, var(--popover-foreground) 53%, transparent) !important;
 	}
-	/* ChatGPT's chip: 14px tall, 12px medium text at the label's ink, on a faint wash. */
+	/* The shortcut chip: 15px tall, 12px medium text at the label's ink, on a faint wash. */
 	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		display: inline-flex;
 		flex-shrink: 0;
@@ -4207,7 +4205,7 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) > svg:last-child {
 		color: var(--popover-foreground) !important;
 	}
-	/* ChatGPT's hint line: muted, in line with the section labels, the last thing in the list. */
+	/* The hint line: muted, in line with the section labels, the last thing in the list. */
 	.plus-menu-footer {
 		margin-inline: calc(-8px * var(--plus-s, 1));
 		padding: calc(9px * var(--plus-s, 1)) calc(18px * var(--plus-s, 1)) calc(13px * var(--plus-s, 1));
@@ -5610,7 +5608,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
 	height: calc(24px * var(--ui-space-scale, 1));
-	/* ChatGPT's: rows ease out over 20px, then a solid 4px of panel above the edge. */
+	/* Rows ease out over 20px, then a solid 4px of panel above the edge. */
 	background: linear-gradient(
 		to bottom,
 		transparent 0,
@@ -5629,6 +5627,10 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* A custom order has no headings, so the first row takes the inset a heading would give it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-flat] > [data-slot="dropdown-menu-viewport"] {
 	padding-top: calc(8px * var(--ui-space-scale, 1));
+}
+/* Settings can drop the line after each name, on-state "Turn … off" included. */
+.unsloth-plus-menu.composer-plus-menu[data-plus-plain] .plus-item-desc {
+	display: none;
 }
 /* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot] {
@@ -5652,7 +5654,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-/* ChatGPT's scrollbar: a 6px pill, 10px in from the panel's edge and 11px clear of its ends, always
+/* The scrollbar: a 6px pill, 10px in from the panel's edge and 11px clear of its ends, always
    shown, counting the panel's 1px border. The bar is 15px with a transparent 9px right border. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
