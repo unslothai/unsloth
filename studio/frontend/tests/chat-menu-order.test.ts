@@ -12,6 +12,7 @@ const {
   PLUS_MENU_ORDER,
   PLUS_MENU_PINS_STORAGE_KEY,
   normalizePlusMenuOrder,
+  plusOrderCustomized,
   reorderPlusSection,
   plusMenuAtDefaults,
   sectionPlusItems,
@@ -90,7 +91,7 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
   // A hard stop at the list: the row no longer slides over the fixed rows or the heading.
   assert.match(src, /dragConstraints=\{bounds\}\s*dragElastic=\{0\}/);
   // Swaps go to a local draft; the persisted store (read by both + menus) only takes the drop.
-  assert.match(src, /const reorder = \(ids: PlusMenuItemId\[\]\) => setDraft\(reorderPlusSection\(draftRef\.current \?\? order, ids\)\);/);
+  assert.match(src, /onReorder=\{setDraft\} onDrop=\{drop\}/);
   assert.match(src, /onDragEnd=\{onDrop\}/);
   assert.match(src, /if \(draftRef\.current\) \{\s*setOrder\(draftRef\.current\);/);
   // layoutScroll on the settings pane would double-count its scroll against the constraints.
@@ -103,17 +104,29 @@ test("Deep research has no fixed slot in the panel; it follows the saved order",
   assert.match(src, /const toolPlusItems = sections\.tools\.filter\(visible\);/);
 });
 
-test("Settings lays the menu out by the panel's sections, each row dragging only within its own", () => {
+test("Settings arranges every item in one list under the fixed rows", () => {
   const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
-  const add = src.indexOf('t("settings.chat.menu.groupAdd")');
-  const tools = src.indexOf('t("settings.chat.menu.groupTools")');
-  const chat = src.indexOf('t("settings.chat.menu.groupChat")');
-  assert.ok(add > 0 && tools > add && chat > tools, "sections are out of the panel's order");
-  assert.match(src.slice(tools, chat), /<MovableSection ids=\{sections\.tools\}/);
-  assert.match(src.slice(chat), /<MovableSection ids=\{sections\.chat\}/);
-  // The switches went with More: nothing in the panel reads them now.
+  const tools = src.indexOf('label={t("settings.chat.menu.tools")}');
+  const list = src.indexOf("<MovableSection ids={draft ?? order}");
+  assert.ok(tools > 0 && list > tools, "the movable list is not under the fixed rows");
   assert.ok(!src.includes("<Switch"));
-  assert.match(src, /setOrder\(reorderPlusSection\(usePlusMenuPrefsStore\.getState\(\)\.order, next\)\)/);
+  assert.ok(!src.includes("sectionPlusItems"));
+});
+
+test("a custom order shows the panel as one list without headings; the default keeps its sections", () => {
+  assert.equal(plusOrderCustomized(PLUS_MENU_ORDER), false);
+  const moved = [...PLUS_MENU_ORDER.slice(1), PLUS_MENU_ORDER[0]];
+  assert.equal(plusOrderCustomized(moved), true);
+  assert.deepEqual(sectionPlusItems(moved, { flat: true }), { add: [], tools: [], chat: moved });
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /const flatMenu = plusOrderCustomized\(plusOrder\);/, file);
+    assert.match(src, /flat: flatMenu \}\);/, file);
+    for (const heading of ["Add", "Tools"]) {
+      assert.ok(src.includes(`{query || flatMenu ? null : <PlusMenuSection>${heading}</PlusMenuSection>}`), `${file} ${heading}`);
+    }
+    assert.match(src, /\{query \|\| flatMenu \|\| chatPlusItems\.length === 0 \? null : \(/, file);
+  }
 });
 
 test("moving a row within its section leaves every other item where it was", () => {

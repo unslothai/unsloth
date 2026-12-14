@@ -466,7 +466,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, contentRef, contentProps };
 }
 
-export { sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";
+export { plusOrderCustomized, sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 5;

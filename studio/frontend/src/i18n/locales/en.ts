@@ -3593,7 +3593,7 @@ export const en = {
       },
       menu: {
         title: "Chat menu",
-        description: "Drag items to reorder them within their section of chat's + menu.",
+        description: "Drag to reorder chat's + menu. A custom order shows it as one list; reset brings back the sections.",
         deepResearch: "Deep research",
         browserUse: "Browser use",
         computerUse: "Computer use",
@@ -3611,9 +3611,6 @@ export const en = {
         webSearch: "Web search",
         tools: "Tools",
         more: "More",
-        groupAdd: "Add",
-        groupTools: "Tools",
-        groupChat: "Chat",
       },
       pastedTextThreshold: "Condense long pastes",
       pastedTextThresholdDescription: "Press {shortcut} to paste directly into the message box.",

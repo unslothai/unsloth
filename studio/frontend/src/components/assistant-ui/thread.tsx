@@ -547,6 +547,7 @@ import {
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
+  plusOrderCustomized,
   sectionPlusItems,
   usePlusMenuPlacement,
   usePlusMenuSearch,
@@ -7736,7 +7737,8 @@ const ComposerToolsMenu: FC<{
     id === "characters" ? t("characters.plusMenu") : undefined;
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
-  const sections = sectionPlusItems(plusOrder, { projectsLast: !isNewChat });
+  const flatMenu = plusOrderCustomized(plusOrder);
+  const sections = sectionPlusItems(plusOrder, { projectsLast: !isNewChat, flat: flatMenu });
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id, itemLabel(id));
   const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
@@ -7798,6 +7800,7 @@ const ComposerToolsMenu: FC<{
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
+        data-plus-flat={flatMenu && !query ? "" : undefined}
         onKeyDown={search.onKeyDown}
         {...search.contentProps}
         // Don't refocus the + on close; restored focus showed a stray ring.
@@ -7812,7 +7815,7 @@ const ComposerToolsMenu: FC<{
       >
         {/* No MenuDismissGuard: like ChatGPT's, a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
-        {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
+        {query || flatMenu ? null : <PlusMenuSection>Add</PlusMenuSection>}
         {noResults ? <PlusMenuNoResults query={query} /> : null}
         {shows("addFiles") ? (
         <DropdownMenuItem
@@ -7836,7 +7839,7 @@ const ComposerToolsMenu: FC<{
         {addPlusItems.map((id) => (
           <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
         ))}
-        {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
+        {query || flatMenu ? null : <PlusMenuSection>Tools</PlusMenuSection>}
         {shows("webSearch") ? (
         <DropdownMenuItem
           disabled={searchDisabled}
@@ -7923,7 +7926,7 @@ const ComposerToolsMenu: FC<{
         {toolPlusItems.map((id) => (
           <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
         ))}
-        {query || chatPlusItems.length === 0 ? null : (
+        {query || flatMenu || chatPlusItems.length === 0 ? null : (
           <PlusMenuSection>Chat</PlusMenuSection>
         )}
         {chatPlusItems.map((id) => (

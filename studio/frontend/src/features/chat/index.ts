@@ -385,6 +385,7 @@ export {
 export {
   PLUS_MENU_ORDER,
   normalizePlusMenuOrder,
+  plusOrderCustomized,
   reorderPlusSection,
   sectionPlusItems,
   splitPlusMenuItems,

@@ -168,12 +168,14 @@ const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
  *  but a new chat) drops Projects to the very bottom: it only starts chats. */
 export function sectionPlusItems(
   order: readonly PlusMenuItemId[],
-  { projectsLast = false }: { projectsLast?: boolean } = {},
+  { projectsLast = false, flat = false }: { projectsLast?: boolean; flat?: boolean } = {},
 ): {
   add: PlusMenuItemId[];
   tools: PlusMenuItemId[];
   chat: PlusMenuItemId[];
 } {
+  // A custom order is one list, exactly as arranged: no sections to sort it back into.
+  if (flat) return { add: [], tools: [], chat: [...order] };
   const isAdd = (id: PlusMenuItemId) => ADD_ITEMS.has(id) && !(projectsLast && id === "projects");
   const chat = order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id));
   return {
@@ -181,6 +183,11 @@ export function sectionPlusItems(
     tools: order.filter((id) => TOOL_ITEMS.has(id)),
     chat: projectsLast && order.includes("projects") ? [...chat, "projects"] : chat,
   };
+}
+
+/** The user has arranged the menu themselves: it then shows as one list, without section headings. */
+export function plusOrderCustomized(order: readonly PlusMenuItemId[]): boolean {
+  return order.length !== PLUS_MENU_ORDER.length || order.some((id, index) => id !== PLUS_MENU_ORDER[index]);
 }
 
 export interface PlusMenuPrefsState {

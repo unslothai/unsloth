@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  type PlusMenuItemId,
-  reorderPlusSection,
-  sectionPlusItems,
-  usePlusMenuPrefsStore,
-} from "@/features/chat";
+import { type PlusMenuItemId, reorderPlusSection, usePlusMenuPrefsStore } from "@/features/chat";
 import { useT } from "@/i18n";
 import {
   Attachment01Icon,
@@ -20,10 +15,6 @@ import { Reorder, useDragControls } from "motion/react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 type ItemMeta = { label: string; icon: ReactNode };
-
-function SectionLabel({ children }: { children: ReactNode }) {
-  return <div className="px-2 pt-2.5 pb-1 text-ui-12 text-muted-foreground">{children}</div>;
-}
 
 // Same row as the Profile menu customizer (sidebar-menu-customizer.tsx).
 function FixedRow({ icon, label }: { icon: ReactNode; label: string }) {
@@ -133,8 +124,8 @@ function MovableSection({
   );
 }
 
-/** The "+" menu as it lays out: Add, Tools and Chat. Rows drag within their own section, since the
- *  menu places each item by kind; the fixed rows mark where the movable ones sit. */
+/** The "+" menu's fixed rows, then every other item in one list. Arranging it is what turns the
+ *  menu into a single list without section headings; Reset brings the sections back. */
 export function ChatMenuOrderList({ items }: { items: Record<PlusMenuItemId, ItemMeta> }) {
   const t = useT();
   const order = usePlusMenuPrefsStore((s) => s.order);
@@ -147,8 +138,6 @@ export function ChatMenuOrderList({ items }: { items: Record<PlusMenuItemId, Ite
     draftRef.current = ids;
     setDraftState(ids);
   };
-  const sections = sectionPlusItems(draft ?? order);
-  const reorder = (ids: PlusMenuItemId[]) => setDraft(reorderPlusSection(draftRef.current ?? order, ids));
   const drop = () => {
     if (draftRef.current) {
       setOrder(draftRef.current);
@@ -157,18 +146,12 @@ export function ChatMenuOrderList({ items }: { items: Record<PlusMenuItemId, Ite
   };
   return (
     <div data-testid="chat-menu-order" className="flex flex-col rounded-lg border border-border/70 p-1">
-      <SectionLabel>{t("settings.chat.menu.groupAdd")}</SectionLabel>
       <FixedRow icon={fixedIcon(Attachment01Icon)} label={t("settings.chat.menu.addFiles")} />
       <FixedRow icon={fixedIcon(LibrariesIcon)} label={t("settings.chat.menu.library")} />
-      {sections.add.map((id) => (
-        <FixedRow key={id} icon={items[id].icon} label={items[id].label} />
-      ))}
-      <SectionLabel>{t("settings.chat.menu.groupTools")}</SectionLabel>
       <FixedRow icon={fixedIcon(InternetIcon)} label={t("settings.chat.menu.webSearch")} />
       <FixedRow icon={fixedIcon(CodeIcon)} label={t("settings.chat.menu.tools")} />
-      <MovableSection ids={sections.tools} items={items} onReorder={reorder} onDrop={drop} />
-      <SectionLabel>{t("settings.chat.menu.groupChat")}</SectionLabel>
-      <MovableSection ids={sections.chat} items={items} onReorder={reorder} onDrop={drop} />
+      <div className="mx-2 my-1 border-t border-border/70" />
+      <MovableSection ids={draft ?? order} items={items} onReorder={setDraft} onDrop={drop} />
     </div>
   );
 }

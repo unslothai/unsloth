@@ -49,6 +49,7 @@ import {
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
+  plusOrderCustomized,
   sectionPlusItems,
   usePlusMenuPlacement,
   usePlusMenuSearch,
@@ -2785,7 +2786,8 @@ export function SharedComposer({
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  const sections = sectionPlusItems(plusOrder, { projectsLast: true });
+  const flatMenu = plusOrderCustomized(plusOrder);
+  const sections = sectionPlusItems(plusOrder, { projectsLast: true, flat: flatMenu });
   const visible = (id: PlusMenuItemId) => plusMenuNodes[id] != null && shows(id);
   const addPlusItems = sections.add.filter(visible);
   const toolPlusItems = sections.tools.filter(visible);
@@ -2958,6 +2960,7 @@ export function SharedComposer({
         }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
                 ref={search.contentRef}
+                data-plus-flat={flatMenu && !query ? "" : undefined}
                 onKeyDown={search.onKeyDown}
                 {...search.contentProps}
                 onCloseAutoFocus={(event) => {
@@ -2967,7 +2970,7 @@ export function SharedComposer({
               >
                 {/* No MenuDismissGuard: like ChatGPT's, a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
-                {query ? null : <PlusMenuSection>Add</PlusMenuSection>}
+                {query || flatMenu ? null : <PlusMenuSection>Add</PlusMenuSection>}
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {shows("addFiles") ? (
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
@@ -2987,7 +2990,7 @@ export function SharedComposer({
                 {addPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {query ? null : <PlusMenuSection>Tools</PlusMenuSection>}
+                {query || flatMenu ? null : <PlusMenuSection>Tools</PlusMenuSection>}
                 {shows("webSearch") ? (
                 <DropdownMenuItem
                   disabled={searchDisabled}
@@ -3075,7 +3078,7 @@ export function SharedComposer({
                 {toolPlusItems.map((id) => (
                   <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
                 ))}
-                {query || chatPlusItems.length === 0 ? null : (
+                {query || flatMenu || chatPlusItems.length === 0 ? null : (
                   <PlusMenuSection>Chat</PlusMenuSection>
                 )}
                 {chatPlusItems.map((id) => (
