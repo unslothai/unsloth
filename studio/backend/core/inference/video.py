@@ -3808,22 +3808,43 @@ def _h3_explicit_audio_pairing(runtime: Any) -> bool:
     return sd_cpp_supports_ref_video_audio_index(binary)
 
 
+def _h3_native_reference_prefix_enabled() -> bool:
+    return os.environ.get("UNSLOTH_H3_NATIVE_REF_PREFIX", "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
     """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. Soundtracks keep their full duration; sd.cpp gets the whole list."""
-    if state.engine != "diffusers" or state.family.name != "minimax-h3" or not references.videos:
-        return references
-    from .video_minimax_h3 import H3_FPS
+    clip queues and renders. Soundtracks keep their full duration.
 
+    sd.cpp (every build with H3 references) takes each reference video at 24 fps and encodes frames
+    ``[0, n)`` with ``n`` = min(frame count, aligned request frames) snapped down to ``17 k + 5``; Studio hands it
+    24 fps frames and a lattice frame count, so the same prefix is all it reads, and the frames past it are no
+    longer written as PNGs, base64 encoded for sd-server or decoded again by sd-cli / sd-server.
+    ``UNSLOTH_H3_NATIVE_REF_PREFIX=0`` sends sd.cpp the whole list again."""
+    if state.family.name != "minimax-h3" or not references.videos:
+        return references
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
-    pipe = state.pipe
-    # Unknown timing, resampling or a further round-up by Diffusers needs the original list.
-    if (
-        getattr(pipe, "fps", None) != H3_FPS
-        or getattr(pipe, "vae_frames_per_chunk", None) != 17
-        or getattr(pipe, "vae_latents_per_chunk", None) != 5
-        or count % 17 != 5
-    ):
+    if count % 17 != 5:
+        return references
+    if state.engine == "sd_cpp":
+        if not _h3_native_reference_prefix_enabled():
+            return references
+    elif state.engine == "diffusers":
+        from .video_minimax_h3 import H3_FPS
+        pipe = state.pipe
+        # Unknown timing, resampling or a further round-up by Diffusers needs the original list.
+        if (
+            getattr(pipe, "fps", None) != H3_FPS
+            or getattr(pipe, "vae_frames_per_chunk", None) != 17
+            or getattr(pipe, "vae_latents_per_chunk", None) != 5
+        ):
+            return references
+    else:
         return references
     return dataclasses.replace(
         references,
