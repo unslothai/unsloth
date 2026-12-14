@@ -3,6 +3,7 @@
 
 import base64
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -219,6 +220,22 @@ def test_hermes_reimport_adds_images_to_chats_imported_without_them(home, tmp_pa
     shot.unlink()
     assert run_import(hermes.SOURCE).messages == 0
     assert _chat(hermes.SOURCE, "v")[1][0]["content"][0] == image
+
+
+def test_hermes_skips_attachment_paths_that_are_not_bounded_files(home, tmp_path, monkeypatch):
+    paths = [tmp_path / "big.png"]
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tmp_path / "pipe.png")
+        paths += [tmp_path / "pipe.png", Path("/dev/zero")]
+    paths[0].write_bytes(base64.b64decode(PNG) + bytes(64))
+    monkeypatch.setattr(hermes, "MAX_BACKGROUND_IMAGE_BYTES", 64)
+    conn = _db(home / "state.db")
+    _session(conn, "d", 1000.0, cwd = _APP)
+    text = _attached(*paths)
+    _message(conn, "d", "user", text, 1001.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert _chat(hermes.SOURCE, "d")[1][0]["content"] == [{"type": "text", "text": text}]
 
 
 def test_hermes_undo_replay_keeps_images_whose_file_is_gone(home, tmp_path):

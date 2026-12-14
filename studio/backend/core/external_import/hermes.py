@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import re
+import stat
 import sqlite3
 import sys
 from pathlib import Path
@@ -29,7 +30,7 @@ from core.external_import import (
     table_names,
     tool_call,
 )
-from utils.device_sync_settings import sniff_image_type
+from utils.device_sync_settings import MAX_BACKGROUND_IMAGE_BYTES, sniff_image_type
 
 _CONTENT_JSON_PREFIX = "\x00json:"
 _RESET_END_REASONS = (
@@ -237,14 +238,26 @@ def _text(content) -> str:
     return "\n\n".join(texts)
 
 
+def _read_image(path: str) -> Optional[bytes]:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = f.read(MAX_BACKGROUND_IMAGE_BYTES + 1)
+        except OSError:
+            return None
+    return data if len(data) <= MAX_BACKGROUND_IMAGE_BYTES else None
+
+
 def _attached(text: str) -> tuple[list[dict], str]:
     images = []
     for note in reversed(list(_ATTACHED.finditer(text))):
-        try:
-            data = Path(note[1]).read_bytes()
-        except OSError:
-            continue
-        if mime := sniff_image_type(data):
+        data = _read_image(note[1])
+        if data and (mime := sniff_image_type(data)):
             image = f"data:{mime};base64,{base64.b64encode(data).decode()}"
             images.insert(0, {"type": "image", "image": image})
             text = text[: note.start()] + text[note.end() :]
