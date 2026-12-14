@@ -193,6 +193,16 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
             ["prompt"],
         ),
         ({"text": ["A plain document."], "prompt": ["web"]}, "raw", ["prompt"]),
+        (
+            {
+                "prompt": ["Hi"],
+                "chosen": CONVERSATION["messages"],
+                "rejected": CONVERSATION["messages"],
+                "messages": CONVERSATION["messages"],
+            },
+            "auto",
+            ["prompt", "chosen", "rejected"],
+        ),
         (CONVERSATION.to_dict(), "auto", []),
         ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", []),
         ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),

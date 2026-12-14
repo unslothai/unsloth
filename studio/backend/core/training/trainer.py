@@ -445,18 +445,15 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
 
 
 def _without_unpaired_prompt(dataset):
-    """Stock TRL (the CPU SFTTrainer) reads any ``prompt`` column as prompt/completion data. Only that
-    column goes: ``messages`` stays, as TRL's chat tokenization of it adds no second BOS."""
+    """Stock TRL (the CPU SFTTrainer) reads ``prompt`` as prompt/completion data and older TRL rejects
+    ``chosen``/``rejected`` beside ``messages``. Only those go: ``messages`` stays, so TRL adds no second BOS."""
     if dataset is None:
         return dataset
     columns = resolve_column_names(dataset)
-    if (
-        "prompt" not in columns
-        or "text" not in columns
-        or {"completion", "input_ids"} & set(columns)
-    ):
+    if "text" not in columns or {"completion", "input_ids"} & set(columns):
         return dataset
-    return dataset.remove_columns(["prompt"])
+    unused = [c for c in ("prompt", "chosen", "rejected") if c in columns]
+    return dataset.remove_columns(unused) if unused else dataset
 
 
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
