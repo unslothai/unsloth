@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote, urlparse
 
+import click
 import typer
+from typer.core import TyperGroup
 
 from unsloth_cli._inference import (
     _USER_AGENT,
@@ -36,10 +38,31 @@ from unsloth_cli._inference import (
     verify_studio_identity,
 )
 
+
+class _ClawGroup(TyperGroup):
+    """`unsloth claw [options]` runs the claw: its own options may come anywhere, and the rest are
+    `unsloth run` load settings. A subcommand parses as usual."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if any(arg in self.commands for arg in args):
+            return super().parse_args(ctx, args)
+        # A group stops at its first positional, such as the value of --context-length.
+        ctx.allow_interspersed_args = True
+        return click.Command.parse_args(self, ctx, args)
+
+
 claw_app = typer.Typer(
+    cls = _ClawGroup,
     help = "Run a personal agent you talk to over Telegram, inside Unsloth Studio.",
+    epilog = "Other options are `unsloth run` load settings for the model, used when this "
+    "command starts Studio: --engine, --context-length, --gpus, or llama-server flags such as "
+    "--cache-type-k q8_0 --cache-type-v q8_0. See `unsloth run --help`.",
     invoke_without_command = True,
-    context_settings = {"help_option_names": ["-h", "--help"]},
+    context_settings = {
+        "help_option_names": ["-h", "--help"],
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+    },
 )
 
 _DEFAULT_STUDIO_URL = "http://127.0.0.1:8888"
@@ -854,8 +877,9 @@ def _free_port(host: str) -> int:
         return sock.getsockname()[1]
 
 
-def _start_plain_studio(base: str) -> tuple:
-    """Start a model-less `unsloth studio` on loopback; return (base, server) once healthy."""
+def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple:
+    """Start Studio on loopback, with `unsloth run` when there is a model so every load setting
+    of that command applies; return (base, server) once it serves, and the model is loaded."""
     import atexit
 
     from unsloth_cli.commands import start as start_mod
@@ -869,12 +893,13 @@ def _start_plain_studio(base: str) -> tuple:
     base = start_mod._effective_base(base, port)
     command = [
         *_managed_cli_argv(Path(sys.executable)),
-        "studio",
+        "run" if model else "studio",
         "-H",
         host,
         "-p",
         str(port),
         "--no-cloudflare",
+        *(["--model", model, *run_args] if model else []),
     ]
     log_path = Path(tempfile.gettempdir()) / f"unsloth-claw-studio-{os.getpid()}.log"
     typer.echo("Starting Unsloth Studio")
@@ -893,13 +918,21 @@ def _start_plain_studio(base: str) -> tuple:
         log.close()
     start_mod._auto_served_server = server
     atexit.register(start_mod._shutdown_auto_served)
+    if model:
+        typer.echo(f"Loading {model}{' ' + ' '.join(run_args) if run_args else ''}")
     deadline = time.monotonic() + _PLAIN_STUDIO_START_TIMEOUT_S
-    while time.monotonic() < deadline:
+    healthy = False
+    # No deadline once Studio serves: a download can take long, and `unsloth run` exits if the
+    # load fails.
+    while healthy or time.monotonic() < deadline:
         if server.poll() is not None:
             tail = start_mod._redacted_log_tail(log_path)
             start_mod._shutdown_auto_served()
             _fail(f"Unsloth Studio stopped before it was ready. Last log lines:\n{tail}")
-        if start_mod._studio_healthy(base):
+        healthy = healthy or start_mod._studio_healthy(base)
+        if healthy and (not model or "Model loaded:" in start_mod._read_log(log_path)):
+            if model:
+                typer.echo(f"Model ready: {model}")
             return base, server
         time.sleep(1.0)
     start_mod._shutdown_auto_served()
@@ -908,7 +941,9 @@ def _start_plain_studio(base: str) -> tuple:
     )
 
 
-def _attach_or_start(api_base_flag: Optional[str], cfg) -> tuple:
+def _attach_or_start(
+    api_base_flag: Optional[str], cfg, model: Optional[str], run_args: list[str]
+) -> tuple:
     """Return (base, server); server is a Popen only when this command started Studio."""
     from unsloth_cli.commands import start as start_mod
 
@@ -920,6 +955,13 @@ def _attach_or_start(api_base_flag: Optional[str], cfg) -> tuple:
             _fail(
                 f"Couldn't verify that {base} is your Unsloth Studio (another user or program "
                 "may own that port)."
+            )
+        if run_args:
+            _fail(
+                f"Unsloth Studio is already running at {base}, so {' '.join(run_args)} cannot "
+                "change how it loads a model. Load the model with those settings in Studio, or "
+                "stop Studio and run this again.",
+                code = 2,
             )
         if api_base_flag:
             typer.echo(
@@ -938,7 +980,9 @@ def _attach_or_start(api_base_flag: Optional[str], cfg) -> tuple:
     expected = start_mod._effective_base(expected)
     if api_base_flag:
         os.environ[cfg.API_BASE_ENV] = api_base_flag.strip().rstrip("/")
-    return _start_plain_studio(expected)
+    if run_args and not model:
+        _fail(f"{' '.join(run_args)}: load settings need a model; pass --model.", code = 2)
+    return _start_studio(expected, model, run_args)
 
 
 def _load_model(base: str, studio: _Studio, model: str) -> None:
@@ -989,6 +1033,7 @@ def _run_claw(
     studio_url: Optional[str],
     telegram_api_base: Optional[str],
     verbose: bool,
+    run_args: list[str],
 ) -> None:
     cfg = _claw_config()
     if studio_url:
@@ -1011,15 +1056,14 @@ def _run_claw(
         config = _load_config_or_fail(cfg)
     if full_access:
         typer.secho(_FULL_ACCESS_BANNER, fg = typer.colors.RED, bold = True, err = True)
-    base, server = _attach_or_start(telegram_api_base, cfg)
+    base, server = _attach_or_start(telegram_api_base, cfg, model or config.get("model"), run_args)
     studio = _Studio(base)
     lease_id = str(uuid.uuid4())
     try:
-        # A Studio this command started loads the claw's model now; a running one only for
-        # --model, so the claw does not swap the model of a Studio someone is using.
-        wanted = model or (config.get("model") if server is not None else None)
-        if wanted:
-            _load_model(base, studio, wanted)
+        # A Studio this command started has loaded the claw's model; a running one loads only
+        # what --model names, so the claw does not swap the model of a Studio someone is using.
+        if model and server is None:
+            _load_model(base, studio, model)
         # A margin for the clock granularity between this process and the backend.
         since_ms = int(time.time() * 1000) - 2000
         try:
@@ -1102,6 +1146,7 @@ def claw(
             studio_url = studio_url,
             telegram_api_base = telegram_api_base,
             verbose = verbose,
+            run_args = list(ctx.args),
         )
     except _StudioAuthError as exc:
         _fail(str(exc))

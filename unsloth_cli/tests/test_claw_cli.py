@@ -593,6 +593,51 @@ def test_run_warns_that_a_running_studio_keeps_its_api_base(home, studio, monkey
     assert "UNSLOTH_CLAW_TELEGRAM_API_BASE" not in os.environ
 
 
+def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, monkeypatch):
+    """Options the claw does not know are `unsloth run` load settings; Studio started for a model
+    is `unsloth run`, and the claw starts once the model is loaded."""
+    from unsloth_cli.commands import start as start_mod
+
+    launched = []
+
+    class Server:
+        def __init__(self, command, **kwargs):
+            launched.append(command)
+
+        def poll(self):
+            return None
+
+    logs = iter(["", "Loading...", "  Model loaded: org/m-GGUF (Q4_K_M)"])
+    monkeypatch.setattr(claw.subprocess, "Popen", Server)
+    monkeypatch.setattr(claw.time, "sleep", lambda s: None)
+    monkeypatch.setattr(start_mod, "_studio_healthy", lambda base: True)
+    monkeypatch.setattr(start_mod, "_read_log", lambda path: next(logs))
+    monkeypatch.setattr(claw, "_port_free", lambda host, port: True)
+    monkeypatch.setattr(start_mod, "_auto_served_server", None)
+    monkeypatch.setattr("atexit.register", lambda function: function)
+    settings = ["--context-length", "8192", "--cache-type-k", "q8_0", "--engine", "auto"]
+    base, server = claw._start_studio("http://127.0.0.1:8888", "org/m-GGUF:Q4_K_M", settings)
+    assert launched[0][launched[0].index("-H") - 1] == "run"
+    assert launched[0][launched[0].index("--model") :] == [
+        "--model",
+        "org/m-GGUF:Q4_K_M",
+        *settings,
+    ]
+    assert next(logs, None) is None  # it read the log until the model was loaded
+    claw._start_studio("http://127.0.0.1:8888", None, [])
+    assert launched[1][launched[1].index("-H") - 1] == "studio" and "--model" not in launched[1]
+
+
+def test_run_settings_cannot_change_a_running_studio(home, studio):
+    _write_paired_config()
+    result = CliRunner().invoke(
+        app, ["claw", "--model", "org/m", "--context-length", "8192", "-v", "-ctk", "q8_0"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "--context-length 8192 -ctk q8_0 cannot change how it loads a model" in result.output
+    assert not studio.posted("/api/claw/start")
+
+
 def test_setup_refuses_while_the_claw_is_running(home, studio, telegram):
     studio.status_body = {"running": True}
     result = CliRunner().invoke(
