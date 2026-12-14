@@ -1787,8 +1787,7 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
             assert!(!seen.is_finished());
         }
-        // Checked without a request: past the hook, the private-answer check resolves the real
-        // host, and a DNS-level ad blocker answers it with a private address.
+        // No request here: a DNS-level ad blocker would fail the private-answer check instead.
         crate::browser_adblock::browser_adblock_set(false);
         let blocked = crate::browser_adblock::blocks("pagead2.googlesyndication.com").await;
         crate::browser_adblock::browser_adblock_set(true);

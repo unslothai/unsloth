@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Ad, pop-up and redirect hosts the browser panel refuses: EasyList's whole-host rules, fetched
-//! at startup and cached, enforced by `browser_proxy` for every page request.
+//! EasyList whole-host rules, enforced by `browser_proxy` for every page request.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +15,7 @@ const SOURCE: &str = "https://easylist.to/easylist/easylist.txt";
 // EasyList's own `Expires`.
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
-// How long pages wait for the first list after launch, so a first launch blocks from its first request.
+// Pages wait this long for the first list, so a first launch blocks from its first request.
 const FIRST_LIST_WAIT: Duration = Duration::from_secs(10);
 // Fewer means the download was not EasyList (a captive portal, say).
 const MIN_HOSTS: usize = 10_000;
@@ -42,14 +41,12 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static LISTS: RwLock<Option<Lists>> = RwLock::new(None);
 static FIRST_LIST_BY: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// False while `start` is still getting the first list.
 fn settled() -> &'static watch::Sender<bool> {
     static SETTLED: OnceLock<watch::Sender<bool>> = OnceLock::new();
     SETTLED.get_or_init(|| watch::channel(true).0)
 }
 
-/// Keeps `||host^` rules (optionally `$popup` / `$document`), which a host name alone can enforce,
-/// and `@@||host^` exceptions.
+/// Only `||host^` rules (and `@@` exceptions), the ones a host name alone can enforce.
 fn parse(text: &str) -> Lists {
     static RULE: OnceLock<regex::Regex> = OnceLock::new();
     let rule = RULE.get_or_init(|| {
@@ -80,7 +77,6 @@ fn parse(text: &str) -> Lists {
     lists
 }
 
-/// `host` and each parent domain, `a.b.c` then `b.c` then `c`.
 fn suffixes(host: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(host), |rest| {
         rest.split_once('.').map(|(_, parent)| parent)
@@ -89,7 +85,6 @@ fn suffixes(host: &str) -> impl Iterator<Item = &str> {
 
 fn listed(lists: &Lists, host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    // IP literals have no rules.
     if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
         return false;
     }
@@ -138,7 +133,6 @@ fn await_first_list() {
     settled().send_replace(false);
 }
 
-/// Blocks from the cached list at once, then replaces it whenever it is missing or stale.
 pub fn start(app: &tauri::AppHandle) {
     let Ok(dir) = app.path().app_cache_dir() else {
         return;
