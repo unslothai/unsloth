@@ -821,7 +821,11 @@ def test_connector_chat_access_is_on_by_default_and_respects_selection(studio):
             tools._MCP_SERVER_IDS.reset(token)
 
     assert enabled(None) == {legacy.id, connector.id}
-    asyncio.run(routes.update_mcp_server(connector.id, McpServerUpdate(is_enabled = False), current_subject = "u"))
+    asyncio.run(
+        routes.update_mcp_server(
+            connector.id, McpServerUpdate(is_enabled = False), current_subject = "u"
+        )
+    )
     assert enabled(None) == {legacy.id}
     assert not enabled(frozenset({connector.id}))
     asyncio.run(
