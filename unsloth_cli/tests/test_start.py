@@ -11630,6 +11630,136 @@ def test_named_vllm_resident_keeps_its_engine_when_only_the_gpus_are_named(monke
     assert "Applying new load settings" not in capsys.readouterr().out
 
 
+def _inferred_reload(
+    monkeypatch,
+    status,
+    load,
+    model = "unsloth/Qwen3-0.6B",
+):
+    status = {"active_model": model, "model_identifier": model, **status}
+    payloads = []
+    monkeypatch.setattr(start, "_loaded_models", lambda *a: [{"id": model, "loaded": True}])
+    monkeypatch.setattr(start, "_inference_status", lambda *a, **k: status)
+    monkeypatch.setattr(start, "_model_status", lambda *a, **k: status)
+    monkeypatch.setattr(
+        start,
+        "_load_model_with_progress",
+        lambda base, key, model, load, payload: payloads.append(payload)
+        or {"status": "already_loaded", "model": model},
+    )
+    start._resolve_model(BASE, "key", None, load)
+    return payloads
+
+
+@pytest.mark.parametrize("inferred", [False, True])
+@pytest.mark.parametrize(
+    "status, load",
+    [
+        # A fallback left Auto without a drafter, so the server ignores the cap.
+        (
+            {
+                "is_gguf": True,
+                "speculative_type": "auto",
+                "spec_drafter_kind": "mtp",
+                "spec_fallback_reason": "no_sidecar",
+            },
+            dict(spec_draft_n_max = 8),
+        ),
+        # vLLM records Automatic as the first GPU, which its own dedupe matches.
+        (
+            {"is_gguf": False, "engine": "vllm", "requested_gpu_ids": [0]},
+            dict(supplied = frozenset({"gpus"})),
+        ),
+        # The quant ships the table it names, which status reports as no override.
+        ({"is_gguf": True, "gguf_variant": "UD-IQ1_S"}, dict(engram = "IQ4_NL")),
+    ],
+)
+def test_a_run_option_the_server_compares_never_forces_a_reload(
+    monkeypatch, status, load, inferred
+):
+    load = start.LoadOptions(**load)
+    if inferred:
+        payloads = _inferred_reload(monkeypatch, status, load)
+    else:
+        payloads = _named_reload(monkeypatch, status, load)
+    assert len(payloads) == 1 and "force_reload" not in payloads[0]
+
+
+def test_inferred_gpu_change_on_the_default_backend_forces_the_reload(monkeypatch):
+    status = {"is_gguf": False, "engine": "auto", "requested_gpu_ids": [0], "gpu_ids": [0]}
+    assert _inferred_reload(monkeypatch, status, start.LoadOptions(gpus = "1"))[0]["force_reload"]
+    # Automatic that already placed the model on the picked GPU is the same placement.
+    status = {"is_gguf": False, "engine": "auto", "requested_gpu_ids": None, "gpu_ids": [1]}
+    assert (
+        "force_reload" not in _inferred_reload(monkeypatch, status, start.LoadOptions(gpus = "1"))[0]
+    )
+
+
+def test_named_reload_keeps_a_chosen_slot_count(monkeypatch):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "requested_gpu_ids": [1],
+        "requested_parallel_slots": 2,
+    }
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: 4)
+    payloads = _named_reload(monkeypatch, status, start.LoadOptions(gpus = "1"))
+    assert payloads[0]["n_parallel"] == 2 and "force_reload" not in payloads[0]
+    # A count equal to the server's default may be that default, which Auto may still lower.
+    payloads = _named_reload(
+        monkeypatch, {**status, "requested_parallel_slots": 4}, start.LoadOptions(gpus = "1")
+    )
+    assert "n_parallel" not in payloads[0]
+    # A server that cannot report its default keeps the old rule.
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: None)
+    assert "n_parallel" not in _named_reload(monkeypatch, status, start.LoadOptions(gpus = "1"))[0]
+
+
+def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
+    seen = []
+
+    def http_json(method, url, key, *a, **k):
+        seen.append((method, url))
+        return {"default_parallel_slots": 4, "flags": {}}
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    assert start._server_default_slots(BASE, "key") == 4
+    assert seen == [("GET", f"{BASE}/api/inference/llama-flags?managed_only=true")]
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: {})
+    assert start._server_default_slots(BASE, "key") is None
+
+
+def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):
+    status = {
+        "is_gguf": True,
+        "speculative_type": "auto",
+        "requested_llama_extra_args": ["--spec-type", "ngram-simple", "-fa", "on"],
+    }
+    payloads = _inferred_reload(monkeypatch, status, start.LoadOptions(speculative_type = "off"))
+    assert payloads[0]["speculative_type"] == "off"
+    assert payloads[0]["llama_extra_args"] == ["-fa", "on"]
+    # Without a speculative option the extras are sent as they were.
+    payloads = _inferred_reload(monkeypatch, status, start.LoadOptions(parallel = 2))
+    assert payloads[0]["llama_extra_args"] == ["--spec-type", "ngram-simple", "-fa", "on"]
+
+
+@pytest.mark.parametrize(
+    "resident_gpus, parallelism, carried_gpus",
+    [
+        ([0], "pipeline", None),
+        ([0], "data", None),
+        ([0, 1], "pipeline", [0, 1]),
+        ([0], "tensor", [0]),
+    ],
+)
+def test_a_one_gpu_pick_is_not_carried_into_pipeline_or_data(
+    resident_gpus, parallelism, carried_gpus
+):
+    status = {"engine": "vllm", "engine_parallelism": "tensor", "requested_gpu_ids": resident_gpus}
+    payload = {"engine": "vllm", "engine_precision": "auto", "engine_parallelism": parallelism}
+    assert start._resident_runtime_payload(status, payload).get("gpu_ids") == carried_gpus
+
+
 def test_resident_runtime_payload_carries_engine_and_engram():
     status = {
         "engine": "vllm",

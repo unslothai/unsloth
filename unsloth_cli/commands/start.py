@@ -2220,6 +2220,16 @@ def _inference_status(
         return {}
 
 
+def _server_default_slots(base: str, key: str) -> Optional[int]:
+    """The slots a load gets when it names none (the server-wide --parallel), or None when the server cannot say."""
+    try:
+        # managed_only skips the llama-server --help probe this route otherwise runs.
+        catalog = _http_json("GET", f"{base}/api/inference/llama-flags?managed_only=true", key)
+        return int(catalog["default_parallel_slots"])
+    except Exception:
+        return None
+
+
 _OTHER_ACCOUNT_RESIDENT = (
     "The model loaded in Unsloth belongs to another account, so this API key cannot use it. "
     "Pass --model <hf-id-or-path> to load one: the same model and quant shares it, anything "
@@ -2352,6 +2362,13 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
             if field not in payload and status.get(field) is not None:
                 carried[field] = status[field]
+    # One GPU makes pipeline or data parallelism a no-op, so a carried one-GPU pick (often Automatic's, recorded as [0]) is left to the server, which gives them every GPU.
+    if (
+        "gpu_ids" in carried
+        and len(carried["gpu_ids"]) < 2
+        and {**carried, **payload}.get("engine_parallelism", "tensor") != "tensor"
+    ):
+        carried.pop("gpu_ids")
     return carried
 
 
@@ -2416,6 +2433,21 @@ def _fields_extras_override(extras, carried: dict) -> set:
     return overridden
 
 
+def _without_spec_flags(extras: list, payload: dict) -> list:
+    """``extras`` without the speculative flags that would beat the mode or draft cap ``payload`` names, as the server strips them from inherited extras."""
+    if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
+        return extras
+    try:
+        ensure_studio_backend_path(seed_cache_env = False)
+        from core.inference.llama_server_args import strip_shadowing_flags
+    except ImportError:
+        return extras
+    off = dict.fromkeys(
+        (group for groups in _EXTRAS_SHADOW_GROUPS.values() for group in groups), False
+    )
+    return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
+
+
 def _selects_device(extras) -> bool:
     if not extras:
         return False
@@ -2435,7 +2467,11 @@ def _selects_device(extras) -> bool:
     ) != list(extras)
 
 
-def _resident_reload_payload(status: dict, payload: dict) -> dict:
+def _resident_reload_payload(
+    status: dict,
+    payload: dict,
+    default_slots: Optional[int] = None,
+) -> dict:
     carried = _resident_runtime_payload(status, payload)
     # A sent gpu_ids makes the server drop the caller's own --device / --main-gpu (_strip_device_extra_args).
     if "gpu_ids" in carried and _selects_device(payload.get("llama_extra_args")):
@@ -2448,8 +2484,9 @@ def _resident_reload_payload(status: dict, payload: dict) -> dict:
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # Status cannot say whether the slot count was the default, and a sent count stops Auto cutting slots to keep a drafter (n_parallel_from_default).
-    carried.pop("n_parallel", None)
+    # A count other than the server's default was chosen, so a reload keeps it. One equal to the default may be that default, and a sent count stops Auto cutting slots to keep a drafter (n_parallel_from_default), so it is left to the server.
+    if default_slots is None or carried.get("n_parallel") == default_slots:
+        carried.pop("n_parallel", None)
     return carried
 
 
@@ -2487,10 +2524,16 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
     return payload
 
 
-def _run_option_reload_proven(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
-    """Whether status proves an `unsloth run` load option differs. Such a load must force the reload: the server's dedupe does not compare all of them on every backend, such as the GPU pick on the default non-GGUF one."""
-    named = overrides & frozenset(_RUN_LOAD_PARAMS)
-    return bool(status and named) and _load_settings_differ(status, load, named)
+def _dedupe_keeps_old_gpus(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
+    """Whether the server would answer already_loaded to a GPU pick it cannot see: its non-GGUF dedupe compares gpu_ids only for vLLM and SGLang, so a model on the default backend would stay where it is."""
+    if "gpus" not in overrides or not status or status.get("is_gguf") or status.get("is_mlx"):
+        return False
+    if status.get("engine") not in (None, "auto"):
+        return False
+    pick = _gpu_id_list(load.gpus)
+    # Either pool, as Studio's own match accepts: the resident's pick, or where Automatic placed it.
+    placed = status.get("gpu_ids")
+    return pick != status.get("requested_gpu_ids") and not (placed and pick == placed)
 
 
 def _names_another_quant(status: dict, load: LoadOptions) -> bool:
@@ -2646,11 +2689,18 @@ def _resolve_model(
     status_snapshot = None
     # Whether the inferred settings can restart the resident. Computed once: the preload gate, the warning, the consent refusal and force_reload must all agree, and asking twice against a snapshot taken at different times is how they drift apart.
     inferred_differs = False
+    # The narrower question force_reload asks of the same snapshot: a difference the server's own dedupe would miss.
+    inferred_forces = False
     same_checkpoint = True
     if requested is None and load_has_overrides and infer_resident:
         status_snapshot = _inference_status(base, key)
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
+        # The five original knobs keep their rule; for `unsloth run`'s options the server compares the rest itself.
+        original = overrides - frozenset(_RUN_LOAD_PARAMS)
+        inferred_forces = (
+            bool(original) and _load_settings_differ(status_snapshot, load, original)
+        ) or _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
         same_checkpoint = not _names_another_quant(status_snapshot, load)
         # preload_check deliberately survives: it is the only gate before the load evicts the shared model (_require_gguf_for_codex runs after _connect returns). An older server answers this listing from the full catalog, which also carries cached-but-unloaded entries (loaded == False); matching one would skip /api/inference/load and leave the agent pointed at a model that is not resident, so only attach to an entry that is actually loaded.
     ollama_id = _ollama_public_model_id(requested) if requested else None
@@ -2748,8 +2798,6 @@ def _resolve_model(
                 preload_check(base, key, requested, load.gguf_variant)
         active_id = active.get("id") if active else None
         announced_switch = False
-        # A difference proven against the named resident's status, which the load must not dedupe away.
-        named_differs = False
         # Public IDs can collide and status hides paths: wait for the load result.
         switch_unknown = False
         if attach_public_id is not None:
@@ -2795,7 +2843,6 @@ def _resolve_model(
                 typer.echo(f"Applying new load settings to {active_id}.")
                 typer.echo("This unloads the current model for every attached session.")
                 announced_switch = True
-                named_differs = _run_option_reload_proven(status, load, overrides)
         elif active_id and loaded_match is not None:
             try:
                 status = _model_status(base, key, active_id)
@@ -2805,7 +2852,6 @@ def _resolve_model(
                 typer.echo(f"Applying new load settings to {active_id}.")
                 typer.echo("This unloads the current model for every attached session.")
                 announced_switch = True
-                named_differs = _run_option_reload_proven(status, load, overrides)
         elif (
             not require_idle
             and not active_id
@@ -2883,13 +2929,26 @@ def _resolve_model(
             if not same_checkpoint:
                 carried = {}
             elif attach_public_id is None:
-                carried = _resident_reload_payload(status_snapshot, payload)
+                default_slots = (
+                    _server_default_slots(base, key)
+                    if status_snapshot.get("requested_parallel_slots") is not None
+                    and "n_parallel" not in payload
+                    else None
+                )
+                carried = _resident_reload_payload(status_snapshot, payload, default_slots)
             else:
                 carried = _resident_runtime_payload(status_snapshot, payload)
+                # Sent extras are not shadow-stripped like inherited ones, so a carried --spec-type would beat the mode this load names.
+                if carried.get("llama_extra_args"):
+                    carried["llama_extra_args"] = _without_spec_flags(
+                        carried["llama_extra_args"], payload
+                    )
             payload.update(carried)
-            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded; a named resident has the same gap for the `unsloth run` options (_run_option_reload_proven). Say outright that this one is a reload, as Studio's own Apply does, but only when status PROVED a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach.
-            if (attach_public_id is not None and status_snapshot and inferred_differs) or (
-                attach_public_id is None and named_differs
+            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded, and it cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus). Say outright that this one is a reload, but only when status PROVED such a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap: its context reset is the server's to judge, as before.
+            if status_snapshot and (
+                inferred_forces
+                if attach_public_id is not None
+                else _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
             ):
                 payload["force_reload"] = True
         if not same_checkpoint or (attach_public_id is None and loaded_match is None):
