@@ -95,7 +95,7 @@ def probe() -> tuple[Optional[str], int]:
         try:
             version = int(_property(conn, _REMOTE, "version"))
             devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
-        except Exception:  # noqa: BLE001 - e.g. Hyprland and wlroots portals: ScreenCast only
+        except Exception:  # noqa: BLE001
             return _NO_REMOTE.format(desktop = _desktop_name()), 0
     finally:
         conn.close()
