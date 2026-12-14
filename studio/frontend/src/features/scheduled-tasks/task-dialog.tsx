@@ -464,7 +464,6 @@ type EffortMenu = {
   connection: boolean;
 };
 
-/** Null: a connection that takes no effort, so the row is hidden. */
 function effortMenu(
   connection: ConnectionChoice | undefined,
   loaded: (ModelThinking & { model: string }) | null,
