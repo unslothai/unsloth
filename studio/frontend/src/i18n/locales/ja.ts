@@ -1682,10 +1682,11 @@ export const ja = {
       remove: "ショートカットを削除",
       sendMultilineDescription: "Enter で 1 行を送信、{mod} で複数行のメッセージを送信",
       groups: {
-        composer: "入力欄",
         chat: "チャット",
+        voice: "音声",
         navigation: "ナビゲーション",
-        app: "アプリ",
+        browsers: "ブラウザ",
+        other: "その他",
       },
       actions: {
         findInPage: {

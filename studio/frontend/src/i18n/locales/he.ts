@@ -1735,10 +1735,11 @@ export const he = {
       remove: "הסרת קיצור הדרך",
       sendMultilineDescription: "Enter לשליחת שורה אחת או {mod} לשליחת הודעה מרובת שורות",
       groups: {
-        composer: "תיבת הכתיבה",
         chat: "צ'אט",
+        voice: "קול",
         navigation: "ניווט",
-        app: "אפליקציה",
+        browsers: "דפדפנים",
+        other: "אחר",
       },
       actions: {
         findInPage: {

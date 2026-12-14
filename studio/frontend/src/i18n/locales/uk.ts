@@ -1835,10 +1835,11 @@ export const uk = {
       remove: "Видалити сполучення",
       sendMultilineDescription: "Enter надсилає один рядок, {mod} надсилає багаторядкове повідомлення",
       groups: {
-        composer: "Поле введення",
         chat: "Чат",
+        voice: "Голос",
         navigation: "Навігація",
-        app: "Застосунок",
+        browsers: "Браузери",
+        other: "Інше",
       },
       actions: {
         findInPage: {

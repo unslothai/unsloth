@@ -1837,10 +1837,11 @@ export const pl = {
       remove: "Usuń skrót",
       sendMultilineDescription: "Enter wysyła jeden wiersz, {mod} wysyła wiadomość wielowierszową",
       groups: {
-        composer: "Pole wiadomości",
         chat: "Czat",
+        voice: "Głos",
         navigation: "Nawigacja",
-        app: "Aplikacja",
+        browsers: "Przeglądarki",
+        other: "Inne",
       },
       actions: {
         findInPage: {
