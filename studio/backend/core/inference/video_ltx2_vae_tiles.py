@@ -18,15 +18,14 @@ from .diffusion_vae_tiling import axis_weights as _axis_weights
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 # =0: the full-clip fp32 accumulator stays on the card
 BANDED_OUTPUT_ENV = "UNSLOTH_LTX_VAE_BANDED_OUTPUT"
-# =0: the tile planner and admission keep pricing the full-clip fp32 accumulator even when host bands run
+# =0: price the full-clip fp32 accumulator even when host bands run
 BANDED_PRICE_ENV = "UNSLOTH_LTX_VAE_BANDED_PRICE"
 # Budgeted multi-row decode without host bands: only the unfinished rows stay fp32 on the card. "0" = off.
 DEVICE_STRIPS_ENV = "UNSLOTH_LTX_VAE_DEVICE_STRIPS"
 # Budgeted one-row decode without host bands: columns wait in decoder precision, fp32 only after the last. "0" = off.
 DEFER_COLUMNS_ENV = "UNSLOTH_LTX_VAE_DEFER_COLUMNS"
 _HOST_RESERVE_BYTES = 4 * 2**30
-# Banded pricing keeps this much reserved-memory headroom: L4 / A100 peaks reserved ran up to 82 MiB over the priced
-# band peak (1920x1088x241 at 6 GiB free), so never plan the band within 2x of that (floor 256 MiB) of free memory.
+# Headroom over the priced band peak: L4 / A100 ran up to 82 MiB over it (1920x1088x241 at 6 GiB free).
 _BANDED_RESERVE_MARGIN_BYTES = 256 * 2**20
 
 # Stock tile side: the smallest tile, so the tightest tier never needs more per tile than stock.
@@ -282,7 +281,6 @@ def banded_price_disabled() -> bool:
 
 
 def _expandable_segments_live() -> bool:
-    """Whether the CUDA caching allocator runs expandable segments now (env or a runtime set)."""
     try:
         import torch
 
@@ -306,8 +304,7 @@ def _banded_price(
     itemsize: int,
     device: Any,
 ) -> bool:
-    """Price one host-streamed band, not the clip. Fixed segments fragment around the band (L4, 1920x1088x241 at
-    6 GiB free: OOM, then the floor-tile retry ran 27% slower), so only with expandable segments live."""
+    """Price one host band, not the clip: fixed segments fragment around it (L4 OOM at 1920x1088x241, 6 GiB)."""
     return (
         not banded_price_disabled()
         and _host_band_eligible(vae, batch, latent_frames, height, width, ratio, itemsize, device)
@@ -334,8 +331,6 @@ def _vae_device(vae: Any, device: Any = None) -> Any:
 def _band_accum_and_handoff(
     batch: int, frames: int, height: int, width: int, th: int, tw: int, ratio: int, itemsize: int
 ) -> tuple[int, int]:
-    """``(live fp32 band bytes during decode, peak bytes outside a decode)`` of ``_decode_bands``: the handoff
-    (band + cast slice + carried overlap) or the last band beside the full-clip output in decoder precision."""
     hs = tile_starts(height, th)
     ws = tile_starts(width, tw)
     rows = len(hs) > 1
@@ -386,8 +381,7 @@ def _plan_shape(
 
     tile = choose_tiles(height, width, fits, allow_single)
     if banded and tile == (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width)):
-        # Bands reach no wider tile: the full-clip plan (unbudgeted keeps the decoder-dtype accumulator, measured 1.5%
-        # faster than fp32 bands at 28 floor tiles, L4 / A100 1920x1088x241 at 6 GiB free).
+        # Bands reach no wider tile: re-plan as full-clip (measured 1.5% faster than fp32 bands at the floor tile).
         banded = False
         tile = choose_tiles(height, width, fits, allow_single)
     return tile, fits(*tile)
@@ -454,7 +448,7 @@ def admission_decode_mib(
                     max(work + band / 2**20, handoff / 2**20) + _BANDED_RESERVE_MARGIN_BYTES / 2**20
                 )
             else:
-                # the tile path's clip buffer: fp32 when the planner budgeted it, else the decoder dtype
+                # clip buffer: fp32 when the planner budgeted the tile, else decoder dtype
                 clip = (
                     (4 if budgeted else itemsize)
                     * batch
@@ -511,7 +505,6 @@ def _host_band_eligible(
 
 
 def _host_band_output(vae: Any, z: Any, ratio: int, itemsize: int) -> bool:
-    """Discrete NVIDIA card only, with host RAM for the clip above a reserve."""
     batch, _, latent_frames, height, width = (int(x) for x in z.shape)
     return _host_band_eligible(
         vae, batch, latent_frames, height, width, ratio, itemsize, getattr(z, "device", None)
