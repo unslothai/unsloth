@@ -161,7 +161,7 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees, or every one for pipeline or data parallelism, which one GPU would turn into a no-op.
+    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees; pipeline and data get every one, as one GPU makes them a no-op.
     if gpu_ids:
         gpu_ids = resolve_requested_gpu_ids(gpu_ids)
     else:

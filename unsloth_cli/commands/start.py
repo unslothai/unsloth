@@ -369,7 +369,6 @@ def _check_gpus(value: Optional[str]) -> Optional[str]:
     return ",".join(map(str, ids)) if ids else ""
 
 
-# The rest of `unsloth run`'s load options, under its names and limits. Unset leaves the server's default, or the running model's value on a reload.
 _GPUS_OPTION = typer.Option(
     None,
     "--gpus",
@@ -951,7 +950,7 @@ def _supplied_load_params(ctx) -> frozenset:
 
 
 def _load_options(ctx) -> LoadOptions:
-    """Build LoadOptions from an agent command's parsed options, recording what was typed. A command without an option (the engine ones on Claude Code and Codex) leaves it unset."""
+    """Build LoadOptions from an agent command's parsed options, recording what was typed."""
     values = {
         name: ctx.params[name] for name in _LOAD_OPTION_PARAMS if ctx.params.get(name) is not None
     }
@@ -2327,7 +2326,6 @@ _RESIDENT_RUNTIME_FIELDS = {
     "requested_llama_extra_args": "llama_extra_args",
     "engram_precision": "engram_precision",
 }
-# A vLLM or SGLang resident's launch settings, which a reload on that engine keeps like the knobs above.
 _RESIDENT_ENGINE_FIELDS = (
     "engine_precision",
     "engine_parallelism",
@@ -2362,7 +2360,7 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
             if field not in payload and status.get(field) is not None:
                 carried[field] = status[field]
-    # A switch from tensor into pipeline or data leaves a carried one-GPU pick (often Automatic's, recorded as [0]) to the server, which gives them every GPU: on one GPU they are a no-op. A resident already in either mode keeps its own pick.
+    # Pipeline or data on one GPU is a no-op, so a switch into them leaves a carried one-GPU pick (often Automatic's [0]) to the server, which gives them every GPU.
     if (
         "gpu_ids" in carried
         and len(carried["gpu_ids"]) < 2
@@ -2486,11 +2484,11 @@ def _resident_reload_payload(
 
 
 def _without_planner_choices(carried: dict, payload: dict, default_slots: Optional[int]) -> dict:
-    """``carried`` without the values Auto may have chosen, which a sent copy would pin and so force a reload. Both attach paths need it."""
+    """``carried`` without the values Auto may have chosen, which a sent copy would pin and so force a reload."""
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # A count other than the server's default was chosen, so a reload keeps it. One equal to the default may be that default, and a sent count stops Auto cutting slots to keep a drafter or fit memory (n_parallel_from_default), so it is left to the server.
+    # Only a count other than the server's default was surely chosen; a sent count stops Auto cutting slots to keep a drafter or fit memory (n_parallel_from_default).
     if default_slots is None or carried.get("n_parallel") == default_slots:
         carried.pop("n_parallel", None)
     return carried
@@ -2513,7 +2511,7 @@ def _engine_request(load: LoadOptions) -> dict:
 
 
 def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
-    """/api/inference/load fields for `unsloth run`'s other load options, named as run sends them. Membership decides, like the five above it: `--gpus ""` asks for automatic selection back."""
+    """/api/inference/load fields for `unsloth run`'s other load options, Membership decides: `--gpus ""` asks for automatic selection back."""
     payload = {}
     if "gpus" in overrides:
         payload["gpu_ids"] = _gpu_id_list(load.gpus)
@@ -2610,7 +2608,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get(name) != load.speculative_type:
                 return True
         elif name == "spec_draft_n_max":
-            # Like the server's own check: the cap counts only beside an MTP, DSpark or DFlash drafter. The drafter kind outlives a switch to a mode without one, so the mode decides first.
+            # As the server checks: the cap counts only beside an MTP, DSpark or DFlash drafter, and the mode decides first because the drafter kind outlives a switch.
             mode = load.speculative_type or status.get("speculative_type")
             drafts = mode not in ("ngram", "ngram-simple", "off") and (
                 status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
@@ -2623,7 +2621,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if str(resident).casefold() != str(load.engram or "").casefold():
                 return True
         elif name == "engine":
-            # Status reports the serving engine of every resident, "auto" for the default backend. Precision and parallelism without an engine are ignored, as `unsloth run` ignores them.
+            # Status reports "auto" for the default backend; precision and parallelism without an engine are ignored, as in `unsloth run`.
             if any(status.get(field) != value for field, value in _engine_request(load).items()):
                 return True
     return False
@@ -2932,7 +2930,6 @@ def _resolve_model(
             )
         if attach_public_id is not None or loaded_match is not None:
             # A resident reload is a full load, not a PATCH: carry the knobs the user did not name, or changing the context alone drops their KV dtype, slot count, batch sizes and GPU placement.
-            # Read only when a slot count would be carried: the rule keeps it only if it differs from the server's default.
             default_slots = (
                 _server_default_slots(base, key)
                 if same_checkpoint
@@ -2954,7 +2951,7 @@ def _resolve_model(
                         carried["llama_extra_args"], payload
                     )
             payload.update(carried)
-            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded, and it cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus). Say outright that this one is a reload, but only when status PROVED such a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap: its context reset is the server's to judge, as before.
+            # The server reads context 0 as "no preference" and cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus), so force only a difference status PROVED: an older server cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap.
             if status_snapshot and (
                 inferred_forces
                 if attach_public_id is not None

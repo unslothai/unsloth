@@ -4191,7 +4191,6 @@ def _load_payloads(calls):
                 "engram_precision": "Q8_0",
             },
         ),
-        # As `unsloth run` sends them: precision always beside an engine.
         (
             "opencode",
             "unsloth/Qwen3-0.6B --engine vllm --engine-parallelism pipeline",
@@ -4202,7 +4201,6 @@ def _load_payloads(calls):
                 "engine_parallelism": "pipeline",
             },
         ),
-        # Sent even as auto, so saved settings cannot pick an engine.
         (
             "opencode",
             "unsloth/Qwen3-0.6B --engine auto",
@@ -6412,7 +6410,6 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
     [
         ({"requested_gpu_ids": [1]}, dict(gpus = "1"), False),
         ({"requested_gpu_ids": [0, 1]}, dict(gpus = "1"), True),
-        # `--gpus ""` asks for automatic selection back.
         ({"requested_gpu_ids": [1]}, dict(supplied = frozenset({"gpus"})), True),
         ({"requested_parallel_slots": 2}, dict(parallel = 2), False),
         ({"requested_parallel_slots": 4}, dict(parallel = 2), True),
@@ -6431,7 +6428,6 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"spec_drafter_kind": "mtp", "spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
         ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
         ({"engram_precision": None}, dict(engram = "Q8_0"), True),
-        # Status names the serving engine, so a rerun on the same engine is a proven no-op.
         (_VLLM_FP8, dict(engine = "vllm", engine_precision = "fp8"), False),
         (_VLLM_FP8, dict(engine = "vllm"), True),
         ({"engine": "auto", "is_gguf": True}, dict(engine = "auto"), False),
@@ -11520,10 +11516,8 @@ def _reload(
         # The server's non-GGUF dedupe ignores the GPU pick on the default backend.
         ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [0]}, dict(gpus = "1"), True),
         ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [1]}, dict(gpus = "1"), False),
-        # Automatic that already placed the model on the picked GPU is the same placement.
         ({"is_gguf": False, "requested_gpu_ids": None, "gpu_ids": [1]}, dict(gpus = "1"), False),
-        # The rest the server compares itself: a rerun on the same engine; a cap a fallback left
-        # without a drafter; vLLM recording Automatic as the first GPU; a table the quant ships.
+        # The server compares the rest itself.
         ({"is_gguf": False, **_VLLM_FP8}, dict(engine = "vllm", engine_precision = "fp8"), False),
         (
             {"is_gguf": True, "spec_drafter_kind": "mtp", "spec_fallback_reason": "no_sidecar"},
@@ -11570,7 +11564,6 @@ def test_named_vllm_resident_keeps_its_engine_when_only_the_gpus_are_named(monke
         (2, 4, True),
         # A count equal to the server's default may be that default, which Auto may still lower.
         (4, 4, False),
-        # A server that cannot report its default keeps the old rule.
         (2, None, False),
     ],
 )
@@ -11609,7 +11602,6 @@ def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):
     status = {"is_gguf": True, "speculative_type": "auto", "requested_llama_extra_args": extras}
     payload = _reload(monkeypatch, status, start.LoadOptions(speculative_type = "off"), False)[0]
     assert payload["speculative_type"] == "off" and payload["llama_extra_args"] == ["-fa", "on"]
-    # Without a speculative option the extras are sent as they were.
     payload = _reload(monkeypatch, status, start.LoadOptions(parallel = 2), False)[0]
     assert payload["llama_extra_args"] == extras
 
@@ -11628,22 +11620,18 @@ _VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
 @pytest.mark.parametrize(
     "status, payload, carried",
     [
-        # The engine, its launch settings and the Engram table survive a reload that names none.
         (
             _VLLM_LAUNCH,
             {},
             {k: v for k, v in _VLLM_LAUNCH.items() if v is not None},
         ),
-        # The same engine named keeps the launch settings it was not given.
         (
             _VLLM_LAUNCH,
             {**_VLLM_ON, "engine_parallelism": "tensor"},
             {"engram_precision": "Q8_0", "engine_mtp": "auto"},
         ),
-        # Another engine, or the default backend, takes none of them.
         (_VLLM_LAUNCH, {"engine": "auto"}, {"engram_precision": "Q8_0"}),
         ({"engine": "auto", "engine_precision": "auto"}, {}, {}),
-        # A switch from tensor into pipeline or data leaves a one-GPU pick to the server.
         (
             {"engine": "vllm", "requested_gpu_ids": [0]},
             {**_VLLM_ON, "engine_parallelism": "pipeline"},
@@ -11685,7 +11673,6 @@ def test_resident_runtime_payload_carries_engine_engram_and_gpus(status, payload
     "options, replayed, gpu_ids",
     [
         ("--gpus 1 --parallel 2 --speculative-type ngram", None, [1]),
-        # `--gpus ""` is a typed reset to Automatic, which --continue must replay.
         (["--gpus", ""], ["--gpus", ""], None),
     ],
 )
@@ -11696,7 +11683,6 @@ def test_run_load_options_stay_off_the_agent_and_replay(
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/opencode")
     argv = ["opencode", "--model", MODEL["id"], *options, "--run", "hi", "--", "--gpus", "x"]
     captured = _capture_launch(monkeypatch, argv)
-    # Unknown options and everything after `--` still belong to the agent.
     assert captured["command"][-5:] == ["--run", "hi", "--", "--gpus", "x"]
     assert captured["command"].count("--gpus") == 1
     assert json.loads((tmp_path / "last_start.json").read_text())["args"] == (replayed or options)
