@@ -674,7 +674,6 @@ class _SyntheticIndexer(torch.nn.Module):
 
 
 def _key_copy_worker(rank, world):
-    # matmul(q [B, c, H, D], k [B, 1, D, S]) copies the keys per query row: B*c*D*S, D/H times the scores.
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_leaves
 
@@ -717,7 +716,6 @@ def _key_copy_worker(rank, world):
     # Rows with fewer causal keys than top-k pick among -inf ties; compare the rest.
     rows = slice(idx.index_topk, None)
     assert torch.equal(got.long()[:, rows].sort(-1).values, want[:, rows].sort(-1).values)
-    # Largest legitimate tensors: the [B, c, H, S] score chunk and the [B, S, H, D] queries.
     assert mode.numel <= max(
         B * chunk * idx.n_heads * S, B * S * idx.n_heads * idx.head_dim
     ), mode.numel
