@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const sidebar = readSrc("components/app-sidebar.tsx");
-const en = readSrc("i18n/locales/en.ts");
+const en = readSrc("i18n/en/startup.ts");
 
 test("Images, Video, Audio and Export say what they are for", () => {
   for (const id of ["images", "video", "audio", "export"]) {

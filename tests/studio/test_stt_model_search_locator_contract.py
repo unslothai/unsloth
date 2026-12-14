@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[2]
 VOICE_TAB = REPO / "studio/frontend/src/features/settings/tabs/voice-tab.tsx"
 SETTINGS_DIALOG = REPO / "studio/frontend/src/features/settings/settings-dialog.tsx"
 EXTRA_UI = REPO / "tests/studio/playwright_extra_ui.py"
-EN_LOCALE = REPO / "studio/frontend/src/i18n/locales/en.ts"
+EN_LOCALE = REPO / "studio/frontend/src/i18n/en/startup.ts"
 
 TEST_IDS = {
     "dictation-engine-trigger": "settings.voice.dictation.engineLabel",

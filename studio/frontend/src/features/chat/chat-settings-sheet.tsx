@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import "@/i18n/en/surfaces";
 import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";

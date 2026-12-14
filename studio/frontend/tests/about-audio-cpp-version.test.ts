@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { npuEngineVersions } from "../src/features/npu/runtime-versions.ts";
+import { readLocaleSrc } from "./helpers/kit.ts";
 
 const SRC = new URL("../src/", import.meta.url);
 const read = (relative: string) => readFileSync(new URL(relative, SRC), "utf8");
@@ -149,22 +150,22 @@ test("every locale labels the audio.cpp, MLX, FastFlowLM, Lemonade, mlx-lm and m
   assert.ok(locales.length > 1);
   for (const name of locales) {
     assert.match(
-      read(`i18n/locales/${name}`),
+      readLocaleSrc(name),
       /audioCppVersion: "[^"\n]*audio\.cpp[^"\n]*",/,
       name,
     );
     assert.match(
-      read(`i18n/locales/${name}`),
+      readLocaleSrc(name),
       /mlxVersion: "[^"\n]*MLX[^"\n]*",/,
       name,
     );
     assert.match(
-      read(`i18n/locales/${name}`),
+      readLocaleSrc(name),
       /fastflowlmVersion: "[^"\n]*FastFlowLM[^"\n]*",\s*lemonadeVersion: "[^"\n]*Lemonade[^"\n]*",/,
       name,
     );
     assert.match(
-      read(`i18n/locales/${name}`),
+      readLocaleSrc(name),
       /mlxLm: "mlx-lm",\s*mlxVlm: "mlx-vlm",/,
       name,
     );

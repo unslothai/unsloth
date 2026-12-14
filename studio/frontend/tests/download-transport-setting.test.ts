@@ -22,7 +22,7 @@ const API = readSrc("features/settings/api/download-transport.ts");
 const POLL_LOOP = readSrc("features/hub/download-manager/poll-loop.ts");
 const SEARCH = readSrc("features/settings/settings-search.ts");
 const GENERAL_TAB_SRC = readSrc("features/settings/tabs/general-tab.tsx");
-const EN = readSrc("i18n/locales/en.ts");
+const EN = readSrc("i18n/en/startup.ts");
 
 test("this browser's own choice beats the install setting", () => {
   assert.equal(pickTransportMode("xet", "http"), TRANSPORT.XET);

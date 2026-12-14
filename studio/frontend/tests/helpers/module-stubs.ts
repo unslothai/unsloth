@@ -45,6 +45,8 @@ export function loadWithStubs<T>(
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
     if (specifier in stubs) return stubs[specifier];
+    // Registers English surface strings as a side effect; stubbed modules translate through stubs.
+    if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
     // Opt-in so unrelated new imports do not break tests; off by default to keep the throw.
     if (options.relativePassthrough && specifier.startsWith(".")) {
       return loadWithStubs(resolveSibling(path, specifier), stubs, options);

@@ -9,7 +9,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const LLAMA = readSrc("components/llama-update-banner.tsx");
-const EN = readSrc("i18n/locales/en.ts");
+const EN = readSrc("i18n/en/startup.ts");
 
 test("the single-update and backend titles name no runtime", () => {
   assert.match(EN, /newUpdate: "New runtime update"/);

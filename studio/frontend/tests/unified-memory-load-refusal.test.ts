@@ -147,7 +147,7 @@ test("the plan and load-progress codes are parsed through", async () => {
 });
 
 test("the label matches the setting the backend's refusal names", () => {
-  const en = readSrc("i18n/locales/en.ts");
+  const en = readSrc("i18n/en/startup.ts");
   assert.ok(en.includes(`allowOversizedLoad: "${ALLOW_OVERSIZED_LOAD_LABEL}"`));
   const backend = readText("../../backend/core/inference/diffusion_memory.py");
   assert.ok(backend.includes(ALLOW_OVERSIZED_LOAD_LABEL), "the refusal names a setting the UI does not show");

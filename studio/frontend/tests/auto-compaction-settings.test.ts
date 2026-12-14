@@ -116,7 +116,7 @@ test("nothing still offers the removed compaction style", () => {
     "features/chat/api/chat-adapter.ts",
     "features/chat/utils/auto-compaction.ts",
     "features/settings/settings-search.ts",
-    "i18n/locales/en.ts",
+    "i18n/en/startup.ts",
   ]) {
     assert.doesNotMatch(
       readSrc(file),

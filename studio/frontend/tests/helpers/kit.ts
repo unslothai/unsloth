@@ -13,6 +13,18 @@ export function readSrc(relative: string): string {
   return readFileSync(new URL(`../../src/${relative}`, import.meta.url), "utf8");
 }
 
+/**
+ * A locale catalog's text by file name (`de.ts` or `de`). English is split into the startup part
+ * and the lazy surfaces part (src/i18n/README.md), so `en` reads both.
+ */
+export function readLocaleSrc(file: string): string {
+  const name = file.endsWith(".ts") ? file : `${file}.ts`;
+  if (name === "en.ts") {
+    return `${readSrc("i18n/en/startup.ts")}\n${readSrc("i18n/en/surfaces.ts")}`;
+  }
+  return readSrc(`i18n/locales/${name}`);
+}
+
 const UI_SPACE_SCALE =
   /calc\(\s*(-?[\d.]+(?:px|rem|em))\s*\*\s*var\(--ui-space-scale\s*,\s*1\)\s*\)/g;
 

@@ -43,7 +43,7 @@ test("the Discover toast and the picker toasts use the same unreachable title", 
   const discover = read("features/hub/hooks/use-discover-search.ts");
   assert.doesNotMatch(discover, /Couldn't reach/);
   assert.match(discover, /default:\s*return `Can't reach \$\{hub\}`;/);
-  const en = read("i18n/locales/en.ts");
+  const en = read("i18n/en/startup.ts");
   assert.equal(
     en.match(/hubUnreachable: "Can't reach Hugging Face"/g)?.length,
     2,

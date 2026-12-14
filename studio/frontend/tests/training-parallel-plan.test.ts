@@ -140,7 +140,7 @@ test("the summary names the mode, not a fit the planner may not have checked", (
     params: { count: "2", spec: "dp=2" },
   });
   const en = readFileSync(
-    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    new URL("../src/i18n/en/startup.ts", import.meta.url),
     "utf8",
   );
   assert.match(

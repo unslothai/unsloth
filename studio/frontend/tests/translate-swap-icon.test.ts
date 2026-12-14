@@ -46,7 +46,7 @@ test("option descriptions stay in the label column, beside the toggle", () => {
     /\{description && <p className=\{HINT\}>\{description\}<\/p>\}\s*<\/div>\s*<div className="flex h-\[1lh\] shrink-0/,
   );
   const en = readFileSync(
-    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    new URL("../src/i18n/en/startup.ts", import.meta.url),
     "utf8",
   );
   assert.match(

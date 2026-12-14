@@ -2,14 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import test from "node:test";
 
 import { holdsModelsInVram, npuActive, npuCard, shortCardName, vramCards } from "../src/components/monitor-cards.ts";
 import type { LoadedModelEntry } from "../src/features/loaded-models/loaded-models-sources.ts";
 import type { NpuStatus } from "../src/features/npu/api.ts";
 import type { GpuDevice } from "../src/hooks/use-system.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readLocaleSrc, readSrc } from "./helpers/kit.ts";
 
 // GR33N as /api/system reported it (Windows ROCm): two R9700s and the iGPU, which has no usage reading.
 const r9700 = (index: number, used: number): GpuDevice =>
@@ -156,7 +156,7 @@ test("every locale labels the NPU card", () => {
   const locales = readdirSync(dir).filter((name) => name.endsWith(".ts"));
   assert.equal(locales.length, 25);
   for (const name of locales) {
-    const source = readFileSync(new URL(name, dir), "utf8");
+    const source = readLocaleSrc(name);
     for (const key of ["npu", "npuDriver", "npuModelInRam", "swap"]) {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }

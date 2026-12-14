@@ -471,7 +471,7 @@ export function extraArgFlags(tokens: readonly string[]): string[] {
 // Kept here: the node test harness has no bundler, so a tested helper cannot import a sibling.
 
 import type { LlamaFlagCatalog } from "../api/llama-flags";
-import { en } from "../../../i18n/locales/en.ts";
+import { currentEnglishMessages } from "../../../i18n/english.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";
 import type { InterpolationValues } from "../../../i18n/types.ts";
 
@@ -481,7 +481,7 @@ export type ExtraArgsTranslate = (
 ) => string;
 
 const enTranslate: ExtraArgsTranslate = (key, values = {}) => {
-  let node: unknown = en;
+  let node: unknown = currentEnglishMessages();
   for (const part of key.split(".")) {
     node = (node as Record<string, unknown>)[part];
   }

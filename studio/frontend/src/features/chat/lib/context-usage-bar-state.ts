@@ -3,6 +3,7 @@
 
 // Plain module so the node suite can import it.
 
+import "../../../i18n/en/surfaces.ts";
 import type { InterpolationValues, TranslationKey } from "@/i18n";
 
 type Translate = (key: TranslationKey, values?: InterpolationValues) => string;

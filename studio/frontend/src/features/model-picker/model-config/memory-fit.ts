@@ -12,6 +12,7 @@ export {
 } from "../../../lib/memory/verdict.ts";
 export { MEMORY_FIT_TIGHT_RATIO } from "../../../lib/memory/thresholds.ts";
 
+import "../../../i18n/en/surfaces.ts";
 import {
   classifyMemoryFit,
   worseMemoryFit,

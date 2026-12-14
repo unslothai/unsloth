@@ -4,12 +4,10 @@
 // WebView2 persists a deny with no settings UI, so Allow resets it first (best effort).
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { readSrc, readText } from "./helpers/kit.ts";
+import { readLocaleSrc, readSrc, readText } from "./helpers/kit.ts";
 
 register("./helpers/tauri-core-resolver.mjs", import.meta.url);
 
@@ -112,7 +110,7 @@ test("the blocked toast only promises another prompt on the desktop", () => {
 });
 
 test("the browser message still points at the page permission", () => {
-  const en = readSrc("i18n/locales/en.ts");
+  const en = readSrc("i18n/en/startup.ts");
   const blocked = en.match(/micAccessBlocked:\s*\n?\s*"([^"]+)"/);
   assert.ok(blocked, "micAccessBlocked is missing");
   assert.match(blocked[1], /for this Unsloth page/);
@@ -124,10 +122,7 @@ test("every locale carries both blocked messages", () => {
     "it", "ja", "ko", "pt-br", "ru", "sv", "zh-CN",
   ];
   for (const locale of locales) {
-    const source = readFileSync(
-      fileURLToPath(new URL(`../src/i18n/locales/${locale}.ts`, import.meta.url)),
-      "utf8",
-    );
+    const source = readLocaleSrc(locale);
     // Strict parity is enforced in CI, so a key added to en only fails the build.
     assert.ok(
       source.includes("micAccessBlockedDesktop:"),

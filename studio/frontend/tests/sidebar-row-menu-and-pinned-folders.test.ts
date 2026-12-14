@@ -9,7 +9,7 @@ import {
 } from "../src/features/chat/stores/chat-navigation-store.ts";
 import { applyManualOrder } from "../src/features/chat/stores/sidebar-organization-store.ts";
 import type { SidebarItem } from "../src/features/chat/hooks/use-chat-sidebar-items.ts";
-import { readSrcAsync } from "./helpers/kit.ts";
+import { readLocaleSrc, readSrcAsync } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
 
@@ -345,7 +345,7 @@ test("Move to names what a row leaves, and its lists scroll inside the window", 
     /\{leaving\n\s*\? t\("shell\.sections\.removeFrom", \{ name: leaving\.name \}\)\n\s*: t\("shell\.sections\.removeFromSection"\)\}/,
   );
   for (const locale of ["en", "de", "ja"]) {
-    const source = await readSrcAsync(`i18n/locales/${locale}.ts`);
+    const source = readLocaleSrc(locale);
     assert.match(source, /removeFrom: "[^"]*\{name\}[^"]*",/, locale);
   }
   assert.match(APP_SIDEBAR, /const MOVE_TO_LIST =\n\s*"no-scrollbar -my-0\.5 max-h-\[calc\(260px\*var\(--ui-space-scale,1\)\)\] overflow-y-auto overscroll-contain";/);

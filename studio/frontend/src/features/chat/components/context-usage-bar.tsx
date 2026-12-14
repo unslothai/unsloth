@@ -1,5 +1,6 @@
 "use client";
 
+import "@/i18n/en/surfaces";
 import {
   Tooltip,
   TooltipContent,

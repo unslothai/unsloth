@@ -39,7 +39,7 @@ const APP_SIDEBAR = readSrc("components/app-sidebar.tsx");
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
 const CHAT_PAGE = readSrc("features/chat/chat-page.tsx");
 const KEYBOARD_SHORTCUTS_TAB = readSrc("features/settings/tabs/keyboard-shortcuts-tab.tsx");
-const EN = readSrc("i18n/locales/en.ts");
+const EN = readSrc("i18n/en/startup.ts");
 
 function sidebarShortcut(id: string): string {
   const at = APP_SIDEBAR.indexOf(`useShortcut(\n    "${id}",`);

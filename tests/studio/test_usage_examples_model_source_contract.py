@@ -166,7 +166,7 @@ def test_auto_switch_section_sits_below_the_monitor_link():
 
 
 AUTO_SWITCH_TSX = SETTINGS / "components/model-auto-switch-section.tsx"
-EN_TS = REPO / "studio/frontend/src/i18n/locales/en.ts"
+EN_TS = REPO / "studio/frontend/src/i18n/en/startup.ts"
 
 
 def test_api_monitor_renders_download_rows():
