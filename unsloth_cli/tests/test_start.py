@@ -11743,6 +11743,33 @@ def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):
     assert payloads[0]["llama_extra_args"] == ["--spec-type", "ngram-simple", "-fa", "on"]
 
 
+def test_inferred_reload_leaves_auto_slots_and_split_to_the_server(monkeypatch):
+    # Auto cut the default four slots to two and planned the split; repeating the GPU pick changes neither.
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "auto",
+        "requested_gpu_ids": [1],
+        "requested_parallel_slots": 4,
+        "parallel_slots": 2,
+        "tensor_split": [0.6, 0.4],
+    }
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: 4)
+    payload = _inferred_reload(monkeypatch, status, start.LoadOptions(gpus = "1"))[0]
+    assert "n_parallel" not in payload and "tensor_split" not in payload
+    # A count other than the default was chosen, so it is kept, as with --model.
+    payload = _inferred_reload(
+        monkeypatch, {**status, "requested_parallel_slots": 2}, start.LoadOptions(gpus = "1")
+    )[0]
+    assert payload["n_parallel"] == 2
+
+
+def test_a_resident_already_in_pipeline_keeps_its_gpu_pick():
+    status = {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]}
+    for payload in ({"max_seq_length": 8192}, {"engine": "vllm", "engine_parallelism": "pipeline"}):
+        assert start._resident_runtime_payload(status, payload)["gpu_ids"] == [1]
+
+
 @pytest.mark.parametrize(
     "resident_gpus, parallelism, carried_gpus",
     [

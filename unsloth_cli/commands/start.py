@@ -2362,11 +2362,12 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
             if field not in payload and status.get(field) is not None:
                 carried[field] = status[field]
-    # One GPU makes pipeline or data parallelism a no-op, so a carried one-GPU pick (often Automatic's, recorded as [0]) is left to the server, which gives them every GPU.
+    # A switch from tensor into pipeline or data leaves a carried one-GPU pick (often Automatic's, recorded as [0]) to the server, which gives them every GPU: on one GPU they are a no-op. A resident already in either mode keeps its own pick.
     if (
         "gpu_ids" in carried
         and len(carried["gpu_ids"]) < 2
-        and {**carried, **payload}.get("engine_parallelism", "tensor") != "tensor"
+        and payload.get("engine_parallelism", "tensor") != "tensor"
+        and status.get("engine_parallelism", "tensor") == "tensor"
     ):
         carried.pop("gpu_ids")
     return carried
@@ -2481,10 +2482,15 @@ def _resident_reload_payload(
     for name in _fields_extras_override(status.get("requested_llama_extra_args"), carried):
         carried.pop(name, None)
     carried.pop("llama_extra_args", None)
+    return _without_planner_choices(carried, payload, default_slots)
+
+
+def _without_planner_choices(carried: dict, payload: dict, default_slots: Optional[int]) -> dict:
+    """``carried`` without the values Auto may have chosen, which a sent copy would pin and so force a reload. Both attach paths need it."""
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # A count other than the server's default was chosen, so a reload keeps it. One equal to the default may be that default, and a sent count stops Auto cutting slots to keep a drafter (n_parallel_from_default), so it is left to the server.
+    # A count other than the server's default was chosen, so a reload keeps it. One equal to the default may be that default, and a sent count stops Auto cutting slots to keep a drafter or fit memory (n_parallel_from_default), so it is left to the server.
     if default_slots is None or carried.get("n_parallel") == default_slots:
         carried.pop("n_parallel", None)
     return carried
@@ -2926,18 +2932,22 @@ def _resolve_model(
             )
         if attach_public_id is not None or loaded_match is not None:
             # A resident reload is a full load, not a PATCH: carry the knobs the user did not name, or changing the context alone drops their KV dtype, slot count, batch sizes and GPU placement.
+            # Read only when a slot count would be carried: the rule keeps it only if it differs from the server's default.
+            default_slots = (
+                _server_default_slots(base, key)
+                if same_checkpoint
+                and status_snapshot.get("requested_parallel_slots") is not None
+                and "n_parallel" not in payload
+                else None
+            )
             if not same_checkpoint:
                 carried = {}
             elif attach_public_id is None:
-                default_slots = (
-                    _server_default_slots(base, key)
-                    if status_snapshot.get("requested_parallel_slots") is not None
-                    and "n_parallel" not in payload
-                    else None
-                )
                 carried = _resident_reload_payload(status_snapshot, payload, default_slots)
             else:
-                carried = _resident_runtime_payload(status_snapshot, payload)
+                carried = _without_planner_choices(
+                    _resident_runtime_payload(status_snapshot, payload), payload, default_slots
+                )
                 # Sent extras are not shadow-stripped like inherited ones, so a carried --spec-type would beat the mode this load names.
                 if carried.get("llama_extra_args"):
                     carried["llama_extra_args"] = _without_spec_flags(
