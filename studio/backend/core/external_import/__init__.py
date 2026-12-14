@@ -516,6 +516,23 @@ def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[di
     ]
 
 
+def _has_image(content: list[dict]) -> bool:
+    return any(part.get("type") == "image" for part in content)
+
+
+def _keep_stored_images(pending: list[dict], stored_rows: list[dict]) -> list[dict]:
+    # A replay re-reads the source; an attachment whose file is gone must not drop the stored image.
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**message, "content": stored[message["id"]]["content"]}
+        if message["id"] in stored
+        and _has_image(stored[message["id"]]["content"])
+        and not _has_image(message["content"])
+        else message
+        for message in pending
+    ]
+
+
 def _mark_write_is_noop(
     stored: Optional[tuple[int, str]], mark: studio_db.ExternalImportMark
 ) -> bool:
@@ -568,7 +585,9 @@ def _import_session(
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
         pending = (
-            _superseded_rows(transcript, stored) + _late_tool_results(transcript, stored) + pending
+            _superseded_rows(transcript, stored)
+            + _late_tool_results(transcript, stored)
+            + _keep_stored_images(pending, stored)
         )
     mark = studio_db.ExternalImportMark(
         source = source.key,

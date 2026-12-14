@@ -221,6 +221,28 @@ def test_hermes_reimport_adds_images_to_chats_imported_without_them(home, tmp_pa
     assert _chat(hermes.SOURCE, "v")[1][0]["content"][0] == image
 
 
+def test_hermes_undo_replay_keeps_images_whose_file_is_gone(home, tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(base64.b64decode(PNG))
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP)
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Old answer", 2.0, active = 0)
+    _message(conn, "u", "user", _attached(shot), 3.0)
+    _message(conn, "u", "assistant", "Temp", 4.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    shot.unlink()
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Temp'")
+    _message(conn, "u", "assistant", "A red square.", 5.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    rows = _chat(hermes.SOURCE, "u")[1]
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    assert rows[1]["content"] == [image, {"type": "text", "text": "What is wrong here?"}]
+    assert "A red square." in _texts(rows)
+
+
 def test_hermes_reads_profiles(home):
     conn = _db(home / "profiles" / "coder" / "state.db")
     _session(conn, "p1", 10.0, cwd = "/Users/me/code/lib")
