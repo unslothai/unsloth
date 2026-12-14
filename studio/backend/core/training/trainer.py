@@ -444,14 +444,19 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
         )
 
 
-def _formatted_text_only(dataset, final_format: str):
-    """Text only, except raw, token-id and unsloth's prompt/completion; stock TRL reads leftover columns."""
-    if dataset is None or final_format == "raw_text":
+def _without_unpaired_prompt(dataset):
+    """Stock TRL (the CPU SFTTrainer) reads any ``prompt`` column as prompt/completion data. Only that
+    column goes: ``messages`` stays, as TRL's chat tokenization of it adds no second BOS."""
+    if dataset is None:
         return dataset
     columns = resolve_column_names(dataset)
-    if "text" not in columns or "input_ids" in columns or {"prompt", "completion"} <= set(columns):
+    if (
+        "prompt" not in columns
+        or "text" not in columns
+        or {"completion", "input_ids"} & set(columns)
+    ):
         return dataset
-    return dataset.select_columns(["text"])
+    return dataset.remove_columns(["prompt"])
 
 
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
@@ -5614,8 +5619,8 @@ class UnslothTrainer:
                         logger.info("Raw-text packing strategy: wrapped\n")
                     train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
                     if not online_decision.enabled:
-                        train_dataset = _formatted_text_only(train_dataset, dataset_final_format)
-                        sft_eval_dataset = _formatted_text_only(eval_dataset, eval_final_format)
+                        train_dataset = _without_unpaired_prompt(train_dataset)
+                        sft_eval_dataset = _without_unpaired_prompt(eval_dataset)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,

@@ -184,20 +184,23 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "rows, format_type, kept",
+    "rows, format_type, dropped",
     [
+        # ultrachat_200k / no_robots: a prompt string beside messages.
         (
             {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
             "auto",
-            ["text"],
+            ["prompt"],
         ),
-        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", None),
-        ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", None),
-        ({"text": ["A plain document."], "source": ["web"]}, "raw", None),
+        ({"text": ["A plain document."], "prompt": ["web"]}, "raw", ["prompt"]),
+        (CONVERSATION.to_dict(), "auto", []),
+        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", []),
+        ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),
+        ({"text": ["A plain document."], "source": ["web"]}, "raw", []),
     ],
 )
-def test_sft_trainer_reads_only_the_formatted_text(
-    rows, format_type, kept, trainer, tmp_path, monkeypatch
+def test_sft_trainer_gets_no_unpaired_prompt_column(
+    rows, format_type, dropped, trainer, tmp_path, monkeypatch
 ):
     captured = {}
     dataset_info = _train_with(
@@ -210,6 +213,6 @@ def test_sft_trainer_reads_only_the_formatted_text(
         with_eval = True,
     )
 
-    kept = kept or dataset_info["dataset"].column_names
+    kept = [c for c in dataset_info["dataset"].column_names if c not in dropped]
     assert captured["train_dataset"].column_names == kept
     assert captured["eval_dataset"].column_names == kept
