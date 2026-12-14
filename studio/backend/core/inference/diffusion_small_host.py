@@ -1134,6 +1134,13 @@ def prepare_streamed_encoder_(
                 type(sub) in streamable
                 and not _kept(mname)
                 and mname != first_owner
+                # Z-Image casts the timestep to this weight's dtype before the Linear hook runs.
+                and not (
+                    mname == "t_embedder.mlp.0"
+                    and type(module).__name__ == "ZImageTransformer2DModel"
+                    and not keep_mapping
+                    and _env("UNSLOTH_ZIMAGE_MAPPED_TIMESTEP") not in ("0", "off", "false", "no")
+                )
                 and sub.weight.dtype != want
             ):
                 storage = sub.weight.dtype
