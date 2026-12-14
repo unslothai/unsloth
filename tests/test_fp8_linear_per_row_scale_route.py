@@ -65,7 +65,7 @@ def test_imports_this_tree():
 )
 def test_fp8linear_per_row_scale_takes_rowwise_route(monkeypatch, out_f, in_f):
     if F8.FP8Linear is None:
-        pytest.skip("transformers has no FP8Linear")
+        pytest.skip(reason = "this transformers version has no FP8Linear class to patch")
     w, s = _row_weights(out_f, in_f)
     seen = []
 
