@@ -1281,6 +1281,28 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
         ("unsloth/Qwen3-4B-Instruct-2507", "", False),
         ("/models/qwen3-30b-a3b-instruct-2507-Q4_K_M.gguf", "", False),
         ("Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "", False),
+        ("Qwen3-4B-Instruct-2507", "", False),
+        (r"C:\models\Qwen3-4B-Instruct-2507", "", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, "", False),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            "",
+            False,
+        ),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Thinking-2507-Q4_K_M.gguf",
+            "",
+            True,
+        ),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        (r"C:\models\Qwen3-4B-Instruct-2507\Jan-v1-4B", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/Qwen3-4B-Thinking-2507-Q4_K_M.gguf", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/model.gguf", "", True),
+        ("Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
         ("unsloth/Qwen3-30B-A3B-Thinking-2507", "", True),
         ("janhq/Jan-v1-4B", "", True),
         ("org/Qwen3-4B-Instruct-25070", "", True),

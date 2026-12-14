@@ -84,6 +84,15 @@ def display_model_name(identifier: Optional[str]) -> Optional[str]:
     return clean.rsplit("/", 1)[-1] or clean
 
 
+def is_qwen3_instruct_2507(identifier: Optional[str]) -> bool:
+    """Match the model name, preferring a GGUF filename even inside a Hub snapshot."""
+    if identifier and identifier.lower().endswith(_GGUF_SUFFIX):
+        name = identifier.replace("\\", "/").rsplit("/", 1)[-1]
+    else:
+        name = display_model_name(identifier)
+    return bool(QWEN3_INSTRUCT_2507_RE.search(name or ""))
+
+
 def model_id_matches(requested: Optional[str], internal: Optional[str]) -> bool:
     """Accepts the public id, and the raw internal id too for clients that cached a legacy path."""
     if requested is None or internal is None:

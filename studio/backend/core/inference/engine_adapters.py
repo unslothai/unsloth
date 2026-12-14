@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import subprocess
 
-from core.inference.model_ids import QWEN3_INSTRUCT_2507_RE
+from core.inference.model_ids import is_qwen3_instruct_2507
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 import json
 from pathlib import Path
@@ -76,7 +76,7 @@ def _vllm_reasoning_parser(template, model_identifier):
     if "<|im_start|>" in template:
         if "enable_thinking" in template:
             return "qwen3"
-        return None if QWEN3_INSTRUCT_2507_RE.search(model_identifier or "") else "deepseek_r1"
+        return None if is_qwen3_instruct_2507(model_identifier) else "deepseek_r1"
     return None
 
 

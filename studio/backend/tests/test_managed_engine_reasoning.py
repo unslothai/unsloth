@@ -1026,6 +1026,8 @@ def test_the_managed_fit_counts_a_continuation_as_one(monkeypatch):
         ("unsloth/Qwen3-4B-Instruct-2507", False),
         ("unsloth/Qwen3-30B-A3B-Instruct-2507-unsloth-bnb-4bit", False),
         ("/models/Qwen3-235B-A22B-Instruct-2507-MLX-4bit", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, False),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", True),
         ("janhq/Jan-v1-4B", True),
         ("unsloth/Qwen3-30B-A3B-Thinking-2507", True),
     ],
