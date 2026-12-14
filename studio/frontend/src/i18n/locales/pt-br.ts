@@ -1339,6 +1339,13 @@ export const ptBR = {
   },
   settings: {
     connectors: {
+      intro: "Conecte apps ao chat e escolha quais ferramentas eles podem usar.",
+      yours: "Seus conectores",
+      popular: "Populares",
+      authentication: "Autenticação",
+      customHint: "Conecte um servidor MCP remoto pelo endereço HTTP ou HTTPS.",
+      searchTools: "Buscar ferramentas",
+      searchConnectors: "Buscar conectores",
       add: "Adicionar conector",
       custom: "Conector personalizado",
       connect: "Conectar",

@@ -1440,6 +1440,13 @@ export const id = {
   },
   settings: {
     connectors: {
+      intro: "Hubungkan aplikasi ke obrolan dan pilih alat yang dapat digunakan.",
+      yours: "Konektor Anda",
+      popular: "Populer",
+      authentication: "Autentikasi",
+      customHint: "Hubungkan server MCP jarak jauh dengan alamat HTTP atau HTTPS.",
+      searchTools: "Cari alat",
+      searchConnectors: "Cari konektor",
       add: "Tambah konektor",
       custom: "Konektor khusus",
       connect: "Hubungkan",

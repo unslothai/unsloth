@@ -853,6 +853,13 @@ export function SettingsDialog() {
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
         <DialogContent
           data-settings-dialog
+          onEscapeKeyDown={(event) => {
+            // Let the focused search clear its filter before dismissing Settings.
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+          }}
           showCloseButton={false}
           // One focus move: each one restyles the page in WebKit.
           onOpenAutoFocus={(e) => {

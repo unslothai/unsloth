@@ -1441,6 +1441,13 @@ export const cs = {
   },
   settings: {
     connectors: {
+      intro: "Připojte aplikace k chatu a vyberte, které nástroje mohou používat.",
+      yours: "Vaše konektory",
+      popular: "Oblíbené",
+      authentication: "Ověření",
+      customHint: "Připojte vzdálený server MCP pomocí jeho adresy HTTP nebo HTTPS.",
+      searchTools: "Hledat nástroje",
+      searchConnectors: "Hledat konektory",
       add: "Přidat konektor",
       custom: "Vlastní konektor",
       connect: "Připojit",

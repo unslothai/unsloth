@@ -1334,6 +1334,13 @@ export const ko = {
   },
   settings: {
     connectors: {
+      intro: "앱을 채팅에 연결하고 사용할 도구를 선택하세요.",
+      yours: "내 커넥터",
+      popular: "인기",
+      authentication: "인증",
+      customHint: "HTTP 또는 HTTPS 주소로 원격 MCP 서버를 연결하세요.",
+      searchTools: "도구 검색",
+      searchConnectors: "커넥터 검색",
       add: "커넥터 추가",
       custom: "사용자 지정 커넥터",
       connect: "연결",

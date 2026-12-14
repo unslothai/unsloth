@@ -1181,6 +1181,13 @@ export const it = {
   },
   settings: {
     connectors: {
+      intro: "Collega le app alla chat e scegli quali strumenti possono usare.",
+      yours: "I tuoi connettori",
+      popular: "Popolari",
+      authentication: "Autenticazione",
+      customHint: "Collega un server MCP remoto tramite il suo indirizzo HTTP o HTTPS.",
+      searchTools: "Cerca strumenti",
+      searchConnectors: "Cerca connettori",
       add: "Aggiungi connettore",
       custom: "Connettore personalizzato",
       connect: "Connetti",

@@ -1335,6 +1335,13 @@ export const ar = {
   },
   settings: {
     connectors: {
+      intro: "اربط التطبيقات بالدردشة واختر الأدوات المتاحة لها.",
+      yours: "موصلاتك",
+      popular: "الأكثر شيوعًا",
+      authentication: "المصادقة",
+      customHint: "اتصل بخادم MCP بعيد باستخدام عنوان HTTP أو HTTPS الخاص به.",
+      searchTools: "البحث في الأدوات",
+      searchConnectors: "البحث في الموصلات",
       add: "إضافة موصّل",
       custom: "موصّل مخصّص",
       connect: "اتصال",

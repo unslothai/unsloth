@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { useT } from "@/i18n";
-import type { McpServerConfig } from "@/features/chat";
+import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
   ConnectorAuthState,
@@ -69,6 +69,20 @@ export interface ConnectorGalleryGroup {
 
 function searchable(entry: ConnectorEntry): string {
   return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)}`.toLowerCase();
+}
+
+export function matchesConnector(
+  server: McpServerConfig,
+  entry: ConnectorEntry | undefined,
+  query: string,
+): boolean {
+  const haystack = [
+    server.display_name,
+    serverHost(server.url),
+    entry && searchable(entry),
+    entry?.category === "google" && "google workspace",
+  ].filter(Boolean).join(" ").toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).every((term) => haystack.includes(term));
 }
 
 export function googleWorkspaceMatches(
@@ -155,7 +169,7 @@ export function connectorStatus(
       };
     }
   }
-  if (!server.is_enabled) return { tone: "muted", label: t("settings.mcp.status.off") };
+  if (!server.is_enabled && !probe) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {
     const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
     return {
@@ -184,6 +198,15 @@ function offToolCount(server: McpServerConfig, probe: ConnectorProbe): number {
   return probe.toolNames
     ? probe.toolNames.filter((name) => disabled.has(name)).length
     : Math.min(probe.toolCount, disabled.size);
+}
+
+export function filterTools(tools: McpServerToolInfo[], query: string): McpServerToolInfo[] {
+  const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+  if (!terms.length) return tools;
+  return tools.filter((tool) => {
+    const text = [tool.name, tool.title, tool.description].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 export function setToolsEnabled(

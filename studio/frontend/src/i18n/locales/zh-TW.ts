@@ -1381,6 +1381,13 @@ export const zhTW = {
   },
   settings: {
     connectors: {
+      intro: "將應用程式連接至聊天，選擇可用的工具。",
+      yours: "你的連接器",
+      popular: "熱門",
+      authentication: "驗證",
+      customHint: "使用 HTTP 或 HTTPS 位址連接遠端 MCP 伺服器。",
+      searchTools: "搜尋工具",
+      searchConnectors: "搜尋連接器",
       add: "新增連接器",
       custom: "自訂連接器",
       connect: "連線",

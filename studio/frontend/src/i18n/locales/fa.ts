@@ -1431,6 +1431,13 @@ export const fa = {
   },
   settings: {
     connectors: {
+      intro: "برنامه‌ها را به گفتگو وصل کنید و ابزارهای در دسترس آن‌ها را انتخاب کنید.",
+      yours: "اتصال‌های شما",
+      popular: "محبوب",
+      authentication: "احراز هویت",
+      customHint: "با نشانی HTTP یا HTTPS به سرور MCP راه دور وصل شوید.",
+      searchTools: "جستجوی ابزارها",
+      searchConnectors: "جستجوی اتصال‌ها",
       add: "افزودن رابط",
       custom: "رابط سفارشی",
       connect: "اتصال",

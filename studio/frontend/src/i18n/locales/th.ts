@@ -1386,6 +1386,13 @@ export const th = {
   },
   settings: {
     connectors: {
+      intro: "เชื่อมต่อแอปกับแชตและเลือกเครื่องมือที่แอปใช้ได้",
+      yours: "ตัวเชื่อมต่อของคุณ",
+      popular: "ยอดนิยม",
+      authentication: "การยืนยันตัวตน",
+      customHint: "เชื่อมต่อเซิร์ฟเวอร์ MCP ระยะไกลผ่านที่อยู่ HTTP หรือ HTTPS",
+      searchTools: "ค้นหาเครื่องมือ",
+      searchConnectors: "ค้นหาตัวเชื่อมต่อ",
       add: "เพิ่มตัวเชื่อมต่อ",
       custom: "ตัวเชื่อมต่อแบบกำหนดเอง",
       connect: "เชื่อมต่อ",

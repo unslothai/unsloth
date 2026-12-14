@@ -1447,6 +1447,13 @@ export const uk = {
   },
   settings: {
     connectors: {
+      intro: "Підключайте застосунки до чату й вибирайте доступні їм інструменти.",
+      yours: "Ваші конектори",
+      popular: "Популярні",
+      authentication: "Автентифікація",
+      customHint: "Підключіть віддалений сервер MCP за його HTTP- або HTTPS-адресою.",
+      searchTools: "Пошук інструментів",
+      searchConnectors: "Пошук конекторів",
       add: "Додати конектор",
       custom: "Власний конектор",
       connect: "Підключити",

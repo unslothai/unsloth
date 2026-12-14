@@ -1449,6 +1449,13 @@ export const pl = {
   },
   settings: {
     connectors: {
+      intro: "Połącz aplikacje z czatem i wybierz, z których narzędzi mogą korzystać.",
+      yours: "Twoje łączniki",
+      popular: "Popularne",
+      authentication: "Uwierzytelnianie",
+      customHint: "Połącz zdalny serwer MCP za pomocą jego adresu HTTP lub HTTPS.",
+      searchTools: "Szukaj narzędzi",
+      searchConnectors: "Szukaj łączników",
       add: "Dodaj łącznik",
       custom: "Własny łącznik",
       connect: "Połącz",

@@ -50,7 +50,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "linear",
         "Linear",
-        "Find, create and update issues, projects and cycles.",
+        "Track issues, projects and cycles.",
         "popular",
         "https://mcp.linear.app/mcp",
         docs_url = "https://linear.app/docs/mcp",
@@ -58,7 +58,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "notion",
         "Notion",
-        "Search and edit pages and databases in your workspace.",
+        "Search and edit pages and databases.",
         "popular",
         "https://mcp.notion.com/mcp",
         docs_url = "https://developers.notion.com/docs/mcp",
@@ -66,20 +66,20 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "github",
         "GitHub",
-        "Read code, issues and pull requests, and act on your repositories.",
+        "Work with code, issues and pull requests.",
         "popular",
         "https://api.githubcopilot.com/mcp/",
         auth = "token",
         docs_url = "https://github.com/github/github-mcp-server",
         token_header = "Authorization",
         token_prefix = "Bearer ",
-        token_hint = "Create a token on GitHub, give it access to your repositories, and paste it here.",
+        token_hint = "Use a token with access to your repositories.",
         token_url = "https://github.com/settings/personal-access-tokens/new",
     ),
     Connector(
         "atlassian",
         "Atlassian",
-        "Jira issues and Confluence pages from your Atlassian sites.",
+        "Find Jira issues and Confluence pages.",
         "popular",
         "https://mcp.atlassian.com/v2/mcp",
         docs_url = "https://support.atlassian.com/atlassian-rovo-mcp-server/",
@@ -87,7 +87,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "huggingface",
         "Hugging Face",
-        "Search models, datasets, Spaces and papers as your Hugging Face account.",
+        "Find models, datasets, Spaces and papers.",
         "popular",
         "https://huggingface.co/mcp?login",
         docs_url = "https://huggingface.co/docs/hub/en/hf-mcp-server",
@@ -95,7 +95,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "sentry",
         "Sentry",
-        "Look into errors, issues and releases across your projects.",
+        "Investigate errors and releases.",
         "popular",
         "https://mcp.sentry.dev/mcp",
         docs_url = "https://docs.sentry.io/product/sentry-mcp/",
@@ -103,7 +103,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "gmail",
         "Gmail",
-        "Search and read mail, and draft replies.",
+        "Read mail and draft replies.",
         "google",
         "https://gmailmcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
@@ -129,7 +129,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "google-drive",
         "Google Drive",
-        "Search and read your files and documents.",
+        "Find and read files.",
         "google",
         "https://drivemcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
@@ -154,7 +154,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "google-calendar",
         "Google Calendar",
-        "See your calendars, events and free time.",
+        "Check events and availability.",
         "google",
         "https://calendarmcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server",
@@ -175,7 +175,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "google-sheets",
         "Google Sheets",
-        "Read, analyze and update your spreadsheets.",
+        "Read and update spreadsheets.",
         "google",
         "https://sheetsmcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
@@ -189,7 +189,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "google-docs",
         "Google Docs",
-        "Read and edit your documents.",
+        "Read and edit documents.",
         "google",
         "https://docsmcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/docs/api/guides/configure-mcp-server",
@@ -203,7 +203,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "google-slides",
         "Google Slides",
-        "Read and edit your presentations.",
+        "Read and edit presentations.",
         "google",
         "https://slidesmcp.googleapis.com/mcp/v1",
         docs_url = "https://developers.google.com/workspace/slides/api/guides/configure-mcp-server",
@@ -217,7 +217,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "vercel",
         "Vercel",
-        "Projects, deployments and build logs.",
+        "Check deployments and build logs.",
         "developer",
         "https://mcp.vercel.com",
         docs_url = "https://vercel.com/docs/mcp/vercel-mcp",
@@ -225,7 +225,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "cloudflare",
         "Cloudflare",
-        "Workers, DNS, storage and the rest of your Cloudflare account.",
+        "Manage Workers, DNS and storage.",
         "developer",
         "https://mcp.cloudflare.com/mcp",
         docs_url = "https://developers.cloudflare.com/agents/model-context-protocol/",
@@ -233,7 +233,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "supabase",
         "Supabase",
-        "Query and manage your Supabase projects and databases.",
+        "Query and manage databases.",
         "developer",
         "https://mcp.supabase.com/mcp",
         docs_url = "https://supabase.com/docs/guides/getting-started/mcp",
@@ -241,7 +241,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "neon",
         "Neon",
-        "Manage Neon Postgres projects, branches and queries.",
+        "Manage Postgres branches and queries.",
         "developer",
         "https://mcp.neon.tech/mcp",
         docs_url = "https://neon.com/docs/ai/neon-mcp-server",
@@ -249,7 +249,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "prisma",
         "Prisma",
-        "Create and manage Prisma Postgres databases.",
+        "Manage Postgres databases.",
         "developer",
         "https://mcp.prisma.io/mcp",
         docs_url = "https://www.prisma.io/docs/postgres/integrations/mcp-server",
@@ -257,7 +257,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "posthog",
         "PostHog",
-        "Product analytics, feature flags and experiments.",
+        "Explore analytics and feature flags.",
         "developer",
         "https://mcp.posthog.com/mcp",
         docs_url = "https://posthog.com/docs/model-context-protocol",
@@ -265,7 +265,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "netlify",
         "Netlify",
-        "Create, deploy and manage Netlify sites.",
+        "Deploy and manage sites.",
         "developer",
         "https://netlify-mcp.netlify.app/mcp",
         docs_url = "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
@@ -273,7 +273,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "jam",
         "Jam",
-        "Bug reports with console logs, network requests and repro steps.",
+        "Review bug reports and logs.",
         "developer",
         "https://mcp.jam.dev/mcp",
         docs_url = "https://jam.dev/docs/debug-a-jam/mcp",
@@ -281,7 +281,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "context7",
         "Context7",
-        "Up-to-date docs and code examples for libraries. No sign-in.",
+        "Library docs and examples. No sign-in.",
         "developer",
         "https://mcp.context7.com/mcp",
         auth = "none",
@@ -290,7 +290,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "deepwiki",
         "DeepWiki",
-        "Ask questions about public GitHub repositories. No sign-in.",
+        "Public GitHub repos. No sign-in.",
         "developer",
         "https://mcp.deepwiki.com/mcp",
         auth = "none",
@@ -299,7 +299,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "microsoft-learn",
         "Microsoft Learn",
-        "Search and read Microsoft and Azure docs and code samples. No sign-in.",
+        "Microsoft and Azure docs. No sign-in.",
         "developer",
         "https://learn.microsoft.com/api/mcp",
         auth = "none",
@@ -308,7 +308,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "unsloth-docs",
         "Unsloth Docs",
-        "Search the Unsloth documentation. No sign-in.",
+        "Search Unsloth docs. No sign-in.",
         "developer",
         "https://unsloth.ai/docs/~gitbook/mcp",
         auth = "none",
@@ -317,7 +317,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "canva",
         "Canva",
-        "Find, create and edit designs.",
+        "Create and edit designs.",
         "work",
         "https://mcp.canva.com/mcp",
         docs_url = "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
@@ -325,7 +325,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "airtable",
         "Airtable",
-        "Read and update records in your bases.",
+        "View and update records.",
         "work",
         "https://mcp.airtable.com/mcp",
         docs_url = "https://support.airtable.com/docs/using-the-airtable-mcp-server",
@@ -333,7 +333,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "clickup",
         "ClickUp",
-        "Tasks, docs and comments across your workspace.",
+        "Manage tasks, docs and comments.",
         "work",
         "https://mcp.clickup.com/mcp",
         docs_url = "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
@@ -341,7 +341,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "monday",
         "monday.com",
-        "Boards, items and updates.",
+        "Work with boards and items.",
         "work",
         "https://mcp.monday.com/mcp",
         docs_url = "https://support.monday.com/hc/en-us/articles/28588158981266",
@@ -349,7 +349,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "intercom",
         "Intercom",
-        "Conversations, contacts and help center articles.",
+        "Find conversations and contacts.",
         "work",
         "https://mcp.intercom.com/mcp",
         docs_url = "https://developers.intercom.com/docs/guides/mcp",
@@ -357,7 +357,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "granola",
         "Granola",
-        "Search your meeting notes and transcripts.",
+        "Search meeting notes and transcripts.",
         "work",
         "https://mcp.granola.ai/mcp",
         docs_url = "https://docs.granola.ai/help-center/sharing/integrations/mcp",
@@ -365,7 +365,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector(
         "webflow",
         "Webflow",
-        "Sites, pages and CMS collections.",
+        "Manage sites and CMS collections.",
         "work",
         "https://mcp.webflow.com/mcp",
         docs_url = "https://developers.webflow.com/mcp/reference/overview",

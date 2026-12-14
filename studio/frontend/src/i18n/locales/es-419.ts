@@ -1447,6 +1447,13 @@ export const es419 = {
   },
   settings: {
     connectors: {
+      intro: "Conecta aplicaciones al chat y elige qué herramientas pueden usar.",
+      yours: "Tus conectores",
+      popular: "Populares",
+      authentication: "Autenticación",
+      customHint: "Conecta un servidor MCP remoto usando su dirección HTTP o HTTPS.",
+      searchTools: "Buscar herramientas",
+      searchConnectors: "Buscar conectores",
       add: "Agregar conector",
       custom: "Conector personalizado",
       connect: "Conectar",

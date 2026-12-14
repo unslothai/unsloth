@@ -1342,6 +1342,13 @@ export const de = {
   },
   settings: {
     connectors: {
+      intro: "Verbinde Apps mit dem Chat und wähle aus, welche Tools sie nutzen können.",
+      yours: "Deine Konnektoren",
+      popular: "Beliebt",
+      authentication: "Authentifizierung",
+      customHint: "Verbinde einen entfernten MCP-Server über seine HTTP- oder HTTPS-Adresse.",
+      searchTools: "Tools suchen",
+      searchConnectors: "Konnektoren suchen",
       add: "Konnektor hinzufügen",
       custom: "Eigener Konnektor",
       connect: "Verbinden",

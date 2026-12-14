@@ -1435,6 +1435,13 @@ export const tr = {
   },
   settings: {
     connectors: {
+      intro: "Uygulamaları sohbete bağlayın ve kullanabilecekleri araçları seçin.",
+      yours: "Bağlayıcılarınız",
+      popular: "Popüler",
+      authentication: "Kimlik doğrulama",
+      customHint: "Uzak bir MCP sunucusunu HTTP veya HTTPS adresiyle bağlayın.",
+      searchTools: "Araç ara",
+      searchConnectors: "Bağlayıcı ara",
       add: "Bağlayıcı ekle",
       custom: "Özel bağlayıcı",
       connect: "Bağlan",

@@ -1339,6 +1339,13 @@ export const ru = {
   },
   settings: {
     connectors: {
+      intro: "Подключите приложения к чату и выберите доступные им инструменты.",
+      yours: "Ваши коннекторы",
+      popular: "Популярные",
+      authentication: "Аутентификация",
+      customHint: "Подключите удалённый сервер MCP по его HTTP- или HTTPS-адресу.",
+      searchTools: "Поиск инструментов",
+      searchConnectors: "Поиск коннекторов",
       add: "Добавить коннектор",
       custom: "Свой коннектор",
       connect: "Подключить",

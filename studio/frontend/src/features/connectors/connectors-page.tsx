@@ -28,7 +28,8 @@ import {
   testMcpServer,
   updateMcpServer,
 } from "@/features/chat";
-import { SettingsSection } from "@/features/settings";
+import { PlusIcon } from "lucide-react";
+import { ConnectorError, ConnectorSearch } from "./connector-layout";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -36,6 +37,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -58,6 +60,7 @@ import {
   connectorEdits,
   connectorStatus,
   isRemoteServer,
+  matchesConnector,
   probeRequiresSignIn,
   serverHost,
   tokenHeaders,
@@ -70,7 +73,7 @@ import { connectorCallbackUrl, type SignInResult, useConnectorSignIn } from "./u
 type View =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }
-  | { kind: "detail"; serverId: string }
+  | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
@@ -124,6 +127,9 @@ function useConnectorRequests() {
 export function ConnectorsPage() {
   const t = useT();
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
+  const [query, setQuery] = useState("");
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const returnTo = useRef<{ scroll: number; selector: string } | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -175,15 +181,21 @@ export function ConnectorsPage() {
     }
   }, [t]);
 
+  const loadCatalog = useCallback(() => {
+    setCatalogLoading(true);
+    setCatalogError(null);
+    listConnectorCatalog()
+      .then((entries) => mounted.current && setCatalog(entries))
+      .catch((error) => mounted.current && setCatalogError(errorText(error)))
+      .finally(() => mounted.current && setCatalogLoading(false));
+  }, []);
+
   useEffect(() => {
     void refreshToolCallsPaused();
     void reload();
-    listConnectorCatalog()
-      .then((entries) => mounted.current && setCatalog(entries))
-      .catch((error) => toast.error(t("settings.connectors.failed"), { description: errorText(error) }))
-      .finally(() => mounted.current && setCatalogLoading(false));
+    loadCatalog();
     return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
-  }, [reload, t]);
+  }, [loadCatalog, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = useCallback(
@@ -356,8 +368,19 @@ export function ConnectorsPage() {
     viewRef.current = view;
   }, [view]);
 
-  useEffect(() => {
-    topRef.current?.closest("[data-settings-scroll], .overflow-y-auto")?.scrollTo?.({ top: 0 });
+  useLayoutEffect(() => {
+    const panel = topRef.current?.closest("[data-settings-main-scroll]");
+    if (!panel) return;
+    const previous = view.kind === "list" ? returnTo.current : null;
+    panel.scrollTop = previous?.scroll ?? 0;
+    if (previous) {
+      const target = topRef.current?.querySelector<HTMLElement>(previous.selector)
+        ?? topRef.current?.querySelector<HTMLElement>("[data-connector-search]");
+      target?.focus({ preventScroll: true });
+      returnTo.current = null;
+    } else if (view.kind !== "list") {
+      topRef.current?.querySelector<HTMLElement>("header button")?.focus({ preventScroll: true });
+    }
   }, [view]);
 
   async function withBusy(serverId: string, task: () => Promise<void>) {
@@ -422,8 +445,10 @@ export function ConnectorsPage() {
   }
 
   function openServer(server: McpServerConfig) {
-    setView({ kind: "detail", serverId: server.id });
-    if (tools[server.id] === undefined) void loadTools(server.id);
+    setView({ kind: "detail", serverId: server.id, fromGoogle: view.kind === "google" });
+    if (tools[server.id] === undefined && (!server.use_oauth || authState[server.id] === "signed_in")) {
+      void loadTools(server.id);
+    }
   }
 
   function pick(entry: ConnectorEntry) {
@@ -574,7 +599,7 @@ export function ConnectorsPage() {
               if (server) void remove(server);
             }}
           >
-            {t("settings.profile.removePhoto")}
+            {t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -589,7 +614,7 @@ export function ConnectorsPage() {
       if (entry?.category === "google") byEntry.set(entry.id, server);
     }
     return (
-      <div ref={topRef}>
+      <div ref={topRef} className="max-sm:-mx-6">
         <GoogleWorkspace
           entries={googleEntries}
           servers={byEntry}
@@ -652,7 +677,7 @@ export function ConnectorsPage() {
     const editing = view.editId ? (servers.find((row) => row.id === view.editId) ?? null) : null;
     const key = editing ? editing.id : `new:${entry?.id ?? "custom"}`;
     return (
-      <div ref={topRef}>
+      <div ref={topRef} className="max-sm:-mx-6">
         <ConnectorConnect
           key={`${view.entryId ?? "custom"}:${view.editId ?? ""}`}
           entry={entry}
@@ -682,8 +707,10 @@ export function ConnectorsPage() {
     if (server) {
       const entry = entryFor(server);
       return (
-        <div ref={topRef}>
+        <div ref={topRef} className="max-sm:-mx-6">
           <ConnectorDetail
+            key={server.id}
+            fromGoogle={view.fromGoogle}
             server={server}
             entry={entry}
             status={statusFor(server)}
@@ -696,7 +723,7 @@ export function ConnectorsPage() {
             signIn={signIn.states[server.id]}
             onBack={() => {
               signIn.dismiss(server.id);
-              setView({ kind: "list" });
+              setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
             }}
             onEnabledChange={(enabled) => void setEnabled(server, enabled)}
             onSignIn={(fresh) => void signIn.start(server.id, { fresh })}
@@ -717,62 +744,67 @@ export function ConnectorsPage() {
     }
   }
 
-  const toolTotal = listed.reduce((sum, server) => {
-    const probe = probes[server.id];
-    if (!server.is_enabled || !probe?.ok) return sum;
-    return sum + Math.max(0, probe.toolCount - (server.disabled_tools?.length ?? 0));
-  }, 0);
-  const checkingAny = listed.some((server) => checking.has(server.id));
+  const matches = listed.filter((server) => matchesConnector(server, entryFor(server), query));
+  const checkable = matches.filter((server) =>
+    server.is_enabled && (!server.use_oauth ||
+      (server.oauth_flow === "web" && authState[server.id] === "signed_in")),
+  );
+  const checkingAny = checkable.some((server) => checking.has(server.id));
 
   return (
-    <div ref={topRef} className="settings-page min-h-0" data-connectors-page="">
-      <header data-settings-label={t("settings.tabs.connectors")} className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.connectors")}</h1>
-          <p className="text-xs text-muted-foreground">
-            {t("settings.connectors.off")} {t("settings.connectors.scope")}
-          </p>
-        </div>
+    <div
+      ref={topRef}
+      className="@container flex max-w-[calc(760px*var(--ui-space-scale,1))] shrink-0 flex-col gap-6 pb-8 max-sm:-mx-6"
+      data-connectors-page=""
+      onClickCapture={(event) => {
+        const target = (event.target as HTMLElement).closest<HTMLElement>("[data-connector-tile], [data-connector-server]");
+        if (!target) return;
+        returnTo.current = {
+          scroll: topRef.current?.closest("[data-settings-main-scroll]")?.scrollTop ?? 0,
+          selector: target.dataset.connectorTile
+            ? `[data-connector-tile="${CSS.escape(target.dataset.connectorTile)}"]`
+            : `[data-connector-server="${CSS.escape(target.dataset.connectorServer ?? "")}"] button`,
+        };
+      }}
+    >
+      <header data-settings-label={t("settings.tabs.connectors")} className="flex flex-col gap-1 pe-8">
+        <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.connectors")}</h1>
+        <p className="text-sm leading-relaxed text-muted-foreground">{t("settings.connectors.intro")}</p>
       </header>
-
-      <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
-        <RemoteToolsPausedNotice />
-        <SettingsSection
-          title={`${t("settings.tabs.connectors")} (${listed.length})`}
-          description={`${t("settings.mcp.tools.title")} · ${toolTotal} ${t("settings.mcp.status.on")}`}
-          action={
-            listed.length > 0 ? (
+      <RemoteToolsPausedNotice />
+      <div className="flex flex-wrap items-center gap-2.5 @max-[460px]:flex-col @max-[460px]:items-stretch">
+        <ConnectorSearch value={query} onChange={setQuery} label={t("settings.connectors.searchConnectors")} />
+        <Button
+          type="button" variant="outline" className="h-9" data-connector-tile="custom"
+          onClick={() => {
+            setConnectError(null);
+            setView({ kind: "connect", entryId: null });
+          }}
+        >
+          <PlusIcon className="size-4" />
+          {t("settings.connectors.custom")}
+        </Button>
+      </div>
+      {matches.length > 0 && (
+        <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.yours")}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-semibold font-heading">
+              {t("settings.connectors.yours")}
+            </h2>
+            {checkable.length > 0 && (
               <Button
-                type="button"
-                variant="ghost"
-                size="sm"
+                type="button" variant="ghost" size="sm"
                 className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                 disabled={checkingAny}
-                onClick={() => {
-                  for (const server of listed) {
-                    if (!server.is_enabled) continue;
-                    if (server.use_oauth && (server.oauth_flow !== "web" || authState[server.id] !== "signed_in")) continue;
-                    void check(server, { quiet: true });
-                  }
-                }}
-                title={t("settings.connectors.checkAll")}
+                onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
               >
-                {checkingAny ? (
-                  <Spinner className="size-3.5" data-icon="inline-start" />
-                ) : (
-                  <HugeiconsIcon icon={Refresh01Icon} data-icon="inline-start" />
-                )}
+                {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
                 {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
               </Button>
-            ) : undefined
-          }
-        >
-          {listed.length === 0 ? (
-            <div className="py-3 text-xs text-muted-foreground">
-              {loaded ? t("settings.connectors.add") : t("decisions.modelLoading")}
-            </div>
-          ) : (
-            listed.map((server) => {
+            )}
+          </div>
+          <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+            {matches.map((server) => {
               const entry = entryFor(server);
               return (
                 <ConnectorRow
@@ -794,28 +826,32 @@ export function ConnectorsPage() {
                   onEnabledChange={(enabled) => void setEnabled(server, enabled)}
                 />
               );
-            })
-          )}
-        </SettingsSection>
-      </div>
-
-      <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-3 pb-8">
+            })}
+          </div>
+        </section>
+      )}
+      {catalogLoading || !loaded ? (
+        <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+          <Spinner className="size-4" /> {t("common.loading")}
+        </div>
+      ) : catalogError ? (
+        <div className="flex flex-col items-start gap-2">
+          <ConnectorError>{catalogError}</ConnectorError>
+          <Button type="button" size="sm" variant="outline" onClick={loadCatalog}>{t("desktopStartup.retry")}</Button>
+        </div>
+      ) : (
         <ConnectorGallery
           catalog={catalog}
           addedIds={addedIds}
-          loading={catalogLoading}
+          query={query}
+          hasSavedResults={matches.length > 0}
           onPick={pick}
-          onCustom={() => {
-            setConnectError(null);
-            setView({ kind: "connect", entryId: null });
-          }}
           onGoogle={() => {
             setConnectError(null);
             setView({ kind: "google" });
           }}
-          googleConnected={listed.filter((server) => entryFor(server)?.category === "google").length}
         />
-      </div>
+      )}
       {deleteDialog}
     </div>
   );

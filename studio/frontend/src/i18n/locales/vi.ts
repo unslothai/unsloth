@@ -1439,6 +1439,13 @@ export const vi = {
   },
   settings: {
     connectors: {
+      intro: "Kết nối ứng dụng với cuộc trò chuyện và chọn công cụ chúng có thể dùng.",
+      yours: "Trình kết nối của bạn",
+      popular: "Phổ biến",
+      authentication: "Xác thực",
+      customHint: "Kết nối máy chủ MCP từ xa bằng địa chỉ HTTP hoặc HTTPS.",
+      searchTools: "Tìm công cụ",
+      searchConnectors: "Tìm trình kết nối",
       add: "Thêm trình kết nối",
       custom: "Trình kết nối tùy chỉnh",
       connect: "Kết nối",

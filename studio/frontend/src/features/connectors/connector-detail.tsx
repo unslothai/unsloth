@@ -6,19 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { ConnectionStatusLine, RemoteToolsPausedNotice } from "@/features/chat";
-import type {
-  McpServerConfig,
-  McpServerToolInfo,
-} from "@/features/chat";
-import { SettingsSection } from "@/features/settings";
-import { openExternalLink } from "@/lib/open-link";
-import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
+import { useState } from "react";
+import { RefreshCwIcon, Trash2Icon } from "lucide-react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
-import { FieldRow, SubpageHeader } from "./connector-layout";
+import { ConnectorAddress, ConnectorError, ConnectorSearch, FieldRow, SubpageHeader } from "./connector-layout";
 import { ConnectorLogo } from "./connector-logo";
-import { type ConnectorStatus, serverHost, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorStatus, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({
@@ -33,16 +28,21 @@ function ToolRow({
   onChange: (enabled: boolean) => void;
 }) {
   const t = useT();
+  const [expanded, setExpanded] = useState(false);
   const label = tool.title?.trim() || tool.name;
+  const description = tool.description?.trim();
+  const long = description && description.length > 140;
   return (
-    <div className="flex items-start justify-between gap-4 py-2.5" data-connector-tool={tool.name}>
+    <div className="flex items-start justify-between gap-4 py-3" data-connector-tool={tool.name}>
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate text-sm font-medium" title={tool.name}>
+          <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]" title={tool.name}>
             {label}
           </span>
           {label !== tool.name ? (
-            <span className="truncate font-mono text-ui-11 text-muted-foreground">{tool.name}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere] font-mono text-ui-11 text-muted-foreground">
+              {tool.name}
+            </span>
           ) : null}
           {tool.destructive ? (
             <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-ui-10 leading-none text-amber-700 dark:text-amber-400">
@@ -54,11 +54,26 @@ function ToolRow({
             </span>
           ) : null}
         </div>
-        {tool.description ? (
-          <p className="line-clamp-2 text-xs leading-snug text-muted-foreground" title={tool.description}>
-            {tool.description}
+        {description && (
+          <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {long && !expanded
+              ? `${description
+                  .slice(0, 136)
+                  .replace(/\s+\S*$/u, "")
+                  .replace(/[.,;:]+$/, "")}…`
+              : description}
+            {long && (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+                className="ms-1 rounded-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-ring"
+              >
+                {expanded ? t("shell.navigation.showLess") : t("shell.navigation.showMore")}
+              </button>
+            )}
           </p>
-        ) : null}
+        )}
       </div>
       <Switch
         className="mt-0.5 shrink-0"
@@ -83,6 +98,7 @@ export function ConnectorDetail({
   checking,
   signIn,
   onBack,
+  fromGoogle,
   onEnabledChange,
   onSignIn,
   onSignOut,
@@ -104,6 +120,7 @@ export function ConnectorDetail({
   checking: boolean;
   signIn: SignInState | undefined;
   onBack: () => void;
+  fromGoogle?: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onSignIn: (fresh: boolean) => void;
   onSignOut: () => void;
@@ -118,69 +135,71 @@ export function ConnectorDetail({
   const disabled = new Set(server.disabled_tools ?? []);
   const signedIn = authState === "signed_in";
   const waiting = signIn && signIn.status !== "failed";
-  const allOff = tools !== null && tools.length > 0 && tools.every((tool) => disabled.has(tool.name));
+  const [query, setQuery] = useState("");
+  const searchable = tools !== null && tools.length > 5;
+  const filter = searchable ? query.trim() : "";
+  const visible = filterTools(tools ?? [], filter);
+  const canCheck = !server.use_oauth || signedIn;
+  const allOff = visible.every((tool) => disabled.has(tool.name));
   const headers = Object.keys(server.headers);
   const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
 
   return (
-    <div className="@container -mt-3 flex shrink-0 flex-col gap-2" data-connector-detail={server.id}>
-      <SubpageHeader title={server.display_name} onBack={onBack} />
-      <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-4 pb-6">
-        <div className="flex items-start gap-4 pt-2">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-background">
+    <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
+      <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
+      <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
+        <div className="flex flex-wrap items-center gap-3.5">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40">
             <ConnectorLogo connectorId={entry?.id ?? null} name={server.display_name} className="size-6" />
           </span>
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h1 className="truncate text-xl font-semibold font-heading">{server.display_name}</h1>
-            <ConnectionStatusLine status={status} className="text-sm" />
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span className="truncate font-mono" title={server.url}>
-                {serverHost(server.url)}
-              </span>
-              {entry?.docs_url ? (
-                <button
-                  type="button"
-                  onClick={() => openExternalLink(entry.docs_url ?? "")}
-                  className="inline-flex items-center gap-0.5 rounded-sm text-control-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  {t("settings.agents.docs")}
-                  <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
-                </button>
-              ) : null}
+          <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="text-xl font-semibold font-heading [overflow-wrap:anywhere]">
+                {server.display_name}
+              </h1>
+              <ConnectionStatusLine status={{ ...status, detail: undefined }} />
             </div>
+            <ConnectorAddress url={server.url} docs={entry?.docs_url} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!entry && (
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
+                {t("settings.apiKeys.audioApi.edit")}
+              </Button>
+            )}
+            {canCheck && (
+              <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
+                {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
+                {t("settings.connectors.check")}
+              </Button>
+            )}
           </div>
         </div>
 
         {waiting && signIn ? (
-          <SignInWaiting
-            name={server.display_name}
-            state={signIn}
-            onReopen={onReopen}
-            onCancel={onCancelSignIn}
-          />
+          <SignInWaiting name={server.display_name} state={signIn} onReopen={onReopen} onCancel={onCancelSignIn} />
         ) : signIn?.status === "failed" ? (
-          <p role="alert" className="text-xs leading-snug text-destructive" data-connector-error="">
-            {signIn.error}
-          </p>
+          <ConnectorError>{signIn.error}</ConnectorError>
         ) : null}
 
-        <section className="flex flex-col">
-          <RemoteToolsPausedNotice />
-          <FieldRow
-            id="connector-enabled"
-            label={t("settings.connectors.use")}
-            description={t("settings.connectors.scope")}
-          >
-            <div className="flex justify-end">
-              <Switch
-                id="connector-enabled"
-                checked={server.is_enabled}
-                disabled={busy}
-                onCheckedChange={onEnabledChange}
-                aria-label={t("settings.connectors.use")}
-              />
-            </div>
-          </FieldRow>
+        {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
+        <RemoteToolsPausedNotice />
+        <section className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4 py-0.5">
+          <div className="flex items-center justify-between gap-4 py-3">
+            <label htmlFor="connector-enabled" className="flex flex-col gap-0.5">
+              <span className="text-sm font-medium">{t("settings.connectors.use")}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">
+                {t("settings.connectors.scope")}
+              </span>
+            </label>
+            <Switch
+              id="connector-enabled"
+              checked={server.is_enabled}
+              disabled={busy}
+              onCheckedChange={onEnabledChange}
+              aria-label={t("settings.connectors.use")}
+            />
+          </div>
           {server.use_oauth ? (
             <FieldRow
               label={t("settings.tabs.profile")}
@@ -192,7 +211,7 @@ export function ConnectorDetail({
                     : t("settings.connectors.signedOut")
               }
             >
-              <div className="flex flex-wrap justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
                 {signedIn ? (
                   <>
                     <Button
@@ -220,7 +239,7 @@ export function ConnectorDetail({
                     size="sm"
                     variant="primary"
                     disabled={busy || Boolean(waiting)}
-                    onClick={() => onSignIn(false)}
+                    onClick={() => onSignIn(authState === "expired")}
                     data-connector-sign-in-button=""
                   >
                     {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
@@ -230,7 +249,7 @@ export function ConnectorDetail({
             </FieldRow>
           ) : tokenHeader && (!entry || entry.auth === "token") ? (
             <FieldRow label={t("settings.connectors.token")} description={tokenHeader}>
-              <div className="flex justify-end">
+              <div className="flex justify-end @max-[480px]:justify-start">
                 <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onEdit}>
                   {t("settings.connectors.replace")}
                 </Button>
@@ -238,78 +257,68 @@ export function ConnectorDetail({
             </FieldRow>
           ) : null}
           {headers.length > 1 ? (
-            <p className="text-xs text-muted-foreground">{t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}
+            </p>
           ) : null}
-          <FieldRow label={t("settings.voice.dictation.connectionLabel")}>
-            <div className="flex justify-end gap-2">
-              {entry ? null : (
-                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
-                  {t("settings.apiKeys.audioApi.edit")}
-                </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy || checking || (server.use_oauth && !signedIn)}
-                onClick={onCheck}
-              >
-                {checking ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
-                {t("settings.connectors.check")}
-              </Button>
-            </div>
-          </FieldRow>
         </section>
 
-        <SettingsSection
-          title={t("settings.mcp.tools.title")}
-          description={
-            tools && tools.length > 0
-              ? toolsSummary(t, tools.length, tools.filter((tool) => disabled.has(tool.name)).length)
-              : undefined
-          }
-          action={
-            tools && tools.length > 1 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                disabled={busy}
-                onClick={() => onToolsChange(setToolsEnabled(disabled, tools, allOff))}
-              >
-                {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
-              </Button>
-            ) : undefined
-          }
-        >
-          {toolsLoading ? (
-            <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
-              {t("decisions.modelLoading")}
+        {canCheck && (
+          <section className="flex min-w-0 flex-col gap-3" data-settings-label={t("settings.mcp.tools.title")}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-heading text-base font-semibold">{t("settings.mcp.tools.title")}</h2>
+                {tools && tools.length > 0 && (
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                    {toolsSummary(t, tools.length, tools.filter((tool) => disabled.has(tool.name)).length)}
+                  </span>
+                )}
+              </div>
+              {visible.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  disabled={busy || toolsLoading || checking}
+                  onClick={() => onToolsChange(setToolsEnabled(disabled, visible, allOff))}
+                >
+                  {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
+                  {filter && ` (${visible.length})`}
+                </Button>
+              )}
             </div>
-          ) : tools === null ? (
-            <p className="py-3 text-xs text-muted-foreground">
-              {status.action === "sign-in" || status.action === "reconnect"
-                ? t("settings.connectors.signIn")
-                : (toolsError ?? t("settings.connectors.check"))}
-            </p>
-          ) : tools.length === 0 ? (
-            <p className="py-3 text-xs text-muted-foreground">{t("shell.commandPalette.noResults")}</p>
-          ) : (
-            <div className="flex flex-col divide-y divide-border/50">
-              {tools.map((tool) => (
-                <ToolRow
-                  key={tool.name}
-                  tool={tool}
-                  enabled={!disabled.has(tool.name)}
-                  disabled={busy}
-                  onChange={(on) => onToolsChange(setToolsEnabled(disabled, [tool], on))}
-                />
-              ))}
-            </div>
-          )}
-        </SettingsSection>
+            {searchable && (
+              <ConnectorSearch value={query} onChange={setQuery} label={t("settings.connectors.searchTools")} />
+            )}
+            {tools === null && (toolsLoading || checking) ? (
+              <div role="status" className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
+                <Spinner className="size-4" />
+                {t("common.loading")}
+              </div>
+            ) : tools === null ? (
+              <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                {toolsError ?? t("settings.connectors.check")}
+              </p>
+            ) : visible.length === 0 ? (
+              <p role="status" className="py-4 text-center text-sm text-muted-foreground">
+                {t("shell.commandPalette.noResults")}
+              </p>
+            ) : (
+              <div className="flex flex-col divide-y divide-border/60" aria-busy={toolsLoading}>
+                {visible.map((tool) => (
+                  <ToolRow
+                    key={tool.name}
+                    tool={tool}
+                    enabled={!disabled.has(tool.name)}
+                    disabled={busy || toolsLoading || checking}
+                    onChange={(on) => onToolsChange(setToolsEnabled(disabled, [tool], on))}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         <div className="flex justify-start border-t border-border/60 pt-4">
           <Button
@@ -320,6 +329,7 @@ export function ConnectorDetail({
             disabled={busy}
             onClick={onDelete}
           >
+            <Trash2Icon className="size-3.5" />
             {t("settings.connectors.remove")}
           </Button>
         </div>

@@ -12,6 +12,8 @@ import {
   connectorEdits,
   connectorForServer,
   connectorStatus,
+  filterTools,
+  matchesConnector,
   googleWorkspaceMatches,
   isRemoteServer,
   isSafeAuthorizationUrl,
@@ -217,4 +219,39 @@ test("choosing None clears a custom OAuth header while a rename keeps it", () =>
   const input = { catalog: false, name: old.display_name, url: old.url, clientId: null };
   assert.deepEqual(connectorEdits(old, { ...input, auth: "none" }), { useOauth: false, headers: null });
   assert.deepEqual(connectorEdits(old, { ...input, name: "Other", auth: "oauth" }), { displayName: "Other" });
+});
+
+test("search includes saved aliases and provider metadata without indexing credentials", () => {
+  const saved = server({
+    display_name: "Dev tasks",
+    headers: { Authorization: "private-token" },
+    url: "https://mcp.linear.app/mcp?token=hidden",
+  });
+  assert.equal(matchesConnector(saved, entry(), "linear TASKS"), true);
+  assert.equal(matchesConnector(saved, undefined, "mcp.linear.app dev"), true);
+  for (const term of ["hidden", "private-token", "missing"]) {
+    assert.equal(matchesConnector(saved, entry(), term), false);
+  }
+});
+
+test("tool search matches title, identifier and description and limits both bulk actions", () => {
+  const tools = [
+    { name: "get_projects", title: "Workspaces" },
+    { name: "list_projects", description: "Includes archived items" },
+    { name: "delete_project" },
+  ];
+  assert.deepEqual(filterTools(tools, "WORKSPACES"), [tools[0]]);
+  assert.deepEqual(filterTools(tools, "list projects archived"), [tools[1]]);
+  const found = filterTools(tools, "projects");
+  const disabled = setToolsEnabled(new Set(["delete_project"]), found, false);
+  assert.deepEqual(disabled, ["delete_project", "get_projects", "list_projects"]);
+  assert.deepEqual(setToolsEnabled(new Set(disabled), found, true), ["delete_project"]);
+});
+
+test("manual checks report their result even when chat access is off", () => {
+  const off = server({ is_enabled: false });
+  const probe = { ok: true, toolCount: 2, checkedAt: 1, error: null };
+  assert.equal(connectorStatus(t, off, { probe }).label, "Connected");
+  assert.equal(connectorStatus(t, off, { probe: { ...probe, ok: false, error: "Offline" } }).detail, "Offline");
+  assert.equal(off.is_enabled, false);
 });

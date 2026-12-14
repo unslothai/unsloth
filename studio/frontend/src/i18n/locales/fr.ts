@@ -1342,6 +1342,13 @@ export const fr = {
   },
   settings: {
     connectors: {
+      intro: "Connectez des applications au chat et choisissez les outils qu’elles peuvent utiliser.",
+      yours: "Vos connecteurs",
+      popular: "Populaires",
+      authentication: "Authentification",
+      customHint: "Connectez un serveur MCP distant avec son adresse HTTP ou HTTPS.",
+      searchTools: "Rechercher des outils",
+      searchConnectors: "Rechercher des connecteurs",
       add: "Ajouter un connecteur",
       custom: "Connecteur personnalisé",
       connect: "Connecter",

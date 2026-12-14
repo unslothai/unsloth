@@ -1332,6 +1332,13 @@ export const zhCN = {
   },
   settings: {
     connectors: {
+      intro: "将应用连接到聊天，选择可用的工具。",
+      yours: "你的连接器",
+      popular: "热门",
+      authentication: "身份验证",
+      customHint: "使用 HTTP 或 HTTPS 地址连接远程 MCP 服务器。",
+      searchTools: "搜索工具",
+      searchConnectors: "搜索连接器",
       add: "添加连接器",
       custom: "自定义连接器",
       connect: "连接",

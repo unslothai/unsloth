@@ -1336,6 +1336,13 @@ export const ja = {
   },
   settings: {
     connectors: {
+      intro: "アプリをチャットに接続し、使用できるツールを選択します。",
+      yours: "自分のコネクタ",
+      popular: "人気",
+      authentication: "認証",
+      customHint: "HTTP または HTTPS のアドレスでリモート MCP サーバーに接続します。",
+      searchTools: "ツールを検索",
+      searchConnectors: "コネクタを検索",
       add: "コネクタを追加",
       custom: "カスタムコネクタ",
       connect: "接続",

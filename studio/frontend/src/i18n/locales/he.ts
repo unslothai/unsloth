@@ -1370,6 +1370,13 @@ export const he = {
   },
   settings: {
     connectors: {
+      intro: "חברו אפליקציות לצ׳אט ובחרו באילו כלים הן יוכלו להשתמש.",
+      yours: "המחברים שלך",
+      popular: "פופולריים",
+      authentication: "אימות",
+      customHint: "התחברו לשרת MCP מרוחק באמצעות כתובת HTTP או HTTPS שלו.",
+      searchTools: "חיפוש כלים",
+      searchConnectors: "חיפוש מחברים",
       add: "הוספת מחבר",
       custom: "מחבר מותאם אישית",
       connect: "חיבור",

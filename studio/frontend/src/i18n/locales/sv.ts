@@ -1391,6 +1391,13 @@ export const sv = {
   },
   settings: {
     connectors: {
+      intro: "Anslut appar till chatten och välj vilka verktyg de får använda.",
+      yours: "Dina anslutningar",
+      popular: "Populära",
+      authentication: "Autentisering",
+      customHint: "Anslut en fjärransluten MCP-server via dess HTTP- eller HTTPS-adress.",
+      searchTools: "Sök verktyg",
+      searchConnectors: "Sök anslutningar",
       add: "Lägg till anslutning",
       custom: "Egen anslutning",
       connect: "Anslut",
