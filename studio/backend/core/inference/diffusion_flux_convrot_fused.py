@@ -1162,14 +1162,12 @@ def _rotated_count(transformer: Any) -> int:
 
 
 def _cuda_native_allowed() -> bool:
-    # sm89 only (``CUDA_NATIVE_SHARED_ROTQ_CAPS``); offloaded weights sit on the host here, so the current card decides
+    # Offloaded weights sit on the host here, so the current card decides
     return _gemm.cuda_native_shared_rotq_on()
 
 
 def _rotated_linears(transformer: Any) -> int:
-    """ConvRot (group 256) Linears, swapped or not, plus native RDNA / eager NVIDIA W8A8 int8 Linears."""
     from .diffusion_convrot import is_rotated_linear
-
     cuda_ok = _cuda_native_allowed()
     return sum(
         1
@@ -1291,8 +1289,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
 
 
 def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
-    """``install`` at load for FLUX.3 whose ConvRot Linears are all native RDNA or eager NVIDIA W8A8 (nothing to arm),
-    so eager forwards share the Q / K / V (+ MLP in) rotq; bit-identical. Swapped Linears wait for the compile path."""
+    """``install`` at load for FLUX.3 when all ConvRot Linears are native (nothing to arm); bit-identical."""
     if flux_convrot_fused_disabled():
         uninstall()
         return {}

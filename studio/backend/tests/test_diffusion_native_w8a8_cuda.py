@@ -1048,7 +1048,6 @@ def _shared_rotq_card(
     cap,
     rocm = False,
 ):
-    """Pretend the current card is ``cap`` for the shared rotq capability gate."""
     import torch
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -1102,14 +1101,12 @@ def test_eager_shared_rotq_linears_is_bit_identical_with_one_quant(eager_cr, mon
     for a, b in zip(ref, got):
         assert a.shape == b.shape and a.dtype == b.dtype and torch.equal(a, b)
 
-    # Kill switch restores individual forwards cleanly.
     calls.update(rotq = 0, gemm = 0)
     monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
     assert gemm.shared_rotq_linears(x, linears) is None
     assert calls["rotq"] == 0
     monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV)
 
-    # Compiled traces, leaf offload hooks, and pre-hooks cleanly decline.
     monkeypatch.setattr(gemm, "_thread_compiling", lambda: True)
     assert gemm.shared_rotq_linears(x, linears) is None
     monkeypatch.setattr(gemm, "_thread_compiling", lambda: False)
@@ -1159,19 +1156,16 @@ def test_flux_convrot_fused_and_h3_count_eager_cuda_native_linears(eager_cr, mon
     model = Flux3Transformer2DModel()
     out = fused.install_eager_rdna(model)
     assert out == {"cuda_native": 4, "patches": {"f3_mode": True, "f3_single": True}}
-    # Respects kill switch and ROCm exclusion.
     monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
     assert fused.install_eager_rdna(model) == {}
     monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV)
     _shared_rotq_card(monkeypatch, (8, 9), rocm = True)
     assert fused.install_eager_rdna(model) == {}
-    # Measured slower on sm120 (RTX 5090): every capability but sm89 keeps the per-Linear path.
     for cap in ((12, 0), (8, 0), (8, 6), (7, 5)):
         _shared_rotq_card(monkeypatch, cap)
         assert fused.install_eager_rdna(model) == {}
     _shared_rotq_card(monkeypatch, (8, 9))
 
-    # MiniMax-H3 shared QKV census counts eager NVIDIA native W8A8 attention modules.
     class _H3Attn(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -1232,6 +1226,5 @@ def test_shared_rotq_runs_only_on_sm89(eager_cr, monkeypatch, cap, rocm, on):
     assert calls["rotq"] == (1 if on else 0)
     assert fused._rotated(linears[0]) is on
     assert gemm.cuda_native_shared_rotq_on() is on
-    # The kill switch still wins on sm89.
     monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
     assert gemm.shared_rotq_linears(x, linears) is None and not fused._rotated(linears[0])

@@ -4144,18 +4144,15 @@ def cuda_native_shared_rotq_enabled() -> bool:
     )
 
 
-# Measured: L4 (sm89) -3.1% per step; RTX 5090 (sm120) +2.6%. Other capabilities keep per-Linear rotq.
+# Measured: L4 (sm89) -3.1% per step; RTX 5090 (sm120) +2.6%.
 CUDA_NATIVE_SHARED_ROTQ_CAPS = frozenset({(8, 9)})
 _CUDA_SHARED_ROTQ_CAP: dict = {}
 
 
 def cuda_native_shared_rotq_on(device: Any = None) -> bool:
-    """Kill switch on and the NVIDIA card running ``device`` (a CPU / missing device: the current card) is in
-    ``CUDA_NATIVE_SHARED_ROTQ_CAPS``. Never on ROCm."""
     if not cuda_native_shared_rotq_enabled():
         return False
     import torch
-
     try:
         if is_rocm_torch(torch) or not torch.cuda.is_available():
             return False
@@ -4172,7 +4169,7 @@ def cuda_native_shared_rotq_on(device: Any = None) -> bool:
 
 
 def cuda_native_rotated(module: Any) -> bool:
-    """Native int8 Linear on NVIDIA eager W8A8 kernels with ConvRot group 256. Traced: plain attribute reads only."""
+    """Traced: plain attribute reads only."""
     return (
         type(module).__name__ == "NativeWeightOnlyLinear"
         and bool(getattr(module, "act_int8", False))
@@ -4185,9 +4182,7 @@ def cuda_native_rotated(module: Any) -> bool:
 
 
 def _cuda_native_shared(x: Any, linears: tuple) -> Optional[list]:
-    """``[m(x) for m in linears]`` for eager NVIDIA native W8A8 Linears with one rotation + act quant: each
-    Linear's own forward (``_forward_cuda_eager``) on the same codes, so bit-identical. None when compiled,
-    disabled, off an sm89 card, or any Linear cannot run on that path for ``x``."""
+    """``[m(x) for m in linears]`` via one shared rotation + act quant (bit-identical); None to fall back."""
     if _thread_compiling() or not cuda_native_shared_rotq_on(x.device):
         return None
     if not all(cuda_native_rotated(m) and not _hooked(m) for m in linears):

@@ -847,7 +847,6 @@ def shared_qkv_count(transformer: Any) -> int:
         if all(rdna_native_rotated(p) for p in parts) or (
             cuda_native_shared_rotq_on() and all(cuda_native_rotated(p) for p in parts)
         ):
-            # Native W8A8 (``_rdna_shared`` / ``_cuda_native_shared``): one rotation + act quant per block
             count += 1
             continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
