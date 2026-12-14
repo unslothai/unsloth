@@ -198,6 +198,7 @@ _ROCM_ARCH = _Arch((False, _ROCM_DGRAD_TILE, True, False, True))
 
 
 def _fused_epilogue_arch(device) -> bool:
+    """True when the LoRA term may run in a Triton int8 GEMM epilogue on this device."""
     arch = _arch(device)
     return not arch.cublas or (_ROCM and _ROCM_FUSED_LORA)
 
