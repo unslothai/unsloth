@@ -312,7 +312,9 @@ def get_physical_gpu_count() -> Optional[int]:
         gpus = data.get(key)
         if isinstance(gpus, list):
             return len(gpus)
-    if any(key in data and _parse_numeric(data[key]) is not None for key in ("gpu", "gpu_id", "id")):
+    if any(
+        key in data and _parse_numeric(data[key]) is not None for key in ("gpu", "gpu_id", "id")
+    ):
         return 1
     return None
 
