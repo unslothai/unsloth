@@ -287,8 +287,19 @@ jobs:
                   echo "::error::unslothai/unsloth unreachable; cannot tell whether ${TAG_NAME} is the newest release"
                   exit 1
               fi
-              # "-" -> "~" so sort -V ranks a prerelease below its final, as SemVer does.
-              TOP="$(printf '%s\n' "$LS_OUT" | sed -e 's#.*refs/tags/##' -e 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')"
+              # SemVer precedence, same key as release-desktop.yml: sort -V puts v1.2.3-beta
+              # above v1.2.3 and beta10 above beta2.
+              TOP="$(printf '%s\n' "$LS_OUT" | sed 's#.*refs/tags/##' | python3 -c '
+          import re, sys
+          tag = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.][0-9A-Za-z.-]*))?$")
+          def key(t):
+              m = tag.fullmatch(t)
+              pre = m.group(4)
+              return tuple(map(int, m.groups()[:3])), (1,) if pre is None else (0, *(
+                  (0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")))
+          tags = [t for t in sys.stdin.read().split() if tag.fullmatch(t)]
+          print(max(tags, key = key) if tags else "")
+          ')"
               [ "$TOP" = "$TAG_NAME" ] && NEWEST=true
               echo "newest v* tag: ${TOP}"
           fi
@@ -416,8 +427,19 @@ jobs:
                   echo "::error::unslothai/unsloth unreachable; cannot tell whether ${TAG_NAME} is the newest release"
                   exit 1
               fi
-              # "-" -> "~" so sort -V ranks a prerelease below its final, as SemVer does.
-              TOP="$(printf '%s\n' "$LS_OUT" | sed -e 's#.*refs/tags/##' -e 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')"
+              # SemVer precedence, same key as release-desktop.yml: sort -V puts v1.2.3-beta
+              # above v1.2.3 and beta10 above beta2.
+              TOP="$(printf '%s\n' "$LS_OUT" | sed 's#.*refs/tags/##' | python3 -c '
+          import re, sys
+          tag = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.][0-9A-Za-z.-]*))?$")
+          def key(t):
+              m = tag.fullmatch(t)
+              pre = m.group(4)
+              return tuple(map(int, m.groups()[:3])), (1,) if pre is None else (0, *(
+                  (0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")))
+          tags = [t for t in sys.stdin.read().split() if tag.fullmatch(t)]
+          print(max(tags, key = key) if tags else "")
+          ')"
               [ "$TOP" = "$TAG_NAME" ] && NEWEST=true
               echo "newest v* tag: ${TOP}"
           fi
