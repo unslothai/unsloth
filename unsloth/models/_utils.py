@@ -6886,7 +6886,7 @@ _TORCH_DEFAULT_INIT_SCALE = 2.0**16
 
 
 def _unsloth_fp16_amp_init_scale(trainer):
-    """Start fp16 GradScaler below torch's 2**16 (LoRA on T4 can overflow); UNSLOTH_FP16_INIT_SCALE overrides, 0 disables."""
+    """Default fp16 start scale is 2**13, not torch's 2**16 (LoRA on T4 can overflow); UNSLOTH_FP16_INIT_SCALE overrides, 0 disables."""
     accelerator = getattr(trainer, "accelerator", None)
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_init_checked", False):
@@ -6905,7 +6905,7 @@ def _unsloth_fp16_amp_init_scale(trainer):
         )
         if isinstance(t, type)
     )
-    # Exact type only: subclasses (FSDP's ShardedGradScaler, Unsloth's tp / pp scalers) have their own setup.
+    # Exact type only: subclasses (e.g. FSDP's ShardedGradScaler) manage their own scaling.
     if type(scaler) not in scaler_types:
         return None
     if getattr(accelerator, "scaler_handler", None) is not None:
@@ -6919,8 +6919,6 @@ def _unsloth_fp16_amp_init_scale(trainer):
         return None
     try:
         from accelerate.utils import DistributedType
-
-        # DeepSpeed / FSDP / XLA own their loss scaling.
         if accelerator.distributed_type not in (DistributedType.NO, DistributedType.MULTI_GPU):
             return None
     except Exception:
