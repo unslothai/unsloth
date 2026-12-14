@@ -1403,7 +1403,7 @@ def _cuda_cpu_rung_applies() -> bool:
         return False
 
 
-# The sonames the upstream ROCm archive imports and does not ship (the same in ROCm 7.x and 10.x).
+# Not shipped by the upstream ROCm archive: the host supplies them, on 7.x and 10.x alike.
 _ROCM_RUNTIME_SONAMES: tuple[str, ...] = (
     "libamdhip64.so.7",
     "libhipblas.so.3",
