@@ -134,15 +134,36 @@ def test_offered_when_the_studio_chat_names_it():
         {"enabled_tools": None},
         {"enabled_tools": ["ask_user"], "ui_events": False},
         {"enabled_tools": ["ask_user"], "tools_on": False},
+        {"enabled_tools": ["ask_user"]},
+        {"enabled_tools": ["image_generation", "ask_user"]},
     ],
 )
 def test_not_offered_elsewhere(kwargs):
     assert not _offered(**kwargs)
 
 
+@pytest.mark.parametrize("hosted", [["image_generation"], ["web_fetch", "code_execution"]])
+def test_naming_it_keeps_a_hosted_only_request_with_the_provider(hosted):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _selects_only_provider_hosted_tools
+
+    def hosted_only(names):
+        payload = ChatCompletionRequest(
+            model = "gpt",
+            messages = [{"role": "user", "content": "hi"}],
+            enable_tools = True,
+            enabled_tools = names,
+        )
+        return _selects_only_provider_hosted_tools(payload, "openai", [])
+
+    assert hosted_only(hosted) is True
+    assert hosted_only(hosted + ["ask_user"]) is True
+    assert hosted_only(hosted + ["python", "ask_user"]) is False
+
+
 def test_not_offered_when_tools_are_disabled_for_the_server(monkeypatch):
     monkeypatch.setattr("state.tool_policy.get_tool_policy", lambda: False)
-    assert not _offered(enabled_tools = ["ask_user"])
+    assert not _offered(enabled_tools = ["web_search", "ask_user"])
 
 
 def test_guidance_mentions_it_only_when_offered():
@@ -323,7 +344,7 @@ def test_two_questions_in_a_row_withdraw_the_tool():
 
     def offered(messages):
         payload = ChatCompletionRequest(
-            model = "local-model", messages = messages, enabled_tools = ["ask_user"]
+            model = "local-model", messages = messages, enabled_tools = ["web_search", "ask_user"]
         )
         tools = asyncio.run(_select_request_tools(payload, tools_on = True, mcp_allowed = False))
         return "ask_user" in [tool["function"]["name"] for tool in tools]

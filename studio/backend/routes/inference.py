@@ -5127,6 +5127,9 @@ def _selects_only_provider_hosted_tools(
     if getattr(payload, "deep_research_armed", False):
         return False
     enabled = getattr(payload, "enabled_tools", None)
+    if isinstance(enabled, list):
+        # ask_user rides along with a selection and never picks the loop by itself.
+        enabled = [name for name in enabled if name != "ask_user"]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -7020,9 +7023,10 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [DEEP_RESEARCH_TOOL]
-    # Asked for by name, and only where the question card can be answered.
+    # Asked for by name, only where the question card can be answered, and never as the only tool.
     if (
-        ui_events
+        tools
+        and ui_events
         and payload.enabled_tools is not None
         and "ask_user" in payload.enabled_tools
         and (tools_on or getattr(payload, "deep_research_armed", None))

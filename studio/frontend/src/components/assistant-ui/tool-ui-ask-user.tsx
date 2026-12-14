@@ -9,6 +9,7 @@ import {
   askUserOptions,
   askUserShown,
   markAskUserLiteralReply,
+  takeAskUserLiteralReply,
 } from "@/features/chat";
 import { COMPOSER_INPUT_SELECTOR } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -104,6 +105,8 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
       requestAnimationFrame(() => {
         markAskUserLiteralReply();
         form.requestSubmit();
+        // A submit that never ran must not turn the next typed command into a reply.
+        takeAskUserLiteralReply();
       }),
     );
   };
