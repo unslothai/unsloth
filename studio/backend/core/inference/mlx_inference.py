@@ -6208,12 +6208,10 @@ class _VisionBatchRow:
         self.live = None
 
 
-def _scope_draft_context(draft, adapter_state, images):
+def _scope_draft_context(draft, prompt_cache_state):
+    # The prompt cache's own key: features serve only its hits, and its digest is not recomputed.
     if getattr(draft, "context_window", 0):
-        draft.context_scope = (
-            repr(adapter_state),
-            MLXInferenceBackend._vlm_image_digest(images) if images else None,
-        )
+        draft.context_scope = getattr(prompt_cache_state, "_key", None)
 
 
 def _vision_batch_reports_ids(engine, speculative):
@@ -6365,7 +6363,7 @@ class _VisionBatchSession:
         image_context = (
             backend._expanded_image_context() if plan.images and not plan.videos else None
         )
-        _scope_draft_context(self._speculative, self._adapter_state, plan.images)
+        _scope_draft_context(self._speculative, state)
         clip_files = ExitStack()
         try:
             if image_context:
@@ -10131,7 +10129,7 @@ class MLXInferenceBackend:
                     if draft is not None:
                         from unsloth_zoo.mlx.generate import SamplingParams
 
-                        _scope_draft_context(draft, _adapter_state, images)
+                        _scope_draft_context(draft, session)
                         draft.prepare(
                             vlm_kwargs["input_ids"][0].tolist(),
                             SamplingParams(

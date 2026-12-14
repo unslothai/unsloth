@@ -6329,20 +6329,22 @@ def test_a_drafters_kept_prompt_features_come_out_of_the_prompt_cache_budget():
         assert draft.context_bytes == 0
 
 
-def test_a_drafters_prompt_features_are_scoped_as_the_prompt_cache_keys_its_snapshots():
-    from PIL import Image
+def test_a_drafters_prompt_features_are_scoped_by_the_prompt_cache_key():
     from core.inference import mlx_inference
 
-    scopes, draft = [], SimpleNamespace(context_window = 2047)
-    for adapter, color in ((False, 0), (True, 0), (True, 0), (True, 255)):
-        mlx_inference._scope_draft_context(
-            draft, adapter, [Image.new("RGB", (4, 4), (color, 0, 0))]
-        )
-        scopes.append(draft.context_scope)
-    mlx_inference._scope_draft_context(draft, True, None)
-    assert (
-        len({scopes[0], scopes[1], scopes[3], draft.context_scope}) == 4 and scopes[1] == scopes[2]
+    draft, keeps_none = (
+        SimpleNamespace(context_window = 2047),
+        SimpleNamespace(context_window = 0),
     )
+    for state in (
+        mlx_inference.VLMBatchRowCache(None, "m|True|digest", None),
+        mlx_inference.VLMPromptCacheSession(None, "m|False", None, list),
+    ):
+        for target in (draft, keeps_none):
+            mlx_inference._scope_draft_context(target, state)
+        assert draft.context_scope == state._key and not hasattr(keeps_none, "context_scope")
+    mlx_inference._scope_draft_context(draft, None)
+    assert draft.context_scope is None
 
 
 def test_a_uniformly_quantized_text_load_goes_through_mlx_vlm_only_when_that_batches(monkeypatch):
