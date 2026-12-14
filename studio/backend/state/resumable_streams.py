@@ -28,6 +28,10 @@ _MAX_KEPT = 256
 # 404 and the turn reads as interrupted), and finished replies together at most _MAX_KEPT_BYTES.
 _MAX_BUFFER = 8 * 1024 * 1024
 _MAX_KEPT_BYTES = 128 * 1024 * 1024
+_EVICTED_FRAME = (
+    b'\n\ndata: {"error": {"message": "This reply got too far ahead of the connection to resume. '
+    b'Please retry."}}\n\n'
+)
 _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
@@ -214,8 +218,10 @@ def _drain(task: asyncio.Task) -> None:
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
     while True:
-        # Fell behind what is kept: end here, and the reattach at this offset gets a 404.
+        # Fell behind what is kept: say so, as a clean end after a tool round's finish_reason would
+        # read as a finished reply. The leading blank line ends any partial frame first.
         if offset < stream.base:
+            yield _EVICTED_FRAME
             return
         if offset < stream.end:
             chunk = bytes(stream.data[offset - stream.base :])
@@ -265,7 +271,7 @@ def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[Asyn
     """Also follows a reservation not yet producing, for a tab that lost the first response."""
     _sweep()
     stream = _STREAMS.get(stream_id)
-    if stream is None or stream.owner != owner or not stream.base <= offset <= stream.end:
+    if stream is None or stream.owner != owner or offset > stream.end:
         return None
     # Finished with nothing left: a 404 tells the tab the reply really ended there.
     if stream.done and offset == stream.end:

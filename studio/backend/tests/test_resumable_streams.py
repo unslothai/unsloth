@@ -457,8 +457,8 @@ def test_replay_memory_is_bounded_per_stream_and_across_kept_replies(monkeypatch
         stream = resumable_streams._STREAMS[sid]
         await stream.task
         kept = len(stream.data)
-        # Too far behind what is kept: a 404, so the tab shows the turn as interrupted.
-        lost = resumable_streams.resume(sid, OWNER, 0)
+        # Too far behind what is kept: an explicit error, never a clean end that could read as done.
+        lost = b"".join([chunk async for chunk in resumable_streams.resume(sid, OWNER, 0)])
         tail = resumable_streams.resume(sid, OWNER, stream.end - 10)
         rest = b"".join([chunk async for chunk in tail])
 
@@ -472,7 +472,7 @@ def test_replay_memory_is_bounded_per_stream_and_across_kept_replies(monkeypatch
 
     kept, end, lost, rest, older_kept, later = asyncio.run(run())
     assert kept <= 64 and end == 200
-    assert lost is None and rest == b"x" * 10
+    assert lost == resumable_streams._EVICTED_FRAME and b'"error"' in lost and rest == b"x" * 10
     assert not older_kept and later in resumable_streams._STREAMS
 
 
@@ -611,3 +611,20 @@ def test_a_stopped_producer_does_not_keep_its_generators_locals_alive():
 
     ref, kept = asyncio.run(run())
     assert kept and ref() is None
+
+
+def test_a_live_reader_left_behind_gets_an_error_not_a_clean_end(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_BUFFER", 64)
+
+    async def run():
+        sid = _id("w")
+        assert resumable_streams.reserve(sid, OWNER)
+        follower = _attach(sid, _reply(["x" * 40] * 6, []))
+        first = await follower.__anext__()
+        # The producer runs on while this reader stalls, past what the buffer keeps.
+        await resumable_streams._STREAMS[sid].task
+        rest = b"".join([chunk async for chunk in follower])
+        return first, rest
+
+    first, rest = asyncio.run(run())
+    assert first == b"x" * 40 and rest == resumable_streams._EVICTED_FRAME

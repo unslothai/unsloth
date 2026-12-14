@@ -370,6 +370,16 @@ test("a cut after a tool round's finish_reason still reattaches for the rest of 
   assert.deepEqual(deletes, []);
 });
 
+test("a reattach the server can no longer replay fails the turn and stops it, even after a tool round", async () => {
+  const toolRound = 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+  const evicted =
+    '\n\ndata: {"error": {"message": "This reply got too far ahead of the connection to resume. Please retry."}}\n\n';
+  nextResponse = (url) => (url.includes("/resume/") ? sse(evicted) : sse(FIRST + toolRound));
+  deletes.length = 0;
+  await assert.rejects(drainResumable(), /too far ahead/);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 test("a reply that ends on finish_reason without [DONE] completes once the server has nothing more", async () => {
   const last = 'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}\n\n';
   nextResponse = (url) =>
