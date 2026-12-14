@@ -7548,6 +7548,7 @@ class DiffusionBackend:
         lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
         require_cached_text_encoder: Optional[str] = None,
+        planned_te_bf16_auto: bool = False,
     ) -> dict[str, Any]:
         """Validate, then run the (slow) load on a daemon thread. Returns at once.
 
@@ -7702,6 +7703,7 @@ class DiffusionBackend:
                 speed_mode = speed_mode,
                 text_encoder_quant = text_encoder_quant,
                 require_cached_text_encoder = require_cached_text_encoder,
+                planned_te_bf16_auto = planned_te_bf16_auto,
                 transformer_quant = transformer_quant,
                 transformer_quant_fast_accum = transformer_quant_fast_accum,
                 transformer_prequant_path = transformer_prequant_path,
@@ -8049,6 +8051,8 @@ class DiffusionBackend:
                 if checkpoint_base:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
+            # The plan already priced the dense encoder. Never repeat its online probes offline.
+            planned_bf16 = kwargs.pop("planned_te_bf16_auto", False) and local_files_only
             required_te = kwargs.pop("require_cached_text_encoder", None)
             if required_te:
                 from .diffusion_te_prequant import require_cached_te_pick
@@ -8059,13 +8063,18 @@ class DiffusionBackend:
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
-                kwargs["_te_bf16_auto"] = te_bf16_auto_can_fetch(
-                    local_files_only
-                ) and self._h3_image_te_bf16_auto(
-                    fam,
-                    kwargs.get("transformer_quant"),
-                    kwargs.get("gpu_ordinal"),
-                    kwargs.get("text_encoder_quant"),
+                kwargs["_te_bf16_auto"] = (
+                    planned_bf16
+                    and te_bf16_auto_enabled()
+                    and te_quant_is_auto(kwargs.get("text_encoder_quant"))
+                ) or (
+                    te_bf16_auto_can_fetch(local_files_only)
+                    and self._h3_image_te_bf16_auto(
+                        fam,
+                        kwargs.get("transformer_quant"),
+                        kwargs.get("gpu_ordinal"),
+                        kwargs.get("text_encoder_quant"),
+                    )
                 )
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 self.load_pipeline(**kwargs)
@@ -8130,7 +8139,7 @@ class DiffusionBackend:
                 )
             # Decided before the dense encoder shards are skipped, so the skip matches the bf16 pick.
             te_bf16_auto = (
-                te_bf16_auto_can_fetch(local_files_only)
+                (planned_bf16 or te_bf16_auto_can_fetch(local_files_only))
                 and not (
                     component_overrides is not None and component_overrides.text_encoder_components
                 )
@@ -8140,7 +8149,7 @@ class DiffusionBackend:
                     getattr(fam, "te_quant_auto", None),
                     kind,
                 )
-                and self._te_bf16_auto_room(fam, base, kind, kwargs)
+                and (planned_bf16 or self._te_bf16_auto_room(fam, base, kind, kwargs))
             )
             kwargs["_te_bf16_auto"] = te_bf16_auto
             # Skip the dense shards the pre-cast encoder replaces, using the same resolver as the injection; kwargs keep the raw request.
@@ -10505,6 +10514,7 @@ class DiffusionBackend:
             "total_bytes": sum(entry["bytes"] for entry in entries),
             "required_bytes": int(required_total),
             "checkpoint_bytes": checkpoint_bytes,
+            "planned_te_bf16_auto": bool(te_bf16_auto),
             "reused_text_encoder": "fp8" if reused_encoders else None,
             "incompatible_reason": incompatible,
             "incompatible_code": incompatible_code,

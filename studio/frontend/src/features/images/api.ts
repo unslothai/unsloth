@@ -217,6 +217,7 @@ export interface DiffusionLoadRequest {
   local_files_only?: boolean;
   /** Only on load, after confirming the selected local or staged encoder. */
   require_cached_text_encoder?: "fp8" | "int8" | null;
+  planned_te_bf16_auto?: boolean;
   // Advanced (load-time) tuning. All optional; omit for the backend's auto defaults.
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
@@ -563,6 +564,7 @@ export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<Di
 export interface DiffusionDownloadPlan {
   /** Auto reused the installed encoder instead of downloading the preferred one. */
   reused_text_encoder?: "fp8" | null;
+  planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
   entries: {
     repo_id: string;

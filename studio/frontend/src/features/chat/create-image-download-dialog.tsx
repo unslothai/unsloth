@@ -90,6 +90,7 @@ async function loadPick(
         hf_token: hfApiToken(getHfToken()),
         // The approved plan has finished. Missing files now require a fresh choice.
         local_files_only: true,
+        planned_te_bf16_auto: plan.planned_te_bf16_auto,
         ...(encoder && {
           text_encoder_quant: encoder,
           require_cached_text_encoder: encoder,

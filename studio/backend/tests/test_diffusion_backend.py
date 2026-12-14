@@ -15601,3 +15601,40 @@ def test_load_keeps_the_lora_fuse_choice_and_reports_its_origin(
     assert backend._state.lora_fuse == expected_state
     entry = backend.status()["resolved"]["lora_fuse"]
     assert (entry["origin"], entry["value"]) == (origin, value)
+
+
+@pytest.mark.parametrize(
+    "planned, precision, expected",
+    [(True, None, True), (True, "auto", True), (False, None, False), (True, "int8", False)],
+)
+def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(monkeypatch, planned, precision, expected):
+    base = "unsloth/Qwen-Image-2.1"
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._load_token = 7
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a: pytest.fail("unplanned probe"))
+    seen = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kwargs: seen.update(kwargs))
+    backend._run_load(
+        _load_token = 7, repo_id = base, model_kind = "pipeline", local_files_only = True,
+        text_encoder_quant = precision, planned_te_bf16_auto = planned,
+    )
+    assert seen["local_files_only"] is True
+    assert seen["_te_bf16_auto"] is expected
+    assert "planned_te_bf16_auto" not in seen
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypatch, room):
+    from models.inference import DiffusionDownloadPlanResponse
+
+    base = "unsloth/Qwen-Image-2.1"
+    _fake_hf_api(monkeypatch, {base: _FLUX_BASE_SIBLINGS})
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a, **kw: room)
+    monkeypatch.setattr(backend, "_te_prequant_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    plan = backend.download_plan(base, model_kind = "pipeline", memory_verdict = False)
+    assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room

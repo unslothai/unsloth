@@ -5286,6 +5286,9 @@ class DiffusionLoadRequest(BaseModel):
         description = "Load only local or cached model files. Stop if a required file is missing "
         "instead of downloading it. Applies to this image load only.",
     )
+    planned_te_bf16_auto: bool = Field(
+        False, description = "Replay the download plan's automatic BF16 encoder on this cache-only load."
+    )
     require_cached_text_encoder: Optional[Literal["fp8", "int8"]] = Field(
         None,
         description = "Require the selected Qwen-Image-2.1 text encoder to be cached. "
@@ -6745,6 +6748,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     checkpoint_bytes: int = Field(
         0, description = "Declared size of the selected checkpoint within required_bytes"
+    )
+    planned_te_bf16_auto: bool = Field(
+        False, description = "Auto selected the dense BF16 text encoder for this pipeline."
     )
     reused_text_encoder: Optional[Literal["fp8"]] = Field(
         None, description = "Cached text encoder reused by Auto in place of a new download."

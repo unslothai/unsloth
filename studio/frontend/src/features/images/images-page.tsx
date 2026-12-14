@@ -1754,6 +1754,7 @@ type LoadAdvanced = Pick<
   | "transformer_quant"
   | "text_encoder_quant"
   | "require_cached_text_encoder"
+  | "planned_te_bf16_auto"
   | "local_files_only"
   | "attention_backend"
   | "int8_attention"
@@ -4375,6 +4376,7 @@ export function ImagesPage({
             : undefined,
           text_encoder_quant: advanced.text_encoder_quant,
           require_cached_text_encoder: advanced.require_cached_text_encoder,
+          planned_te_bf16_auto: advanced.planned_te_bf16_auto,
           local_files_only: advanced.local_files_only,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
@@ -4826,6 +4828,9 @@ export function ImagesPage({
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
             && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
+          if (plan.planned_te_bf16_auto && !plan.plan_failed && !pinnedPipeline) {
+            advanced = { ...advanced, planned_te_bf16_auto: true, local_files_only: true };
+          }
           if (canUpgrade || hasCompanions || (reloadSnapshot && entries.length > 0)) {
             pickToast.dismiss(pickToastId);
             pickToastId = undefined;

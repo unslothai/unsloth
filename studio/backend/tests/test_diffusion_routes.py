@@ -3971,3 +3971,17 @@ def test_a_stale_encoder_choice_cannot_evict_chat(client, monkeypatch):
     assert response.status_code == 409
     assert "Review the download options" in response.json()["detail"]
     assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+@pytest.mark.parametrize("cache_only", [True, False])
+def test_only_a_cache_only_pipeline_replays_the_planned_bf16_encoder(client, cache_only):
+    backend = diffusion_module.get_diffusion_backend()
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1",
+        local_files_only = cache_only,
+        planned_te_bf16_auto = True,
+    )
+    assert response.status_code == 200, response.text
+    assert backend.last_load_kwargs.get("planned_te_bf16_auto", False) is cache_only
+    assert backend.last_load_kwargs["local_files_only"] is cache_only

@@ -56233,10 +56233,20 @@ async def load_diffusion_model_gated(
             prior_state = loaded_state_of(engine)
             # Kicks the slow load onto a background thread and returns at once (the client polls images/load-progress).
             prior_load = media_load_ids.admitting("diffusion", engine, request.load_token)
+            replay_bf16 = (
+                user_initiated
+                and request.local_files_only
+                and request.planned_te_bf16_auto
+                and activated == ENGINE_DIFFUSERS
+                and kind == "pipeline"
+                and not required_te
+                and not request.supplied_text_encoder_files()
+            )
             started = engine.begin_load(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
                 local_files_only = not allow_network,
+                **({"planned_te_bf16_auto": True} if replay_bf16 else {}),
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,
