@@ -90,7 +90,7 @@ def _gate_ifs(tree):
 
 
 def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
-    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
+    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     gates = list(_gate_ifs(tree))
     assert len(gates) == 2
@@ -111,7 +111,7 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
 
 
 def test_fastmodel_delegation_keeps_the_fp8_request():
-    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
+    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     flm = next(
         n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "FastLanguageModel"
