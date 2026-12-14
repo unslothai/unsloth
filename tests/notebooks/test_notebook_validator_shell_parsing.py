@@ -5753,8 +5753,47 @@ def test_torchao_floor_reads_an_interpolated_literal():
     multi_direct_ref = "\n".join(
         [
             '!pip install "torchao>=0.16.0"',
-            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl torchao==0.10.0"',
+            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl '
+            'torchao==0.10.0"',
             '!pip install --no-deps "{req}"',
         ]
     )
     assert nv.rule_inst_003_peft_torchao(multi_direct_ref, colab, "nb.ipynb", 0) != []
+
+    # Local named direct reference with a false marker preserves the proven floor.
+    local_direct_ref = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "torchao @ ./torchao-0.10.0-py3-none-any.whl ; python_version < \'3.10\'"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(local_direct_ref, colab, "nb.ipynb", 0) == []
+
+    # Bare archive path containing '@' is still recognized as an archive install.
+    at_path_ref = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "/tmp/dir@1/torchao-0.10.0-py3-none-any.whl"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(at_path_ref, colab, "nb.ipynb", 0) != []
+
+    # %%script env FOO=bar bash executes as a shell cell.
+    env_script_cell = "%%script env FOO=bar bash\npip install torchao==0.10.0\n"
+    assert nv.rule_inst_003_peft_torchao(env_script_cell, colab, "nb.ipynb", 0) != []
+
+    # A binding overwritten inside a `with` block invalidates the earlier literal truth value.
+    with_override_cell = "\n".join(
+        [
+            "legacy = False",
+            "with context():",
+            "    legacy = True",
+            "if legacy:",
+            "    !pip install torchao==0.10.0",
+            "else:",
+            "    !pip install torchao>=0.16.0",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(with_override_cell, colab, "nb.ipynb", 0) != []

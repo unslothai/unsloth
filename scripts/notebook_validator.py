@@ -2361,8 +2361,12 @@ def _is_non_shell_magic(line: str) -> bool:
         return True
     if name == "script":
         tokens = [tok for tok in magic.group(2).split() if not tok.startswith("-")]
-        if tokens and tokens[0].rsplit("/", 1)[-1] == "env":
-            tokens = tokens[1:]
+        while tokens:
+            head = tokens[0]
+            if head.rsplit("/", 1)[-1] == "env" or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head):
+                tokens = tokens[1:]
+            else:
+                break
         exe = tokens[0].rsplit("/", 1)[-1].lower() if tokens else ""
         return exe not in _SHELL_CELL_MAGICS
     return False
@@ -2431,14 +2435,20 @@ def _constant_truthiness(node) -> bool | None:
     return None
 
 
+@functools.lru_cache(maxsize = 64)
+def _install_tree(install_cell: str):
+    return _parse_python_stream(_python_stream(install_cell))
+
+
 def _dead_code_lines(install_cell: str) -> set[int]:
-    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse, `while False:` body).
+    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse,
+    `while False:` body).
 
     A name bound to a literal earlier in the same block (`upgrade = False`, then
     `if upgrade:`) is as settled as the literal itself, so it marks the same lines dead.
     The sanitized parse keeps this working when a later non-Python cell would otherwise
     fail the whole-stream parse."""
-    tree = _parse_python_stream(_python_stream(install_cell))
+    tree = _install_tree(install_cell)
     if tree is None:
         return set()
     dead: set[int] = set()
@@ -2565,6 +2575,10 @@ def _dead_code_lines(install_cell: str) -> set[int]:
         if isinstance(stmt, ast.ClassDef):
             visit_block(stmt.body, dict(env))
             return
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                env.pop(alias.asname or alias.name.split(".", 1)[0], None)
+            return
         for child in ast.iter_child_nodes(stmt):
             if isinstance(child, ast.stmt):
                 visit_stmt(child, dict(env))
@@ -2572,6 +2586,7 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 visit_block(child.body, dict(env))
             elif type(child).__name__ == "match_case":
                 visit_block(child.body, dict(env))
+        invalidate(stmt, env)
 
     visit_block(tree.body, {})
     return dead
@@ -2582,7 +2597,7 @@ def _string_literal_lines(install_cell: str) -> set[int]:
 
     The sanitized parse blanks only the lines it cannot read, so a later non-Python
     cell keeps the spans of readable Python cells instead of dropping the whole set."""
-    tree = _parse_python_stream(_python_stream(install_cell))
+    tree = _install_tree(install_cell)
     if tree is None:
         return set()
     covered: set[int] = set()
@@ -2639,8 +2654,7 @@ def _execution_order_by_line(
     calls are dead or absent never runs its installs at all. Unparseable cells keep
     source order.
     """
-    python = _python_stream(install_cell)
-    tree = _parse_python_stream(python)
+    tree = _install_tree(install_cell)
     if tree is None:
         return {line: [(line,)] for line in lines}
     dead_lines = _dead_code_lines(install_cell)
@@ -2683,12 +2697,13 @@ def _execution_order_by_line(
         path = (line,)
         paths_by_name.setdefault(name, []).append(path)
         work.append((name, path, (name,)))
+    sites_by_id = {id(node): call_sites(node.body) for node in functions}
     index = 0
     while index < len(work) and index < 500:
         name, path, chain = work[index]
         index += 1
         for node in by_name.get(name, []):
-            for callee, line in call_sites(node.body):
+            for callee, line in sites_by_id[id(node)]:
                 if callee in chain or callee in ambiguous:
                     continue
                 next_path = path + (line,)
@@ -2721,7 +2736,7 @@ def _guard_data(install_cell: str) -> tuple[dict[int, frozenset], set[int]]:
 
     The ids are only meaningful against this parse's nodes, so a caller comparing
     guards against If suites must take both halves from here."""
-    tree = _parse_python_stream(_python_stream(install_cell))
+    tree = _install_tree(install_cell)
     if tree is None:
         return {}, set()
     if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
@@ -2777,11 +2792,6 @@ def _guard_data(install_cell: str) -> tuple[dict[int, frozenset], set[int]]:
     for stmt in tree.body:
         visit(stmt, frozenset())
     return guards_by_line, if_ids
-
-
-def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
-    """Branch guards enclosing each line, as (node id, branch) pairs like the binding scan."""
-    return _guard_data(install_cell)[0]
 
 
 def _install_cell_lower_bound(
@@ -3717,15 +3727,9 @@ def _interpolated_literals(
         pieces = head.split()
         if not pieces:
             return None
-        if "@" in head and "://" not in head.partition("@")[0]:
-            left, _, right = head.partition("@")
-            left = left.strip()
-            right = right.strip()
-            if (
-                re.fullmatch(r"[A-Za-z0-9._-]+(?:\s*\[[^\]]*\])?", left)
-                and len(right.split()) == 1
-                and _archive_requirement(literal) is not None
-            ):
+        left, sep, right = head.partition("@")
+        if sep and _PEP508_NAME_RE.fullmatch(left.strip()):
+            if len(right.strip().split()) == 1 and _archive_requirement(literal) is not None:
                 continue
             return None
         # Whitespace inside one requirement (`>=0.16.0, <0.18.0`) is fine; a second package
@@ -3748,6 +3752,8 @@ def _compatible_release_ceiling(version: str) -> str | None:
     return ".".join(head)
 
 
+_PEP508_NAME_RE = re.compile(r"[A-Za-z0-9._-]+(?:\s*\[[^\]]*\])?")
+
 # pip accepts archive URLs/paths; PEP 427 puts the version in the filename's second field.
 _ARCHIVE_RE = re.compile(
     r"(?P<name>[A-Za-z0-9._-]+?)-(?P<version>\d[^-]*?)(?:-.*)?\.(?:whl|tar\.gz|zip)$",
@@ -3761,8 +3767,8 @@ def _archive_requirement(argument: str) -> tuple[str, str | None] | None:
     The version is None when the target is named but its archive does not encode one, as in
     `torchcodec @ https://.../v0.13.0.zip`: the package is replaced, by something this cannot name."""
     named, sep, reference = argument.partition("@")
-    if sep and "://" in reference:
-        # Strip a PEP 508 marker from a delimited URL; `;` is legal in a bare path.
+    if sep and _PEP508_NAME_RE.fullmatch(named.strip()):
+        # Strip a PEP 508 marker from a named direct ref; `;` is legal in a bare path.
         reference = reference.split(";", 1)[0]
         argument = reference.strip()
         named = named.strip().split("[", 1)[0].replace("_", "-").lower()
