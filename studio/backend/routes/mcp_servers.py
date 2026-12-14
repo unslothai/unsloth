@@ -33,6 +33,7 @@ from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    McpAccessRefused,
     StdioStderr,
     cache_tools,
     call_tool_structured_sync,
@@ -50,6 +51,7 @@ from core.inference.mcp_client import (
     oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
+    probe_refusal,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
@@ -240,6 +242,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
+        probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -270,6 +273,13 @@ def _require_managed_access(
     require_ui_session_for_local_commands(via_api_key or no_credential)
     if executes and not stdio_mcp_enabled():
         raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
+
+
+def _require_blender_access(via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = blender.hosted.configured()
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and not blender.hosted.authorized():
+        raise HTTPException(status_code = 403, detail = blender.unavailable_reason())
 
 
 @router.get("/builtins", response_model = list[McpBuiltinResponse])
@@ -309,14 +319,20 @@ async def test_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_blender_access(via_api_key, no_credential, executes = True)
     row = _builtin_row()
-    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
-    if not (config.get("consent") or payload.consent):
+    config = blender.config_for(row)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before testing Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    settings = (
+        blender.settings_for(row)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
     on_tools = None
     saved = bool(row) and blender.settings_for(row) == settings
     if saved:
@@ -339,15 +355,25 @@ async def setup_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_blender_access(via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row()
-    config = json.loads(old.get("builtin_config_json") or "{}") if old else {}
-    if payload.is_enabled and not (config.get("consent") or payload.consent):
+    config = blender.config_for(old)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if payload.is_enabled and not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before enabling Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
-    config = {**settings.model_dump(), "consent": bool(config.get("consent") or payload.consent)}
+    settings = (
+        blender.settings_for(old)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
+    config = {
+        **settings.model_dump(),
+        "hosted": hosted,
+        "consent": bool(consented or payload.consent),
+    }
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -369,8 +395,8 @@ async def setup_blender(
         result = await blender.probe(
             settings, check_bridge = False, on_tools = lambda tools: cache_tools(server_id, tools)
         )
-        if not result.ok:
-            raise HTTPException(status_code = 400, detail = result.error)
+        if not result.ok or (hosted and not result.blender_ready):
+            raise HTTPException(status_code = 400, detail = result.error or result.blender_error)
         mcp_servers_db.update_server(server_id, {"is_enabled": True})
     return blender.catalog_item(mcp_servers_db.get_server(server_id))
 
@@ -380,8 +406,16 @@ def _editor_or_404(builtin_id: str) -> None:
         raise HTTPException(status_code = 404, detail = "Unknown managed MCP integration")
 
 
-def _consented(row) -> bool:
-    return bool(json.loads(row.get("builtin_config_json") or "{}").get("consent")) if row else False
+def _consented(row, *, hosted: bool) -> bool:
+    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
+    return bool(config.get("hosted")) == hosted and bool(config.get("consent"))
+
+
+def _require_editor_access(builtin_id, via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = editors.hosted(builtin_id)
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and (reason := editors.unavailable_reason(builtin_id)):
+        raise HTTPException(status_code = 403, detail = reason)
 
 
 # {editor}, not {builtin_id}: these are owner-only integration slots, not per-account objects.
@@ -396,10 +430,10 @@ async def test_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = True)
     row = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    if not (_consented(row) or payload.consent):
+    if not (_consented(row, hosted = editors.hosted(builtin_id)) or payload.consent):
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before testing {name} MCP."
         )
@@ -441,16 +475,17 @@ async def setup_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    consent = _consented(old) or payload.consent
+    hosted = editors.hosted(builtin_id)
+    consent = _consented(old, hosted = hosted) or payload.consent
     if payload.is_enabled and not consent:
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before enabling {name} MCP."
         )
     settings = editors.normalize(builtin_id, payload)
-    config = json.dumps({**settings.model_dump(), "consent": bool(consent)})
+    config = json.dumps({**settings.model_dump(), "hosted": hosted, "consent": bool(consent)})
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -800,7 +835,7 @@ async def refresh_mcp_server_tools(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth)
+            record_probe_failure(server_id, use_oauth, exc)
         detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
         return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
@@ -974,6 +1009,7 @@ async def _warm_tool_cache(server: dict) -> None:
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
             url = server["url"]
+            error = None
             try:
                 tools = await list_tools_async(
                     url = url,
@@ -982,15 +1018,19 @@ async def _warm_tool_cache(server: dict) -> None:
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
-            except Exception:  # noqa: BLE001 - a probe failure reads as "nothing declared"
-                tools = None
+            except Exception as exc:  # noqa: BLE001
+                tools, error = None, exc
             # A row edited mid-probe: the old endpoint's answer must neither authorize a read nor be cached.
             if not _row_still_matches(server_id, server):
                 tools = None
             elif tools is None:
-                record_probe_failure(server_id, use_oauth)
+                record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+
+
+def _refusal_or(message: str, error: Exception) -> str:
+    return str(error) if isinstance(error, McpAccessRefused) else message
 
 
 def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict:
@@ -1041,7 +1081,7 @@ async def read_mcp_ui_resource(
         raise log_and_http_error(
             exc,
             502,
-            "Could not load this MCP app's interface.",
+            _refusal_or("Could not load this MCP app's interface.", exc),
             event = "mcp_servers.ui_resource_failed",
             log = logger,
         )
@@ -1063,10 +1103,10 @@ async def call_mcp_ui_tool(
         is_potentially_unsafe_tool_call,
         mcp_tool_definition,
     )
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
     server = _ui_server_or_404(server_id, via_api_key)
     await _ui_project_gate(server_id, payload.session_id)
     tool_name = (payload.tool_name or "").strip()
@@ -1105,7 +1145,7 @@ async def call_mcp_ui_tool(
         raise log_and_http_error(
             exc,
             502,
-            "The MCP app's tool call failed.",
+            _refusal_or("The MCP app's tool call failed.", exc),
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )

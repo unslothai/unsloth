@@ -30,6 +30,7 @@ export type LoraBasePrecision =
   | "default"
   | "fp8"
   | "fp8_block"
+  | "fp8_block_experts"
   | "fp8_lora"
   | "nvfp4"
   | "mxfp4";
@@ -38,6 +39,7 @@ export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
   "fp8_lora",
   "fp8",
   "fp8_block",
+  "fp8_block_experts",
   "nvfp4",
   "mxfp4",
 ];

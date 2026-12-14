@@ -6542,16 +6542,43 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     return restored
 
 
+def patch_trainer_max_steps_none():
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original_init = Trainer.__init__
+    if getattr(original_init, "_unsloth_max_steps_none", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        training_args = (
+            kwargs.get("args") if "args" in kwargs else (args[1] if len(args) > 1 else None)
+        )
+        if training_args is not None and getattr(training_args, "max_steps", -1) is None:
+            training_args.max_steps = -1
+        return original_init(self, *args, **kwargs)
+
+    __init__._unsloth_max_steps_none = True
+    Trainer.__init__ = __init__
+
+
 def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return
     try:
-        from transformers import core_model_loading
         from transformers.trainer import Trainer
     except Exception:
         return
-    if not hasattr(core_model_loading, "revert_weight_conversion"):
-        return
+    try:
+        from transformers import core_model_loading
+    except ImportError:
+        core_model_loading = None
+    can_convert = hasattr(core_model_loading, "revert_weight_conversion")
     load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
     load_best_model = getattr(Trainer, "_load_best_model", None)
     if load_from_checkpoint is None or getattr(
@@ -6572,7 +6599,38 @@ def patch_trainer_resume_converted_weights():
         return model
 
     def _run(trainer, original, checkpoint_dir, model, call):
-        target = _plain_model(trainer, model) if checkpoint_dir else None
+        # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
+        peft = trainer.model if model is None else model
+        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and hasattr(
+            peft, "_unsloth_full_finetuning"
+        ):
+            import torch
+            bf16 = {
+                key.split(".lora_", 1)[1].split(".")[1]
+                for key, p in peft.named_parameters()
+                if p.requires_grad
+                and p.dtype == torch.bfloat16
+                and ".lora_" in key
+                and "." in key.split(".lora_", 1)[1]
+            }
+            if bf16:
+                original_load = peft.load_adapter
+                previous = vars(peft).get("load_adapter")
+
+                def load_adapter(model_id, adapter_name, *args, **kwargs):
+                    if adapter_name in bf16:
+                        kwargs.setdefault("autocast_adapter_dtype", False)
+                    return original_load(model_id, adapter_name, *args, **kwargs)
+
+                peft.load_adapter = load_adapter
+                try:
+                    return call()
+                finally:
+                    if previous is None:
+                        del peft.load_adapter
+                    else:
+                        peft.load_adapter = previous
+        target = _plain_model(trainer, model) if can_convert and checkpoint_dir else None
         restored = []
         if target is not None and os.path.isdir(checkpoint_dir):
             try:
@@ -10473,38 +10531,72 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _torchaudio_build_matches_torch():
+    try:
+        torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
+            "torch"
+        )
+        torch_version = str(torch_version)
+        audio_version = importlib_version("torchaudio")
+        if torch_version == audio_version:
+            return True
+        torch_v, audio_v = TrueVersion(torch_version), TrueVersion(audio_version)
+        # torchaudio stopped at 2.11 and from there builds on torch's stable ABI (torch>=2.11).
+        return (
+            torch_v.local is not None
+            and torch_v.local == audio_v.local
+            and audio_v.release[:2] >= (2, 11)
+            and torch_v.release >= audio_v.release
+            and not torch_v.is_prerelease
+        )
+    except Exception:
+        return False
+
+
+def _transformers_imports_torchaudio_at_import():
+    """transformers 5.14 to 5.24 import torchaudio at audio_utils module level, which `import unsloth_zoo` reaches."""
+    try:
+        import ast
+
+        transformers = sys.modules.get("transformers")
+        if transformers is not None:
+            roots = list(transformers.__path__)
+        else:
+            spec = importlib.util.find_spec("transformers")
+            if spec is None:
+                return False
+            roots = list(spec.submodule_search_locations or ())
+        tree = ast.parse(Path(roots[0], "audio_utils.py").read_text(encoding = "utf-8"))
+    except Exception:
+        return True
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Import) and any(
+            alias.name.split(".")[0] == "torchaudio" for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "torchaudio":
+            return True
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    `torchaudio._extension.utils._check_cuda_version` compares the CUDA
-    version torchaudio was BUILT against with torch's, and raises on any
-    difference:
+    Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-        RuntimeError: Detected that PyTorch and TorchAudio were compiled with
-        different CUDA versions.
-
-    That check runs at extension init, so it takes down the whole import --
-    including for callers that only ever wanted CPU-side audio I/O, and
-    including callers that never asked for torchaudio at all and merely
-    imported something that does. Measured on a Kaggle 2xT4 session running
-    `Kaggle-Muse_Glimmer_(30B)-GRPO`, a text model: it died at cell 4 on this,
-    having never reached anything to do with audio.
-
-    Same shape as `disable_torchcodec_if_broken` and for the same reason: the
-    package is present, `find_spec` says so, and the failure is at native
-    init rather than at resolution, so downstream `except ImportError`
-    handlers never get their chance. Seating the sentinel gives them one.
-
-    What this deliberately does NOT do is patch out `_check_cuda_version`.
-    The check is right -- torchaudio's CUDA ops really are unusable against a
-    different runtime -- and silencing it in place would leave those ops
-    reachable and wrong. Making the package absent is the honest version of
-    the same repair, and it is loud: the warning names both versions and the
-    wheel that would fix it.
+    A matched pair is skipped unless transformers imports torchaudio anyway; Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchaudio") is None:
+            return
+        if _torchaudio_build_matches_torch() and not _transformers_imports_torchaudio_at_import():
             return
         import torchaudio  # noqa: F401
     except ImportError:
@@ -14233,16 +14325,96 @@ def _is_rocm_torch(torch) -> bool:
     )
 
 
+def _int_mm_tn_parity(out_dtype, device) -> bool:
+    import torch
+
+    gen = torch.Generator().manual_seed(0)
+    cases = (
+        (37, 256, 136, False, 0),
+        (128, 512, 64, False, 0),
+        (64, 256, 72, True, 0),
+        (96, 4096, 136, False, 8),
+    )
+    for m, k, n, a_col, offset in cases:
+        a = torch.randint(-128, 128, (m, k), dtype = torch.int8, generator = gen, device = "cpu")
+        w = torch.randint(-128, 128, (n + offset, k), dtype = torch.int8, generator = gen, device = "cpu")
+        if offset:
+            a[0].fill_(127)
+            a[0, 0] = 126
+            w[offset].fill_(127)  # one odd output past 2 ** 24 (66064257): an fp32 GEMM rounds it
+        ref = a.to(torch.int64) @ w[offset:].to(torch.int64).t()
+        a_dev = a.t().contiguous().to(device).t() if a_col else a.to(device)
+        got = out_dtype(torch.ops.aten.mm.default, torch.int32, a_dev, w.to(device)[offset:].t())
+        if not torch.equal(got.cpu().to(torch.int64), ref):
+            return False
+    return True
+
+
 def _make_safe_int_mm(mod, original):
-    """A FULL copy of torchao 0.17.0's body, not a wrapper: its very first statement IS the probe."""
     import torch
 
     out_dtype = mod.out_dtype
     dynamo_is_compiling = mod.dynamo_is_compiling
-    # ROCm (hipBLASLt) keeps torchao's row-major copy; the TN layout below is only checked on cuBLASLt.
-    keep_transposed = os.environ.get(
-        _TORCHAO_INT_MM_TRANSPOSED_ENV, "1"
-    ).strip() != "0" and not _is_rocm_torch(torch)
+    keep_transposed = os.environ.get(_TORCHAO_INT_MM_TRANSPOSED_ENV, "1").strip() != "0"
+    # ROCm takes the TN layout only on RDNA3/3.5/4, where Studio's native int8 GEMMs already run TN
+    rocm = _is_rocm_torch(torch)
+    rocm_tn: dict = {}
+    rocm_tn_bad: set = set()
+    rdna_archs = (
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+    )
+    import threading
+
+    rocm_lock = threading.Lock()
+
+    def is_oom(exc) -> bool:
+        text = str(exc)
+        return (
+            isinstance(exc, torch.cuda.OutOfMemoryError)
+            or "out of memory" in text
+            or "ALLOC_FAILED" in text
+        )
+
+    def rocm_tn_ok(device) -> bool:
+        try:
+            with torch.cuda.device(device):
+                if torch.cuda.is_current_stream_capturing():
+                    return False
+        except Exception:
+            return False
+        key = (device.type, device.index)
+        ok = rocm_tn.get(key)
+        if ok is not None:
+            return ok
+        if getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)():
+            return False  # a tracing / dispatch mode would fail the check: copy now, check on an eager call
+        with rocm_lock:
+            ok = rocm_tn.get(key)
+            if ok is not None:
+                return ok
+            try:
+                props = torch.cuda.get_device_properties(device)
+                arch = ""
+                for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+                    arch = str(getattr(props, attr, "") or "").split(":")[0].strip().lower()
+                    if arch:
+                        break
+                ok = arch in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
+            except Exception as exc:
+                if is_oom(exc):
+                    return False  # OOM says nothing about the layout: check again later
+                ok = False
+            rocm_tn[key] = ok
+        return ok
 
     @functools.wraps(original)
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
@@ -14268,16 +14440,39 @@ def _make_safe_int_mm(mod, original):
                 input.device
             )
 
-        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
-        if not mat2.is_contiguous() and not (keep_transposed and mat2.t().is_contiguous()):
-            mat2 = mat2.contiguous()  # silently gives incorrect result without this
-        if (not input.is_contiguous()) and (
-            input.shape[0] % 8 != 0
-        ):  # gives cryptic error without this
+        if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
             input = input.contiguous()
+        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
+        if not mat2.is_contiguous() and not (
+            keep_transposed
+            and mat2.t().is_contiguous()
+            and (
+                not rocm
+                or (
+                    input.shape[0] > 16
+                    and (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                    not in rocm_tn_bad
+                    and rocm_tn_ok(mat2.device)
+                )
+            )
+        ):
+            mat2 = mat2.contiguous()  # silently gives incorrect result without this
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
-        except Exception:
+        except Exception as exc:
+            if rocm and is_oom(exc):
+                raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
+            if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
+                # no TN solution here: the exact row-major retry (the fp32 fallback below is not exact)
+                rocm_tn_bad.add(
+                    (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                )
+                row_major = mat2 = mat2.contiguous()
+                try:
+                    return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
+                except Exception as retry_exc:
+                    if is_oom(retry_exc):
+                        raise
             # H100 float8: "addmm_cuda" not implemented for 'Float8_e4m3fn'
             return torch.matmul(input.to(torch.float32), mat2.to(torch.float32)).to(torch.int32)
 

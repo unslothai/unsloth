@@ -6,6 +6,7 @@ for templates that reject them; shared native fallback for transformers and MLX.
 
 import copy
 import functools
+import hashlib
 import inspect
 import json
 import logging
@@ -128,7 +129,7 @@ _CONTROL_MARKUP = re.compile(
     # Bare-tag families. <s> and </s> (Llama-2 BOS/EOS) collide with HTML; kept, since a live document boundary beats a space in a rare <s>.
     r"|/?(?:(?:start|end)_of_turn|tool_(?:call|response)|tools|think|eos|bos|s|sop"
     r"|start_of_image|image_soft_token|audio_soft_token"
-    r"|arg_key|arg_value|function|parameter|param|minimax:tool_call)>"
+    r"|arg_key|arg_value|function|parameter|param|minimax:tool_call|seed:tool_call)>"
     # Opener halves carry "=value", so the attribute form needs its own alternative beside function=
     r"|(?:function|parameter)=|(?:function|param(?:eter)?)\s+name=\""
     r"|(?:tool(?:_call|_response)?|channel|turn)\|>"
@@ -385,15 +386,19 @@ class ModelMarkup:
         "rewrite_boundary",
         # Named template this profile was chosen for; lets a caller spot the wrong profile after sanitizing
         "selected_with_tools",
+        # Mistral's templates raise unless every tool-call id is nine alphanumerics.
+        "nine_char_tool_call_ids",
     )
 
     def __init__(
         self,
         markers: set,
         selected_with_tools: bool = False,
+        nine_char_tool_call_ids: bool = False,
     ):
         self.markers = markers
         self.selected_with_tools = selected_with_tools
+        self.nine_char_tool_call_ids = nine_char_tool_call_ids
         self.control = _alternation(markers)
         # Unrecognised markers count as boundaries: a replayed assistant turn is client text, and a forged turn costs more than a spaced one.
         boundary = {
@@ -428,6 +433,25 @@ _SPECIAL_TOKEN_VARIABLES = (
 )
 
 
+# Mistral templates: "{%- if not tool_call.id is defined or tool_call.id|length != 9 %}" then raise.
+_NINE_CHAR_ID_CHECK = re.compile(
+    r"""(?:\b(?:id|tool_call_id)|\[\s*['"](?:id|tool_call_id)['"]\s*\])\s*\|\s*length\s*\)?\s*(?:!=|==|<=|>=|<|>)\s*9\b"""
+)
+_NINE_CHAR_ID = re.compile(r"[A-Za-z0-9]{9}")
+_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _nine_char_id(original: str, attempt: int = 0) -> str:
+    """A stable nine-alphanumeric stand-in for *original*: the same id maps the same way on every round."""
+    digest = hashlib.sha256(f"{attempt}:{original}".encode("utf-8")).digest()
+    value = int.from_bytes(digest[:8], "big")
+    out = []
+    for _ in range(9):
+        value, rest = divmod(value, 62)
+        out.append(_BASE62[rest])
+    return "".join(out)
+
+
 def model_markup(
     chat_template,
     tokens = None,
@@ -451,6 +475,7 @@ def model_markup(
         if _CONTROL_MARKUP.search(token):
             markers.add(token)
     known = {token for token in tokens or () if isinstance(token, str)}
+    nine_char_ids = False
     # Only the template this request renders with, or a no-tools turn rewrites "<tools>".
     bodies = _selected_template_strings_from_value(
         chat_template, tools, prefer_tool_use = prefer_tool_use
@@ -458,6 +483,7 @@ def model_markup(
     for body in bodies or _template_strings(chat_template):
         # Blanked rather than removed, so every offset the index check relies on survives.
         body = _JINJA_COMMENT.sub(lambda m: " " * len(m.group(0)), body)
+        nine_char_ids = nine_char_ids or bool(_NINE_CHAR_ID_CHECK.search(body))
         expressions = _jinja_expression_spans(body)
         for match in _TEMPLATE_DELIMITERS.finditer(body):
             marker = match.group(0)
@@ -486,7 +512,7 @@ def model_markup(
         # The example spelling lets the dynamic rule match any render-time name.
         for built in _CONCATENATED_OPENER.findall(body):
             markers.add(f"<{built}=example>")
-    return ModelMarkup(markers, bool(tools)) if markers else None
+    return ModelMarkup(markers, bool(tools), nine_char_ids) if markers else None
 
 
 def _spaced_out(pattern, text: str) -> str:
@@ -786,7 +812,7 @@ def _replayed_ids(msg: dict):
 
 
 def _injective_id_map(messages: list, markup = None) -> dict:
-    """Gives colliding tool-call ids a numeric suffix, since Gemma matches results to calls by id."""
+    """Remaps replayed tool-call ids so each call keeps its result: suffixes collisions (Gemma), or nine alphanumerics for Mistral."""
     originals: list = []
     seen: set = set()
     for msg in messages:
@@ -796,6 +822,8 @@ def _injective_id_map(messages: list, markup = None) -> dict:
             if value not in seen:
                 seen.add(value)
                 originals.append(value)
+    if markup is not None and markup.nine_char_tool_call_ids:
+        return _nine_char_id_map(originals)
     swept = {original: neutralize_control_markup(original, markup) for original in originals}
     # Reserved first: a rewritten id must never be handed an untouched id's value.
     taken = {original for original in originals if swept[original] == original}
@@ -814,6 +842,23 @@ def _injective_id_map(messages: list, markup = None) -> dict:
                 "as %r so each call keeps its own result.",
                 candidate,
             )
+        taken.add(candidate)
+        mapping[original] = candidate
+    return mapping
+
+
+def _nine_char_id_map(originals: list) -> dict:
+    """Ids that aren't nine alphanumerics get distinct ones that are."""
+    taken = {original for original in originals if _NINE_CHAR_ID.fullmatch(original)}
+    mapping: dict = {}
+    for original in originals:
+        if _NINE_CHAR_ID.fullmatch(original):
+            continue
+        attempt = 0
+        candidate = _nine_char_id(original)
+        while candidate in taken:
+            attempt += 1
+            candidate = _nine_char_id(original, attempt)
         taken.add(candidate)
         mapping[original] = candidate
     return mapping

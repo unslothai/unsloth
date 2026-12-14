@@ -1822,8 +1822,10 @@ def _te_prequant_pipe_kwargs(
                     failures[-1],
                     source,
                     hf_token,
-                    downloading = source.kind == "repo"
+                    downloading = not local_files_only
+                    and source.kind == "repo"
                     and not _held_locally(source.location, source.filename, hf_token),
+                    local_files_only = local_files_only,
                 )
                 if full is not None:
                     disk_full[component] = full
@@ -2531,13 +2533,25 @@ def disk_full_detail(
     hf_token: Optional[str] = None,
     *,
     downloading: bool = False,
+    local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
-    """Note when ``failure`` is a full disk; ``downloading``: short free space counts (hf_xet: "receiver dropped")."""
+    """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
     matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
     if not matched and not downloading:
         return None
+    if local_files_only is None:
+        try:
+            from .diffusion_prequant import _LOCAL_FILES_ONLY
+            local_files_only = bool(_LOCAL_FILES_ONLY.get())
+        except Exception:  # noqa: BLE001
+            local_files_only = False
     need: Optional[int] = None
-    if getattr(source, "kind", None) == "repo" and getattr(source, "filename", None):
+    if (
+        not local_files_only
+        and not _hub_offline()
+        and getattr(source, "kind", None) == "repo"
+        and getattr(source, "filename", None)
+    ):
         try:
             from huggingface_hub import HfApi
             infos = HfApi().get_paths_info(

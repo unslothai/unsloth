@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
@@ -84,7 +85,8 @@ import {
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
 import type { ExampleOs } from "./api-example-parts";
 import { buildDecisionCurl } from "./decision-api-snippets";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 

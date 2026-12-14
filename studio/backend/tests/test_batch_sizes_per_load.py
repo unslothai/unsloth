@@ -156,6 +156,50 @@ def test_fast_path_intent_strips_inherited_batch_flags_when_field_set():
     assert inheriting.extra_args_inherited is True
 
 
+def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
+    # A fresh load strips the inherited -ctk/-ctv once cache_type_kv is set, so the dedupe must too.
+    from routes import inference as route
+    from routes.inference import _active_gguf_intent
+
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    flags = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--top-k", "20"]
+    backend = _loaded_backend()
+    backend._extra_args = list(flags)
+    backend._requested_extra_args = list(flags)
+    backend._extra_args_source = ("owner/repo", "Q4_K_M")
+    backend._requested_cache_types = ("q8_0", "q8_0")
+    backend._requested_cache_type_kv = "f16"
+    monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
+    kwargs = dict(
+        model_identifier = "owner/repo",
+        chat_template_override = None,
+        n_parallel = 1,
+        native_grant_backed = False,
+    )
+
+    pinned = _active_gguf_intent(
+        LoadRequest(model_path = "owner/repo", max_seq_length = 8192, cache_type_kv = "f16"),
+        backend,
+        **kwargs,
+    )
+    assert pinned.extra_args_inherited is False
+    assert pinned.extra_args == ("--top-k", "20")
+    assert backend._runtime_matches_intent(pinned, list(pinned.extra_args)) is False
+    assert backend._runtime_matches_intent(replace(pinned, extra_args_inherited = True), None) is True
+
+    unnamed = _active_gguf_intent(
+        LoadRequest(model_path = "owner/repo", max_seq_length = 8192), backend, **kwargs
+    )
+    assert unnamed.extra_args_inherited is True
+    stripped = route._inherited_cache_flags_stripped
+    assert stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = None), flags) is True
+    assert stripped(LoadRequest(model_path = "owner/repo"), flags) is False
+    assert (
+        stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = "f16"), ["-c", "4096"]) is False
+    )
+
+
 def test_slow_path_intent_strips_inherited_batch_flags_when_field_set(monkeypatch):
     # A bare repo id skips _active_gguf_intent, so the dedupe needs the same bookkeeping.
     from types import SimpleNamespace

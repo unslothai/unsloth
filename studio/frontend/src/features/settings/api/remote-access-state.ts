@@ -21,6 +21,7 @@ export type RemoteAccessStatus = {
   // Tool calls and local-command MCP servers on the public URL; off until the owner allows them.
   allowTools: boolean;
   allowMcp: boolean;
+  toolCallsPaused: boolean;
   available: boolean;
   managedBy: RemoteAccessOwner;
   canStart: boolean;
@@ -42,6 +43,8 @@ export type ApiRemoteAccessStatus = {
   allow_tools?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   allow_mcp?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  tool_calls_paused?: boolean;
   available: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
@@ -68,6 +71,7 @@ export function normalizeRemoteAccessStatus(
     defaultAutoStart: status.default_auto_start,
     allowTools: status.allow_tools === true,
     allowMcp: status.allow_mcp === true,
+    toolCallsPaused: status.tool_calls_paused === true,
     available: status.available,
     managedBy: status.managed_by ?? null,
     canStart: status.can_start,

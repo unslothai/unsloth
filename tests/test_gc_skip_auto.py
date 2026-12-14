@@ -25,6 +25,7 @@ NAMES = (
     "_size_auto_checkpoint_skip_for_trainer",
     "_local_numel",
     "_foreign_cuda_bytes",
+    "_shares_host_memory",
     "_default_checkpoint_skip_allowed",
     "_mark_checkpoint_skips",
     "_mark_layer_kept",
@@ -463,6 +464,97 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
     monkeypatch.undo()
 
 
+def _fake_looped_step(monkeypatch, model, rows, order):
+    """A looped model's step (Inkling 2 Loop): the forward calls layers in `order` (some several times), the
+    checkpoint recomputes run inside backward."""
+    hidden = torch.zeros(1, rows, 4)
+    layers = model.model.layers
+    model(hidden)
+    with torch.no_grad():
+        for i in order:
+            layers[i](hidden)
+    with monkeypatch.context() as m:
+        m.setattr(torch._C, "_current_graph_task_id", lambda: 0)
+        for i in reversed(order):
+            layers[i](hidden)
+
+
+@pytest.mark.parametrize(
+    "looped, usable_gib, cap_gb, kept, note, repeat",
+    [
+        # No cap: the plan is the call-blind one, also when the 6 GB the looped layers hold passes the 5 GB budget
+        # (fits the 7 GB of free VRAM minus the margin) or the 3.5 GB one (does not; _fit_to_peak re-plans).
+        (
+            True,
+            14,
+            None,
+            [0, 1, 2, 3, 4, 5],
+            "est. 6.0 GB held with looped layers counted per call; fits free VRAM",
+            1,
+        ),
+        (
+            True,
+            12,
+            None,
+            [0, 1, 2, 3, 4, 5],
+            "est. 6.0 GB held with looped layers counted per call; later steps",
+            1,
+        ),
+        (False, 14, None, [0, 1, 2, 3, 4, 5], None, 1),
+        (False, 12, None, [0, 1, 2, 3, 4, 5], None, 1),
+        # UNSLOTH_GC_KEEP_MAX_GB = 3: the cap holds counting every call.
+        (
+            True,
+            14,
+            "3",
+            [1, 3, 5],
+            "est. 2.5 GB held with looped layers counted per call; within the cap",
+            1,
+        ),
+        (False, 14, "3", [0, 1, 2, 3, 4, 5], None, 1),
+        # Two forwards before planning (paired or no-grad trainer forwards) call every layer twice: not a loop.
+        (False, 14, "3", [0, 1, 2, 3, 4, 5], None, 2),
+        (
+            True,
+            20,
+            "3",
+            [1, 3, 5],
+            "est. 2.5 GB held with looped layers counted per call; within the cap",
+            2,
+        ),
+    ],
+)
+def test_auto_counts_every_call_of_a_looped_layer(
+    monkeypatch, capsys, looped, usable_gib, cap_gb, kept, note, repeat
+):
+    """Layers 2..4 run three times per forward (Inkling 2 Loop): a kept one holds three sets of activations. The plan
+    only changes when that would break an explicit UNSLOTH_GC_KEEP_MAX_GB cap."""
+    ns, found = _load()
+    gib = 1 << 30
+    if cap_gb is None:
+        monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap_gb)
+    memory = _fake_cuda(monkeypatch, ns, usable = usable_gib * gib)
+    _fake_card(monkeypatch, 16 * gib, [0])
+    layer = gib // 2
+    model = _FakeModel([layer] * 6, memory)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    order = ([0, 1] + [2, 3, 4] * 3 + [5] if looped else list(range(6))) * repeat
+    _fake_looped_step(monkeypatch, model, 16, order)
+    model(torch.zeros(1, 16, 4))
+    assert planner.kept == kept
+    calls = {i: order.count(i) for i in range(6)}
+    held = sum(calls[i] for i in planner.kept) * layer / repeat
+    out = capsys.readouterr().out
+    assert (note in out) if note else ("counted per call" not in out), out
+    if cap_gb is not None and looped:
+        assert held <= float(cap_gb) * gib
+        assert planner.calls == calls
+    monkeypatch.undo()
+
+
 @pytest.mark.parametrize("attn, exponent", [("sdpa", 1), ("flash_attention_2", 1), ("eager", 2)])
 def test_auto_scales_eager_attention_quadratically(monkeypatch, attn, exponent):
     ns, found = _load()
@@ -888,6 +980,43 @@ def test_another_process_growing_ends_the_resizing(monkeypatch):
     optimizer.step()
     assert planner.sizing is None and planner.kept == []
     assert [bool(layer.gradient_checkpointing) for layer in model.model.layers] == [True] * 8
+    monkeypatch.undo()
+
+
+def test_shared_memory_growth_shrinks_the_budget_instead(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    foreign = [0]
+    ns["_foreign_cuda_bytes"] = lambda device: foreign[0]
+    ns["_shares_host_memory"] = lambda device: True
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is not None and len(planner.kept) == 8
+    usable = planner.sizing["usable"]
+    optimizer = torch.optim.SGD([model.model.layers[0].adapter], lr = 0.0)
+    foreign[0] = 2 * gib
+    _backward(model)
+    optimizer.step()
+    assert planner.sizing is not None and planner.sizing["usable"] == usable - 2 * gib
+    assert planner.foreign == 2 * gib
+    model(torch.zeros(1, 16, 4))
+    want = planner.count_for(1, 16)
+    assert len(planner.kept) == want and 0 < want <= 8
+    foreign[0] = 2 * gib + (1 << 20)
+    _backward(model)
+    optimizer.step()
+    assert planner.sizing["usable"] == usable - 2 * gib
+    model(torch.zeros(1, 16, 4))
+    foreign[0] = 64 * gib
+    _backward(model)
+    optimizer.step()
+    assert planner.planned == 0 and planner.applied == 0 and planner.kept == []
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is not None and planner.kept == [] and planner.planned == 0
     monkeypatch.undo()
 
 

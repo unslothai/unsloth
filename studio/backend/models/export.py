@@ -79,6 +79,25 @@ class ExportCancelRequest(BaseModel):
     )
 
 
+class ExportRunStatus(BaseModel):
+    id: str = Field(..., description = "The op_id the run was started with")
+    phase: Literal["loading", "exporting", "success", "error", "cancelled"] = Field(
+        ...,
+        description = "A finished phase is reported once the worker has been freed",
+    )
+    steps_done: int = Field(0, description = "Exports finished so far")
+    steps_total: int = Field(1, description = "Exports the run was asked for")
+    outputs: List[Optional[Dict[str, Any]]] = Field(
+        default_factory = list,
+        description = "The details of each finished export, in request order",
+    )
+    error: Optional[str] = Field(None, description = "Why the run failed")
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The caller's summary, returned as sent",
+    )
+
+
 class ExportStatusResponse(BaseModel):
     """Current export backend status."""
 
@@ -130,6 +149,10 @@ class ExportStatusResponse(BaseModel):
     decision: Optional[Dict[str, Any]] = Field(
         None,
         description = "{layout, adapter_only} when the loaded checkpoint is a decision model",
+    )
+    run: Optional[ExportRunStatus] = Field(
+        None,
+        description = "The latest POST /api/export/run, while it runs and after it ends",
     )
 
 
@@ -427,6 +450,23 @@ class ExportLoRAAdapterRequest(ExportCommonOptions):
         "q8_0",
         description = "GGUF LoRA output float type (only used when gguf=True). "
         "Q8_0 falls back to F16 per tensor for dims not divisible by the block size (32).",
+    )
+
+
+class ExportRunRequest(BaseModel):
+    op_id: str = Field(
+        ...,
+        min_length = 1,
+        max_length = 128,
+        description = "Caller's id for the run; POST /api/export/cancel with it as expected_op_id stops it.",
+    )
+    load: LoadCheckpointRequest
+    merged: List[ExportMergedModelRequest] = Field(default_factory = list, max_length = 32)
+    gguf: Optional[ExportGGUFRequest] = None
+    lora: Optional[ExportLoRAAdapterRequest] = None
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Returned unchanged in the run's status, so a page that reloads can label the run.",
     )
 
 

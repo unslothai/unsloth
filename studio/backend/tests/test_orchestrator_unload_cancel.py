@@ -3471,6 +3471,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
     guarded = {
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",
+        "core/inference/diffusion_card_replicas.py",
         "core/inference/diffusion_vae_prebuild.py",
         "core/inference/engine_install.py",
         "core/inference/flux3_prompt_upsampler.py",

@@ -7994,6 +7994,96 @@ def test_write_hermes_config_preserves_and_idempotent(hermes_config):
     assert hermes_config.read_text() == before
 
 
+def _docker_hermes_config(
+    hermes_config,
+    yaml,
+    volumes = None,
+):
+    terminal = {"backend": "docker"}
+    if volumes is not None:
+        terminal["docker_volumes"] = volumes
+    hermes_config.write_text(yaml.safe_dump({"terminal": terminal}))
+
+
+def test_write_hermes_config_mounts_pastes_for_docker(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    pastes = hermes_config.parent / "pastes"
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data",
+        f"{pastes}:/root/.hermes/pastes:ro",
+    ]
+    assert pastes.is_dir()
+    before = hermes_config.read_text()
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert hermes_config.read_text() == before
+
+
+@pytest.mark.parametrize("backend", [None, "local", "ssh"])
+def test_write_hermes_config_leaves_other_backends_alone(hermes_config, monkeypatch, backend):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    if backend:
+        hermes_config.write_text(yaml.safe_dump({"terminal": {"backend": backend}}))
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert "docker_volumes" not in (yaml.safe_load(hermes_config.read_text()).get("terminal") or {})
+    assert not (hermes_config.parent / "pastes").exists()
+
+
+@pytest.mark.parametrize(
+    "volume",
+    ["/mine:/root/.hermes/pastes", "C:\\mine:/root/.hermes/pastes/:rw"],
+)
+def test_write_hermes_config_keeps_user_pastes_mount(hermes_config, monkeypatch, volume):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, [volume])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [volume]
+
+
+def test_write_hermes_config_drops_pastes_mount_once_hermes_mounts_it(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert len(yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"]) == 2
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: True)
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data"
+    ]
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+def test_hermes_mounts_pastes_itself_reads_the_install(tmp_path, monkeypatch, mounted):
+    checkout = tmp_path / "hermes-agent"
+    (checkout / "terminal_backends").mkdir(parents = True)
+    entries = '    ("composer-pastes", "composer-pastes"),\n'
+    if mounted:
+        entries += '    ("pastes", "pastes"),\n'
+    (checkout / "terminal_backends" / "credential_files.py").write_text(
+        f"_CACHE_DIRS = [\n{entries}]\n", encoding = "utf-8"
+    )
+    launcher = checkout / ".hermes" / "bin" / "hermes"
+    launcher.parent.mkdir(parents = True)
+    launcher.write_text("", encoding = "utf-8")
+    stale = tmp_path / "home"
+    (stale / "hermes-agent" / "terminal_backends").mkdir(parents = True)
+    (stale / "hermes-agent" / "terminal_backends" / "credential_files.py").write_text(
+        "_CACHE_DIRS = []\n" if mounted else '_CACHE_DIRS = [("pastes", "pastes")]\n',
+        encoding = "utf-8",
+    )
+    monkeypatch.setattr(start, "_hermes_user_home", lambda configured = "": stale)
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: str(launcher))
+    # The launched install wins over a stale default checkout.
+    assert start._hermes_mounts_pastes_itself() is mounted
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: None)
+    assert start._hermes_mounts_pastes_itself() is not mounted
+
+
 def test_write_hermes_config_keeps_user_fields_on_the_provider(hermes_config):
     yaml = pytest.importorskip("yaml")
     start.write_hermes_config(BASE, MODEL, hermes_config, {"temperature": 0.2})
@@ -9183,6 +9273,34 @@ def test_agent_config_declares_image_input_only_for_a_vision_model(
     assert _generated_image_input(tmp_path, agent, vibe_env) is vision
 
 
+def test_openclaw_keeps_reasoning_only_for_a_thinking_model(fake_studio, tmp_path, monkeypatch):
+    http_json = start._http_json
+    thinking = {"on": True}
+
+    def with_reasoning(method, url, *args, **kwargs):
+        answer = http_json(method, url, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer["supports_reasoning"] = thinking["on"]
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", with_reasoning)
+    config = tmp_path / "agents" / "openclaw" / "openclaw.json"
+
+    def written_model():
+        result = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        return json.loads(config.read_text())["models"]["providers"]["unsloth"]["models"][0]
+
+    model = written_model()
+    assert model["reasoning"] is True
+    assert model["compat"] == {"supportsReasoningEffort": False}
+
+    thinking["on"] = False
+    model = written_model()
+    assert "reasoning" not in model
+    assert "compat" not in model
+
+
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -9266,7 +9384,7 @@ def launched(monkeypatch):
     return calls
 
 
-_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
+_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"], "vibe": ["-p", "hi"]}
 
 
 @pytest.mark.parametrize(
@@ -9281,6 +9399,13 @@ _AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
         ("opencode", 8_192, "too few", 32768),
         ("opencode", 16_384, "tight", 32768),
         ("opencode", 32_768, "ok", None),
+        ("vibe", 8_192, "too few", 32768),
+        ("vibe", 13_333, "too few", 32768),
+        ("vibe", 14_336, "too few", 32768),
+        ("vibe", 16_384, "tight", 32768),
+        ("vibe", 24_576, "tight", 32768),
+        ("vibe", 32_768, "ok", None),
+        ("vibe", 131_072, "ok", None),
     ],
 )
 @pytest.mark.parametrize("mode", ["tui", "args", "no-launch"])
@@ -9420,7 +9545,7 @@ def test_claude_compaction_point_matches_claude_code(window, compacts_at):
 
 
 @pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_check_refuses_before_installing_or_loading(
     fake_studio, launched, monkeypatch, agent, running
 ):
@@ -9435,7 +9560,8 @@ def test_agent_context_check_refuses_before_installing_or_loading(
     assert "unsloth/other-GGUF would load with 8,192 tokens of context, too few" in result.output
     assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
     assert not launched
-    assert bool(requirements) is running
+    assert bool(requirements) is (running and agent != "vibe")
+    assert ("for a Connection" in result.output) is (agent != "vibe")
 
 
 @pytest.mark.parametrize("agent", ["claude", "opencode"])
@@ -9454,7 +9580,9 @@ def test_agent_context_check_on_a_connection_never_suggests_a_resize(fake_studio
     assert not launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 @pytest.mark.parametrize("variant", [None, "Q8_0"])
 def test_agent_context_retry_keeps_the_requested_model(
     fake_studio, launched, agent, suggested, variant
@@ -9490,7 +9618,7 @@ def test_agent_context_check_does_not_resize_a_connection(fake_studio):
     assert "--max-seq-length 65536" not in result.output
 
 
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_retry_keeps_the_load_flags(fake_studio, launched, agent):
     flags = ["--no-load-in-4bit", "--tensor-parallel", "--gpu-memory-mode", "manual"]
     args = [
@@ -9553,6 +9681,10 @@ def test_agent_context_retry_names_a_typed_key_without_echoing_it(fake_studio, l
         ("claude", ["--resume"], 65536),
         ("opencode", ["-c"], 32768),
         ("opencode", ["--session", "ses_1", "--fork"], 32768),
+        ("vibe", ["--continue"], 32768),
+        ("vibe", ["--resume", "abc123"], 32768),
+        ("vibe", ["--session-id", "0b7c5f2e-1d3a-4b6c-9e8f-2a1b3c4d5e6f"], 32768),
+        ("vibe", ["--resume"], 32768),
     ],
 )
 def test_agent_context_check_refuses_a_resumed_session(
@@ -9566,7 +9698,12 @@ def test_agent_context_check_refuses_a_resumed_session(
 
 
 @pytest.mark.parametrize(
-    "agent, args", [("claude", ["-p", "SECRET_PROMPT"]), ("opencode", ["run", "SECRET_PROMPT"])]
+    "agent, args",
+    [
+        ("claude", ["-p", "SECRET_PROMPT"]),
+        ("opencode", ["run", "SECRET_PROMPT"]),
+        ("vibe", ["-p", "SECRET_PROMPT"]),
+    ],
 )
 def test_agent_context_warning_never_echoes_a_scripted_prompt(fake_studio, launched, agent, args):
     fake_studio.state["models"] = [{**MODEL, "context_length": 8_192}]
@@ -9600,7 +9737,9 @@ def test_opencode_context_retry_keeps_max_tokens(fake_studio, launched):
     assert launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 def test_agent_context_retry_restarts_the_model_after_fitting(
     fake_studio, launched, monkeypatch, agent, suggested
 ):

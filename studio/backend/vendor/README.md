@@ -210,7 +210,8 @@ the kernels read.
 
 Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as
 `mlx_vlm.models.qwen4_exp` (its files import mlx-vlm relatively, as oMLX's copy does), keeps mlx-vlm's own package
-aside for `UNSLOTH_MLX_QWEN4_FUSED=0`, and never goes through `sys.path`. Imported as a top-level `omlx_qwen4_exp`
+aside to switch back, and never goes through `sys.path`. Unsloth Studio serves mlx-vlm's package unless
+`UNSLOTH_MLX_QWEN4_FUSED` asks for this one; `patch_qwen4_moe()` called on its own serves this one unless it is `0`. Imported as a top-level `omlx_qwen4_exp`
 (the vendor directory is on `sys.path` for truststore) its relative mlx-vlm imports fail, so it cannot load twice.
 
 ### Updating

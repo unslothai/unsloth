@@ -54,6 +54,7 @@ install_monkeypatch_fix()
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -203,6 +204,53 @@ def _no_leftover_torch_function_mode():
             + "; restore a default device with set_default_device(None) when none was set",
             pytrace = False,
         )
+
+
+_MAIN_TORCH_THREADS: list = []  # [count, setter], recorded at the first test that finds torch imported
+
+
+@pytest.fixture(autouse = True)
+def _main_torch_threads_reasserted():
+    """Re-set this worker's torch thread count after every test. torch.set_num_threads on any thread
+    (CpuStepEngine's worker sets its own) also stores ATen's process-wide count, and every Inductor CPU
+    kernel module re-initialises the calling thread from that count on its first call. A flex_attention
+    kernel sizes its per-thread scratch for the count it was compiled with, so a later call that runs
+    wider overruns the heap and aborts the worker (tests/test_gemma3_generate_off_flex.py after
+    tests/test_cpu_optimizer_step_ga_stage_cap.py). Calling it from the main thread rewrites both."""
+    torch = sys.modules.get("torch")
+    if torch is None or not hasattr(torch, "get_num_threads"):
+        yield
+        return
+    if not _MAIN_TORCH_THREADS:
+        # Only OpenMP keeps a per-thread count; the native backend fixes its one count on the first set call.
+        try:
+            openmp = "parallel backend: OpenMP" in torch.__config__.parallel_info()
+        except Exception:
+            openmp = False
+        _MAIN_TORCH_THREADS.extend(
+            (torch.get_num_threads(), torch.set_num_threads if openmp else None)
+        )
+    yield
+    count, set_num_threads = _MAIN_TORCH_THREADS
+    # Only on a leak: set_num_threads also starts ATen's pthreadpool, native threads the gloo tests then fork.
+    if set_num_threads is not None and (
+        torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
+    ):
+        set_num_threads(count)
+
+
+_Thread = (
+    threading.Thread
+)  # bound now: a test's monkeypatched threading.Thread may still be in place at teardown
+
+
+def _fresh_thread_torch_threads(torch) -> int:
+    """The count a newly started thread takes: ATen's process-wide value, which the main thread cannot read."""
+    out = []
+    probe = _Thread(target = lambda: out.append(torch.get_num_threads()))
+    probe.start()
+    probe.join()
+    return out[0] if out else -1
 
 
 @pytest.fixture(autouse = True)

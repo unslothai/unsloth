@@ -708,6 +708,9 @@ def _localize_or_refuse_bnb(objects):
         if not isinstance(obj, torch.optim.Optimizer):
             continue
         inner = _inner_optimizer(obj)
+        retag = getattr(inner, "_unsloth_retag_token_rows", None)
+        if callable(retag):
+            retag()  # AdamW4bit's PEFT token rows are tagged on the parameters this swap replaced
         if not _is_bnb_optimizer_class(type(inner)):
             continue
         from .fsdp2_bnb_optim import (
@@ -732,7 +735,7 @@ def _localize_or_refuse_bnb(objects):
         if not localize_bnb_optimizer(inner):
             raise ValueError(
                 f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step "
-                f"(only bitsandbytes Adam / AdamW step local shards). {_BNB_ALTERNATIVE}"
+                f"(only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards). {_BNB_ALTERNATIVE}"
             )
         _print_rank0(
             f"Unsloth: FSDP2 keeps the bitsandbytes optimizer ({name}): it steps each rank's local "

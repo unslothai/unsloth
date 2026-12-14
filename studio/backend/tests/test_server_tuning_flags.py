@@ -313,6 +313,44 @@ def test_dedupe_reads_auto_and_unset_as_the_same_load():
     assert _normalized_load_mode("AUTO ") is None
 
 
+@pytest.mark.parametrize("env_pin", [False, True])
+@pytest.mark.parametrize("stepped", [True, False])
+def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_pin):
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        if env_pin:
+            monkeypatch.setenv(name, "f16")
+        else:
+            monkeypatch.delenv(name, raising = False)
+    backend = _loaded_backend()
+    # Auto and a pinned f16 both record (f16, f16), whatever the launch ran.
+    backend._requested_cache_types = ("f16", "f16")
+    backend._cache_type_kv_auto_stepped = stepped
+    assert backend._runtime_matches_intent(_intent(), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
+
+    backend._cache_type_kv_auto_stepped = False
+    backend._requested_cache_type_kv = "f16"
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = " F16 "), None) is True
+    assert backend._runtime_matches_intent(_intent(), None) is False
+
+
+def test_dedupe_ignores_the_kv_ask_for_diffusion():
+    backend = _loaded_backend()
+    backend._is_diffusion = True
+    backend._diffusion_requested_ngl = None
+    backend._gpu_layers = -1
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+
+
+def test_unload_forgets_the_asked_cache_type():
+    backend = _loaded_backend()
+    backend._requested_cache_type_kv = "f16"
+    backend._process = None
+    backend.unload_model()
+    assert backend._requested_cache_type_kv is None
+
+
 @pytest.mark.parametrize(
     "changed",
     [

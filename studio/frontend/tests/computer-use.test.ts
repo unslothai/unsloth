@@ -103,9 +103,9 @@ test("the server runs the computer tool, so its turn can outlive the tab", () =>
   assert.equal(turnRequiresLegacyStream({ enabled_tools: [COMPUTER_USE_TOOL, "browser_click"] }), true);
 });
 
-test("an order saved before computer use gains it after browser use", () => {
+test("an order saved before computer use gains it after deep research, its default neighbour", () => {
   const order = normalizePlusMenuOrder(["skills", "browserUse", "deepResearch"]);
-  assert.equal(order.indexOf("computerUse"), order.indexOf("browserUse") + 1);
+  assert.equal(order.indexOf("computerUse"), order.indexOf("deepResearch") + 1);
 });
 
 test("the card names the point the server clicks when a call gives two", () => {

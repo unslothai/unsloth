@@ -56,6 +56,7 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     )
     reports = []
     mapping_calls = []
+    fp8_remaps = []
 
     def mapper(name, **kwargs):
         mapping_calls.append(name)
@@ -77,6 +78,9 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         _prefer_legacy_lowercase_cache = lambda name, *a: name,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        # #22579: the mapper block reports a swapped FP8 checkpoint. Its wording is tested in
+        # tests/test_fp8_checkpoint_remap_warning.py; here only the call, and these names are not FP8.
+        warn_fp8_checkpoint_remapped = lambda old, new, fp8: fp8_remaps.append((old, fp8)) and False,
         os = os,
         kwargs = {},
         revision = None,
@@ -94,6 +98,8 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     assert reports == [expected]
     assert scope["model_name"] == expected
     assert mapping_calls == ([] if exact else ["org/requested"])
+    # Wherever the mapper runs, the FP8 remap check sees the requested name and the caller's load_in_fp8.
+    assert fp8_remaps == ([] if exact else [("org/requested", False)])
 
 
 @pytest.mark.parametrize("cls", ["FastLanguageModel", "FastModel"])
@@ -194,6 +200,7 @@ def test_stripped_prequant_base_can_use_the_legacy_lowercase_cache(cls):
         _prefer_legacy_lowercase_cache = lambda name, *a: name.lower(),
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        warn_fp8_checkpoint_remapped = lambda old, new, fp8: False,
         os = os,
         kwargs = {"local_files_only": True},
         revision = None,

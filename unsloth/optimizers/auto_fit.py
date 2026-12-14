@@ -901,14 +901,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             elif final or self._prev_total is None:
                 total = seen
             elif self.clip == "lagged":
-                total = torch.maximum(seen, self._prev_total.to(norms.device))
+                # A non-finite previous norm (float32 squares overflowed) is no reference.
+                prev_total = self._prev_total.to(norms.device)
+                total = torch.where(
+                    torch.isfinite(prev_total), torch.maximum(seen, prev_total), seen
+                )
             else:
                 # (exact without a measuring pass, as when the step cannot be repeated, estimates the same way)
                 prev_seen = sum(
                     (v.to(norms.device) for v in self._prev_seen.values()), torch.zeros_like(seen)
                 )
                 ratio = self._prev_total.to(norms.device) / prev_seen.clamp_min(1e-30)
-                total = torch.where(prev_seen > 0, torch.maximum(seen, seen * ratio), seen)
+                # As cpu_offload_step's estimate: a non-finite ratio (inf / inf) falls back to seen.
+                usable = (prev_seen > 0) & torch.isfinite(ratio)
+                total = torch.where(usable, torch.maximum(seen, seen * ratio), seen)
             coef = torch.clamp(max_norm / (total.sqrt() + 1e-6), max = 1.0)
             per_tensor = False
             try:
@@ -1400,9 +1406,14 @@ def _cpu_step_owned(model, params):
     return [p for p, _ in keep(owned)]
 
 
-def _cpu_step_host_bytes(model, owned = None):
+def _cpu_step_host_bytes(
+    model,
+    owned = None,
+    ga_offload = False,
+):
     """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
-    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM."""
+    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM. ga_offload: plus the
+    pinned bfloat16 staging ring the micro-batch gradients pass through."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
@@ -1412,7 +1423,15 @@ def _cpu_step_host_bytes(model, owned = None):
         moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
         moments = 4 * numel
-    return int(numel * 4 + moments)
+    ring = 0
+    if ga_offload and owned:
+        try:
+            from .cpu_offload_step import _ring_numel, ga_accumulator_dtype
+            sliced = ga_accumulator_dtype(numel) == torch.bfloat16
+            ring = 2 * _ring_numel([p.numel() for p in owned], sliced = sliced)
+        except Exception:
+            ring = 0
+    return int(numel * 4 + moments + ring)
 
 
 def _cpu_step_tier(
@@ -1458,7 +1477,10 @@ def _cpu_step_tier(
 
     available = _host_available()
     try:
-        if available is not None and _cpu_step_host_bytes(model, owned) + (4 << 30) > available:
+        if (
+            available is not None
+            and _cpu_step_host_bytes(model, owned, ga_offload = offload) + (4 << 30) > available
+        ):
             return None
     except Exception:
         pass

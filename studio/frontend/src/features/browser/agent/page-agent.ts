@@ -159,13 +159,40 @@ export function installPageAgent(): PageAgent {
   };
   const quoted = (value: string) => JSON.stringify(value);
 
+  // Form libraries draw their own box over a transparent native checkbox or radio.
+  const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+  const CONTROL = "a, button, input, select, textarea, summary, [role], [tabindex], [contenteditable]";
+  const clipped = (el: Element, rect: DOMRect): boolean => {
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      const box = up.getBoundingClientRect();
+      if (rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom) return true;
+    }
+    return false;
+  };
+  // Pages aria-hide whole regions, and everything behind a modal; a short drawn label (a price, a count) is still what the user sees.
+  const ariaHidden = (el: Element): boolean => {
+    if (el.getAttribute("aria-hidden") !== "true") return false;
+    if ((el.textContent ?? "").trim().length > 40 || el.matches(CONTROL) || el.querySelector(CONTROL)) return true;
+    if ([el, ...Array.from(el.querySelectorAll("*"))].some((node) => node.shadowRoot)) return true;
+    const rect = el.getBoundingClientRect();
+    if (!sized(rect) || clipped(el, rect)) return true;
+    const modals = Array.from(document.querySelectorAll("[aria-modal=true]"));
+    try {
+      modals.push(...Array.from(document.querySelectorAll("dialog:modal")));
+    } catch {
+      // Unknown selector.
+    }
+    return modals.some((modal) => sized(modal.getBoundingClientRect()));
+  };
   const hidden = (el: Element, style: CSSStyleDeclaration): boolean =>
-    el.getAttribute("aria-hidden") === "true" ||
+    ariaHidden(el) ||
     (el as HTMLElement).hidden === true ||
     style.display === "none" ||
     style.visibility === "hidden" ||
     style.visibility === "collapse" ||
-    style.opacity === "0";
+    (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
@@ -317,7 +344,7 @@ export function installPageAgent(): PageAgent {
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
       const field = el as HTMLInputElement;
-      if (role === "checkbox" || role === "radio") parts.push(field.checked ? "checked" : "unchecked");
+      if (toggle(el)) parts.push(field.checked ? "checked" : "unchecked");
       // The same fields the panel never types into: what the user filled in stays theirs.
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
@@ -341,7 +368,7 @@ export function installPageAgent(): PageAgent {
       if (href && !href.startsWith("javascript:")) parts.push(`-> ${shortHref(href)}`);
     }
     const checked = el.getAttribute("aria-checked");
-    if (checked && tag !== "input") parts.push(checked === "true" ? "checked" : "unchecked");
+    if (checked && !toggle(el)) parts.push(checked === "true" ? "checked" : "unchecked");
     const expanded = el.getAttribute("aria-expanded");
     if (expanded) parts.push(expanded === "true" ? "expanded" : "collapsed");
     if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current")) parts.push("current");
@@ -553,9 +580,11 @@ export function installPageAgent(): PageAgent {
     const links: string[] = [];
     // The snapshot's rules too, so hidden text can't reach the model through a search instead.
     const visible = (el: Element) => {
-      if (el.closest("[aria-hidden=true], [hidden]") || !sized(el.getBoundingClientRect())) return false;
+      if (el.closest("[hidden]") || !sized(el.getBoundingClientRect())) return false;
+      for (let node: Element | null = el; node; node = node.parentElement) if (ariaHidden(node)) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
-      if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !check.call(el, { checkVisibilityCSS: true })) return false;
       for (let node: Element | null = el; node; node = node.parentElement) {
         if (hidden(node, getComputedStyle(node))) return false;
       }
@@ -1346,7 +1375,7 @@ export function installPageAgent(): PageAgent {
           return { ok: false, error: `${ref} is a ${role}; value must be "true", "false" or its own label. Pick the ref of the option to choose.` };
         }
       }
-      const current = el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true";
+      const current = toggle(el) ? (el as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true";
       if (current && !on && role === "radio") {
         return { ok: false, error: `${ref} is a radio button; select another option in its group instead.` };
       }

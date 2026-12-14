@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
+import { toast } from "@/lib/toast";
 import { Download01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
@@ -21,7 +24,11 @@ import {
   overlayFileName,
 } from "./translate-image-overlay";
 import { TranslateRunError, runTextListTranslation } from "./translate-runner";
-import { type TranslatePrefs, translatePromptOptions } from "./translate-store";
+import {
+  type TranslatePrefs,
+  samplingOverrides,
+  translatePromptOptions,
+} from "./translate-store";
 
 export type ImageOverlaySource = {
   file: File;
@@ -69,6 +76,7 @@ function ImageOverlay({
     prompt: translatePromptOptions(prefs),
     modelId: prefs.modelId,
     custom: prefs.customModel,
+    sampling: samplingOverrides(prefs),
     target: prefs.target,
   }));
 
@@ -85,6 +93,7 @@ function ImageOverlay({
           prompt,
           modelId: setup.modelId,
           custom: setup.custom,
+          sampling: setup.sampling,
           signal: controller.signal,
           onPhase: () => {},
         }),
@@ -126,12 +135,14 @@ function ImageOverlay({
   const download = () => {
     canvasRef.current?.toBlob((blob) => {
       if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = overlayFileName(source.file.name, setup.target);
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlobStreaming(
+        blob,
+        overlayFileName(source.file.name, setup.target),
+      ).catch((error: unknown) => {
+        if (!isDownloadCancelled(error)) {
+          toast.error(t("imageViewer.downloadFailed"));
+        }
+      });
     }, "image/png");
   };
 
