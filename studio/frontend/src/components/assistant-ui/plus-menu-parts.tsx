@@ -501,14 +501,20 @@ export function usePlusMenuSearch(
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
         const top = viewport.getBoundingClientRect().top;
+        let pinned: HTMLElement | undefined;
         for (const heading of viewport.querySelectorAll<HTMLElement>(
           ".plus-menu-section",
         )) {
-          heading.toggleAttribute(
-            "data-stuck",
+          const stuck =
             viewport.scrollTop > 0 &&
-              heading.getBoundingClientRect().top <= top + 1,
-          );
+            heading.getBoundingClientRect().top <= top + 1;
+          heading.toggleAttribute("data-stuck", stuck);
+          if (stuck) pinned = heading;
+        }
+        const label = pinned?.textContent ?? undefined;
+        if (content.dataset.plusHeading !== label) {
+          if (label) content.dataset.plusHeading = label;
+          else delete content.dataset.plusHeading;
         }
       };
       update();
