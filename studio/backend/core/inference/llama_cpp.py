@@ -5510,6 +5510,13 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
+# A cache miss uploads the expert over the host link, so a slow link wants a larger cache. RTX 3090 on PCIe 3 x4
+# (3.1 GiB/s measured), Qwen4-35B-A3B UD-Q4_K_XL, Auto DFlash, 1k/7k/28k prompts: share 0.75 (153K) decoded
+# 144/125/127 tok/s at 99.09% hits, 0.83 (98K) 167/157/139 at 99.69%, 0.875 (64K) 180/175/157 at 99.89%, and prompt
+# processing rose 1.5-3.4x with it.
+_QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK = 0.875
+# Only the measured link class takes it: PCIe 3 x4 (and its bandwidth twin PCIe 4 x2). PCIe 3 x8 and 4 x4 are unmeasured.
+_QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
 # UD-Q4_K_XL: fit-target 512 beat 992 by 3-9% decode with the same text); where the cache is still under the share at
@@ -6708,6 +6715,22 @@ def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
 def _llama_lib_has_multi_seq_dense(lib_dir: Path) -> bool:
     """Whether libllama beside llama-server reserves Inkling 2's dense bias for several slots; fails closed."""
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _INKLING2_MULTI_SEQ_DENSE_RE)
+
+
+# ggml-org/llama.cpp#33007 names the K/V row lists qwen4exp attends through instead of a cell-wide KQ mask.
+_QSA_KV_ROWS_RE = re.compile(rb"indexer_sel_rows")
+# llama.cpp turns the row lists off when this is set at all, whatever its value.
+_KV_ROWS_DISABLE_ENV = "LLAMA_KV_ROWS_DISABLE"
+# ggml-cuda reads K/V through row lists only with Turing MMA (fattn.cu), else it builds the dense mask.
+_QSA_KV_ROWS_MIN_SM = 75
+
+
+def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether libllama beside llama-server attends to the QSA selection through K/V row lists (#33007), and the
+    launch env keeps them on; fails closed, so a build without them keeps the KQ mask in its pricing."""
+    if _KV_ROWS_DISABLE_ENV in (os.environ if env is None else env):
+        return False
+    return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
 
 
 def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
@@ -9782,6 +9805,12 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
+# An Auto context shrinks for the resident micro-batch to at most this share of itself, never below the floor.
+_RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
+_RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
+# Pass-through flags and env twins that size the context; llama.cpp is last-wins, so a planned -c cannot override them.
+_CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
+_CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
 _QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
@@ -12640,6 +12669,7 @@ class LlamaCppBackend:
         self._vocab_size: Optional[int] = None
         # Set from reserves_micro_batch_outputs() by the callers that know the binary.
         self._reserves_micro_batch_outputs: bool = False
+        self._qsa_kv_rows_ids: frozenset = frozenset()
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         self._resumes_thoughts: bool = True
@@ -14903,6 +14933,19 @@ class LlamaCppBackend:
             if ran < floor:
                 return False
         return True
+
+    @classmethod
+    def _cuda_ids_running_at_least(cls, binary: Optional[str], floor: int) -> frozenset:
+        """Physical ids whose compute capability was read and whose installed bundle, by its recorded SM list, runs
+        sm_<floor>+ code there. An unreadable card or an unknown SM list proves nothing and is left out."""
+        sms = cls._installed_llama_cuda_sms(binary)
+        if not sms:
+            return frozenset()
+        return frozenset(
+            i
+            for i, sm in cls._cuda_compute_caps().items()
+            if max((s for s in sms if s <= sm), default = 0) >= floor
+        )
 
     @classmethod
     def _cuda_quant_kv_decodes_near_f16(
@@ -17375,6 +17418,58 @@ class LlamaCppBackend:
                 return None
             best = (gbps, gen) if best is None else max(best, (gbps, gen))
         return best
+
+    @staticmethod
+    def _nvidia_host_links() -> dict[int, float]:
+        """GB/s of each NVIDIA GPU's host link by nvidia-smi index, read as _nvidia_host_link reads it."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return {}
+        if result.returncode != 0:
+            return {}
+        links: dict[int, float] = {}
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                lanes = int(parts[2])
+                if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
+                    lanes = int(parts[3])
+                links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
+            except (IndexError, KeyError, ValueError):
+                continue
+        return links
+
+    @classmethod
+    def _spill_cache_share_cuda(cls, gpu_ids) -> float:
+        """The expert cache share a spilled Qwen4 keeps on CUDA: larger when a selected GPU has a weak host link.
+
+        nvidia-smi rows are keyed by physical index, so ids that are CUDA ordinals (MIG, the torch or HIP fallbacks)
+        keep the default share, as does any selected GPU without a readable link."""
+        if cls._GPU_IDS_ARE_PCI_INDICES is not True:
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+        links = cls._nvidia_host_links()
+        ids = list(gpu_ids)
+        if not ids or any(i not in links for i in ids):
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+        if min(links[i] for i in ids) <= _QWEN4_SPILL_WEAK_LINK_MAX_GBPS + 1e-6:
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
+        return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
 
     @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
@@ -25101,6 +25196,7 @@ class LlamaCppBackend:
         kv_unified: bool = True,
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> Optional[int]:
         """MTP draft reserve: draft KV + drafter weights + verify state (MLA repeats target KV, hybrids add rollback); None if KV unsized, caller keeps flat fallback."""
         draft_kv = self._mtp_draft_kv_bytes(
@@ -25146,6 +25242,7 @@ class LlamaCppBackend:
             spec_draft_n_max = spec_draft_n_max,
             nextn_only = mtp_keeps_target_ctx,
             flash_attn = flash_attn,
+            rows_gpu_ids = rows_gpu_ids,
         )
         if draft_kv is None:
             total = weights + target_ctx_copy + target_recurrent_copies
@@ -25162,9 +25259,11 @@ class LlamaCppBackend:
         spec_draft_n_max: int = 0,
         nextn_only: bool = True,
         flash_attn: bool = True,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
-        rows; uses the drafter's dimensions, or the target's for an embedded head."""
+        rows; uses the drafter's dimensions, or the target's for an embedded head. ``rows_gpu_ids``: the
+        planned cards, for the K/V row-list discount (see _qsa_rows_replace_mask); None keeps the mask."""
         verify_rows = self._spec_verify_rows_bytes(n_parallel, spec_draft_n_max)
         if n_ctx <= 0:
             return verify_rows
@@ -25196,9 +25295,19 @@ class LlamaCppBackend:
             )
             * n_ctx
         )
-        spec = verify_rows + max(
-            0, ub * 2 * n_ctx + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES
+        # The embedded head's context attends through the same row lists as the target, on one card.
+        mask = (
+            0
+            if db is None
+            and self._qsa_rows_replace_mask(
+                flash_attn = flash_attn,
+                n_parallel = n_parallel,
+                gpu_ids = rows_gpu_ids,
+                draft = nextn_only,
+            )
+            else ub * 2 * n_ctx
         )
+        spec = verify_rows + max(0, mask + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES)
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
@@ -25352,6 +25461,34 @@ class LlamaCppBackend:
             # Not measured: llama.cpp's unfused selection path builds an f32 mask plus a scatter copy.
             extra += 2 * ub
         return extra
+
+    def _qsa_rows_replace_mask(
+        self,
+        *,
+        flash_attn: bool,
+        n_parallel: int,
+        gpu_ids: Optional[Iterable[int]] = None,
+        draft: bool = False,
+    ) -> bool:
+        """Whether a qwen4exp graph attends through K/V row lists, so its reserve holds no cell-wide KQ mask.
+
+        Measured with #33007 on CUDA, one slot, flash attention, 600K cells: target compute 588 / 2107 MiB at ub
+        512 / 2048, 1174 / 4414 MiB with LLAMA_KV_ROWS_DISABLE, so the rows remove the whole f16 mask (2 bytes per
+        cell per ub token) and keep the QSA scorer scratch; the MTP draft context drops the same (579 vs 1162 MiB at
+        ub 512). Only a plan the caller names as one card, by physical id, on a card with proven row-list support
+        qualifies; several cards, tensor parallel, several slots or an unknown placement keep the mask."""
+        ids = list(gpu_ids) if gpu_ids is not None else []
+        return bool(
+            len(ids) == 1
+            and LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            and ids[0] in getattr(self, "_qsa_kv_rows_ids", frozenset())
+            and flash_attn
+            and int(n_parallel) <= 1
+            and self._qsa_compute_bytes_per_cell(
+                self._DEFAULT_N_UBATCH, flash_attn = flash_attn, draft = draft, n_parallel = n_parallel
+            )
+            > 0
+        )
 
     # Graph scratch llama.cpp adds once the routed experts run on the CPU, not tied to the context: up to
     # 435 MiB measured over the estimate below ub 2048 (40- and 48-layer qwen4exp shapes, 1 and 4 slots,
@@ -25804,8 +25941,10 @@ class LlamaCppBackend:
         flash_attn: bool = True,
         n_parallel: int = 1,
         swa_full: bool = False,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
-        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask."""
+        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask. ``rows_gpu_ids``: the
+        planned cards, for the K/V row-list discount (see _qsa_rows_replace_mask); None keeps the mask."""
         n_embd = self._embedding_length or 0
         if n_embd <= 0 or n_ctx <= 0:
             return 0
@@ -25882,6 +26021,10 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
+        if not layer_split and self._qsa_rows_replace_mask(
+            flash_attn = flash_attn, n_parallel = n_parallel, gpu_ids = rows_gpu_ids
+        ):
+            mask_rate = 0
         per_tok = mask_rate + self._qsa_compute_bytes_per_cell(
             ub, flash_attn = flash_attn, n_parallel = n_parallel
         )
@@ -32832,6 +32975,18 @@ class LlamaCppBackend:
 
             server_caps = _launch_caps(binary)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
+            try:
+                # Measured on CUDA only; llama.cpp's row-list kernels also need Turing MMA (sm_75), else it falls back
+                # to the dense mask. Only cards with a read capability and a known bundle arch of sm_75+ qualify.
+                self._qsa_kv_rows_ids = (
+                    self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
+                    if "cuda" in self._installed_ggml_backends(binary)
+                    and not self._llama_server_runs_on_rocm(binary)
+                    and _llama_lib_has_qsa_kv_rows(_llama_lib_dir(binary))
+                    else frozenset()
+                )
+            except Exception:
+                self._qsa_kv_rows_ids = frozenset()
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
             self._resumes_thoughts = self.resumes_thoughts(binary)
@@ -34202,6 +34357,14 @@ class LlamaCppBackend:
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
                     # True when the byte reserve is weights-only; the flat cushion then covers the draft KV.
                     _mtp_kv_unsized = False
+
+                    def _planned_card_ids() -> list[int]:
+                        # The cards the plan may still use, read at call time. The K/V row-list discount needs this to
+                        # name exactly one card (_qsa_rows_replace_mask); a split or tensor parallel lists several.
+                        return [
+                            int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
+                        ]
+
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
                             effective_ctx if effective_ctx > 0 else 4096
@@ -34292,6 +34455,8 @@ class LlamaCppBackend:
                                     n_ubatch = _n_ubatch,
                                     # Read at call time: defaults go stale on a downgrade.
                                     flash_attn = planned_flash_attn,
+                                    # Read at call time: a plan that may still split keeps the draft's KQ mask.
+                                    rows_gpu_ids = _planned_card_ids(),
                                 )
                                 return (v if v is not None else 0) + _scratch
 
@@ -34340,6 +34505,7 @@ class LlamaCppBackend:
                             flash_attn = planned_flash_attn,
                             n_parallel = slots or n_parallel,
                             swa_full = swa_full,
+                            rows_gpu_ids = _planned_card_ids() if n_gpus <= 1 else None,
                         )
 
                     def _cc_split_extra(
@@ -36056,7 +36222,9 @@ class LlamaCppBackend:
                                                 min_share = (
                                                     _QWEN4_SPILL_MIN_CACHE_SHARE
                                                     if self._llama_server_runs_on_rocm(binary)
-                                                    else _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+                                                    else self._spill_cache_share_cuda(
+                                                        [g[0] for g in ranked]
+                                                    )
                                                 ),
                                                 subset_bytes = _subset_ms,
                                                 budget_mib = lambda s: _pool_budget_mib(
@@ -38555,19 +38723,19 @@ class LlamaCppBackend:
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
                         _res_n = max(1, len(_res_on))
 
-                        def _res_footprint_mib(cb_delta: int) -> float:
+                        def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
                             return (
                                 model_size_fit
                                 + cb_delta
                                 + (_res_n - 1) * _pipeline_overhead_bytes
                                 - _discrete_host_only(_res_on)
-                                + _kv_bytes(effective_ctx)
-                                + _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
-                                + _cc_bytes(effective_ctx, _res_n)
+                                + _kv_bytes(ctx)
+                                + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                                + _cc_bytes(ctx, _res_n)
                             ) / (1024 * 1024)
 
-                        _res_before_mib = _res_footprint_mib(0)
+                        _res_before_mib = _res_footprint_mib(0, effective_ctx)
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
@@ -38587,71 +38755,79 @@ class LlamaCppBackend:
                             n_parallel = n_parallel,
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                        # A layer split gives every card its own compute buffer.
-                        _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
-                        _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n)
-                        # Compute buffer, its context-linear term and the SWA window.
-                        _res_cost_mib = _res_need_mib - _res_before_mib
-                        _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
-                        _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
-                        # Without placement flags llama.cpp splits layers by free memory; a
-                        # user -ts / --device / -sm / -ot placement is not priced, so keeps 512.
-                        _res_user_placed = _res_n > 1 and (
-                            _extra_args_set_any_flag(
-                                extra_args,
-                                _DEVICE_FLAGS
-                                | _TENSOR_SPLIT_FLAGS
-                                | _SPLIT_MODE_FLAGS
-                                | {"-ot", "--override-tensor"},
-                            )
-                            or any(
-                                str(os.environ.get(name) or "").strip()
-                                for name in (
-                                    "LLAMA_ARG_DEVICE",
-                                    "LLAMA_ARG_MAIN_GPU",
-                                    "LLAMA_ARG_TENSOR_SPLIT",
-                                    "LLAMA_ARG_SPLIT_MODE",
-                                    "LLAMA_ARG_OVERRIDE_TENSOR",
+
+                        def _res_fit_at(ctx: int):
+                            # A layer split gives every card its own compute buffer.
+                            _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
+                            _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n, ctx)
+                            # Compute buffer, its context-linear term and the SWA window.
+                            _res_cost_mib = _res_need_mib - _res_before_mib
+                            _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
+                            _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
+                            # Without placement flags llama.cpp splits layers by free memory; a
+                            # user -ts / --device / -sm / -ot placement is not priced, so keeps 512.
+                            _res_user_placed = _res_n > 1 and (
+                                _extra_args_set_any_flag(
+                                    extra_args,
+                                    _DEVICE_FLAGS
+                                    | _TENSOR_SPLIT_FLAGS
+                                    | _SPLIT_MODE_FLAGS
+                                    | {"-ot", "--override-tensor"},
+                                )
+                                or any(
+                                    str(os.environ.get(name) or "").strip()
+                                    for name in (
+                                        "LLAMA_ARG_DEVICE",
+                                        "LLAMA_ARG_MAIN_GPU",
+                                        "LLAMA_ARG_TENSOR_SPLIT",
+                                        "LLAMA_ARG_SPLIT_MODE",
+                                        "LLAMA_ARG_OVERRIDE_TENSOR",
+                                    )
                                 )
                             )
-                        )
-                        # Context scratch is replicated per card, not split by layer share.
-                        _res_cc_card_mib = _cc_bytes(effective_ctx, _res_n) / _res_n / (1024 * 1024)
-                        _res_cb_new_mib = (
-                            _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
-                        )
-                        _res_shared_mib = (
-                            _res_need_mib
-                            - _pre_raise[3] / (1024 * 1024)
-                            - _res_n * (_res_cb_delta / (1024 * 1024))
-                            - _res_n * _res_cc_card_mib
-                        )
-                        _res_each_card_fits = _res_n == 1 or (
-                            _res_free_mib > 0
-                            and not _res_user_placed
-                            and all(
-                                _res_shared_mib * max(0.0, float(f)) / _res_free_mib
-                                + _res_cb_new_mib
-                                <= _gpu_usable((i, f), _pin_fraction)
-                                for i, f in _res_on
+                            # Context scratch is replicated per card, not split by layer share.
+                            _res_cc_card_mib = _cc_bytes(ctx, _res_n) / _res_n / (1024 * 1024)
+                            _res_cb_new_mib = (
+                                _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
                             )
-                        )
-                        _res_fits = bool(
-                            _res_on
-                            and effective_ctx > 0
-                            and self._can_estimate_kv()
-                            and _res_need_mib <= _res_budget_mib
-                            and _res_free_mib - _res_need_mib >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
-                            and _res_each_card_fits
-                            and (
-                                _res_n == 1
-                                or self._every_gpu_holds_reserve(
-                                    [_gpu_usable(g, _pin_fraction) for g in _res_on],
-                                    _pipeline_overhead_bytes
-                                    + _cc_bytes(effective_ctx, _res_n) // _res_n
-                                    + _res_cb_delta,
+                            _res_shared_mib = (
+                                _res_need_mib
+                                - _pre_raise[3] / (1024 * 1024)
+                                - _res_n * (_res_cb_delta / (1024 * 1024))
+                                - _res_n * _res_cc_card_mib
+                            )
+                            _res_each_card_fits = _res_n == 1 or (
+                                _res_free_mib > 0
+                                and not _res_user_placed
+                                and all(
+                                    _res_shared_mib * max(0.0, float(f)) / _res_free_mib
+                                    + _res_cb_new_mib
+                                    <= _gpu_usable((i, f), _pin_fraction)
+                                    for i, f in _res_on
                                 )
                             )
+                            _res_fits = bool(
+                                _res_on
+                                and ctx > 0
+                                and self._can_estimate_kv()
+                                and _res_need_mib <= _res_budget_mib
+                                and _res_free_mib - _res_need_mib
+                                >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
+                                and _res_each_card_fits
+                                and (
+                                    _res_n == 1
+                                    or self._every_gpu_holds_reserve(
+                                        [_gpu_usable(g, _pin_fraction) for g in _res_on],
+                                        _pipeline_overhead_bytes
+                                        + _cc_bytes(ctx, _res_n) // _res_n
+                                        + _res_cb_delta,
+                                    )
+                                )
+                            )
+                            return _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib
+
+                        _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib = _res_fit_at(
+                            effective_ctx
                         )
                         _res_from = (
                             _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
@@ -38660,6 +38836,65 @@ class LlamaCppBackend:
                         _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
+                        # An Auto context gives up to a quarter of itself, never below the floor, for the larger
+                        # micro-batch: on one RTX 6000 Ada 48 GB, Qwen4-35B-A3B UD-Q4_K_XL at 64K processed 1k/7k/28k
+                        # prompts 19/22/37% faster at ub 2048 than at 512 with the same decode.
+                        # Measured only for Qwen4 with one slot on one CUDA card that reads K/V through row lists (the
+                        # predicate names exactly one card and needs qwen4exp QSA layers); a pass-through or env
+                        # context is the user's.
+                        if (
+                            _res_grows
+                            and not _res_fits
+                            and _res_ub_switch == "auto"
+                            and not explicit_ctx
+                            and self._qsa_rows_replace_mask(
+                                flash_attn = planned_flash_attn,
+                                n_parallel = int(n_parallel or 1),
+                                gpu_ids = [g[0] for g in _res_on],
+                            )
+                            and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+                            and not any(
+                                str(os.environ.get(name) or "").strip()
+                                for name in _CTX_OVERRIDE_ENVS
+                            )
+                            and effective_ctx > _RESIDENT_MOE_UBATCH_CTX_FLOOR
+                        ):
+                            _res_lo = max(
+                                _RESIDENT_MOE_UBATCH_CTX_FLOOR,
+                                int(effective_ctx * _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE),
+                            )
+                            _res_step = 256
+                            _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
+                            if _res_fit_at(_lo_i * _res_step)[0]:
+                                while _hi_i - _lo_i > 1:
+                                    _mid = (_lo_i + _hi_i) // 2
+                                    if _res_fit_at(_mid * _res_step)[0]:
+                                        _lo_i = _mid
+                                    else:
+                                        _hi_i = _mid
+                                logger.info(
+                                    "%s on GPU: Auto context %d -> %d so --ubatch-size %s fits for "
+                                    "faster prompt processing. Set Context Length to keep %d; "
+                                    "%s=off keeps --ubatch-size %s.",
+                                    _res_label,
+                                    effective_ctx,
+                                    _lo_i * _res_step,
+                                    _effective_ubatch,
+                                    effective_ctx,
+                                    _res_env,
+                                    _res_from,
+                                )
+                                effective_ctx = _lo_i * _res_step
+                                # Price the cost against the shrunk context at the old micro-batch.
+                                _effective_ubatch = _pre_raise[2]
+                                _res_before_mib = _res_footprint_mib(0, effective_ctx)
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                (
+                                    _res_fits,
+                                    _res_need_mib,
+                                    _res_cost_mib,
+                                    _res_budget_mib,
+                                ) = _res_fit_at(effective_ctx)
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
