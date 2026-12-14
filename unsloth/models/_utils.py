@@ -8181,6 +8181,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)
+    # Upcast before PP resume loads float32 checkpoints: bf16 would round them.
+    pp_env_set = os.environ.get("UNSLOTH_PP_SIZE", "").strip() not in ("", "1")
+    if native_fsdp2 or tp_env_set or pp_env_set:
         _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model)
     _refuse_unwrapped_config_cp(trainer, init, args, kwargs)
     if not any(

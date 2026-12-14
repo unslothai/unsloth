@@ -138,6 +138,26 @@ def test_short_cpu_env_scopes_the_offload_threshold_to_the_child(env, switch, ex
     assert "GGML_OP_OFFLOAD_MIN_BATCH" not in env
 
 
+@pytest.mark.parametrize(
+    "thin, switch, override, expected",
+    [
+        (True, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {}, "48"),
+        (False, {"UNSLOTH_QWEN4_THIN_SHORT_CPU": "0"}, {}, "48"),
+        (True, {"UNSLOTH_MOE_SHORT_CPU": "0"}, {}, None),
+        (True, {}, {"GGML_OP_OFFLOAD_MIN_BATCH": "35"}, None),
+    ],
+)
+def test_short_cpu_thin_cache_opt_in(thin, switch, override, expected):
+    env = {"A": "1", **override}
+    out = lc._moe_short_cpu_env(env, switch, thin = thin)
+    assert env == {"A": "1", **override}
+    if expected is None:
+        assert out is None
+    else:
+        assert out == {**env, "GGML_OP_OFFLOAD_MIN_BATCH": expected}
+
+
 _NEW = {"ngram_mod_flavor": "new"}
 _STOCK_NGRAM = ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW)]
 

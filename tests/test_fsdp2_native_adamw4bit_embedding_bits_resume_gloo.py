@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks, default full optimizer.pt) resume of an AdamW4bit run after changing
-embedding_bits between 32 and 8. The 32-bit choice puts the embedding and lm_head in their own group, so
+"""Native FSDP2 (gloo, 2 CPU ranks, full optimizer.pt or sharded optimizer_dcp/) resume of an AdamW4bit
+run after changing embedding_bits between 32 and 8 / 4. The 32-bit choice puts the embedding and lm_head in their own group, so
 the saved groups no longer line up with the live ones: 32 -> 8 raised KeyError 'param_groups.0.optim_bits'
 and 8 -> 32 silently left a group on the initial learning rate. Now every group follows the saved
 schedule, moments in an unchanged format are restored bit for bit, and the embedding / lm_head moments
@@ -23,7 +23,7 @@ _PROBE = r"""
 import json, os, sys, warnings
 from pathlib import Path
 
-out, root, mode = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+out, root, mode, fmt = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 import unsloth
 from unsloth import FastLanguageModel
 assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
@@ -35,6 +35,7 @@ import transformers
 import trl
 from datasets import Dataset
 from torch.distributed.tensor import DTensor
+from torch.distributed.checkpoint import CheckpointException
 from transformers import PreTrainedTokenizerFast, TrainerCallback
 
 assert not torch.cuda.is_available()
@@ -91,7 +92,8 @@ def raw(st):
 
 
 def trial(bits, source = None, only = ""):
-    # only = "emb": train just the embedding and lm_head, so the Trainer's no-decay group is empty
+    # only = "emb": train just the embedding and lm_head, so the Trainer's no-decay group is empty;
+    # only = "q": one frozen-embedding weight, so 32-bit only drops that empty group (no embedding split)
     tag = f"{only}bits{bits}" if source is None else f"{only}{source}to{bits}"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
@@ -99,8 +101,9 @@ def trial(bits, source = None, only = ""):
         full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
     )
     if only:
+        names = {"emb": ("model.embed_tokens.weight", "lm_head.weight"), "q": ("model.layers.0.self_attn.q_proj.weight",)}
         for n, p in model.named_parameters():
-            p.requires_grad_(n in ("model.embed_tokens.weight", "lm_head.weight"))
+            p.requires_grad_(n in names[only])
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
@@ -153,7 +156,7 @@ def trial(bits, source = None, only = ""):
                     )
                     exact += ok
                 elif (aw._saved_bits(st) or 32) == (aw._saved_bits(old) or 32) == 8 and mode == "fsdp2":
-                    # FSDP2's full optimizer.pt requantizes 8-bit state on load, on main too.
+                    # FSDP2 (optimizer.pt and optimizer_dcp/) requantizes 8-bit state on load, on main too.
                     a, b = dense(st), dense(old)
                     ok = all((x - y).norm() <= 0.02 * y.norm() + 1e-12 for x, y in zip(a, b))
                     exact += ok
@@ -162,12 +165,15 @@ def trial(bits, source = None, only = ""):
                     ok = now.keys() == old.keys() and all(torch.equal(now[k], old[k]) for k in now)
                     exact += ok
                 else:
-                    m, v = dense(old)
+                    m, v = dense(old) if (aw._saved_bits(old) or 32) != 4 else q4(old, p)
                     if (aw._saved_bits(st) or 32) == 32:
                         got = dense(st)
                         ok = torch.equal(got[0], m.view_as(got[0])) and torch.equal(got[1], v.view_as(got[1]))
-                    else:  # the receiver's own requantization of the saved moments
-                        want = inner._load_dense(p, group_of[id(p)], 0, m, v)
+                    else:  # the receiver's own requantization of the saved moments (4-bit: same rounding seed)
+                        slots = inner._slots()
+                        count = max(len(inner.__dict__.get("_param_order", {})), len(slots))
+                        slot = aw._seed_index([id(q) for q, _ in slots].index(id(p)), count, p)
+                        want = inner._load_dense(p, group_of[id(p)], slot, m, v)
                         now = raw(st)
                         ok = all(torch.equal(now[k], local(want[k])) for k in want if torch.is_tensor(want[k]))
                     converted += ok
@@ -194,22 +200,30 @@ def trial(bits, source = None, only = ""):
         assert tp_native.is_tensor_parallel(trainer.model)
     ckpt = out / f"{only}bits{source}" / "checkpoint-2" if source is not None else None
     if ckpt is not None:
-        assert (ckpt / "optimizer.pt").is_file(), sorted(os.listdir(ckpt))
+        if fmt == "dcp":
+            assert (ckpt / "optimizer_dcp" / ".metadata").is_file(), sorted(os.listdir(ckpt))
+            assert not (ckpt / "optimizer.pt").exists(), sorted(os.listdir(ckpt))
+        else:
+            assert (ckpt / "optimizer.pt").is_file(), sorted(os.listdir(ckpt))
     try:
         trainer.train(resume_from_checkpoint = str(ckpt) if ckpt else None)
-    except Exception as exc:
+    except (Exception, CheckpointException) as exc:  # CheckpointException is a BaseException
         res["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     dist.barrier()
     return tag, res
 
 
-results = dict(trial(b) for b in (32, 8))
-for src, dst in ((32, 8), (8, 32), (32, 32), (8, 8)):
+results = dict(trial(b) for b in (32, 8, 4))
+for src, dst in ((32, 8), (8, 32), (32, 32), (8, 8), (32, 4), (4, 32)):
     tag, r = trial(dst, src)
     results[tag] = r
 results.update(trial(b, only = "emb") for b in (32, 8))
 for src, dst in ((32, 8), (8, 32)):
     tag, r = trial(dst, src, only = "emb")
+    results[tag] = r
+results.update(trial(b, only = "q") for b in (32, 8))
+for src, dst in ((32, 8), (8, 32), (32, 32)):
+    tag, r = trial(dst, src, only = "q")
     results[tag] = r
 (out / f"result{rank}.json").write_text(json.dumps(results))
 dist.destroy_process_group()
@@ -220,7 +234,8 @@ dist.destroy_process_group()
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
 )
-def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
+@pytest.mark.parametrize("fmt", ["full", "dcp"])
+def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path, fmt):
     pytest.importorskip("trl")
     probe = tmp_path / "probe.py"
     probe.write_text(_PROBE)
@@ -243,11 +258,12 @@ def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
         PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
         UNSLOTH_FSDP2 = "1",
-        UNSLOTH_FSDP2_DCP_OPTIM = "0",
+        # full: one optimizer.pt; dcp: sharded optimizer_dcp/ (each rank reads its own slices)
+        UNSLOTH_FSDP2_DCP_OPTIM = "1" if fmt == "dcp" else "0",
     )
     mode = "fsdp2"
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
-    cmd += [str(probe), str(tmp_path), str(_ROOT), mode]
+    cmd += [str(probe), str(tmp_path), str(_ROOT), mode, fmt]
     proc = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 1500, cwd = tmp_path)
     files = [tmp_path / f"result{rank}.json" for rank in (0, 1)]
     assert proc.returncode == 0 and all(f.is_file() for f in files), (
@@ -260,6 +276,8 @@ def test_native_fsdp2_adamw4bit_resume_across_embedding_bits(tmp_path):
             assert "error" not in r and not r["bad"], (rank, tag, r)
             assert r["steps"] == ([2, 3, 4] if "to" in tag else [1, 2, 3, 4]), (rank, tag, r)
             if "to" in tag:
-                src_bits, dst_bits = tag.removeprefix("emb").split("to")
+                src_bits, dst_bits = tag.removeprefix("emb").removeprefix("q").split("to")
                 assert r["exact"] + r["converted"] == r["n"], (rank, tag, r)
-                assert (r["converted"] > 0) == (src_bits != dst_bits), (rank, tag, r)
+                # frozen embeddings: no state changes precision
+                converted = src_bits != dst_bits and not tag.startswith("q")
+                assert (r["converted"] > 0) == converted, (rank, tag, r)

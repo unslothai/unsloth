@@ -9898,11 +9898,17 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
 _MOE_SHORT_CPU_MIN_BATCH = "48"
+_QWEN4_THIN_SHORT_CPU_ENV = "UNSLOTH_QWEN4_THIN_SHORT_CPU"
 
 
 def _moe_short_cpu_env(
-    env: Mapping[str, str], switch_env: Optional[Mapping[str, str]] = None
+    env: Mapping[str, str],
+    switch_env: Optional[Mapping[str, str]] = None,
+    *,
+    thin: bool = False,
 ) -> Optional[dict]:
+    if thin and _moe_switch(_QWEN4_THIN_SHORT_CPU_ENV, switch_env) == "off":
+        return None
     if _moe_switch(_MOE_SHORT_CPU_ENV, switch_env) == "off" or _OP_OFFLOAD_MIN_BATCH_ENV in env:
         return None
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
@@ -10161,6 +10167,8 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+# Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
+_DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -31169,6 +31177,7 @@ class LlamaCppBackend:
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
             _weak_link_cpu_experts = False
+            _thin_cache_cpu_experts = False
             _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
@@ -40206,6 +40215,25 @@ class LlamaCppBackend:
                         n_batch, n_ubatch = _pre_raise[:2]
                         self._moe_spill_batch_tokens = None
                         self._moe_spill_batch_restore = None
+                if (
+                    _moe_switch(_DENSE_MTP_SMALL_UBATCH_ENV) != "off"
+                    and _dense_spill_kv_stepped
+                    and _placed_by_fitter
+                    and self._architecture == "qwen35"
+                    and _spec_canon_requested == "auto"
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                    and spec_draft_n_max is None
+                    and n_parallel == 1
+                    and _fit_devices == 1
+                    and len(_detected_gpus or ()) == 1
+                    and not _user_named_batch
+                    and not extra_args
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    and server_caps.get("supports_spec_draft_n_ubatch")
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", "128"])
                 # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
                 if (
                     self._speculative_type in ("draft-dspark", "draft-dflash")
@@ -40920,6 +40948,7 @@ class LlamaCppBackend:
                     )
                 ):
                     _moe_cache_candidate = False
+                    _thin_cache_cpu_experts = True
                     logger.info(
                         "Qwen4: keeping the CPU experts at %.1f%% projected expert residency on a weak link "
                         "(set %s=0 to keep the expert cache).",
@@ -42453,7 +42482,7 @@ class LlamaCppBackend:
                         self._follow_swapped_cache_ram(run_cmd)
                         _attempt_env = env
                         if (
-                            _weak_link_cpu_experts
+                            (_weak_link_cpu_experts or _thin_cache_cpu_experts)
                             and not label
                             and not _spawn_attempt
                             and not extra_args
@@ -42470,7 +42499,10 @@ class LlamaCppBackend:
                             in (["--spec-type", "none"], ["--spec-type", "ngram-mod"])
                             and "--moe-cache-mib" not in run_cmd
                             and _argv_loads_pinned(run_cmd, env)
-                            and (_short_env := _moe_short_cpu_env(env)) is not None
+                            and (
+                                _short_env := _moe_short_cpu_env(env, thin = _thin_cache_cpu_experts)
+                            )
+                            is not None
                         ):
                             _attempt_env = _short_env
                             logger.info("MoE CPU experts on a weak link, op offload from 48 rows.")
