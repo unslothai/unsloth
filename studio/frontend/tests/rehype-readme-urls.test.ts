@@ -132,6 +132,22 @@ test("already-prefixed, protocol-relative, default HF, and unsafe URLs stay well
     "java\tscript:alert(1)",
   );
   assert.equal(
+    resolveReadmeUrl("\u0001javascript:alert(1)", PROXY_BASE, false),
+    "\u0001javascript:alert(1)",
+  );
+  assert.equal(
+    resolveReadmeUrl("\u0001https://cdn.example.com/img.png", PROXY_BASE, true),
+    "https://cdn.example.com/img.png",
+  );
+  assert.equal(
+    resolveReadmeUrl("/\\cdn.example.com/img.png", PROXY_BASE, true),
+    "http://cdn.example.com/img.png",
+  );
+  assert.equal(
+    resolveReadmeUrl("\\\\cdn.example.com/img.png", PROXY_BASE, true),
+    "http://cdn.example.com/img.png",
+  );
+  assert.equal(
     resolveReadmeUrl("data:image/png;base64,AA==", PROXY_BASE, true),
     "data:image/png;base64,AA==",
   );

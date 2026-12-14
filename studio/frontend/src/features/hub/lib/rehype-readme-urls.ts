@@ -11,6 +11,8 @@ export const ABSOLUTE_URL_RE =
 const HF_BLOB_PATH_RE = /^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/)blob\//;
 const REPO_RESOLVE_TAIL_RE =
   /\/(?:(?:datasets|spaces)\/)?[^/]+\/[^/]+\/resolve\/[^/]+\/?$/;
+const SCHEME_OR_NETWORK_PATH_RE = /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i;
+const URL_TAB_NEWLINE_RE = /[\t\n\r]/g;
 const HF_HOSTS = new Set(["huggingface.co", "www.huggingface.co", "hf.co"]);
 
 function readmeMountPrefix(base: URL): string {
@@ -18,11 +20,19 @@ function readmeMountPrefix(base: URL): string {
   return match ? base.pathname.slice(0, match.index) : "";
 }
 
+function normalizeUrlProbe(url: string): string {
+  let start = 0;
+  let end = url.length;
+  while (start < end && url.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && url.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return url.slice(start, end).replace(URL_TAB_NEWLINE_RE, "");
+}
+
 export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
   const base = new URL(baseUrl);
   const prefix = readmeMountPrefix(base);
-  const probe = url.replace(/[\t\n\r]/g, "");
-  if (!prefix || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(probe)) {
+  const probe = normalizeUrlProbe(url);
+  if (!prefix || SCHEME_OR_NETWORK_PATH_RE.test(probe)) {
     return new URL(url, base);
   }
   if (url === prefix || url.startsWith(`${prefix}/`)) {
@@ -42,6 +52,9 @@ export function resolveReadmeRelativeUrl(url: string, baseUrl: string): URL {
   const virtualPath = rawVirtual.endsWith("/") ? rawVirtual : `${rawVirtual}/`;
   const virtualBase = new URL(virtualPath, base.origin);
   const resolved = new URL(url, virtualBase);
+  if (resolved.origin !== base.origin || resolved.protocol !== base.protocol) {
+    return resolved;
+  }
   if (
     resolved.pathname === prefix ||
     resolved.pathname.startsWith(`${prefix}/`)
