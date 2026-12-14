@@ -302,9 +302,6 @@ def test_measuring_pass_gives_the_exact_global_coefficient(af):
 
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged"])
 def test_a_non_finite_previous_norm_is_no_reference(af, mode):
-    """A finite gradient whose float32 squared norm overflows makes the step's norm inf (clip_grad_norm_ zeroes that
-    step too). The next, clean step must not use it as its reference (inf / inf = NaN weights, or every gradient
-    clipped to 0): it clips by the norm seen so far, as a step without a previous one does."""
     shapes, steps = _clip_case(scales = (1.0, 1.0))
     steps[0][0][0] = steps[0][0][0] * 1e20
     steps = [([g.float() for g in grads], batches) for grads, batches in steps]
@@ -316,9 +313,9 @@ def test_a_non_finite_previous_norm_is_no_reference(af, mode):
     assert not torch.isfinite(wrapper._prev_total)
     got = _clip_step(wrapper, params, *steps[1])
     assert all(torch.isfinite(p).all() for p in params)
-    want = _oracle([steps[1]], 1.0, "estimate")[0]  # no previous step: the norm seen so far
+    want = _oracle([steps[1]], 1.0, "estimate")[0]
     assert max(abs(a - b) / b for a, b in zip(got, want)) < 1e-5, (got, want)
-    assert torch.isfinite(wrapper._prev_total)  # the clean step is the next reference again
+    assert torch.isfinite(wrapper._prev_total)
 
 
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged", "per_tensor"])
