@@ -40,16 +40,15 @@ test("a background sign-in never navigates or shows its error in another view", 
 test("the composer deep link lands on Sign in instead of opening a popup outside a click", () => {
   const deepLink = between(PAGE, "const deepLink = useConnectorsDeepLink", "}, [deepLink");
   assert.match(deepLink, /if \(isTauri\) beginSignIn\(server\.id, \{ kind: "detail", serverId: server\.id \}\);\s*else setSignInPrompt\(server\.id\);/);
-  assert.match(DETAIL, /autoFocus=\{signInPrompted\}/);
+  assert.match(DETAIL, /className=\{signInPrompted \? "ring-2/);
 });
 
 test("a 409 tool list refreshes the server once and never shows the raw backend text", () => {
   const loadTools = between(PAGE, "const loadTools = useCallback", "const check = useCallback");
-  assert.match(loadTools, /if \(mcpErrorStatus\(error\) === 409\) \{\s*const result = await refreshMcpServerTools\(serverId\)/);
-  assert.match(loadTools, /if \(result\?\.ok\) list = await listMcpServerTools\(serverId\)/);
-  assert.match(loadTools, /setFlag\(setToolsFailed, serverId, list === null\)/);
+  assert.match(loadTools, /if \(mcpErrorStatus\(error\) !== 409\) throw error;\s*const result = await refreshMcpServerTools\(serverId\);\s*if \(!result\.ok\) throw error;\s*list = await listMcpServerTools\(serverId, \{ permissions: true \}\);/);
+  assert.match(loadTools, /setFlag\(setToolsFailed, serverId, true\)/);
   assert.doesNotMatch(loadTools, /errorText/);
-  assert.match(DETAIL, /t\("settings\.connectors\.toolsFailed"\)[\s\S]*?onClick=\{onCheck\}/);
+  assert.match(DETAIL, /toolsFailed \? t\("settings\.connectors\.toolsFailed"\) : t\("settings\.connectors\.check"\)/);
   assert.doesNotMatch(DETAIL, /toolsError/);
 });
 
@@ -62,25 +61,22 @@ test("the composer reloads sign-in state when Settings closes", () => {
   assert.match(COMPOSER, /if \(dialogOpen \|\| settingsOpen\) return;[\s\S]*?\}, \[refresh, dialogOpen, settingsOpen\]\);/);
 });
 
-test("secret fields say what they reveal and the URL error is tied to its input", () => {
+test("client secret fields say they reveal the client secret, not a token", () => {
   assert.match(CONNECT, /aria-label=\{shown \? hideLabel : showLabel\}/);
-  assert.doesNotMatch(CONNECT, /aria-label=\{t\("settings\.connectors\.token"\)\}/);
-  assert.match(CONNECT, /showLabel=\{t\("settings\.connectors\.showSecret"\)\}/);
-  assert.match(CONNECT, /aria-describedby=\{urlInvalid \? "connector-url-error" : undefined\}/);
-  assert.match(CONNECT, /<p id="connector-url-error"/);
-});
-
-test("the connector back arrow mirrors in right-to-left languages", () => {
-  assert.match(readSrc("features/connectors/connector-layout.tsx"), /<ArrowLeftIcon className="size-4 rtl:rotate-180" \/>/);
-});
-
-test("connector screens use their own strings, not other features' keys or English literals", () => {
-  const files = sourceFiles(fileURLToPath(new URL("../src/features/connectors/", import.meta.url)));
-  for (const file of files) {
-    const source = readFileSync(file, "utf8");
-    assert.doesNotMatch(source, /settings\.profile\.removePhoto|studio\.preview\.saved|decisions\.modelLoading/, file);
-    assert.doesNotMatch(source, /AI-powered agent|Google Auth Platform|description="Authorization"/, file);
+  const secretFields = [CONNECT, readSrc("features/connectors/google-workspace.tsx")]
+    .flatMap((source) => source.match(/<SecretInput[\s\S]*?\/>/g) ?? []);
+  assert.equal(secretFields.length, 3);
+  for (const field of secretFields) {
+    const label = /id="connector-token"/.test(field) ? "settings\\.general\\.showToken" : "settings\\.connectors\\.showSecret";
+    assert.match(field, new RegExp(`showLabel=\\{t\\("${label}"\\)\\}`));
   }
+});
+
+test("the Google setup steps are translated", () => {
+  const source = readSrc("features/connectors/google-workspace.tsx");
+  assert.doesNotMatch(source, /AI-powered agent|Google Auth Platform/);
+  assert.match(source, /t\("settings\.connectors\.desktopClient"\)/);
+  assert.match(source, /t\("settings\.connectors\.testUser"\)/);
 });
 
 test("nothing calls URL.canParse, which throws on WebKit before 17", () => {

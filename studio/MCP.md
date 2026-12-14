@@ -12,10 +12,18 @@ A chat must also have MCP enabled, and a project's explicit server selection sti
 applies. Turning a server off in the menu affects other chats that use it too.
 
 Open the connector to choose individual tools. A disabled tool is unavailable to
-both the model and embedded MCP apps. Checking a connection lists capabilities
-without running a tool. GitHub uses a fine-grained personal access token. **Replace
-token** checks the new token before updating the existing server, keeping its
-project references and tool settings.
+both the model and embedded MCP apps. **Select none** and **Select all** apply to
+the current list, including app-only tools and the resource reader when available.
+Studio remembers restrictions on temporarily missing tools. Turn **Use in chat**
+off to block the whole server, including tools it adds later.
+
+For a custom connector with one saved header, choosing **None** removes the
+header when you save. Use **Manage MCP servers** to keep a routing header while
+changing authentication.
+
+Checking a connection lists capabilities without running a tool. GitHub uses a
+fine-grained personal access token. **Replace token** checks the new token before
+updating the existing server, keeping its project references and tool settings.
 
 ### Sign in
 
@@ -27,8 +35,11 @@ Changing the Studio address may require adding another redirect URL.
 Wait for Studio to finish exchanging the code and listing tools. Each connector's
 web sign-in is stored separately on the Studio backend, even when two servers
 have the same URL. Cancelling an account switch keeps the previous sign-in.
-If the provider revokes access, choose **Sign in again**. Web sign-ins saved by
-earlier development builds may require signing in again after this update.
+When you migrate a legacy login, Studio removes the old credentials once the
+last legacy server using that URL has switched or been removed.
+
+If the provider revokes access, choose **Sign in**. Web sign-ins saved by earlier
+development builds may require signing in again after this update.
 
 ### Google Workspace
 

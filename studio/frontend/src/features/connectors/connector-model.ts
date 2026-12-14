@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { useT } from "@/i18n";
-import type { McpServerConfig } from "@/features/chat";
+import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
   ConnectorAuthState,
@@ -47,7 +47,7 @@ export function connectorForServer(
 export type ConnectorView =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }
-  | { kind: "detail"; serverId: string }
+  | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
 
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
@@ -94,6 +94,20 @@ function searchable(entry: ConnectorEntry): string {
   return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)}`.toLowerCase();
 }
 
+export function matchesConnector(
+  server: McpServerConfig,
+  entry: ConnectorEntry | undefined,
+  query: string,
+): boolean {
+  const haystack = [
+    server.display_name,
+    serverHost(server.url),
+    entry && searchable(entry),
+    entry?.category === "google" && "google workspace",
+  ].filter(Boolean).join(" ").toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).every((term) => haystack.includes(term));
+}
+
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
   query = "",
@@ -123,6 +137,8 @@ export function buildConnectorGallery(
 export interface ConnectorProbe {
   ok: boolean;
   toolCount: number;
+  toolNames?: string[];
+  signInRequired?: boolean;
   error: string | null;
   checkedAt: number;
 }
@@ -138,6 +154,11 @@ export interface ConnectorStatus {
 }
 
 const SIGN_IN_REQUIRED = /sign in to this connector/i;
+
+export function probeRequiresSignIn(probe: ConnectorProbe): boolean {
+  // Older Studio backends only returned an error message.
+  return !probe.ok && (probe.signInRequired ?? SIGN_IN_REQUIRED.test(probe.error ?? ""));
+}
 
 export function connectorStatus(
   t: ReturnType<typeof useT>,
@@ -162,7 +183,7 @@ export function connectorStatus(
     }
     if (
       options.authState === "signed_out" ||
-      (probe && !probe.ok && SIGN_IN_REQUIRED.test(probe.error ?? ""))
+      (probe && probeRequiresSignIn(probe))
     ) {
       return {
         tone: "warn",
@@ -171,7 +192,7 @@ export function connectorStatus(
       };
     }
   }
-  if (!server.is_enabled) return { tone: "muted", label: t("settings.mcp.status.off") };
+  if (!server.is_enabled && !probe) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {
     const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
     return {
@@ -186,7 +207,7 @@ export function connectorStatus(
     return {
       tone: "ok",
       label: t("settings.connectors.connected"),
-      detail: toolsSummary(t, probe.toolCount, offToolCount(server, probe.toolCount)),
+      detail: toolsSummary(t, probe.toolCount, offToolCount(server, probe)),
     };
   }
   return {
@@ -195,8 +216,34 @@ export function connectorStatus(
   };
 }
 
-function offToolCount(server: McpServerConfig, total: number): number {
-  return Math.min(total, server.disabled_tools?.length ?? 0);
+function offToolCount(server: McpServerConfig, probe: ConnectorProbe): number {
+  const disabled = new Set(server.disabled_tools);
+  return probe.toolNames
+    ? probe.toolNames.filter((name) => disabled.has(name)).length
+    : Math.min(probe.toolCount, disabled.size);
+}
+
+export function filterTools(tools: McpServerToolInfo[], query: string): McpServerToolInfo[] {
+  const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+  if (!terms.length) return tools;
+  return tools.filter((tool) => {
+    const text = [tool.name, tool.title, tool.description].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
+
+export function setToolsEnabled(
+  disabled: ReadonlySet<string>,
+  tools: readonly { name: string }[],
+  enabled: boolean,
+): string[] {
+  // Listings vary across scopes and accounts. Keep choices for absent tools.
+  const next = new Set(disabled);
+  for (const { name } of tools) {
+    if (enabled) next.delete(name);
+    else next.add(name);
+  }
+  return [...next];
 }
 
 export function toolsSummary(t: ReturnType<typeof useT>, total: number, disabled: number): string {
@@ -260,7 +307,7 @@ export function connectorEdits(
     const headers = sameOrigin ? { ...server.headers } : {};
     if (replaced) delete headers[replaced];
     patch.headers = { ...headers, ...input.headers };
-  } else if (!server.use_oauth && input.auth !== "token" && previous.length) {
+  } else if (previous.length && (input.auth === "none" || (oauth && !server.use_oauth))) {
     patch.headers = null;
   }
   return patch;

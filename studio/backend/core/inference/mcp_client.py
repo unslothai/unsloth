@@ -802,24 +802,17 @@ def _issued_secret_method(info, metadata) -> None:
 def _send_issued_secret(auth) -> None:
     """Supabase registers us as public but issues a secret and requires it on the token call."""
     adapter = getattr(auth, "token_storage_adapter", None)
-    context = getattr(auth, "context", None)
-    prepare = getattr(context, "prepare_token_auth", None)
-    if adapter is None or prepare is None:
+    if adapter is None:
         return
+    # Persist the negotiated method once. During restore the SDK reads client
+    # info before server metadata, so guessing again can override a valid "none".
     set_info = adapter.set_client_info
 
     async def _set(info):
-        _issued_secret_method(info, context.oauth_metadata)
+        _issued_secret_method(info, auth.context.oauth_metadata)
         await set_info(info)
 
-    # A saved client loads before the saved server metadata, so decide at the token call.
-    def prepare_token_auth(data, headers = None):
-        if context.client_info is not None:
-            _issued_secret_method(context.client_info, context.oauth_metadata)
-        return prepare(data, headers)
-
     adapter.set_client_info = _set
-    context.prepare_token_auth = prepare_token_auth
 
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
@@ -930,13 +923,14 @@ class _QuietSignInRequired(logging.Filter):
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietSignInRequired())
 
 
-def _refuse_interactive_sign_in(auth) -> None:
+def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optional[str]) -> None:
     async def redirect_handler(_authorization_url: str) -> None:
         adapter = auth.token_storage_adapter
         try:
             await adapter._storage_oauth_token.delete(key = adapter._get_token_cache_key())
         except Exception as exc:  # noqa: BLE001
             logger.warning("MCP OAuth: could not drop a dead sign-in for %s: %s", auth.mcp_url, exc)
+        _invalidate_oauth_catalog(server_id, session)
         raise McpSignInRequired()
 
     async def callback_handler():
@@ -951,6 +945,7 @@ def _refuse_interactive_sign_in(auth) -> None:
         if not auth._initialized:
             await auth._initialize()
         if auth.context.current_tokens is None:
+            _invalidate_oauth_catalog(server_id, session)
             raise McpSignInRequired()
         async with aclosing(flow(request)) as gen:
             response = None
@@ -995,6 +990,7 @@ def _oauth(
     oauth_web = None,
     oauth_scopes: Optional[list[str]] = None,
     oauth_session: Optional[str] = None,
+    oauth_server_id: Optional[str] = None,
 ):
     from fastmcp.client.auth import OAuth
 
@@ -1028,7 +1024,7 @@ def _oauth(
     if oauth_web is not None:
         _use_web_sign_in(auth, oauth_web)
     elif oauth_flow == OAUTH_FLOW_WEB:
-        _refuse_interactive_sign_in(auth)
+        _refuse_interactive_sign_in(auth, None if oauth_isolated else oauth_server_id, oauth_session)
     return auth
 
 
@@ -1037,7 +1033,9 @@ async def _granted_tools(url, oauth):
 
     tokens = await _oauth(url, **oauth).token_storage_adapter.get_tokens()
     if tokens is None or not tokens.access_token:
-        raise PermissionError("Sign in to Google before using this connector.")
+        if not oauth.get("oauth_isolated"):
+            _invalidate_oauth_catalog(oauth.get("oauth_server_id"), oauth.get("oauth_session"))
+        raise McpSignInRequired("Sign in to Google before using this connector.")
     return scoped_tools(url, tokens.scope)
 
 
@@ -1326,6 +1324,8 @@ def oauth_client_kwargs(row: dict) -> dict:
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
         kwargs["oauth_flow"] = OAUTH_FLOW_WEB
         kwargs.update(oauth_storage_kwargs(row))
+        if row.get("id"):
+            kwargs["oauth_server_id"] = row["id"]
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_oauth_kwargs
         kwargs.update(connector_oauth_kwargs(row))
@@ -2167,6 +2167,7 @@ class McpToolList(list):
     resources: Optional[list[dict]] = None
     complete: bool = True
     use_oauth: bool = False
+    oauth_session: Optional[str] = None
 
 
 def _capabilities(client) -> Any:
@@ -2217,6 +2218,9 @@ async def _list_resources(client, tools: McpToolList) -> None:
                 break
             cursors.add(cursor)
     except Exception as exc:  # noqa: BLE001 - resources are optional, the tools still load
+        # A partial result would put a revoked session back in the cache.
+        if sign_in_required(exc) is not None:
+            raise
         logger.debug("MCP resources/list failed: %s", exc)
         # Method not found will not change on a retry.
         if not (_is_protocol_error(exc) and getattr(exc.error, "code", None) == _METHOD_NOT_FOUND):
@@ -2237,7 +2241,9 @@ async def list_tools_async(
         async with _client(url, headers, use_oauth, **oauth) as client:
             try:
                 raw_tools = await client.list_tools()
-            except Exception:
+            except Exception as exc:
+                if sign_in_required(exc) is not None:
+                    raise
                 # A resource-only server need not answer tools/list.
                 capabilities = _capabilities(client)
                 if (
@@ -2253,6 +2259,7 @@ async def list_tools_async(
                     raw_tools = [tool for tool in raw_tools if tool.name in allowed]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
             tools.use_oauth = use_oauth
+            tools.oauth_session = oauth.get("oauth_session")
             listed.append(tools)
             await _list_resources(client, tools)
         return tools
@@ -2282,6 +2289,7 @@ async def list_tools_async(
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
 _tool_cache: dict[str | tuple[str, str], list[dict]] = {}
+_tool_cache_lock = threading.Lock()
 
 # Failed server's re-probe cooloff (monotonic time); cleared on a good probe or eviction.
 _probe_cooloff_until: dict[str | tuple[str, str], float] = {}
@@ -2336,7 +2344,8 @@ def get_cached_resources(server_id: str) -> Optional[list[dict]]:
 
 
 def cache_tools(server_id: str, tools: list[dict]) -> None:
-    _tool_cache[_account_key(server_id)] = tools
+    with _tool_cache_lock:
+        _tool_cache[_account_key(server_id)] = tools
     if getattr(tools, "complete", True):
         _probe_cooloff_until.pop(_account_key(server_id), None)
         _probe_refusals.pop(_account_key(server_id), None)
@@ -2370,6 +2379,14 @@ def needs_discovery(server_id: str) -> bool:
     return (tools is None or not getattr(tools, "complete", True)) and not in_failure_cooloff(
         server_id
     )
+
+
+def _invalidate_oauth_catalog(server_id: Optional[str], session: Optional[str]) -> None:
+    # A chat worker can receive a late rejection after another account signed in.
+    if server_id and session:
+        with _tool_cache_lock:
+            if getattr(get_cached_tools(server_id), "oauth_session", None) == session:
+                invalidate_tool_cache(server_id)
 
 
 def invalidate_tool_cache(server_id: Optional[str] = None) -> None:

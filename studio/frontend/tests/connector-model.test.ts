@@ -13,10 +13,14 @@ import {
   connectorEdits,
   connectorForServer,
   connectorStatus,
+  filterTools,
+  matchesConnector,
   googleWorkspaceMatches,
   isRemoteServer,
   isSafeAuthorizationUrl,
+  probeRequiresSignIn,
   sameConnectorView,
+  setToolsEnabled,
   tokenHeaders,
   toolsSummary,
 } from "../src/features/connectors/connector-model.ts";
@@ -212,4 +216,71 @@ test("URL checks do not need URL.canParse, which WebKit before 17 lacks", (conte
   assert.equal(canParseUrl("https://example.com/mcp"), true);
   assert.equal(canParseUrl("https://exa mple.com/mcp"), false);
   assert.equal(canParseUrl("not a url"), false);
+});
+
+test("bulk tool changes preserve choices outside the current listing", () => {
+  const hidden = new Set(["delete_project"]);
+  const visible = [{ name: "whoami" }, { name: "list_issues" }];
+  const off = setToolsEnabled(hidden, visible, false);
+  assert.deepEqual(off, ["delete_project", "whoami", "list_issues"]);
+  assert.deepEqual(setToolsEnabled(new Set(off), visible, true), ["delete_project"]);
+  assert.deepEqual([...hidden], ["delete_project"]);
+  const status = connectorStatus(t, server({ disabled_tools: ["delete_project"] }), {
+    authState: "signed_in",
+    probe: {
+      ok: true, toolCount: 2, toolNames: visible.map((tool) => tool.name), error: null, checkedAt: 1,
+    },
+  });
+  assert.equal(status.detail, "2 of 2 on");
+});
+
+test("explicit sign-in state takes precedence over provider error text", () => {
+  const probe = { ok: false, toolCount: 0, error: "Access revoked", checkedAt: 1 };
+  assert.equal(probeRequiresSignIn({ ...probe, signInRequired: true }), true);
+  assert.equal(probeRequiresSignIn({
+    ...probe, error: "Sign in to this connector", signInRequired: false,
+  }), false);
+  assert.equal(probeRequiresSignIn({ ...probe, error: "Rate limited" }), false);
+});
+
+test("choosing None clears a custom OAuth header while a rename keeps it", () => {
+  const old = server({ headers: { "X-Api-Key": "old" } });
+  const input = { catalog: false, name: old.display_name, url: old.url, clientId: null };
+  assert.deepEqual(connectorEdits(old, { ...input, auth: "none" }), { useOauth: false, headers: null });
+  assert.deepEqual(connectorEdits(old, { ...input, name: "Other", auth: "oauth" }), { displayName: "Other" });
+});
+
+test("search includes saved aliases and provider metadata without indexing credentials", () => {
+  const saved = server({
+    display_name: "Dev tasks",
+    headers: { Authorization: "private-token" },
+    url: "https://mcp.linear.app/mcp?token=hidden",
+  });
+  assert.equal(matchesConnector(saved, entry(), "linear TASKS"), true);
+  assert.equal(matchesConnector(saved, undefined, "mcp.linear.app dev"), true);
+  for (const term of ["hidden", "private-token", "missing"]) {
+    assert.equal(matchesConnector(saved, entry(), term), false);
+  }
+});
+
+test("tool search matches title, identifier and description and limits both bulk actions", () => {
+  const tools = [
+    { name: "get_projects", title: "Workspaces" },
+    { name: "list_projects", description: "Includes archived items" },
+    { name: "delete_project" },
+  ];
+  assert.deepEqual(filterTools(tools, "WORKSPACES"), [tools[0]]);
+  assert.deepEqual(filterTools(tools, "list projects archived"), [tools[1]]);
+  const found = filterTools(tools, "projects");
+  const disabled = setToolsEnabled(new Set(["delete_project"]), found, false);
+  assert.deepEqual(disabled, ["delete_project", "get_projects", "list_projects"]);
+  assert.deepEqual(setToolsEnabled(new Set(disabled), found, true), ["delete_project"]);
+});
+
+test("manual checks report their result even when chat access is off", () => {
+  const off = server({ is_enabled: false });
+  const probe = { ok: true, toolCount: 2, checkedAt: 1, error: null };
+  assert.equal(connectorStatus(t, off, { probe }).label, "Connected");
+  assert.equal(connectorStatus(t, off, { probe: { ...probe, ok: false, error: "Offline" } }).detail, "Offline");
+  assert.equal(off.is_enabled, false);
 });
