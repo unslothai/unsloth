@@ -290,10 +290,17 @@ export function usePlusMenuSearch(
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const contentRef = useRef<HTMLDivElement>(null);
-  if (!open) base.current = null;
-  else if (base.current === null || !text.startsWith(base.current))
+  // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
+  const picked = useRef<string | null>(null);
+  if (!open) {
+    base.current = null;
+    picked.current = null;
+  } else if (base.current === null || !text.startsWith(base.current))
     base.current = text;
-  const query = open ? text.slice(base.current?.length ?? 0).trim() : "";
+  if (text !== base.current) picked.current = null;
+  const query = open
+    ? (picked.current ?? text.slice(base.current?.length ?? 0).trim())
+    : "";
 
   const textRef = useRef(text);
   textRef.current = text;
@@ -333,6 +340,7 @@ export function usePlusMenuSearch(
 
   const reset = () => {
     base.current = null;
+    picked.current = null;
   };
 
   // Radix would move focus into the panel; the caret belongs in the composer.
@@ -415,6 +423,7 @@ export function usePlusMenuSearch(
   const restoreDraft = useCallback(() => {
     const before = base.current;
     if (before === null || textRef.current === before) return;
+    picked.current = textRef.current.slice(before.length).trim();
     flushSync(() => setTextRef.current(before));
   }, []);
 
