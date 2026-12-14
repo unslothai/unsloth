@@ -962,8 +962,8 @@ def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
             if FSDPModule is None or not isinstance(model, FSDPModule):
                 import accelerate.accelerator as accelerator_module
 
-                # The reference only runs under no_grad: frozen, accelerate does not upcast it to
-                # float32 masters for mixed precision.
+                # The reference only runs under no_grad; frozen, accelerate >= 1.13 keeps it out of
+                # the float32 master upcast (older accelerate upcasts every parameter).
                 model.requires_grad_(False)
                 model = accelerator_module.fsdp2_prepare_model(accelerator, model)
             model.eval()
