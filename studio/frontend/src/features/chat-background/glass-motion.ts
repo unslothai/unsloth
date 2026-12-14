@@ -3,7 +3,7 @@
 
 /*
  * Under software compositing every frame redraws the window and recomputes every backdrop-filter, the
- * still sidebar's included. So while something moves, or keys and presses arrive, the moving surface and the standing glass carry
+ * still sidebar's included. So while something moves, or keys arrive, the moving surface and the standing glass carry
  * data-glass-moving, which index.css turns into a near-opaque fill; the blur returns after SETTLE_MS.
  * The flag sits on each surface and only that surface's rules read it, so it never restyles the chat.
  */
@@ -39,8 +39,11 @@ const PAGE_REFRESH_MS = 2000;
 const THREAD_SCROLLER = ".aui-thread-viewport";
 const TEXT_FIELDS = 'textarea, input, [contenteditable]:not([contenteditable="false"])';
 
-/** Keys, presses and edits (paste, IME, autocomplete) each draw frames: the glass pauses through a burst of them. */
-export const INTERACTION_EVENTS = ["keydown", "pointerdown", "input"] as const;
+/** Keys and edits (paste, IME, autocomplete) each draw frames: the glass pauses through a burst of them.
+ * Not presses: a click draws a frame or two, while swapping the standing glass to its fill and back redraws the
+ * sidebar and composer in full twice (about 110-170 ms with software compositing, against a click's ~60 ms in the
+ * default look). What a press sets moving pauses through its own events: mounts, animations and scrolls. */
+export const INTERACTION_EVENTS = ["keydown", "input"] as const;
 
 export const GLASS_MOVING_ATTR = "data-glass-moving";
 export const GLASS_SETTLING_ATTR = "data-glass-settling";
@@ -175,7 +178,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     holdMotion(null, SETTLE_MS);
   };
 
-  // A key or press pauses glass like any motion, or every blur on screen recomputes each frame.
+  // A key pauses glass like any motion, or every blur on screen recomputes each frame.
   const onInteraction = (event: Event) => {
     const target = event.target;
     const own = isElement(target) ? target.closest(GLASS_MOTION_SURFACES) : null;

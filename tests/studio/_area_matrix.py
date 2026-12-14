@@ -98,6 +98,8 @@ RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Ceilings, not targets: these may not rise. message_click: its few frames each redraw every glass
 # surface, 2.2-4.0x locally. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade (1.2-1.8x
 # locally; with the fade back it reads 3.0-3.9x).
+# glass-motion.ts no longer swaps the blur for its fill on a press: that swap and swap back cost more
+# than the press's own frame or two (a bare hold read 110-170 ms in frosted / liquid-3d).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(
