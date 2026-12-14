@@ -969,6 +969,11 @@ CAPABILITY_TABLES = {
         [(12, 0)],
         "host-TMA tile for M >= _SHAPE_MIN_M on RTX PRO 6000",
     ),
+    "diffusion_int8_gemm.py:CUDA_NATIVE_SHARED_ROTQ_CAPS": (
+        [(8, 9)],
+        "one shared ConvRot rotation + int8 act quant across Q/K/V (+ MLP in) on eager native W8A8: L4 3.1% faster "
+        "per FLUX.3 Klein step, RTX 5090 2.6% slower so sm120 stays per-Linear (#23442)",
+    ),
     "diffusion_int8_gemm.py:ROTQ_WITHOUT_GEMM_ARCHS": (
         [(8, 6)],
         "H3-Image keeps rotq_h16 after a lost Triton GEMM check: RTX 3060 3.78 -> 2.65 s/step, RTX 3090 1.79 -> 1.25, "
