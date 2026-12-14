@@ -84,7 +84,7 @@ def test_an_image_input_takes_exactly_one_source(fields):
         ImageInput(**fields)
 
 
-@pytest.mark.parametrize("bad_id", ["..", ".", "", "a/b", "a?x=1", "a" * 129])
+@pytest.mark.parametrize("bad_id", ["..", ".", "", "a/b", "a?x=1", "a\n", "a" * 129])
 def test_an_image_input_rejects_invalid_gallery_id(bad_id):
     with pytest.raises(ValidationError):
         ImageInput(gallery_id = bad_id)
