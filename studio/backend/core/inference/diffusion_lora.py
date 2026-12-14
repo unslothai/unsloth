@@ -675,13 +675,18 @@ def lora_plan_files(
         if not weight:
             continue
         entry = _lora_source(
-            spec_id, family = family, hf_token = hf_token, catalog = catalog,
+            spec_id,
+            family = family,
+            hf_token = hf_token,
+            catalog = catalog,
             local_files_only = _CACHE_ONLY.get(),
         )
         if entry.source == "local":
             continue
         if entry.fmt != "safetensors":
-            raise LoraSelectionError("GGUF LoRA adapters are not supported on the diffusers engine.")
+            raise LoraSelectionError(
+                "GGUF LoRA adapters are not supported on the diffusers engine."
+            )
         names = files.setdefault(entry.repo_id, [])
         for name in (entry.weight_name, entry.weight_name_2):
             if name and name not in names:
@@ -706,7 +711,10 @@ def resolve_one(
     if catalog is None:
         catalog = _catalog_by_id()
     entry = _lora_source(
-        spec_id, family = family, hf_token = hf_token, catalog = catalog,
+        spec_id,
+        family = family,
+        hf_token = hf_token,
+        catalog = catalog,
         local_files_only = local_files_only,
     )
     if entry.source == "local":

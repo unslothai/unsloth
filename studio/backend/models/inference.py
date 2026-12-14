@@ -5287,7 +5287,8 @@ class DiffusionLoadRequest(BaseModel):
         "instead of downloading it. Applies to this image load only.",
     )
     planned_te_bf16_auto: bool = Field(
-        False, description = "Replay the download plan's automatic BF16 encoder on this cache-only load."
+        False,
+        description = "Replay the download plan's automatic BF16 encoder on this cache-only load.",
     )
     require_cached_text_encoder: Optional[Literal["fp8", "int8"]] = Field(
         None,

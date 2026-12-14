@@ -8928,7 +8928,11 @@ def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, m
     }
     monkeypatch.setattr(dl, "_catalog_by_id", lambda: catalog)
     monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
-    monkeypatch.setattr(dl, "hf_hub_download_with_xet_fallback", lambda *a, **kw: pytest.fail("download during preview"))
+    monkeypatch.setattr(
+        dl,
+        "hf_hub_download_with_xet_fallback",
+        lambda *a, **kw: pytest.fail("download during preview"),
+    )
     monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "bare.safetensors")
     monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
     _fake_hf_api(monkeypatch, {"unsloth/some-pipeline": _FLUX_BASE_SIBLINGS})
@@ -8939,8 +8943,11 @@ def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, m
     )
     monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
     specs = [
-        LoraSpec(id = "style"), (repo + ":sub/other.safetensors", 0.5),
-        (repo, 0.7), (repo + ":style.safetensors", 0.2), ("local", 1),
+        LoraSpec(id = "style"),
+        (repo + ":sub/other.safetensors", 0.5),
+        (repo, 0.7),
+        (repo + ":style.safetensors", 0.2),
+        ("local", 1),
         LoraSpec(id = "disabled", weight = 0),
     ]
     kwargs = dict(model_kind = "pipeline", allow_device_probe = False)
@@ -8949,7 +8956,11 @@ def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, m
     plan = backend.download_plan(base, loras = specs, **kwargs)
     adapters = [entry for entry in plan["entries"] if entry["repo_id"] == repo]
     assert len(adapters) == 1
-    assert set(adapters[0]["files"]) == {"style.safetensors", "sub/other.safetensors", "bare.safetensors"}
+    assert set(adapters[0]["files"]) == {
+        "style.safetensors",
+        "sub/other.safetensors",
+        "bare.safetensors",
+    }
     assert not adapters[0]["checkpoint"]
     assert adapters[0]["bytes"] == 369
     assert plan["required_bytes"] == before["required_bytes"] + 369
@@ -15607,7 +15618,9 @@ def test_load_keeps_the_lora_fuse_choice_and_reports_its_origin(
     "planned, precision, expected",
     [(True, None, True), (True, "auto", True), (False, None, False), (True, "int8", False)],
 )
-def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(monkeypatch, planned, precision, expected):
+def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(
+    monkeypatch, planned, precision, expected
+):
     base = "unsloth/Qwen-Image-2.1"
     _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
     backend = DiffusionBackend()
@@ -15617,8 +15630,12 @@ def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(monkeypatch, plann
     seen = {}
     monkeypatch.setattr(backend, "load_pipeline", lambda **kwargs: seen.update(kwargs))
     backend._run_load(
-        _load_token = 7, repo_id = base, model_kind = "pipeline", local_files_only = True,
-        text_encoder_quant = precision, planned_te_bf16_auto = planned,
+        _load_token = 7,
+        repo_id = base,
+        model_kind = "pipeline",
+        local_files_only = True,
+        text_encoder_quant = precision,
+        planned_te_bf16_auto = planned,
     )
     assert seen["local_files_only"] is True
     assert seen["_te_bf16_auto"] is expected

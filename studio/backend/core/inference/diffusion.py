@@ -10479,7 +10479,6 @@ class DiffusionBackend:
             add_missing_entry(ref.repo_id, [ref.filename], {ref.filename: ref_size})
         if _has_active_lora(load_kwargs.get("loras")):
             from .diffusion_lora import lora_plan_files
-
             adapters = lora_plan_files(
                 load_kwargs["loras"], family = getattr(fam, "name", None), hf_token = hf_token
             )
