@@ -906,6 +906,40 @@ def _clearing(method):
     return wrapper
 
 
+def _unwrap_merged_quantizers(model):
+    live_layers = {m for m in model.modules() if hasattr(m, "base_layer")}
+    for module in model.modules():
+        quantizer = module._modules.get("weight_fake_quantizer")
+        if (
+            isinstance(quantizer, MergedLoRAWeightFakeQuantizer)
+            and quantizer.__dict__.get("_lora_layer") not in live_layers
+        ):
+            module.weight_fake_quantizer = quantizer.inner
+            weight = module._parameters.get("weight")
+            if weight is not None:
+                clear_merged_weight_cache(weight)
+
+
+def _patch_peft_unload():
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return False
+    original_unload = BaseTuner._unload_and_optionally_merge
+    if getattr(original_unload, "_unsloth_qat_lora_merged_unload", False):
+        return True
+
+    @functools.wraps(original_unload)
+    def _unload_and_optionally_merge(self, *args, **kwargs):
+        model = original_unload(self, *args, **kwargs)
+        _unwrap_merged_quantizers(model)
+        return model
+
+    _unload_and_optionally_merge._unsloth_qat_lora_merged_unload = True
+    BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
+    return True
+
+
 def _refuse_mixed_batch(self, *args, **kwargs):
     base = self.get_base_layer()
     if base._modules.get("weight_fake_quantizer") is None and "weight_config" not in base.__dict__:
@@ -1067,7 +1101,12 @@ def install_qat_lora_merged(model, strict = True):
     count = microscaling = 0
     for layer, base, quantizer, weight_forward in layers:
         if quantizer is not None:
-            if not isinstance(quantizer, MergedLoRAWeightFakeQuantizer):
+            if isinstance(quantizer, MergedLoRAWeightFakeQuantizer):
+                if quantizer.__dict__.get("_lora_layer") is not layer:
+                    base.weight_fake_quantizer = MergedLoRAWeightFakeQuantizer(
+                        quantizer.inner, layer
+                    )
+            else:
                 base.weight_fake_quantizer = MergedLoRAWeightFakeQuantizer(quantizer, layer)
             if base._modules.get("activation_fake_quantizer") is not None:
                 # Never on the fused LoRA kernels (they skip activation quantized layers): exact path.
@@ -1091,6 +1130,7 @@ def install_qat_lora_merged(model, strict = True):
     _STATS["layers"] = count
     _STATS["microscaling"] = microscaling
     if count:
+        _patch_peft_unload()
         _install_cache_hook()
         _CACHE_STATE["steps"] = 0  # a new model profiles its own first step uncached
     if count:

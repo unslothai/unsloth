@@ -589,11 +589,18 @@ class _MergedStack:
             owner._parameters[self.attr] = torch.nn.Parameter(
                 self.quantized(None), requires_grad = False
             )
+        self.detach_merged()
+
+    def detach_merged(self):
+        """PEFT unload after merging: the stack already holds Q(W + delta); drop merged QAT-LoRA state
+        (master copy, plan entry, export hook) so it does not leak or block re-attaching a new adapter."""
+        owner = self.owner
         plan = owner.__dict__.get(_PLAN) or {}
         plan.pop(self.attr, None)
         owner._buffers.pop(_MASTER + self.attr, None)
         owner.__dict__.pop(_MASTER + self.attr, None)
         if not plan:
+            owner.__dict__.pop(_PLAN, None)
             owner.__dict__.pop(MERGED_WEIGHT_HOOK, None)
 
     def refresh(self, force = False):
@@ -739,16 +746,22 @@ class _UnloadKeepsBase:
         self.wrapper = wrapper
 
     def __call__(self, merge, *args, **kwargs):
+        states = []
+        m = self.wrapper
+        while hasattr(m, "base_layer"):
+            hook = m.__dict__.get("merge")
+            states.extend(getattr(hook, "states", ()))
+            m = m.base_layer
         if not merge:
-            m = self.wrapper
-            while hasattr(m, "base_layer"):
-                hook = m.__dict__.get("merge")
-                for state in list(getattr(hook, "states", ())):
-                    state.detach_to_base()
-                m = m.base_layer
-        return type(self.wrapper).unload_and_optionally_merge_module(
+            for state in states:
+                state.detach_to_base()
+        result = type(self.wrapper).unload_and_optionally_merge_module(
             self.wrapper, merge, *args, **kwargs
         )
+        if merge:
+            for state in states:
+                state.detach_merged()
+        return result
 
 
 def install_merged_expert_stack(
