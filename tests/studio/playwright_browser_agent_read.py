@@ -173,7 +173,10 @@ TREE = (
 @pytest.mark.parametrize("full_page", [False, True])
 def test_linked_card_reads_whole_with_its_button(page, full_page):
     lines = page(CARD, fullPage = full_page).splitlines()
-    assert "Full grain leather upper with a breathable waterproof membrane and a Vibram outsole." in lines
+    assert (
+        "Full grain leather upper with a breathable waterproof membrane and a Vibram outsole."
+        in lines
+    )
     assert "Price: $189" in lines
     assert any(line.endswith('] button "Add to cart"') for line in lines)
 
