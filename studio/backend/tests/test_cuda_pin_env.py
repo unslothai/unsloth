@@ -925,3 +925,25 @@ def test_thin_share_pays_with_the_pool_or_without_the_in_graph_lookup(tmp_path):
     assert pays(_lib(tmp_path, "old", b"LLAMA_MOE_CACHE_PROMPT_REUSE\x00"))
     assert pays(None)
     assert pays(str(tmp_path / "missing" / "llama-server"))
+
+
+@pytest.mark.parametrize(
+    "env, pays",
+    [
+        ({}, True),
+        ({"UNSLOTH_MOE_CPU_POOL": "0"}, False),
+        ({"UNSLOTH_MOE_CPU_POOL": "off"}, False),
+        ({"LLAMA_MOE_CPU_POOL": "0"}, False),
+        ({"LLAMA_MOE_CPU_POOL": ""}, False),
+        ({"LLAMA_MOE_CPU_POOL": "1"}, True),
+        ({"LLAMA_MOE_CPU_POOL": "1", "UNSLOTH_MOE_CPU_POOL": "0"}, True),
+    ],
+)
+def test_thin_share_needs_the_pool_switched_on(tmp_path, monkeypatch, env, pays):
+    # A pool that will not run leaves the share on the split path, which loses to the in-graph lookup.
+    monkeypatch.delenv("UNSLOTH_MOE_CPU_POOL", raising = False)
+    monkeypatch.delenv("LLAMA_MOE_CPU_POOL", raising = False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    binary = _lib(tmp_path, "pool", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL\x00")
+    assert lc._llama_lib_thin_share_pays(binary) is pays

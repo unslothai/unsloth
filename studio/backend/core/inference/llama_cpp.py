@@ -10054,14 +10054,26 @@ _LLAMA_MOE_CPU_POOL_RE = re.compile(rb"LLAMA_MOE_CPU_POOL\x00")
 _LLAMA_MOE_PREFER_IN_GRAPH_RE = re.compile(rb"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00")
 
 
+def _moe_cpu_pool_wanted(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether a launch would run the CPU share on the pool: an inherited LLAMA_MOE_CPU_POOL decides as llama.cpp
+    reads it (atoi > 0), else UNSLOTH_MOE_CPU_POOL is not off."""
+    env = os.environ if env is None else env
+    if _LLAMA_MOE_CPU_POOL_ENV in env:
+        m = re.match(r"\s*[+-]?\d+", env.get(_LLAMA_MOE_CPU_POOL_ENV) or "")
+        return m is not None and int(m.group()) > 0
+    return _moe_switch(_MOE_CPU_POOL_ENV, env) != "off"
+
+
 def _llama_lib_thin_share_pays(binary: Optional[str]) -> bool:
-    """Whether the thin-cache CPU share pays with libllama beside ``binary``: it has the CPU expert pool, or it
-    has no in-graph lookup to lose (an older build, or one that cannot be read)."""
+    """Whether the thin-cache CPU share pays with libllama beside ``binary``: it has the CPU expert pool and the
+    pool is not switched off, or it has no in-graph lookup to lose (an older build, or one that cannot be read)."""
     if not binary:
         return True
     try:
         lib_dir = _llama_lib_dir(binary)
-        if _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_POOL_RE):
+        if _moe_cpu_pool_wanted() and _lib_dir_matches(
+            lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_POOL_RE
+        ):
             return True
         return not _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_PREFER_IN_GRAPH_RE)
     except Exception:  # noqa: BLE001 -- an unreadable lib dir keeps today's rule
