@@ -1936,8 +1936,6 @@ class _StateOffloader:
 
 
 def _takes_move_to_device(load, optimizer):
-    # bitsandbytes' load_state_dict moves its 8-bit state to the device unless move_to_device=False;
-    # wrappers like flat_adamw8bit's forward **kwargs to it. Only the optimizer's own method walks its MRO.
     fns = [load]
     if getattr(load, "__func__", None) is getattr(type(optimizer), "load_state_dict", None):
         fns += [
@@ -2038,8 +2036,7 @@ def offload_optimizer_state(
         if moved:
             device_of = lambda param, key, local: moved.get(id(local))
         elif callable(getattr(optimizer, "to_gpu", None)) and hasattr(optimizer, "initialized"):
-            # bitsandbytes loaded state on the host (move_to_device=False) and its first step moves all of
-            # it to the device (to_gpu), defeating the chunks: do its first-step setup here, minus that move.
+            # Its first step moves all loaded state to device (to_gpu), defeating the chunks: do its setup here.
             if not optimizer.initialized:
                 if callable(getattr(optimizer, "check_overrides", None)):
                     optimizer.check_overrides()

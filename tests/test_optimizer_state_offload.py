@@ -591,7 +591,6 @@ def test_bitsandbytes_load_state_dict_keeps_state_on_host():
     torch.cuda.reset_peak_memory_stats()
     optimizer.load_state_dict(saved)
     torch.cuda.synchronize()
-    # All four parameters' 8-bit moments would be about 8 MiB on device.
     assert torch.cuda.max_memory_allocated() - base < 1 << 20
     assert _state_devices(optimizer) == {"cpu"}
     for p, q in zip(params, clones):
@@ -629,7 +628,6 @@ def test_takes_move_to_device_follows_forwarding_wrappers():
         assert module._takes_move_to_device(optimizer.load_state_dict, optimizer) is expected
     plain = torch.optim.SGD(p, lr = 0.1)
     assert module._takes_move_to_device(plain.load_state_dict, plain) is False
-    # A caller's own loader is not the optimizer's method: only its signature counts.
     forwarding = Forwarding(p, lr = 0.1)
     assert module._takes_move_to_device(lambda state_dict: None, forwarding) is False
 
