@@ -3844,6 +3844,7 @@ export const cs = {
         pickerMonochromeIconsDescription: "Zobrazovat loga modelů a poskytovatelů ve výběru modelu černě, bíle a šedě.",
       },
       menu: {
+        createImage: "Vytvořit obrázek",
         library: "Přidat soubory z knihovny",
         descriptions: "Zobrazit popisy",
         descriptionsDescription: "Krátký řádek za názvem každé položky.",

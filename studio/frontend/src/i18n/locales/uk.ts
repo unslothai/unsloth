@@ -3854,6 +3854,7 @@ export const uk = {
         pickerMonochromeIconsDescription: "Показувати логотипи моделей і постачальників у засобі вибору моделі чорним, білим і сірим.",
       },
       menu: {
+        createImage: "Створити зображення",
         library: "Додати файли з бібліотеки",
         descriptions: "Показувати описи",
         descriptionsDescription: "Короткий рядок після назви кожного пункту.",

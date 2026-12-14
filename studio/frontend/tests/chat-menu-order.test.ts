@@ -31,10 +31,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: files, skills, browser, MCP, research, computer", () => {
+test("the default Tools order: create image, files, skills, browser, MCP, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
+    "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
@@ -379,7 +379,7 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   ]);
   const headedV1: Order = [
     "heading:add", "addFiles", "library", "projects",
-    "heading:tools", "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+    "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
     "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
   ];
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);

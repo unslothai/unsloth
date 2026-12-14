@@ -3875,6 +3875,7 @@ export const es419 = {
         pickerMonochromeIconsDescription: "Muestra los logotipos de modelos y proveedores en negro, blanco y gris en el selector de modelos.",
       },
       menu: {
+        createImage: "Crear imagen",
         library: "Agregar archivos de la biblioteca",
         descriptions: "Mostrar descripciones",
         descriptionsDescription: "La línea corta después del nombre de cada elemento.",

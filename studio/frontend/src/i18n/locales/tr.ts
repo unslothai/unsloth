@@ -3827,6 +3827,7 @@ export const tr = {
         pickerMonochromeIconsDescription: "Model seçicide model ve sağlayıcı logolarını siyah, beyaz ve gri olarak göster.",
       },
       menu: {
+        createImage: "Görsel oluştur",
         library: "Kitaplık dosyaları ekle",
         descriptions: "Açıklamaları göster",
         descriptionsDescription: "Her öğenin adından sonraki kısa satır.",

@@ -62,6 +62,9 @@ const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
+import { CreateImageMenuItem, CreateImagePill } from "./create-image-toggle";
+import { CreateImageModelPicker } from "./create-image-model-picker";
+import { useCreateImagePickerStore } from "./stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
 import { useSurfaceRef } from "@/lib/surface-registry";
@@ -2567,6 +2570,12 @@ export function SharedComposer({
     if (open) void refreshRecentPrompts();
     else search.reset();
   };
+  // Same as ComposerToolsMenu: here the single-chat composer is backgrounded and never opens.
+  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
+  useEffect(() => {
+    if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the request only
+  }, [imagePickerOpen]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -2657,6 +2666,7 @@ export function SharedComposer({
     assistants: null,
     // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
+    createImage: <CreateImageMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -3105,6 +3115,7 @@ export function SharedComposer({
                   runAfterPlusPanelCloses();
                 }}
               >
+                {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {groups.map((group, index) => (
@@ -3120,7 +3131,8 @@ export function SharedComposer({
                   </Fragment>
                 ))}
                 </PlusMenuQueryContext.Provider>
-                <PlusMenuFooter />
+                )}
+                {imagePickerOpen ? null : <PlusMenuFooter />}
               </DropdownMenuContent>
             </DropdownMenu>
             {/* Active in compare mode; sits first. Click to exit back to single chat. */}
@@ -3188,6 +3200,7 @@ export function SharedComposer({
               </PillGlyph>
               <span>{t("settings.chat.menu.tools")}</span>
             </button>
+            <CreateImagePill />
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             {showImagePill && (

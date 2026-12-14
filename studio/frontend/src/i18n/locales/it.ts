@@ -3465,6 +3465,7 @@ export const it = {
         pickerMonochromeIconsDescription: "Mostra i loghi di modelli e fornitori in nero, bianco e grigio nel selettore dei modelli.",
       },
       menu: {
+        createImage: "Crea immagine",
         library: "Aggiungi file dalla Libreria",
         descriptions: "Mostra descrizioni",
         descriptionsDescription: "La riga breve dopo il nome di ogni elemento.",

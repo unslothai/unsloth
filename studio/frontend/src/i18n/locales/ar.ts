@@ -3585,6 +3585,7 @@ export const ar = {
         pickerMonochromeIconsDescription: "اعرض شعارات النماذج والمزوّدين بالأسود والأبيض والرمادي في منتقي النماذج.",
       },
       menu: {
+        createImage: "إنشاء صورة",
         library: "إضافة ملفات من المكتبة",
         descriptions: "عرض الأوصاف",
         descriptionsDescription: "السطر القصير بعد اسم كل عنصر.",

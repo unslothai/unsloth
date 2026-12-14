@@ -3631,6 +3631,7 @@ export const de = {
         pickerMonochromeIconsDescription: "Zeigt Modell- und Anbieterlogos in der Modellauswahl in Schwarz, Weiß und Grau.",
       },
       menu: {
+        createImage: "Bild erstellen",
         library: "Dateien aus der Bibliothek hinzufügen",
         descriptions: "Beschreibungen anzeigen",
         descriptionsDescription: "Die kurze Zeile nach dem Namen jedes Eintrags.",

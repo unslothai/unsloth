@@ -3827,6 +3827,7 @@ export const vi = {
         pickerMonochromeIconsDescription: "Hiển thị logo mô hình và nhà cung cấp bằng màu đen, trắng và xám trong trình chọn mô hình.",
       },
       menu: {
+        createImage: "Tạo hình ảnh",
         library: "Thêm tệp từ Thư viện",
         descriptions: "Hiện mô tả",
         descriptionsDescription: "Dòng ngắn sau tên của mỗi mục.",

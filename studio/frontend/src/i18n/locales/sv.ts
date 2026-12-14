@@ -3747,6 +3747,7 @@ export const sv = {
         pickerMonochromeIconsDescription: "Visa modell- och leverantörslogotyper i svart, vitt och grått i modellväljaren.",
       },
       menu: {
+        createImage: "Skapa bild",
         library: "Lägg till filer från biblioteket",
         descriptions: "Visa beskrivningar",
         descriptionsDescription: "Den korta raden efter varje objekts namn.",

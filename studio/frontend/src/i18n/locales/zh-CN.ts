@@ -3528,6 +3528,7 @@ export const zhCN = {
         pickerMonochromeIconsDescription: "在模型选择器中以黑、白、灰显示模型和提供商标志。",
       },
       menu: {
+        createImage: "创建图像",
         library: "添加资料库文件",
         descriptions: "显示说明",
         descriptionsDescription: "每个项目名称后的简短说明。",

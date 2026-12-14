@@ -7,6 +7,7 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
 export type PlusMenuItemId =
+  | "createImage"
   | "addFiles"
   | "library"
   | "webSearch"
@@ -46,7 +47,7 @@ export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, s
 }
 
 const LEGACY_ORDER: PlusMenuItemId[] = [
-  "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+  "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
   "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
@@ -60,6 +61,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "heading:tools",
   "webSearch",
   "tools",
+  "createImage",
   "chatWithFiles",
   "skills",
   "browserUse",
@@ -79,7 +81,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
 // A menu still on the first headed default moves to the current one.
 const HEADED_V1_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
-  "heading:tools", "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
   "deepResearch", "computerUse", "memory",
   "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
@@ -91,6 +93,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   library: true,
   webSearch: true,
   tools: true,
+  createImage: true,
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,

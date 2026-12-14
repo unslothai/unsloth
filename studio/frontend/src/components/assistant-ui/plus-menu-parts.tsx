@@ -176,6 +176,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   library: "Add Library files",
   webSearch: "Web search",
   tools: "Tools",
+  createImage: "Create image",
   deepResearch: "Deep research",
   chatWithFiles: "Chat with files",
   browserUse: "Browser use",
@@ -198,6 +199,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   webSearch: "Find real-time news, info and sources",
   tools: "Run code and call tools",
   images: "Generate and edit images",
+  createImage: "Visualize anything",
   deepResearch: "Get a detailed, cited report",
   chatWithFiles: "Ask questions about your docs",
   browserUse: "Let the model drive a browser",
@@ -235,6 +237,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   webSearch: "internet browse google online",
   tools: "code python terminal run execute",
   images: "picture image generate draw art",
+  createImage: "picture image generate draw art visualize mcp",
   deepResearch: "research report sources",
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
@@ -270,7 +273,7 @@ export function matchesPlusQuery(
 const MENU_LABEL_KEYS = new Set([
   "addFiles", "library", "webSearch", "tools", "deepResearch", "browserUse", "computerUse",
   "chatWithFiles", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat",
-  "exportChat",
+  "exportChat", "createImage",
 ]);
 
 /** The row's label in the UI language, matched alongside the English names and keywords. */

@@ -483,6 +483,9 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
+import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
+import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
+import { useCreateImagePickerStore } from "@/features/chat/stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import {
   BranchNextIcon,
@@ -6416,6 +6419,7 @@ const Composer: FC<{
         ) : null}
         <WebSearchToggle />
         <CodeToolsToggle />
+        <CreateImagePill />
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ImagesToggle />
@@ -7469,6 +7473,12 @@ const ComposerToolsMenu: FC<{
       search.reset();
     }
   };
+  // A send with Create image on and no image model opens the panel on the picker.
+  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
+  useEffect(() => {
+    if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the request only
+  }, [imagePickerOpen]);
   const hintState = usePlusMenuHintState();
   const plusRef = useRef<HTMLButtonElement>(null);
   const pickerOpen = useComposerModelPickerSource()?.open ?? false;
@@ -7592,6 +7602,7 @@ const ComposerToolsMenu: FC<{
         />
       </DropdownMenuItem>
     ) : null,
+    createImage: <CreateImageMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -7961,6 +7972,7 @@ const ComposerToolsMenu: FC<{
           }
         }}
       >
+        {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
         {noResults ? <PlusMenuNoResults query={query} /> : null}
         {groups.map((group, index) => (
@@ -7976,7 +7988,8 @@ const ComposerToolsMenu: FC<{
           </Fragment>
         ))}
         </PlusMenuQueryContext.Provider>
-        <PlusMenuFooter />
+        )}
+        {imagePickerOpen ? null : <PlusMenuFooter />}
       </DropdownMenuContent>
     </DropdownMenu>
       <NewProjectDialog

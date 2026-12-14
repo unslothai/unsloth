@@ -3556,6 +3556,7 @@ export const ja = {
         pickerMonochromeIconsDescription: "モデル選択で、モデルとプロバイダーのロゴを黒、白、グレーで表示します。",
       },
       menu: {
+        createImage: "画像を作成",
         library: "ライブラリのファイルを追加",
         descriptions: "説明を表示",
         descriptionsDescription: "各項目名の後に表示される短い説明。",

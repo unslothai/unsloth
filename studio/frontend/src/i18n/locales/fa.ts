@@ -3813,6 +3813,7 @@ export const fa = {
         pickerMonochromeIconsDescription: "لوگوهای مدل و ارائه‌دهنده را در انتخابگر مدل به رنگ سیاه، سفید و خاکستری نمایش بده.",
       },
       menu: {
+        createImage: "ساخت تصویر",
         library: "افزودن فایل‌های کتابخانه",
         descriptions: "نمایش توضیحات",
         descriptionsDescription: "خط کوتاه پس از نام هر مورد.",
