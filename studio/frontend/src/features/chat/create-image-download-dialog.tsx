@@ -19,6 +19,7 @@ import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import {
   type DiffusionDownloadPlan,
   getDiffusionDownloadPlan,
+  getDiffusionLoadProgress,
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
@@ -52,13 +53,33 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
+const LOAD_POLL_MS = 1500;
+const LOAD_WATCH_MS = 30 * 60 * 1000;
+
 async function loadPick(pick: CreateImagePick): Promise<void> {
+  const fail = (message: string) =>
+    toast.error(`Couldn't load ${pick.name}`, { description: message });
   try {
-    await loadDiffusionModel(loadRequest(pick));
+    await loadDiffusionModel({ ...loadRequest(pick), hf_token: hfApiToken(getHfToken()) });
   } catch (error) {
-    toast.error(`Couldn't load ${pick.name}`, {
-      description: error instanceof Error ? error.message : String(error),
-    });
+    fail(error instanceof Error ? error.message : String(error));
+    return;
+  }
+  // The POST only starts the load: its failure (out of memory, say) arrives on load-progress.
+  const until = Date.now() + LOAD_WATCH_MS;
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, LOAD_POLL_MS));
+    let progress;
+    try {
+      progress = await getDiffusionLoadProgress();
+    } catch {
+      continue;
+    }
+    if (progress.phase === "error") {
+      fail(progress.error ?? "The image model failed to load.");
+      return;
+    }
+    if (progress.phase === "ready" || progress.phase === null) return;
   }
 }
 

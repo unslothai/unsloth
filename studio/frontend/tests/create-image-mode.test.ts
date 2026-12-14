@@ -514,3 +514,10 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /const loading = !status\?\.loaded && Boolean\(status\?\.load_id\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
 });
+
+test("a Create image load sends the Hub token and reports a failure that arrives after the POST", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /loadDiffusionModel\(\{ \.\.\.loadRequest\(pick\), hf_token: hfApiToken\(getHfToken\(\)\) \}\)/);
+  assert.match(dialog, /progress = await getDiffusionLoadProgress\(\);/);
+  assert.match(dialog, /if \(progress\.phase === "error"\) \{\s*fail\(progress\.error \?\? "The image model failed to load\."\);/);
+});
