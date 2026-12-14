@@ -18,6 +18,7 @@ import {
   type ModelSwitch,
   modelSwitchRows,
 } from "@/features/chat/model-switch";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { ArrowRight02Icon } from "@hugeicons/core-free-icons";
@@ -39,6 +40,7 @@ function stampDisplay(
     name?: string;
     providerType?: string | null;
   }[],
+  names: { localModel: string; externalProvider: string },
 ): StampDisplay {
   const external = parseExternalModelId(stamp.modelId);
   const provider = external
@@ -65,16 +67,21 @@ function stampDisplay(
     providerName: external
       ? (provider?.name ??
         stamp.providerName ??
-        (typeName === providerType ? "External provider" : typeName))
-      : "Local model",
+        (typeName === providerType ? names.externalProvider : typeName))
+      : names.localModel,
   };
 }
 
 function useSwitchDisplays(change: ModelSwitch): [StampDisplay, StampDisplay] {
   const models = useChatRuntimeStore((s) => s.models);
   const providers = useExternalProvidersStore((s) => s.providers);
-  const from = stampDisplay(change.from, change.to, models, providers);
-  const to = stampDisplay(change.to, change.from, models, providers);
+  const t = useT();
+  const names = {
+    localModel: t("chatExtras.modelSwitch.localModel"),
+    externalProvider: t("chatExtras.modelSwitch.externalProvider"),
+  };
+  const from = stampDisplay(change.from, change.to, models, providers, names);
+  const to = stampDisplay(change.to, change.from, models, providers, names);
   if (from.label === to.label && from.providerName !== to.providerName) {
     return [
       { ...from, label: `${from.label} (${from.providerName})` },
@@ -116,6 +123,7 @@ const Caption: FC<{ change: ModelSwitch; align: "start" | "end" }> = ({
   change,
   align,
 }) => {
+  const t = useT();
   const [from, to] = useSwitchDisplays(change);
   return (
     <div
@@ -125,7 +133,7 @@ const Caption: FC<{ change: ModelSwitch; align: "start" | "end" }> = ({
         align === "end" ? "justify-end self-end" : "justify-start self-start",
       )}
     >
-      <span className="sr-only">Model switched from</span>
+      <span className="sr-only">{t("chatExtras.modelSwitch.switchedFrom")}</span>
       <Side modelId={change.from.modelId} display={from} />
       <HugeiconsIcon
         icon={ArrowRight02Icon}
@@ -133,7 +141,7 @@ const Caption: FC<{ change: ModelSwitch; align: "start" | "end" }> = ({
         aria-hidden={true}
         className="size-3.5 shrink-0 opacity-70 rtl:-scale-x-100"
       />
-      <span className="sr-only">to</span>
+      <span className="sr-only">{t("chatExtras.modelSwitch.to")}</span>
       <Side modelId={change.to.modelId} display={to} />
     </div>
   );

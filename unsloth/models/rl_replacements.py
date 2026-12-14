@@ -1105,7 +1105,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             "        import warnings as _unsloth_warnings\n"
             "        _unsloth_warnings.warn(\n"
             '            "Unsloth: the in-memory policy\'s parameters do not match its checkpoint (resized, untied or "\n'
-            '            "sharded), so the DPO reference uses the checkpoint weights. Pass ref_model= to choose it."\n'
+            '            "sharded), so the reference uses the checkpoint weights. Pass ref_model= to choose it."\n'
             "        )\n"
             "    del _unsloth_policy_sd\n",
             m["indent"],
@@ -1120,9 +1120,12 @@ def dpo_trainer_reference_snapshot(function_name, function):
     return function
 
 
-RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_reference_snapshot)
-RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_reference_loadable))
-RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_copy_policy_into_reference))
+for _preference_trainer in ("dpo_trainer", "kto_trainer"):
+    RL_FUNCTIONS[_preference_trainer].append(dpo_trainer_reference_snapshot)
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_dpo_reference_loadable))
+    RL_PRE_ITEMS[_preference_trainer].append(
+        inspect.getsource(_unsloth_dpo_copy_policy_into_reference)
+    )
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)

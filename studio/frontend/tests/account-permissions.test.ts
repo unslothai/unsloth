@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import {
   loadWithStubs,
   stubJsxRuntime,
@@ -67,8 +68,8 @@ function permissionUi(
       sandboxControls: boolean;
       onOsSandboxMissing?: () => void;
     }) => StubElement;
-    PERMISSION_MODE_OPTIONS: readonly { value: string; label: string }[];
-    permissionModeOption: (mode: string) => { value: string; label: string };
+    PERMISSION_MODE_OPTIONS: readonly { value: string; labelKey: string }[];
+    permissionModeOption: (mode: string) => { value: string; labelKey: string };
     FullAccessConfirmDialog: (props: {
       open: boolean;
       onOpenChange: () => void;
@@ -188,7 +189,7 @@ test("the stored values keep their order and their names", () => {
   assert.deepEqual(
     ui.component.PERMISSION_MODE_OPTIONS.map((option) => [
       option.value,
-      option.label,
+      enText(option.labelKey),
     ]),
     [
       ["ask", "Ask for approval"],

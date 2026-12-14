@@ -18,10 +18,14 @@ export function CharactersPage() {
       <Tabs
         value={tab}
         onValueChange={(value) =>
-          void navigate({ to: "/characters", search: value === "personas" ? { view: "personas" } : {}, replace: true })
+          void navigate({
+            to: "/characters",
+            search: value === "personas" ? { view: "personas" } : {},
+            replace: true,
+          })
         }
       >
-        {tab === "characters" ? <CharactersLibrary /> : <PersonasList />}
+        {tab === "personas" ? <PersonasList /> : <CharactersLibrary kind="character" />}
       </Tabs>
     </main>
   );

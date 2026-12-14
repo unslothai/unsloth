@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 import types
 from functools import lru_cache
 from typing import Any, Optional
@@ -100,6 +101,12 @@ _ROTQ_FAST_OFF: dict = {}
 # Every key exists up front: a compiled graph guards on this dict's keys, so later writes must not add any.
 _STATE: dict = {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
 _LOCK = threading.Lock()
+# The parity probe's Triton builds run on this many threads before it launches (Triton compiles outside the GIL), so a
+# new card or toolchain pays about one build's time instead of every build in a row. 0 builds them inside the probe.
+PARALLEL_BUILD_ENV = "UNSLOTH_NATIVE_INT8_RDNA_PARALLEL_BUILD"
+_PARALLEL_BUILD_MAX = 8
+# Set on a build thread: the launch helpers compile their kernel (``JITFunction.warmup``) without launching it.
+_WARM = threading.local()
 
 
 def rdna_triton_disabled() -> bool:
@@ -484,11 +491,22 @@ def _rotq_fast_off(device: Any, why: str) -> None:
     )
 
 
+def _run(fn: Any, grid: tuple, *args: Any, **kwargs: Any) -> None:
+    """Launch ``fn`` on ``grid``, or on a build thread (``_WARM``) only compile it: the same arguments and options, so
+    the launch that follows finds that build in Triton's cache."""
+    if getattr(_WARM, "on", False):
+        fn.warmup(*args, grid = grid, **kwargs)
+    else:
+        fn[grid](*args, **kwargs)
+
+
 def _launch_rotq_fast(kern, x2, h, q, s, m, tile) -> None:
     import torch
     ng, lanes, rows, warps = tile
     with torch.cuda.device(x2.device):
-        kern.rotq_rows_packed[(kern.triton.cdiv(m, rows),)](
+        _run(
+            kern.rotq_rows_packed,
+            (kern.triton.cdiv(m, rows),),
             x2,
             h,
             q,
@@ -511,7 +529,9 @@ def _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages
     import torch
     triton = kern.triton
     with torch.cuda.device(x2.device):
-        kern.rotq_rows[(triton.cdiv(m, rows),)](
+        _run(
+            kern.rotq_rows,
+            (triton.cdiv(m, rows),),
             x2,
             h,
             q,
@@ -649,7 +669,9 @@ def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
     triton = kern.triton
     bm, bn, bk, gm, warps, stages = cfg
     with torch.cuda.device(xq.device):
-        kern.w8a8_mm[(triton.cdiv(m, bm) * triton.cdiv(n, bn),)](
+        _run(
+            kern.w8a8_mm,
+            (triton.cdiv(m, bm) * triton.cdiv(n, bn),),
             xq,
             wq,
             xs,
@@ -789,30 +811,167 @@ def _key(device: Any) -> Any:
     return device
 
 
+# (group, K, rows) the parity probe runs, in both activation dtypes. 1040 rows: the large GEMM tiles (short K and long
+# K) with a partial last block; 96 / 64: the small tile. K covers several whole-row tilings (3 / 12 / 36 / 48 groups of
+# 256; 9216 = 36 groups in the 128-lane packed tile) and the unrotated quant.
+_PROBE_CASES = (
+    (256, 768, 1040),
+    (256, 3072, 1040),
+    (256, 9216, 1040),
+    (256, 12288, 1040),
+    (256, 12288, 64),
+    (0, 3072, 96),
+)
+_PROBE_N = 48  # weight rows of every probe GEMM
+
+
+def _probe_dtypes(torch: Any) -> tuple:
+    return (torch.bfloat16, torch.float16)
+
+
+def parallel_build_workers() -> int:
+    """Threads that build the parity probe's kernels before it runs (0: the probe builds them one by one). Default:
+    half the CPUs, at most 8; ``UNSLOTH_NATIVE_INT8_RDNA_PARALLEL_BUILD=0`` turns it off, ``=N`` sets N."""
+    raw = os.environ.get(PARALLEL_BUILD_ENV, "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return 0
+    try:
+        n = int(raw) if raw else 0
+    except ValueError:
+        n = 0
+    if n <= 0:
+        n = min(_PARALLEL_BUILD_MAX, max(1, (os.cpu_count() or 2) // 2))
+    return n if n > 1 else 0
+
+
+def _probe_build_jobs(device: Any) -> list:
+    """Each Triton build ``_probe`` launches on ``device``, once: ``(kind, dtype, group, K, rows, bias)``, kind
+    "mm" (w8a8_mm), "rotq" (rotq_rows, which the probe runs beside the packed kernel or alone) or "rotq_fast"
+    (rotq_rows_packed). The large GEMM tiles (the slowest builds) first."""
+    import torch
+
+    arch = _card_arch(device)
+    fast = _rotq_fast_on(device)
+    jobs: list = []
+    seen: set = set()
+
+    def add(key: tuple, job: tuple) -> None:
+        if key not in seen:
+            seen.add(key)
+            jobs.append(job)
+
+    for dtype in _probe_dtypes(torch):
+        for group, k, rows in _PROBE_CASES:
+            cfg = _mm_cfg(rows, k, arch)
+            for bias in (True, False):
+                add(("mm", dtype, cfg, k % cfg[2] == 0, bias), ("mm", dtype, group, k, rows, bias))
+            if fast and _rotq_fast_tile(k, group) is not None:
+                add(("rotq_fast", dtype, k), ("rotq_fast", dtype, group, k, rows, False))
+            add(("rotq", dtype, group, k), ("rotq", dtype, group, k, rows, False))
+    order = {"mm_large": 0, "mm_large_short_k": 1, "mm_small": 2}
+
+    def rank(job: tuple) -> tuple:
+        if job[0] != "mm":
+            return (3,)
+        name = (
+            "mm_small"
+            if job[4] < 1024
+            else "mm_large_short_k"
+            if job[3] <= _SHORT_K
+            else "mm_large"
+        )
+        return (order[name],)
+
+    return sorted(jobs, key = rank)
+
+
+def _build_one(job: tuple, device: Any) -> None:
+    """Compile (never launch) one ``_probe_build_jobs`` entry with the arguments the probe passes. Raises on a failed
+    build: the probe then builds that kernel itself and judges the failure as before."""
+    import torch
+
+    kind, dtype, group, k, rows, bias = job
+    kern = _kernels()
+    if kind == "mm":
+        cfg = _mm_cfg(rows, k, _card_arch(device))
+        xq = torch.empty((1, k), device = device, dtype = torch.int8)
+        xs = torch.empty((1, 1), device = device, dtype = torch.float32)
+        wq = torch.empty((_PROBE_N, k), device = device, dtype = torch.int8)
+        ws = torch.empty((_PROBE_N,), device = device, dtype = torch.float32)
+        b = torch.empty((_PROBE_N,), device = device, dtype = dtype) if bias else None
+        out = torch.empty((1, _PROBE_N), device = device, dtype = dtype)
+        _launch_tile(cfg, xq, xs, wq, ws, b, out, rows, _PROBE_N, k)
+        return
+    from .diffusion_convrot import build_convrot_hadamard
+
+    g, ng, bm, per = _rotq_tile(k, group)
+    x2 = torch.empty((1, k), device = device, dtype = dtype)
+    q = torch.empty((1, k), device = device, dtype = torch.int8)
+    s = torch.empty((1, 1), device = device, dtype = torch.float32)
+    h = build_convrot_hadamard(g, device = device, dtype = dtype) if group else x2
+    if kind == "rotq_fast":
+        _launch_rotq_fast(kern, x2, h, q, s, 1, _rotq_fast_tile(k, group))
+        return
+    _, bk, _, stages = _CFG["rotq"]
+    _launch_rotq(kern, x2, h, q, s, 1, ng, g, bm, bk, per, group, _rotq_warps_for(device), stages)
+
+
+def _build_probe_kernels(device: Any) -> Optional[dict]:
+    """Build the probe's kernels on ``parallel_build_workers()`` threads; the probe's own launches then hit Triton's
+    cache. Stats ``{"built", "jobs", "threads", "s"}``, or None when off. Never raises (a build that fails here is
+    built, and judged, by the probe)."""
+    workers = parallel_build_workers()
+    if workers < 2:
+        return None
+    try:
+        import torch
+        from concurrent.futures import ThreadPoolExecutor
+
+        jobs = _probe_build_jobs(device)
+        if not jobs:
+            return None
+        t0 = time.perf_counter()
+
+        def one(job: tuple) -> bool:
+            _WARM.on = True
+            try:
+                with torch.cuda.device(device):
+                    _build_one(job, device)
+                return True
+            except Exception:  # noqa: BLE001 - the probe builds it again and reports it
+                return False
+            finally:
+                _WARM.on = False
+
+        threads = min(workers, len(jobs))
+        with ThreadPoolExecutor(
+            max_workers = threads, thread_name_prefix = "unsloth-rdna-build"
+        ) as pool:
+            built = sum(bool(ok) for ok in pool.map(one, jobs))
+        return {
+            "built": built,
+            "jobs": len(jobs),
+            "threads": threads,
+            "s": time.perf_counter() - t0,
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _probe(device: Any) -> Optional[str]:
     """None when both kernels match the eager reference on ``device``, else why not."""
     import torch
 
     gen = torch.Generator(device = "cpu").manual_seed(0)
     ops = _ops()
-    for dtype in (torch.bfloat16, torch.float16):
-        # 1040 rows: the large GEMM tiles (short K and long K) with a partial last block; 96 / 64: the small tile.
-        # K covers several whole-row tilings (3 / 12 / 36 / 48 groups of 256; 9216 = 36 groups in the 128-lane
-        # packed tile) and the unrotated quant.
-        for group, k, rows in (
-            (256, 768, 1040),
-            (256, 3072, 1040),
-            (256, 9216, 1040),
-            (256, 12288, 1040),
-            (256, 12288, 64),
-            (0, 3072, 96),
-        ):
+    for dtype in _probe_dtypes(torch):
+        for group, k, rows in _PROBE_CASES:
             x = (torch.randn(rows, k, generator = gen) * 3).to(dtype).to(device)
             x[3] = 0  # an all-zero row keeps the 1e-12 floor
-            wq = torch.randint(-127, 128, (48, k), generator = gen, dtype = torch.int8).to(device)
+            wq = torch.randint(-127, 128, (_PROBE_N, k), generator = gen, dtype = torch.int8).to(device)
             _STATE["broken"] = None
-            ws = (torch.rand(48, generator = gen) * 1e-2 + 1e-4).to(device)
-            bias = torch.randn(48, generator = gen).to(dtype).to(device)
+            ws = (torch.rand(_PROBE_N, generator = gen) * 1e-2 + 1e-4).to(device)
+            bias = torch.randn(_PROBE_N, generator = gen).to(dtype).to(device)
             q, s = ops.rotq(x, group)
             if _rotq_fast_on(x.device) and _rotq_fast_tile(k, group) is not None:
                 # The packed kernel must give rotq_rows' bytes: a card where it does not keeps rotq_rows.
@@ -928,6 +1087,9 @@ def prepare(device: Any = None) -> bool:
     except Exception:  # noqa: BLE001
         return False
     devices = _STATE["devices"]
+    timing: Optional[tuple] = (
+        None  # (probe seconds, parallel build stats or None) when this call probed
+    )
     with _LOCK:
         if key in devices:
             return devices[key] is None
@@ -955,8 +1117,11 @@ def prepare(device: Any = None) -> bool:
                 if stored[1] is not None:
                     _ROTQ_FAST_OFF.setdefault(key.index, stored[1])
             else:
+                t0 = time.perf_counter()
+                build = None
                 try:
                     from .diffusion_rdna_int8_tile_race import suspended
+                    build = _build_probe_kernels(key)
                     with suspended():
                         why = _probe(key)
                 except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
@@ -965,6 +1130,7 @@ def prepare(device: Any = None) -> bool:
                         # a full card is transient: the next call probes again
                         return False
                 else:
+                    timing = (time.perf_counter() - t0, build)
                     fast_off = _ROTQ_FAST_OFF.get(key.index)
                     # A bit mismatch repeats on this card and toolchain: stored. A packed build failure may not:
                     # nothing is stored, so the next process probes the packed kernel again rather than reading
@@ -986,6 +1152,16 @@ def prepare(device: Any = None) -> bool:
     except Exception:  # noqa: BLE001
         import logging
         log = logging.getLogger(__name__)
+    if timing is not None:
+        took, build = timing
+        log.info(
+            "diffusion.native_quant: RDNA kernel parity probe on %s took %.1f s (%s)",
+            key,
+            took,
+            "kernels built one at a time"
+            if build is None
+            else f"{build['built']} of {build['jobs']} kernels built on {build['threads']} threads in {build['s']:.1f} s",
+        )
     if why is None:
         log.info("diffusion.native_quant: int8 W8A8 on %s runs the RDNA Triton kernels", key)
     else:

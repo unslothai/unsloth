@@ -15,12 +15,12 @@ import { useCharactersStore } from "../store";
 import type { Character, CharacterDraft } from "../types";
 
 /** Loads a character (or a blank one), tracks unsaved edits, and saves the fields and portrait together. */
-export function useCharacterDraft(characterId: string | null) {
+export function useCharacterDraft(characterId: string | null, newKind: "character" | "assistant" = "character") {
   const t = useT();
   const navigate = useNavigate();
   const [original, setOriginal] = useState<Character | null>(null);
-  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : blankDraft());
-  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(blankDraft()));
+  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : blankDraft(newKind));
+  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(blankDraft(newKind)));
   const [avatar, setAvatar] = useState<AvatarChoice>(null);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
