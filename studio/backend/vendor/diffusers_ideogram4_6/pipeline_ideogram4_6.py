@@ -206,6 +206,15 @@ def _get_text_encoder_hidden_states_layerwise(
     outputs of the same layers as the upstream call."""
     from transformers.masking_utils import create_causal_mask
 
+    # enable_model_cpu_offload's hook onloads on forward(), which this path never calls: run its pre-forward here.
+    try:
+        from accelerate.hooks import CpuOffload
+    except ImportError:
+        CpuOffload = None
+    hook = getattr(text_encoder, "_hf_hook", None)
+    if CpuOffload is not None and isinstance(hook, CpuOffload):
+        hook.pre_forward(text_encoder)
+
     language_model = text_encoder.language_model
     inputs_embeds = language_model.embed_tokens(token_ids)
     position_ids_4d = pos_2d[None, ...].expand(4, pos_2d.shape[0], -1)

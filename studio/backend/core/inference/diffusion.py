@@ -19093,11 +19093,6 @@ class DiffusionBackend:
                 elif width is None or height is None:
                     width = height = 1024
                 if fam.name == IDEOGRAM46_FAMILY_NAME and conditioned and init_pil is not None:
-                    # "Match Image 1" sends Image 1 on the 32 px grid: the same request as no size.
-                    ideogram46_source_size = ideogram46_source_size or (
-                        int(width),
-                        int(height),
-                    ) == ideogram46_reference_snap_size(*init_pil.size)
                     budget_error = ideogram46_reference_budget_error(
                         [im.size for im in (init_pil, *ref_extra)]
                     )

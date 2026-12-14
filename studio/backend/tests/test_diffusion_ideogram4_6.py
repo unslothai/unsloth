@@ -227,7 +227,7 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
     # No size: the pipeline renders 992 x 736 on its grid and returns 1000 x 750 (and snapback can apply).
     assert call["width"] is None and call["height"] is None
     assert call["snapback"] is snapback_available()
-    # The UI's "Match Image 1" (ideogram46SourceSize) sends that grid size: the same request.
+    # An explicit size equal to that grid size is still an explicit size ("Match Image 1" sends none).
     backend.generate(
         prompt = "make the sky green",
         width = 992,
@@ -236,7 +236,16 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
         seed = 1,
         init_image = _png_b64(1000, 750),
     )
-    assert pipe.last_kwargs["width"] is None and pipe.last_kwargs["height"] is None
+    assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (992, 736)
+    backend.generate(
+        prompt = "make the sky green",
+        width = 1024,
+        height = 1024,
+        steps = 12,
+        seed = 1,
+        init_image = _png_b64(1040, 1040),
+    )
+    assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (1024, 1024)
     # Any other size is rendered as asked.
     backend.generate(
         prompt = "make the sky green",
@@ -660,6 +669,29 @@ def test_layerwise_text_encoder_fallback_matches_the_upstream_taps():
         upstream = pmod._get_text_encoder_hidden_states(pipe.text_encoder, ids, mask, pos)
     for a, b in zip(layerwise, upstream):
         assert torch.equal(a, b)
+
+
+def test_layerwise_fallback_runs_the_model_offload_hook_first():
+    transformers = pytest.importorskip("transformers")
+    hooks = pytest.importorskip("accelerate.hooks")
+    if not hasattr(transformers, "Qwen3VLModel"):
+        pytest.skip("transformers without Qwen3-VL")
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    onloads = []
+
+    class _Spy(hooks.CpuOffload):
+        def pre_forward(self, module, *args, **kwargs):
+            onloads.append(module)
+            return super().pre_forward(module, *args, **kwargs)
+
+    hooks.add_hook_to_module(pipe.text_encoder, _Spy(execution_device = "cpu"))
+    ids = torch.tensor([[0, 5, 17, 99]])
+    with torch.no_grad():
+        pmod._get_text_encoder_hidden_states_layerwise(
+            pipe.text_encoder, ids, torch.ones_like(ids), torch.arange(4)[None]
+        )
+    assert onloads == [pipe.text_encoder]
 
 
 def test_vendored_classes_are_used_only_without_the_diffusers_ones(monkeypatch):

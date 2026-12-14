@@ -314,6 +314,12 @@ export function matchSizeChoosable(family: string | null | undefined): boolean {
   return !isMinimaxH3Image(family) && !isIdeogram46(family);
 }
 
+/** Whether "Match Image 1" sends no width / height: Ideogram 4.6 then returns Image 1's exact size, and an explicit
+ *  size that happens to equal Image 1's grid size is still rendered as asked. */
+export function matchSizeOmitted(family: string | null | undefined): boolean {
+  return isIdeogram46(family);
+}
+
 export function resolveEditSize(
   sizing: EditSizing,
   source: { width: number; height: number } | null,
