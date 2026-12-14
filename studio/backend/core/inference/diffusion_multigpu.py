@@ -1675,6 +1675,8 @@ REPLICA_LAYOUT_UNSPLITTABLE: dict[str, str] = {
     "HiDreamImageTransformer2DModel": "the pipeline batches both branches inside its llama states (dim 1), which no "
     "cut separates",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer",
+    "Ideogram46Transformer2DModel": "one denoiser call per step at the default guidance 1; above it the negative "
+    "branch packs its own sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair)",
     "MiniMaxH3ImageTransformer2DModel": "guidance-distilled: one denoiser call per step",
     "CosmosTransformer3DModel": "Anima's modular guider prepares the models before each branch, so the branches "

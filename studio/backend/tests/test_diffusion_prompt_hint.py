@@ -38,6 +38,7 @@ _TIPPED = {
     "qwen-image-edit",
     "qwen-image-2.1",
     "ideogram-4",
+    "ideogram-4.6",
     "moss-image",
     "minimax-h3-image",
 }
