@@ -319,17 +319,12 @@ def _never_called():
 def test_the_host_ram_gate_discounts_the_streamed_lookup_tables(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
     ok = lc._spill_cache_cap_host_ram_ok
-    # The whole GGUF fits: no lazy pricing.
     assert ok(64 * GIB, 33 * GIB, _never_called)
-    # 32 GB host (27.5 GiB free), 33 GiB UD-Q4_K_XL, 11.65 GiB table streamed from disk: the cache rides mmap.
     assert ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
-    # Nothing streamed, too little streamed, or unpriceable: the whole-GGUF gate.
     assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 0)
     assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 4 * GIB)
     assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 1 / 0)
-    # A 16 GB host never holds it.
     assert not ok(int(11.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
-    # Kill switch: the whole GGUF again.
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
     assert not ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
     assert ok(64 * GIB, 33 * GIB, _never_called)
@@ -338,7 +333,6 @@ def test_the_host_ram_gate_discounts_the_streamed_lookup_tables(monkeypatch):
 def test_a_32gb_host_trades_context_for_the_cache_on_a_mapped_load(
     tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
 ):
-    # 28 GiB free beside a 33 GiB GGUF whose 11.65 GiB lookup tables stream from disk.
     monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
     _, capped = _spilled_qwen4(tmp_path / "on", ram_mib = 28 * 1024)
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
@@ -347,7 +341,7 @@ def test_a_32gb_host_trades_context_for_the_cache_on_a_mapped_load(
     _, uncapped = _spilled_qwen4(tmp_path / "ctx_off", ram_mib = 28 * 1024)
     assert placement._has_moe_cache(capped), capped
     assert lc._REASONING_SLOT_CTX_FLOOR <= _ctx(capped) < _ctx(wide), (capped, wide)
-    # The kill switch is the pre-change launch: the Auto context the cap would replace.
+    # Mapped gate off: the cap never fires, so this is the pre-change Auto context.
     assert _ctx(wide) == _ctx(uncapped), (wide, uncapped)
 
 
@@ -360,7 +354,6 @@ def test_a_16gb_host_keeps_the_context(tmp_path, _moe_cache_host, _cache_share_b
 
 
 def test_rocm_keeps_the_whole_gguf_gate(tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch):
-    # Measured on CUDA only: a 32 GB ROCm host keeps today's Auto context.
     monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
     monkeypatch.setattr(
         LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda *a, **k: True)
