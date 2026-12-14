@@ -2933,8 +2933,10 @@ def _resolve_model(
             default_slots = (
                 _server_default_slots(base, key)
                 if same_checkpoint
-                and status_snapshot.get("requested_parallel_slots") is not None
-                and "n_parallel" not in payload
+                and (
+                    "n_parallel" in payload
+                    or status_snapshot.get("requested_parallel_slots") is not None
+                )
                 else None
             )
             if not same_checkpoint:
@@ -2951,6 +2953,9 @@ def _resolve_model(
                         carried["llama_extra_args"], payload
                     )
             payload.update(carried)
+            # As `unsloth run --parallel N` loads it: a count equal to the server's default stays that default, which Auto may still cut, so a repeated command reuses the model.
+            if "parallel" in overrides and payload.get("n_parallel") == default_slots:
+                payload.pop("n_parallel", None)
             # The server reads context 0 as "no preference" and cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus), so force only a difference status PROVED: an older server cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap.
             if status_snapshot and (
                 inferred_forces
