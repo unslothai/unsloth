@@ -1665,14 +1665,24 @@ class UnslothMuon(torch.optim.Optimizer):
                 if (
                     id(p) in muon_ids
                     and torch.is_tensor(value)
-                    and not _is_dtensor(value)
                     and value.dtype == torch.float32
                     and torch.is_tensor(loaded)
                     and loaded.dtype != torch.float32
                     and value.shape == loaded.shape
                     and _q8_eligible(p, floor, sr)
                 ):
-                    state["momentum_buffer"] = value.to(loaded.device, copy = True)
+                    if _is_dtensor(value) and _is_dtensor(loaded):
+                        v_local, l_local = _local_of(value), _local_of(loaded)
+                        if v_local.shape == l_local.shape:
+                            state["momentum_buffer"] = _dtensor_from_local(
+                                v_local.to(l_local.device, copy = True),
+                                loaded.device_mesh,
+                                loaded.placements,
+                                loaded.shape,
+                                loaded.stride(),
+                            )
+                    elif not _is_dtensor(value) and not _is_dtensor(loaded):
+                        state["momentum_buffer"] = value.to(loaded.device, copy = True)
         for i, p in zip(saved_ids, params):
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:

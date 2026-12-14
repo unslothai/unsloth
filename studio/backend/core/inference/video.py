@@ -6965,6 +6965,7 @@ def _video_tiled_decode_mib(
             height = int(height),
             frames = int(frames),
             free_mib = room,
+            device = device,
         )
         if price is None:
             return None

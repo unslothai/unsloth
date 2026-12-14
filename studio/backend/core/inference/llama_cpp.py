@@ -6657,6 +6657,13 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
+    """Whether a library in ``lib_dir`` matching ``globs`` carries env name ``name``; no ``lib_dir`` fails closed."""
+    return lib_dir is not None and _lib_dir_matches(
+        lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
+    )
+
+
 # nvcc stamps every fatbin it builds with this line, prebuilt or source build alike.
 _CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
 
@@ -10106,6 +10113,11 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
+# Env pins from unslothai/llama.cpp#678 (FA position mask) and #680 (fused MoE scale reduce).
+_GEMMA_FA_POS_MASK_ENV = "UNSLOTH_GEMMA_FA_POS_MASK"
+_LLAMA_FA_POS_MASK_ENV = "LLAMA_FA_POS_MASK"
+_GEMMA_MOE_SCALE_REDUCE_ENV = "UNSLOTH_GEMMA_MOE_SCALE_REDUCE"
+_CUDA_MOE_SCALE_REDUCE_ENV = "GGML_CUDA_MOE_SCALE_REDUCE"
 _INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
 _MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
 _MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
@@ -10121,6 +10133,13 @@ _ALLOC_PACK_Q_ENV = "GGML_ALLOC_PACK_Q"
 # unslothai/llama.cpp#656
 _QWEN38_VERIFY_KV_ENV = "UNSLOTH_QWEN38_VERIFY_KV"
 _MTP_VERIFY_KV_ENV = "LLAMA_MTP_VERIFY_KV"
+# unslothai/llama.cpp#682 (fused DFlash2 conv) and #683 (restricted-vocab DFlash2 head view): Qwen4 IQ3_XXS + DFlash2
+# on RTX 5070 Ti 16 GB: #683 +3.1..+3.5% (+47 MiB MoE cache), #682 +1.1..+1.6%, combined +3.7..+5.1%, target text
+# identical. Set only when libllama carries the env name. Kill switches: UNSLOTH_DFLASH2_CONV_FUSE=0, UNSLOTH_DFLASH2_HEAD_VIEW=0.
+_DFLASH2_CONV_FUSE_ENV = "UNSLOTH_DFLASH2_CONV_FUSE"
+_LLAMA_DFLASH2_CONV_FUSE_ENV = "LLAMA_DFLASH2_CONV_FUSE"
+_DFLASH2_HEAD_VIEW_ENV = "UNSLOTH_DFLASH2_HEAD_VIEW"
+_LLAMA_DFLASH2_HEAD_VIEW_ENV = "LLAMA_DFLASH2_HEAD_VIEW"
 _QWEN38_PACK_MAX_FIT_TARGET_MIB = 512.0
 # Measured on 12 and 16 GB cards only.
 _QWEN38_PACK_MIN_TOTAL_MIB = 11.5 * 1024
@@ -10223,10 +10242,11 @@ def _cuda_pin_env(
     gpu_total_mib: Optional[float] = None,
     switch_env: Optional[Mapping[str, str]] = None,
     qwen35moe: bool = False,
+    lib_dir: Optional[Path] = None,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
-    planned the MoE cache CPU share in cmd (the thin-cache rule or the UNSLOTH_MOE_CACHE_CPU_SHARE opt-in)."""
+    planned the MoE cache CPU share in cmd (thin-cache rule or UNSLOTH_MOE_CACHE_CPU_SHARE opt-in)."""
     if gpu_backend != "cuda" or not single_gpu:
         return None
     added: dict = {}
@@ -10248,6 +10268,23 @@ def _cuda_pin_env(
         and _SCHED_EARLY_FA_MASK_ENV not in env
     ):
         added[_SCHED_EARLY_FA_MASK_ENV] = "1"
+    if (
+        gemma4
+        and _extra_args_n_parallel(cmd, env) == 1
+        and not _kv_unified_from_args(cmd, env = env)
+        and str(_last_flag_value(cmd, frozenset({"-fit", "--fit"})) or "").strip().lower() == "on"
+        and _moe_switch(_GEMMA_FA_POS_MASK_ENV, switch_env) != "off"
+        and _LLAMA_FA_POS_MASK_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_FA_POS_MASK_ENV)
+    ):
+        added[_LLAMA_FA_POS_MASK_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_MOE_SCALE_REDUCE_ENV, switch_env) != "off"
+        and _CUDA_MOE_SCALE_REDUCE_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MOE_SCALE_REDUCE_ENV)
+    ):
+        added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
     if (
         (qwen4 or qwen35moe)
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
@@ -10328,6 +10365,21 @@ def _cuda_pin_env(
         and _MTP_VERIFY_KV_ENV not in env
     ):
         added[_MTP_VERIFY_KV_ENV] = "1"
+    qwen4_dflash = qwen4 and _extra_args_requests_dflash(cmd, env)
+    if (
+        qwen4_dflash
+        and _moe_switch(_DFLASH2_CONV_FUSE_ENV, switch_env) != "off"
+        and _LLAMA_DFLASH2_CONV_FUSE_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_DFLASH2_CONV_FUSE_ENV)
+    ):
+        added[_LLAMA_DFLASH2_CONV_FUSE_ENV] = "1"
+    if (
+        qwen4_dflash
+        and _moe_switch(_DFLASH2_HEAD_VIEW_ENV, switch_env) != "off"
+        and _LLAMA_DFLASH2_HEAD_VIEW_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_DFLASH2_HEAD_VIEW_ENV)
+    ):
+        added[_LLAMA_DFLASH2_HEAD_VIEW_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -10435,11 +10487,11 @@ def _kv_resident_flags(
 
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
-# beta/gate and #665 HC post-norm; MTP2 adds #663 GDN pending rows and #673 conv replay.
+# beta/gate, #665 HC post-norm and #681 HC up-pre; MTP2 adds #663 GDN pending rows and #673 conv replay.
 # Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
-# Kill switches: UNSLOTH_QWEN4_VK_FUSIONS=0 (whole group), UNSLOTH_QWEN4_VK_CONV_REPLAY=0 (#673 only).
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
 _QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
+_QWEN4_VK_HC_UP_PRE_ENV = "UNSLOTH_QWEN4_VK_HC_UP_PRE"
 _VK_QWEN4_FUSION_ENVS = (
     "GGML_VK_HC_DOWN_SILU",
     "GGML_VK_QK_RMS_PAIR",
@@ -10448,6 +10500,7 @@ _VK_QWEN4_FUSION_ENVS = (
 )
 _VK_GDN_PENDING_ENV = "GGML_VK_GDN_PENDING"
 _VK_CONV_REPLAY_ENV = "GGML_VK_CONV_REPLAY"
+_VK_HC_UP_PRE_ENV = "GGML_VK_HC_UP_PRE"
 
 
 def _vk_pin_env(
@@ -10509,6 +10562,12 @@ def _vk_pin_env(
         )
     ):
         keys += (_VK_CONV_REPLAY_ENV,)
+    if _moe_switch(_QWEN4_VK_HC_UP_PRE_ENV, switch_env) != "off" and _lib_dir_matches(
+        lib_dir,
+        ("libggml-vulkan.so",),
+        re.compile(re.escape(_VK_HC_UP_PRE_ENV.encode()) + b"\0"),
+    ):
+        keys += (_VK_HC_UP_PRE_ENV,)
     return {**env, **dict.fromkeys(keys, "1")}
 
 
@@ -11117,6 +11176,29 @@ def _spill_cache_cap_load_ok(
     mode = _normalized_load_mode(load_mode)
     argv = (["--load-mode", mode] if mode else []) + [str(a) for a in (extra_args or ())]
     return load_mode_left_auto(argv, env) or _argv_loads_pinned(argv, env)
+
+
+_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX_MAPPED"
+
+
+def _spill_cache_cap_host_ram_ok(
+    available_bytes: int,
+    model_size: Optional[int],
+    lazy_bytes: Callable[[], int],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether host RAM holds the GGUF minus the lookup tables llama.cpp streams from disk."""
+    need = max(0, int(model_size or 0))
+    have = max(0, int(available_bytes or 0))
+    if have >= need:
+        return True
+    if _moe_switch(_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, env) == "off":
+        return False
+    try:
+        streamed = max(0, int(lazy_bytes() or 0))
+    except Exception:  # noqa: BLE001 -- unpriceable keeps the whole-GGUF gate
+        return False
+    return have >= need - min(streamed, need)
 
 
 def _moe_cache_dropped_by_mmap(
@@ -35844,12 +35926,22 @@ class LlamaCppBackend:
                                             and _spill_cache_cap_load_ok(
                                                 load_mode, extra_args, os.environ
                                             )
-                                            # The cache pins the routed experts: on a host whose RAM cannot hold the
-                                            # GGUF it is mostly refused, and fewer tokens would buy no cache.
-                                            and (self._available_system_memory_mib() or 0)
-                                            * 1024
-                                            * 1024
-                                            >= model_size
+                                            # Without host RAM for the experts, the cache is mostly refused and fewer tokens buy nothing.
+                                            and _spill_cache_cap_host_ram_ok(
+                                                (self._available_system_memory_mib() or 0)
+                                                * 1024
+                                                * 1024,
+                                                model_size,
+                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                (lambda: 0)
+                                                if self._llama_server_runs_on_rocm(binary)
+                                                else lambda: self._lazy_read_host_bytes(
+                                                    model_path,
+                                                    caps = server_caps,
+                                                    extra_args = extra_args,
+                                                    env = os.environ,
+                                                ),
+                                            )
                                             and self._moe_cache_auto_eligible(
                                                 caps = server_caps,
                                                 gpu_memory_mode = gpu_memory_mode,
@@ -43495,6 +43587,7 @@ class LlamaCppBackend:
                                 inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
                                 qwen35moe = self._is_qwen35moe_model(model_path),
+                                lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cpu_share = "--moe-cache-cpu-share"
                                 in (getattr(self, "_moe_cache_flags", None) or ()),
                                 gpu_total_mib = min(
@@ -43525,9 +43618,12 @@ class LlamaCppBackend:
                                             _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
                                             _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
+                                            _LLAMA_FA_POS_MASK_ENV,
                                             _LLAMA_MOE_CPU_POOL_ENV,
                                             _ALLOC_PACK_Q_ENV,
                                             _MTP_VERIFY_KV_ENV,
+                                            _LLAMA_DFLASH2_CONV_FUSE_ENV,
+                                            _LLAMA_DFLASH2_HEAD_VIEW_ENV,
                                         )
                                     )
                                 ),

@@ -114,13 +114,10 @@ test("Shorten is a built-in option with its own icon and progress label", () => 
   assert.equal(enText("chatExtras.promptEnhance.builtIn.shortening"), "Shortening...");
 });
 
-test("Enhance prompt carries a New tag in the + menu", () => {
-  assert.match(
-    MENU,
-    /\{t\("settings\.chat\.menu\.enhancePrompt"\)\}\n\s*<span className="ml-auto[^"]*text-control-accent">\s*\{t\("chatExtras\.promptEnhance\.newBadge"\)\}\s*<\/span>/,
-  );
+test("Enhance prompt shows no New tag in the + panel", () => {
+  assert.match(MENU, /<PlusItemText label=\{t\("settings\.chat\.menu\.enhancePrompt"\)\}/);
+  assert.doesNotMatch(MENU, /promptEnhance\.newBadge/);
   assert.equal(enText("settings.chat.menu.enhancePrompt"), "Enhance prompt");
-  assert.equal(enText("chatExtras.promptEnhance.newBadge"), "New");
 });
 
 test("a pasted-text chip is part of the draft; other attachments are not", async () => {
