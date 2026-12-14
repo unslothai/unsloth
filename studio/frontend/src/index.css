@@ -3569,11 +3569,11 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	[data-model-picker-announcement] {
+	[data-composer-announcement] {
 		transition: opacity 200ms ease;
 	}
 
-	[data-model-picker-announcement][data-under-hint] {
+	[data-composer-announcement][data-under-hint] {
 		opacity: 0;
 		pointer-events: none;
 	}

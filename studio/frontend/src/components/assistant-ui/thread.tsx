@@ -103,7 +103,7 @@ import {
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
-import { ModelPickerAnnouncement } from "@/components/assistant-ui/model-picker-announcement";
+import { OPEN_PLUS_MENU_EVENT, PlusMenuAnnouncement } from "@/components/assistant-ui/plus-menu-announcement";
 import {
   PlusMenuHint,
   finishPlusMenuHint,
@@ -547,8 +547,8 @@ import {
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
-  plusOrderCustomized,
-  sectionPlusItems,
+  plusHeadingLabel,
+  plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
@@ -3157,7 +3157,7 @@ const ThreadWelcome: FC<{
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
             {greetingRow}
             {!hideComposer && !incognito && (
-              <ModelPickerAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
+              <PlusMenuAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
           </div>
         ) : (
@@ -3174,7 +3174,7 @@ const ThreadWelcome: FC<{
               {!hideComposer && <ComposerAnimated threadId={threadId} />}
               {/* Out of flow, so the composer stays centred by its own box. */}
               {!hideComposer && !incognito && (
-                <ModelPickerAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
+                <PlusMenuAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
               )}
             </div>
             <div
@@ -7400,6 +7400,7 @@ const ComposerToolsMenu: FC<{
 
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
+  const plusHeadingLabels = usePlusMenuPrefsStore((s) => s.headingLabels);
   const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
   const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
 
@@ -7476,6 +7477,14 @@ const ComposerToolsMenu: FC<{
       finishPlusMenuHint();
     }
   }, [hintState, modelLoaded, messageCount]);
+  // The welcome card's "Open the + menu".
+  useEffect(() => {
+    if (!chatActive) return;
+    const open = () => setPlusMenuOpen(true);
+    window.addEventListener(OPEN_PLUS_MENU_EVENT, open);
+    return () => window.removeEventListener(OPEN_PLUS_MENU_EVENT, open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the latest setter is read on the event
+  }, [chatActive]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -7539,7 +7548,7 @@ const ComposerToolsMenu: FC<{
     />
   );
   // Adjustable "+" menu items: pinned ones render top level, the rest go under "More".
-  const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
+  const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     enhancePrompt: enhancePromptNode,
     deepResearch: researchAvailable ? (
       <DropdownMenuItem
@@ -7740,23 +7749,133 @@ const ComposerToolsMenu: FC<{
     id === "characters" ? t("characters.plusMenu") : undefined;
   const shows = (key: string, label?: string) =>
     !query || matchesPlusQuery(key, query, label);
-  const flatMenu = plusOrderCustomized(plusOrder);
-  const sections = sectionPlusItems(plusOrder, { projectsLast: !isNewChat, flat: flatMenu });
+  const headingLabels = plusHeadingLabels;
+  // Rows that ride along after Tools; they only show in the chats that offer them.
+  const contextualRows: Record<string, { on: boolean; node: ReactNode }> = {
+    images: {
+      on: imageToolShown,
+      node: (
+          <DropdownMenuItem
+            disabled={imageDisabled}
+            className={
+              imageToolsEnabled && !imageDisabled
+                ? "text-primary font-medium"
+                : undefined
+            }
+            onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
+          >
+            <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
+            <PlusItemText
+              label="Images"
+              description={
+                imageDisabled
+                  ? "Load a model first"
+                  : imageToolsEnabled
+                    ? plusOffText("Images")
+                    : PLUS_ITEM_DESCRIPTIONS.images
+              }
+            />
+          </DropdownMenuItem>
+      ),
+    },
+    permissions: { on: isDictating, node: <BypassPermissionsMenuItem /> },
+  };
+  const panelNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
+    ...plusMenuNodes,
+    addFiles: (
+        <DropdownMenuItem
+          disabled={!composerCanAddAttachments}
+          onSelect={() => pickAttachment()}
+        >
+          <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
+          <PlusItemText label="Add photos & files" />
+          {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
+        </DropdownMenuItem>
+    ),
+    library: (
+        <DropdownMenuItem
+          disabled={!composerCanAddAttachments}
+          onSelect={() => { libraryPickerRequested.current = true; }}
+        >
+          <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
+          <PlusItemText label="Add Library files" description={PLUS_ITEM_DESCRIPTIONS.library} />
+        </DropdownMenuItem>
+    ),
+    webSearch: (
+        <DropdownMenuItem
+          disabled={searchDisabled}
+          className={
+            toolsEnabled && !searchDisabled
+              ? "text-primary font-medium"
+              : undefined
+          }
+          onSelect={() => {
+            const next = searchOn(toolsEnabled);
+            setToolsEnabled(next);
+            // Mirror the Search pill: Kimi forbids search + thinking together.
+            if (isKimiExternal) {
+              setReasoningEnabled(!next, { persist: false });
+              applyQwenThinkingParams(!next);
+            }
+          }}
+        >
+          <InternetGlyph />
+          <PlusItemText
+            label="Web search"
+            description={
+              searchDisabled
+                ? NEEDS_TOOL_MODEL
+                : toolsEnabled
+                  ? plusOffText("Web search")
+                  : PLUS_ITEM_DESCRIPTIONS.webSearch
+            }
+          />
+        </DropdownMenuItem>
+    ),
+    tools: (
+        <DropdownMenuItem
+          disabled={codeDisabled}
+          className={
+            codeToolsEnabled && !codeDisabled
+              ? "text-primary font-medium"
+              : undefined
+          }
+          onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
+        >
+          {/* Scale, not width: an oversized box pushed the label out of line. */}
+          <HugeiconsIcon
+            icon={CodeIcon}
+            strokeWidth={2}
+            className="scale-[1.12]"
+          />
+          <PlusItemText
+            label="Tools"
+            description={
+              codeDisabled
+                ? NEEDS_TOOL_MODEL
+                : codeToolsEnabled
+                  ? plusOffText("Tools")
+                  : PLUS_ITEM_DESCRIPTIONS.tools
+            }
+          />
+        </DropdownMenuItem>
+    ),
+  };
   // Switched off in Settings: gone from the menu, search included.
-  const visible = (id: PlusMenuItemId) =>
-    plusPins[id] !== false && plusMenuNodes[id] != null && shows(id, itemLabel(id));
-  const addPlusItems = sections.add.filter(visible);
-  const toolPlusItems = sections.tools.filter(visible);
-  const chatPlusItems = sections.chat.filter(visible);
-  const noResults =
-    !!query &&
-    addPlusItems.length === 0 &&
-    toolPlusItems.length === 0 &&
-    chatPlusItems.length === 0 &&
-    !["addFiles", "library", "webSearch", "tools"].some((key) => shows(key)) &&
-    !(imageToolShown && shows("images")) &&
-    !(isDictating && shows("permissions"));
-
+  const rowShown = (key: string) =>
+    key in contextualRows
+      ? contextualRows[key].on && shows(key)
+      : plusPins[key as PlusMenuItemId] !== false &&
+        panelNodes[key as PlusMenuItemId] != null &&
+        shows(key, itemLabel(key as PlusMenuItemId));
+  const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
+    .map((group) => ({
+      heading: group.heading,
+      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
+    }))
+    .filter((group) => group.rows.length > 0);
+  const noResults = !!query && groups.length === 0;
+  const flatMenu = !groups[0]?.heading;
   return (
     <>
     {libraryPickerOpen ? (
@@ -7792,7 +7911,7 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuTrigger>
       <PlusMenuHint open={hintShown} side={side} anchorRef={plusRef} />
       <DropdownMenuContent
-        side={side}
+        side={placement?.side ?? side}
         align="start"
         sideOffset={placement?.sideOffset ?? 0}
         alignOffset={placement?.alignOffset ?? 0}
@@ -7821,122 +7940,18 @@ const ComposerToolsMenu: FC<{
       >
         {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
-        {query || flatMenu ? null : <PlusMenuSection>Add</PlusMenuSection>}
         {noResults ? <PlusMenuNoResults query={query} /> : null}
-        {shows("addFiles") ? (
-        <DropdownMenuItem
-          disabled={!composerCanAddAttachments}
-          onSelect={() => pickAttachment()}
-        >
-          <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-          <PlusItemText label="Add photos & files" />
-          {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
-        </DropdownMenuItem>
-        ) : null}
-        {shows("library") ? (
-        <DropdownMenuItem
-          disabled={!composerCanAddAttachments}
-          onSelect={() => { libraryPickerRequested.current = true; }}
-        >
-          <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
-          <PlusItemText label="Add Library files" description={PLUS_ITEM_DESCRIPTIONS.library} />
-        </DropdownMenuItem>
-        ) : null}
-        {addPlusItems.map((id) => (
-          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-        ))}
-        {query || flatMenu ? null : <PlusMenuSection>Tools</PlusMenuSection>}
-        {shows("webSearch") ? (
-        <DropdownMenuItem
-          disabled={searchDisabled}
-          className={
-            toolsEnabled && !searchDisabled
-              ? "text-primary font-medium"
-              : undefined
-          }
-          onSelect={() => {
-            const next = searchOn(toolsEnabled);
-            setToolsEnabled(next);
-            // Mirror the Search pill: Kimi forbids search + thinking together.
-            if (isKimiExternal) {
-              setReasoningEnabled(!next, { persist: false });
-              applyQwenThinkingParams(!next);
-            }
-          }}
-        >
-          <InternetGlyph />
-          <PlusItemText
-            label="Web search"
-            description={
-              searchDisabled
-                ? NEEDS_TOOL_MODEL
-                : toolsEnabled
-                  ? plusOffText("Web search")
-                  : PLUS_ITEM_DESCRIPTIONS.webSearch
-            }
-          />
-        </DropdownMenuItem>
-        ) : null}
-        {shows("tools") ? (
-        <DropdownMenuItem
-          disabled={codeDisabled}
-          className={
-            codeToolsEnabled && !codeDisabled
-              ? "text-primary font-medium"
-              : undefined
-          }
-          onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
-        >
-          {/* Scale, not width: an oversized box pushed the label out of line. */}
-          <HugeiconsIcon
-            icon={CodeIcon}
-            strokeWidth={2}
-            className="scale-[1.12]"
-          />
-          <PlusItemText
-            label="Tools"
-            description={
-              codeDisabled
-                ? NEEDS_TOOL_MODEL
-                : codeToolsEnabled
-                  ? plusOffText("Tools")
-                  : PLUS_ITEM_DESCRIPTIONS.tools
-            }
-          />
-        </DropdownMenuItem>
-        ) : null}
-        {imageToolShown && shows("images") && (
-          <DropdownMenuItem
-            disabled={imageDisabled}
-            className={
-              imageToolsEnabled && !imageDisabled
-                ? "text-primary font-medium"
-                : undefined
-            }
-            onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
-          >
-            <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-            <PlusItemText
-              label="Images"
-              description={
-                imageDisabled
-                  ? "Load a model first"
-                  : imageToolsEnabled
-                    ? plusOffText("Images")
-                    : PLUS_ITEM_DESCRIPTIONS.images
-              }
-            />
-          </DropdownMenuItem>
-        )}
-        {isDictating && shows("permissions") ? <BypassPermissionsMenuItem /> : null}
-        {toolPlusItems.map((id) => (
-          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-        ))}
-        {query || flatMenu || chatPlusItems.length === 0 ? null : (
-          <PlusMenuSection>Chat</PlusMenuSection>
-        )}
-        {chatPlusItems.map((id) => (
-          <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+        {groups.map((group, index) => (
+          <Fragment key={group.heading ?? `top-${index}`}>
+            {query || !group.heading ? null : (
+              <PlusMenuSection>{plusHeadingLabel(group.heading, headingLabels)}</PlusMenuSection>
+            )}
+            {group.rows.map((key) => (
+              <Fragment key={key}>
+                {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
+              </Fragment>
+            ))}
+          </Fragment>
         ))}
         </PlusMenuQueryContext.Provider>
         <PlusMenuFooter />

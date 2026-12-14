@@ -79,6 +79,10 @@ export function usePlusNestedSubClass(): string {
 
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
+const PLUS_SUB_PANEL_GAP = 6;
+const PLUS_SUB_CHEVRON_GAP = 56;
+const PLUS_SUB_PANEL_OVERLAP = 24;
+
 export function PlusSubContent({
   style,
   className,
@@ -105,7 +109,26 @@ export function PlusSubContent({
       const range = document.createRange();
       if (text) range.selectNodeContents(text);
       const before = text ? glyph.left - halfStroke - range.getBoundingClientRect().right : 16;
-      next = glyph.right + halfStroke + before - trigger.getBoundingClientRect().right;
+      const rowRight = trigger.getBoundingClientRect().right;
+      const tight = glyph.right + halfStroke + before - rowRight;
+      next = tight;
+      // From the panel's own rows it sits well clear of the chevron yet always overlaps the panel a
+      // little, and never passes the composer's right edge; nested submenus stay tight.
+      const panel = trigger.closest<HTMLElement>('[role="menu"]');
+      if (panel?.classList.contains("composer-plus-menu")) {
+        const scale = Number.parseFloat(getComputedStyle(trigger).getPropertyValue("--ui-space-scale")) || 1;
+        const wanted =
+          Math.min(
+            glyph.right + halfStroke + PLUS_SUB_CHEVRON_GAP * scale,
+            panel.getBoundingClientRect().right - PLUS_SUB_PANEL_OVERLAP * scale,
+          ) - rowRight;
+        const opener = document.getElementById(panel.getAttribute("aria-labelledby") ?? "");
+        const limit =
+          opener?.closest(COMPOSER_SURFACE)?.getBoundingClientRect().right ??
+          window.innerWidth - PLUS_SUB_PANEL_GAP;
+        const width = element.offsetWidth;
+        next = Math.max(tight, Math.min(wanted, limit - width - rowRight));
+      }
     }
     setOffset((prev) => (prev === next ? prev : next));
   }, []);
@@ -130,6 +153,10 @@ export function PlusMenuNoResults({ query }: { query: string }) {
 }
 
 export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
+  addFiles: "Add photos & files",
+  library: "Add Library files",
+  webSearch: "Web search",
+  tools: "Tools",
   deepResearch: "Deep research",
   chatWithFiles: "Chat with files",
   browserUse: "Browser use",
@@ -174,11 +201,7 @@ export function plusOffText(label: string): string {
 
 const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
-  addFiles: "Add photos & files",
   uploadAudio: "Upload audio",
-  library: "Add Library files",
-  webSearch: "Web search",
-  tools: "Tools",
   images: "Images",
   characters: "Chat with a character",
   permissions: "Tool permissions",
@@ -466,7 +489,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, contentRef, contentProps };
 }
 
-export { plusOrderCustomized, sectionPlusItems } from "@/features/chat/stores/plus-menu-prefs-store";
+export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 5;
@@ -477,7 +500,14 @@ export interface PlusMenuPlacement {
   radius: string;
   sideOffset: number;
   alignOffset: number;
+  /** The side it opens on: below the composer flips above when only a sliver is left there. */
+  side: "top" | "bottom";
 }
+
+// Below this much room beside the composer, the panel moves to where there is more.
+const PANEL_MIN_BELOW = 300;
+// Under this much on the side it opens to, the panel covers the composer instead.
+const PANEL_MIN_OUTSIDE = 180;
 
 function measurePlacement(
   anchor: HTMLElement | null,
@@ -487,12 +517,23 @@ function measurePlacement(
   if (!anchor || !surface) return null;
   const a = anchor.getBoundingClientRect();
   const s = surface.getBoundingClientRect();
+  const below = window.innerHeight - s.bottom;
+  if (side === "bottom" && below < PANEL_MIN_BELOW && s.top > below) {
+    side = "top";
+  }
+  // No room on either side (an expanded composer): it opens up from the + over the composer.
+  const room = side === "top" ? s.top : below;
+  const overlay = room < PANEL_MIN_OUTSIDE && a.top > room;
+  if (overlay) {
+    side = "top";
+  }
   return {
+    side,
     width: Math.round(s.width),
     radius: getComputedStyle(surface).borderTopLeftRadius,
     alignOffset: Math.round(s.left - a.left),
     sideOffset: Math.round(
-      (side === "top" ? a.top - s.top : s.bottom - a.bottom) + PANEL_GAP,
+      (overlay ? 0 : side === "top" ? a.top - s.top : s.bottom - a.bottom) + PANEL_GAP,
     ),
   };
 }
@@ -514,7 +555,8 @@ export function usePlusMenuPlacement(
         prev.width === next.width &&
         prev.radius === next.radius &&
         prev.sideOffset === next.sideOffset &&
-        prev.alignOffset === next.alignOffset
+        prev.alignOffset === next.alignOffset &&
+        prev.side === next.side
           ? prev
           : next,
       );

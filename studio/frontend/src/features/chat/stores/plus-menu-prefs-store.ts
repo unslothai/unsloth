@@ -6,8 +6,11 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
-// Core items and the "More" overflow are always shown and intentionally not listed here.
 export type PlusMenuItemId =
+  | "addFiles"
+  | "library"
+  | "webSearch"
+  | "tools"
   | "deepResearch"
   | "chatWithFiles"
   | "browserUse"
@@ -22,8 +25,44 @@ export type PlusMenuItemId =
   | "projects"
   | "characters";
 
-// Default order; Settings > Chat lets the user reorder it.
-export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
+/** A section heading's slot in the menu; the built-in ones are below, the user can add more. */
+export type PlusMenuHeadingId = `heading:${string}`;
+export type PlusMenuEntry = PlusMenuItemId | PlusMenuHeadingId;
+
+export const PLUS_MENU_HEADINGS: Record<string, string> = {
+  "heading:add": "Add",
+  "heading:tools": "Tools",
+  "heading:chat": "Chat",
+};
+
+export function isPlusMenuHeading(entry: unknown): entry is PlusMenuHeadingId {
+  return typeof entry === "string" && entry.startsWith("heading:") && entry.length > 8 && entry.length <= 64;
+}
+
+export const PLUS_MENU_HEADING_MAX = 40;
+
+export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, string>): string {
+  return labels[id] || PLUS_MENU_HEADINGS[id] || "Section";
+}
+
+// The order before headings joined it, which held the movable items only.
+const LEGACY_ORDER: PlusMenuItemId[] = [
+  "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+  "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters",
+];
+
+// Rows that only existed outside the saved order before headings joined it.
+const CORE_ITEMS: PlusMenuItemId[] = ["addFiles", "library", "webSearch", "tools"];
+
+// Default layout, headings included; Settings > Chat lets the user rearrange all of it.
+export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
+  "heading:add",
+  "addFiles",
+  "library",
+  "projects",
+  "heading:tools",
+  "webSearch",
+  "tools",
   "chatWithFiles",
   "skills",
   "browserUse",
@@ -31,7 +70,7 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "deepResearch",
   "computerUse",
   "memory",
-  "projects",
+  "heading:chat",
   "enhancePrompt",
   "savedPrompts",
   "compareChat",
@@ -39,8 +78,14 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "characters",
 ];
 
+export const PLUS_MENU_ITEMS = PLUS_MENU_ORDER.filter((entry): entry is PlusMenuItemId => !isPlusMenuHeading(entry));
+
 // A pin is whether the item shows in the + menu at all; every item shows until switched off.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
+  addFiles: true,
+  library: true,
+  webSearch: true,
+  tools: true,
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,
@@ -58,15 +103,16 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
 
 export function plusMenuAtDefaults(
   pins: Record<PlusMenuItemId, boolean>,
-  order: readonly PlusMenuItemId[],
-  look: { showDescriptions?: boolean; widthPercent?: number } = {},
+  order: readonly PlusMenuEntry[],
+  look: { showDescriptions?: boolean; widthPercent?: number; headingLabels?: Record<string, string> } = {},
 ): boolean {
   return (
     look.showDescriptions !== false &&
+    Object.keys(look.headingLabels ?? {}).length === 0 &&
     (look.widthPercent ?? PLUS_MENU_WIDTH.default) === PLUS_MENU_WIDTH.default &&
     order.length === PLUS_MENU_ORDER.length &&
     order.every((id, index) => id === PLUS_MENU_ORDER[index]) &&
-    PLUS_MENU_ORDER.every((id) => pins[id] === DEFAULT_PINS[id])
+    PLUS_MENU_ITEMS.every((id) => pins[id] === DEFAULT_PINS[id])
   );
 }
 
@@ -126,82 +172,69 @@ export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, 
 /** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
 export const PLUS_MENU_LAYOUT = 4;
 
-/** Drops unknown ids; ids missing from an older save go after their default predecessor. */
-export function normalizePlusMenuOrder(saved: unknown): PlusMenuItemId[] {
-  const known = new Set<string>(PLUS_MENU_ORDER);
-  const order: PlusMenuItemId[] = [];
-  if (Array.isArray(saved)) {
-    for (const id of saved) {
-      if (typeof id === "string" && known.has(id) && !order.includes(id as PlusMenuItemId)) {
-        order.push(id as PlusMenuItemId);
-      }
+/** Drops unknown ids; items missing from an older save go after their default predecessor. A
+ *  removed heading stays removed. An order saved before headings were in it (movable items only)
+ *  keeps its arrangement inside the default layout. */
+export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
+  const known = new Set<string>(PLUS_MENU_ITEMS);
+  let entries: unknown[] = Array.isArray(saved) ? saved : [...PLUS_MENU_ORDER];
+  const legacy = entries.length > 0 && !entries.some((e) => isPlusMenuHeading(e) || CORE_ITEMS.includes(e as PlusMenuItemId));
+  if (legacy) {
+    const items = entries.filter((e, i): e is PlusMenuItemId => known.has(e as string) && entries.indexOf(e) === i);
+    const untouched = items.every((id, i) => id === LEGACY_ORDER.filter((v) => items.includes(v))[i]);
+    // A rearranged one showed as one list under the fixed rows, without headings: it stays that way.
+    entries = untouched ? [...PLUS_MENU_ORDER] : [...CORE_ITEMS, ...items];
+  }
+  const order: PlusMenuEntry[] = [];
+  for (const entry of entries) {
+    if ((isPlusMenuHeading(entry) || known.has(entry as string)) && !order.includes(entry as PlusMenuEntry)) {
+      order.push(entry as PlusMenuEntry);
     }
   }
   PLUS_MENU_ORDER.forEach((id, index) => {
-    if (order.includes(id)) return;
+    if (order.includes(id) || isPlusMenuHeading(id)) return;
     const before = PLUS_MENU_ORDER.slice(0, index).reverse().find((prev) => order.includes(prev));
     order.splice(before ? order.indexOf(before) + 1 : 0, 0, id);
   });
   return order;
 }
 
-/** `order` with one section's items rearranged to `next`, every other item left where it was. */
-export function reorderPlusSection(
-  order: readonly PlusMenuItemId[],
-  next: readonly PlusMenuItemId[],
-): PlusMenuItemId[] {
+/** `order` with the entries named in `next` rearranged to its order, every other one left in place. */
+export function reorderPlusSection<T extends string>(order: readonly T[], next: readonly T[]): T[] {
   const moved = new Set(next);
   let at = 0;
   return order.map((id) => (moved.has(id) ? next[at++] : id));
 }
 
 export function splitPlusMenuItems(
-  order: readonly PlusMenuItemId[],
+  order: readonly PlusMenuEntry[],
   pins: Record<PlusMenuItemId, boolean>,
 ): { pinned: PlusMenuItemId[]; overflow: PlusMenuItemId[] } {
+  const items = order.filter((id): id is PlusMenuItemId => !isPlusMenuHeading(id));
   return {
-    pinned: order.filter((id) => pins[id]),
-    overflow: order.filter((id) => !pins[id]),
+    pinned: items.filter((id) => pins[id]),
+    overflow: items.filter((id) => !pins[id]),
   };
 }
 
-const TOOL_ITEMS = new Set<PlusMenuItemId>([
-  "deepResearch",
-  "chatWithFiles",
-  "browserUse",
-  "computerUse",
-  "mcp",
-  "skills",
-  "memory",
-]);
-
-const ADD_ITEMS = new Set<PlusMenuItemId>(["projects"]);
-
-/** Every item, in the Add, Tools or Chat section by kind, in the Settings order. Nothing hides
- *  under More any more, so the Settings switches no longer move items. `projectsLast` (anywhere
- *  but a new chat) drops Projects to the very bottom: it only starts chats. */
-export function sectionPlusItems(
-  order: readonly PlusMenuItemId[],
-  { projectsLast = false, flat = false }: { projectsLast?: boolean; flat?: boolean } = {},
-): {
-  add: PlusMenuItemId[];
-  tools: PlusMenuItemId[];
-  chat: PlusMenuItemId[];
-} {
-  // A custom order is one list, exactly as arranged: no sections to sort it back into.
-  if (flat) return { add: [], tools: [], chat: [...order] };
-  const isAdd = (id: PlusMenuItemId) => ADD_ITEMS.has(id) && !(projectsLast && id === "projects");
-  const chat = order.filter((id) => !TOOL_ITEMS.has(id) && !ADD_ITEMS.has(id));
-  return {
-    add: order.filter(isAdd),
-    tools: order.filter((id) => TOOL_ITEMS.has(id)),
-    chat: projectsLast && order.includes("projects") ? [...chat, "projects"] : chat,
-  };
+export interface PlusMenuGroup {
+  heading: PlusMenuHeadingId | null;
+  items: PlusMenuItemId[];
 }
 
-/** The user has arranged the menu themselves: it then shows as one list, without section headings. */
-export function plusOrderCustomized(order: readonly PlusMenuItemId[]): boolean {
-  return order.length !== PLUS_MENU_ORDER.length || order.some((id, index) => id !== PLUS_MENU_ORDER[index]);
+/** The layout cut at its headings; items before the first one form a group without a heading.
+ *  `projectsLast` (anywhere but a new chat) drops Projects to the very bottom: it only starts chats. */
+export function plusMenuGroups(
+  order: readonly PlusMenuEntry[],
+  { projectsLast = false }: { projectsLast?: boolean } = {},
+): PlusMenuGroup[] {
+  const groups: PlusMenuGroup[] = [{ heading: null, items: [] }];
+  for (const entry of order) {
+    if (isPlusMenuHeading(entry)) groups.push({ heading: entry, items: [] });
+    else if (!(projectsLast && entry === "projects")) groups[groups.length - 1].items.push(entry);
+  }
+  if (projectsLast && order.includes("projects")) groups[groups.length - 1].items.push("projects");
+  return groups;
 }
 
 /** The panel's width as a share of the composer's; under 40% the rows' labels no longer fit. */
@@ -212,12 +245,29 @@ export function clampPlusMenuWidth(value: unknown): number {
   return Math.min(PLUS_MENU_WIDTH.max, Math.max(PLUS_MENU_WIDTH.min, n));
 }
 
+function normalizeHeadingLabels(saved: unknown): Record<string, string> {
+  const labels: Record<string, string> = {};
+  if (saved && typeof saved === "object") {
+    for (const [id, label] of Object.entries(saved)) {
+      if (isPlusMenuHeading(id) && typeof label === "string" && label.trim()) {
+        labels[id] = label.trim().slice(0, PLUS_MENU_HEADING_MAX);
+      }
+    }
+  }
+  return labels;
+}
+
 export interface PlusMenuPrefsState {
   pins: Record<PlusMenuItemId, boolean>;
   setPin: (id: PlusMenuItemId, value: boolean) => void;
   togglePin: (id: PlusMenuItemId) => void;
-  order: PlusMenuItemId[];
-  setOrder: (order: PlusMenuItemId[]) => void;
+  order: PlusMenuEntry[];
+  setOrder: (order: PlusMenuEntry[]) => void;
+  /** Renamed headings; a built-in one missing here shows its default name. */
+  headingLabels: Record<string, string>;
+  renameHeading: (id: PlusMenuHeadingId, label: string) => void;
+  removeHeading: (id: PlusMenuHeadingId) => void;
+  addHeading: () => void;
   /** The short line after each item's name. */
   showDescriptions: boolean;
   setShowDescriptions: (on: boolean) => void;
@@ -246,15 +296,36 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         set((state) => ({ pins: { ...state.pins, [id]: !state.pins[id] } })),
       order: [...PLUS_MENU_ORDER],
       setOrder: (order) => set({ order: normalizePlusMenuOrder(order) }),
+      headingLabels: {},
+      renameHeading: (id, label) =>
+        set((state) => {
+          const next = { ...state.headingLabels };
+          const name = label.trim().slice(0, PLUS_MENU_HEADING_MAX);
+          // A built-in heading cleared or set back to its name is just the default again.
+          if (!name || name === PLUS_MENU_HEADINGS[id]) delete next[id];
+          else next[id] = name;
+          return { headingLabels: next };
+        }),
+      removeHeading: (id) =>
+        set((state) => {
+          const { [id]: _, ...headingLabels } = state.headingLabels;
+          return { order: state.order.filter((entry) => entry !== id), headingLabels };
+        }),
+      addHeading: () =>
+        set((state) => {
+          const id: PlusMenuHeadingId = `heading:${Date.now().toString(36)}`;
+          return { order: [id, ...state.order], headingLabels: { ...state.headingLabels, [id]: "New section" } };
+        }),
       showDescriptions: true,
       setShowDescriptions: (on) => set({ showDescriptions: on }),
       widthPercent: PLUS_MENU_WIDTH.default,
       setWidthPercent: (percent) => set({ widthPercent: clampPlusMenuWidth(percent) }),
       resetMenu: () =>
-        forcePending("plusMenu", ["pins", "order", "showDescriptions", "widthPercent"], () =>
+        forcePending("plusMenu", ["pins", "order", "headingLabels", "showDescriptions", "widthPercent"], () =>
           set({
             pins: { ...DEFAULT_PINS },
             order: [...PLUS_MENU_ORDER],
+            headingLabels: {},
             showDescriptions: true,
             widthPercent: PLUS_MENU_WIDTH.default,
           }),
@@ -308,6 +379,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           ...current,
           pins: { ...DEFAULT_PINS, ...(saved?.pins ?? {}) },
           order: normalizePlusMenuOrder(saved?.order),
+          headingLabels: normalizeHeadingLabels(saved?.headingLabels),
           showDescriptions: typeof saved?.showDescriptions === "boolean" ? saved.showDescriptions : true,
           widthPercent: clampPlusMenuWidth(saved?.widthPercent),
           layout: typeof saved?.layout === "number" ? saved.layout : current.layout,

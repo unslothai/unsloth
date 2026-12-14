@@ -49,8 +49,8 @@ import {
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
-  plusOrderCustomized,
-  sectionPlusItems,
+  plusHeadingLabel,
+  plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
 } from "@/components/assistant-ui/plus-menu-parts";
@@ -840,6 +840,7 @@ export function SharedComposer({
   }, []);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
+  const plusHeadingLabels = usePlusMenuPrefsStore((s) => s.headingLabels);
   const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
   const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
   const [isQueueRunning, setIsQueueRunning] = useState(false);
@@ -2628,7 +2629,7 @@ export function SharedComposer({
     [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
   );
 
-  const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
+  const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
     // A compare pane is one model per side, never a character chat.
@@ -2789,20 +2790,131 @@ export function SharedComposer({
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const { query } = search;
   const shows = (key: string) => !query || matchesPlusQuery(key, query);
-  const flatMenu = plusOrderCustomized(plusOrder);
-  const sections = sectionPlusItems(plusOrder, { projectsLast: true, flat: flatMenu });
-  const visible = (id: PlusMenuItemId) => plusPins[id] !== false && plusMenuNodes[id] != null && shows(id);
-  const addPlusItems = sections.add.filter(visible);
-  const toolPlusItems = sections.tools.filter(visible);
-  const chatPlusItems = sections.chat.filter(visible);
-  const noResults =
-    !!query &&
-    addPlusItems.length === 0 &&
-    toolPlusItems.length === 0 &&
-    chatPlusItems.length === 0 &&
-    !["addFiles", "webSearch", "tools"].some(shows) &&
-    !(activeModel?.hasAudioInput && shows("uploadAudio")) &&
-    !(showImagePill && shows("images"));
+  // Rows that ride along after Add photos & files or Tools, only where the model offers them.
+  const contextualRows: Record<string, { after: PlusMenuItemId; on: boolean; node: ReactNode }> = {
+    uploadAudio: {
+      after: "addFiles",
+      on: !!activeModel?.hasAudioInput,
+      node: (
+                  <DropdownMenuItem
+                    onSelect={() => audioInputRef.current?.click()}
+                  >
+                    <HugeiconsIcon icon={AiSpeechIcon} strokeWidth={2} />
+                    <PlusItemText label="Upload audio" description={PLUS_ITEM_DESCRIPTIONS.uploadAudio} />
+                  </DropdownMenuItem>
+      ),
+    },
+    images: {
+      after: "tools",
+      on: showImagePill,
+      node: (
+                  <DropdownMenuItem
+                    disabled={imageDisabled}
+                    className={
+                      imageToolsEnabled && !imageDisabled
+                        ? "text-primary font-medium"
+                        : undefined
+                    }
+                    onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
+                  >
+                    <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
+                    <PlusItemText
+                      label="Images"
+                      description={
+                        imageDisabled
+                          ? "Load a model first"
+                          : imageToolsEnabled
+                            ? plusOffText("Images")
+                            : PLUS_ITEM_DESCRIPTIONS.images
+                      }
+                    />
+                  </DropdownMenuItem>
+      ),
+    },
+  };
+  const panelNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
+    ...plusMenuNodes,
+    addFiles: (
+                <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                  <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
+                  <PlusItemText label="Add photos & files" />
+                  {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
+                </DropdownMenuItem>
+    ),
+    webSearch: (
+                <DropdownMenuItem
+                  disabled={searchDisabled}
+                  className={
+                    toolsEnabled && !searchDisabled
+                      ? "text-primary font-medium"
+                      : undefined
+                  }
+                  onSelect={() => {
+                    const next = searchOn(toolsEnabled);
+                    setToolsEnabled(next);
+                    syncKimiPaneThinking(next);
+                    // Mirror the Search pill: Kimi forbids search + thinking together.
+                    if (isKimiExternal) {
+                      setReasoningEnabled(!next, { persist: false });
+                      applyQwenThinkingParams(!next);
+                    }
+                  }}
+                >
+                  <InternetGlyph />
+                  <PlusItemText
+                    label="Web search"
+                    description={
+                      searchDisabled
+                        ? NEEDS_TOOL_MODEL
+                        : toolsEnabled
+                          ? plusOffText("Web search")
+                          : PLUS_ITEM_DESCRIPTIONS.webSearch
+                    }
+                  />
+                </DropdownMenuItem>
+    ),
+    tools: (
+                <DropdownMenuItem
+                  disabled={codeDisabled}
+                  className={
+                    codeToolsEnabled && !codeDisabled
+                      ? "text-primary font-medium"
+                      : undefined
+                  }
+                  onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
+                >
+                  {/* Scale, not width: an oversized box pushed the label out of line. */}
+                  <HugeiconsIcon
+                    icon={CodeIcon}
+                    strokeWidth={2}
+                    className="scale-[1.12]"
+                  />
+                  <PlusItemText
+                    label="Tools"
+                    description={
+                      codeDisabled
+                        ? NEEDS_TOOL_MODEL
+                        : codeToolsEnabled
+                          ? plusOffText("Tools")
+                          : PLUS_ITEM_DESCRIPTIONS.tools
+                    }
+                  />
+                </DropdownMenuItem>
+    ),
+  };
+  const rowShown = (key: string) =>
+    key in contextualRows
+      ? contextualRows[key].on && shows(key)
+      : plusPins[key as PlusMenuItemId] !== false && panelNodes[key as PlusMenuItemId] != null && shows(key);
+  const withContextual = (id: PlusMenuItemId) => [
+    id,
+    ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
+  ];
+  const groups = plusMenuGroups(plusOrder, { projectsLast: true })
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .filter((group) => group.rows.length > 0);
+  const noResults = !!query && groups.length === 0;
+  const flatMenu = !groups[0]?.heading;
 
   return (
     <div
@@ -2974,119 +3086,18 @@ export function SharedComposer({
               >
                 {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
         <PlusMenuQueryContext.Provider value={query}>
-                {query || flatMenu ? null : <PlusMenuSection>Add</PlusMenuSection>}
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
-                {shows("addFiles") ? (
-                <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
-                  <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-                  <PlusItemText label="Add photos & files" />
-                  {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
-                </DropdownMenuItem>
-                ) : null}
-                {activeModel?.hasAudioInput && shows("uploadAudio") && (
-                  <DropdownMenuItem
-                    onSelect={() => audioInputRef.current?.click()}
-                  >
-                    <HugeiconsIcon icon={AiSpeechIcon} strokeWidth={2} />
-                    <PlusItemText label="Upload audio" description={PLUS_ITEM_DESCRIPTIONS.uploadAudio} />
-                  </DropdownMenuItem>
-                )}
-                {addPlusItems.map((id) => (
-                  <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-                ))}
-                {query || flatMenu ? null : <PlusMenuSection>Tools</PlusMenuSection>}
-                {shows("webSearch") ? (
-                <DropdownMenuItem
-                  disabled={searchDisabled}
-                  className={
-                    toolsEnabled && !searchDisabled
-                      ? "text-primary font-medium"
-                      : undefined
-                  }
-                  onSelect={() => {
-                    const next = searchOn(toolsEnabled);
-                    setToolsEnabled(next);
-                    syncKimiPaneThinking(next);
-                    // Mirror the Search pill: Kimi forbids search + thinking together.
-                    if (isKimiExternal) {
-                      setReasoningEnabled(!next, { persist: false });
-                      applyQwenThinkingParams(!next);
-                    }
-                  }}
-                >
-                  <InternetGlyph />
-                  <PlusItemText
-                    label="Web search"
-                    description={
-                      searchDisabled
-                        ? NEEDS_TOOL_MODEL
-                        : toolsEnabled
-                          ? plusOffText("Web search")
-                          : PLUS_ITEM_DESCRIPTIONS.webSearch
-                    }
-                  />
-                </DropdownMenuItem>
-                ) : null}
-                {shows("tools") ? (
-                <DropdownMenuItem
-                  disabled={codeDisabled}
-                  className={
-                    codeToolsEnabled && !codeDisabled
-                      ? "text-primary font-medium"
-                      : undefined
-                  }
-                  onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
-                >
-                  {/* Scale, not width: an oversized box pushed the label out of line. */}
-                  <HugeiconsIcon
-                    icon={CodeIcon}
-                    strokeWidth={2}
-                    className="scale-[1.12]"
-                  />
-                  <PlusItemText
-                    label="Tools"
-                    description={
-                      codeDisabled
-                        ? NEEDS_TOOL_MODEL
-                        : codeToolsEnabled
-                          ? plusOffText("Tools")
-                          : PLUS_ITEM_DESCRIPTIONS.tools
-                    }
-                  />
-                </DropdownMenuItem>
-                ) : null}
-                {showImagePill && shows("images") && (
-                  <DropdownMenuItem
-                    disabled={imageDisabled}
-                    className={
-                      imageToolsEnabled && !imageDisabled
-                        ? "text-primary font-medium"
-                        : undefined
-                    }
-                    onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
-                  >
-                    <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-                    <PlusItemText
-                      label="Images"
-                      description={
-                        imageDisabled
-                          ? "Load a model first"
-                          : imageToolsEnabled
-                            ? plusOffText("Images")
-                            : PLUS_ITEM_DESCRIPTIONS.images
-                      }
-                    />
-                  </DropdownMenuItem>
-                )}
-                {/* Browser use sits right under Chat with files, or leads this section without it. */}
-                {toolPlusItems.map((id) => (
-                  <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
-                ))}
-                {query || flatMenu || chatPlusItems.length === 0 ? null : (
-                  <PlusMenuSection>Chat</PlusMenuSection>
-                )}
-                {chatPlusItems.map((id) => (
-                  <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
+                {groups.map((group, index) => (
+                  <Fragment key={group.heading ?? `top-${index}`}>
+                    {query || !group.heading ? null : (
+                      <PlusMenuSection>{plusHeadingLabel(group.heading, plusHeadingLabels)}</PlusMenuSection>
+                    )}
+                    {group.rows.map((key) => (
+                      <Fragment key={key}>
+                        {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
+                      </Fragment>
+                    ))}
+                  </Fragment>
                 ))}
                 </PlusMenuQueryContext.Provider>
                 <PlusMenuFooter />
