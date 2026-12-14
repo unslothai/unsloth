@@ -5345,10 +5345,19 @@ def _match_saved_groups(
                 saved[key] = _saved_hyper(live[key], saved[key])
 
 
+def _unsplit_adam_groups(optimizer):
+    from .portable_resume import _is_bnb_adam, _torchao_low_bit
+    return (
+        type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
+        or _torchao_low_bit(optimizer)
+        or _is_bnb_adam(optimizer)
+    )
+
+
 def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
     saved = state.get("param_groups", [])
-    if type(optimizer) in (torch.optim.Adam, torch.optim.AdamW):
+    if _unsplit_adam_groups(optimizer):
         if not _marks_32(saved) and not _dropped_empty_group(saved, optimizer.param_groups):
             return state
     else:
@@ -5501,7 +5510,13 @@ def native_load_optimizer(
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
     from .fsdp2_bnb_optim import rename_optimizer_state_for
-    from .portable_resume import _adamw_4bit, _is_named, as_named_state
+    from .portable_resume import (
+        _adamw_4bit,
+        _is_bnb_adam,
+        _is_named,
+        _torchao_low_bit,
+        as_named_state,
+    )
 
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
@@ -5510,7 +5525,11 @@ def native_load_optimizer(
         numels = ()
         if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
             numels = inner._embedding_numels
-        elif isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) and trainer is not None:
+        elif trainer is not None and (
+            isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_bnb_adam(inner)
+            or _torchao_low_bit(inner)
+        ):
             numels = _adamw_4bit().embedding_numels(trainer.model)
         if trainer is not None and numels:
             state, positional_origins = _regroup_positional_embeddings(
@@ -5545,7 +5564,7 @@ def native_load_optimizer(
         _fill_amsgrad_max(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+    from .portable_resume import _TORCHAO_MOMENTS
 
     # DCP matches flattened group keys before sharding: torchao lacks torch AdamW's maximize, foreach, ...
     _match_saved_groups(inner, state, root, align_keys = _torchao_low_bit(inner))
@@ -6244,8 +6263,8 @@ def _per_shard_load_targets(optimizer, state, directory):
 
 def _dcp_embedding_group_targets(optimizer, state, directory):
     """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
-    torch_adam = type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
-    if not torch_adam:
+    unsplit = _unsplit_adam_groups(optimizer)
+    if not unsplit:
         if not getattr(optimizer, "_embedding_numels", ()):
             return
         from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
@@ -6256,12 +6275,16 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         if not key.startswith("param_groups."):
             continue
         _, index, field = key.split(".", 2)
-        if not index.isdigit() or "." in field or hasattr(entry, "size"):
+        if not index.isdigit() or "." in field:
+            return
+        # TorchAO saves the LR as a tensor. _tensor_saved_group_targets allocates
+        # its tensor placeholder once the saved group count has been restored.
+        if hasattr(entry, "size") and field not in ("lr", "initial_lr"):
             return
         saved.setdefault(int(index), {})[field] = None
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
         return
-    if torch_adam and not (
+    if unsplit and not (
         any("optim_bits" in g for g in saved.values())
         or _dropped_empty_group(saved, optimizer.param_groups)
     ):
@@ -6336,7 +6359,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     try:
         with _dcp_export(optimizer):
             state = get_optimizer_state_dict(root, optimizer, options = options)
-        unstepped = _match_saved_optimizer_keys(state, directory, root)
+        unstepped = _match_saved_optimizer_keys(state, directory, root, optimizer)
         _per_shard_load_targets(optimizer, state, directory)
         _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
@@ -6385,9 +6408,11 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         _decode_dcp_adamw4bit(root, state, torchao = optimizer)
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
-    set_optimizer_state_dict(
-        root, optimizer, _embedding_load_state(root, optimizer, state), options = options
-    )
+    load = _embedding_load_state(root, optimizer, state)
+    if load is not state and _unsplit_adam_groups(optimizer):
+        # The saved groups replaced the live targets. Restore receiver-only options after merging.
+        _match_saved_groups(optimizer, load, root, align_keys = True)
+    set_optimizer_state_dict(root, optimizer, load, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
@@ -6446,6 +6471,7 @@ def _match_saved_optimizer_keys(
     state,
     directory,
     root = None,
+    optimizer = None,
 ):
     """dcp.load fills exactly the keys of its target, and the target comes from this optimizer's own
     (fresh) state, which get_optimizer_state_dict initialises for every trainable parameter. Match it
@@ -6475,8 +6501,25 @@ def _match_saved_optimizer_keys(
                 and tuple(value.shape) != tuple(size)
             ):
                 resized.add(f"state.{fqn}.{name}")
+    from .portable_resume import _torchao_low_bit
+
+    torchao = _torchao_low_bit(optimizer)
     for fqn in list(per_param):
         entry = per_param[fqn]
+        if torchao and "exp_avg" in entry and "exp_avg_sq" in entry:
+            # Local-shard bnb Adam exports two dense moments. Keep torchao's live
+            # quantizing copy_ targets under the saved names until the rename below.
+            prefix = f"state.{fqn}."
+            if (
+                all(
+                    getattr(getattr(metadata.get(prefix + key), "properties", None), "dtype", None)
+                    == torch.float32
+                    for key in ("state1", "state2")
+                )
+                and prefix + "exp_avg" not in metadata
+            ):
+                entry["state1"] = entry.pop("exp_avg")
+                entry["state2"] = entry.pop("exp_avg_sq")
         for name in [
             n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
         ]:

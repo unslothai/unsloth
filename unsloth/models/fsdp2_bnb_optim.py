@@ -1028,7 +1028,11 @@ def rename_optimizer_state_for(optimizer, full_state):
         is_local_shard_bnb_optimizer(optimizer)
         and getattr(optimizer, "optimizer_name", None) == "adam"
     )
-    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _torchao_low_bit
+
+    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)) or _torchao_low_bit(
+        optimizer
+    )
     if not (to_bnb or to_torch):
         return full_state
     renamed = False
