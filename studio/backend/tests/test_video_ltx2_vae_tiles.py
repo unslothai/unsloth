@@ -420,6 +420,7 @@ def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch
     monkeypatch.setattr(vt, "chunk_workspace_mib", lambda *a, **k: 403.2)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
     monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
     monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
     monkeypatch.delenv(U.UNTILED_ENV, raising = False)
@@ -493,6 +494,11 @@ def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch
     assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
     monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: True)
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+    # Fixed allocator segments (Windows, WSL, a configured allocator) keep the full-clip pricing.
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: False)
     assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
 
 

@@ -278,6 +278,40 @@ def banded_price_disabled() -> bool:
     )
 
 
+def _expandable_segments_live() -> bool:
+    """Whether the CUDA caching allocator runs expandable segments now (env or a runtime set)."""
+    try:
+        import torch
+
+        getter = getattr(torch._C, "_accelerator_getAllocatorSettings", None)
+        if getter is not None:
+            conf = str(getter() or "").replace(" ", "").lower()
+            if "expandable_segments:" in conf:
+                return "expandable_segments:true" in conf
+        return bool(torch.cuda.memory._snapshot()["allocator_settings"]["expandable_segments"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _banded_price(
+    vae: Any,
+    batch: int,
+    latent_frames: int,
+    height: int,
+    width: int,
+    ratio: int,
+    itemsize: int,
+    device: Any,
+) -> bool:
+    """Price one host-streamed band, not the clip. Fixed segments fragment around the band (L4, 1920x1088x241 at
+    6 GiB free: OOM, then the floor-tile retry ran 27% slower), so only with expandable segments live."""
+    return (
+        not banded_price_disabled()
+        and _host_band_eligible(vae, batch, latent_frames, height, width, ratio, itemsize, device)
+        and _expandable_segments_live()
+    )
+
+
 def _vae_device(vae: Any, device: Any = None) -> Any:
     if device is not None:
         try:
@@ -333,9 +367,7 @@ def _plan_shape(
     fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0))
     chunked = fused and frame_chunked(vae)
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
-    banded = not banded_price_disabled() and _host_band_eligible(
-        vae, batch, latent_frames, height, width, ratio, itemsize, device
-    )
+    banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
 
     def fits(th: int, tw: int) -> bool:
         split = chunked and _final_stage_chunks(vae, batch, frames, th, tw)
@@ -403,10 +435,8 @@ def admission_decode_mib(
         work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw + workspace
         peak = work
         if (th, tw) != (lat_h, lat_w):
-            banded = (
-                budgeted
-                and not banded_price_disabled()
-                and _host_band_eligible(vae, batch, lat_f, lat_h, lat_w, ratio, itemsize, dev)
+            banded = budgeted and _banded_price(
+                vae, batch, lat_f, lat_h, lat_w, ratio, itemsize, dev
             )
             if banded:
                 band, handoff = _band_accum_and_handoff(
