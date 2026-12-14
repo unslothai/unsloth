@@ -136,7 +136,7 @@ export function GoogleWorkspace({
                   title={t("settings.connectors.personal")}
                   link={{ label: "Google Cloud", url: googlePersonalSetup(isTauri) }}
                 >
-                  {isTauri ? "Desktop app · AI-powered agent" : t("settings.connectors.client")}
+                  {isTauri ? t("settings.connectors.desktopClient") : t("settings.connectors.client")}
                   {!isTauri && <CopyField id="google-redirect" value={callbackUrl} />}
                 </Step>
                 <Step n={2} title={t("settings.connectors.paste")}>
@@ -229,7 +229,7 @@ export function GoogleWorkspace({
                     title={t("settings.connectors.consent")}
                     link={{ label: t("shell.search.footer.open"), url: "https://console.cloud.google.com/auth/branding" }}
                   >
-                    Unsloth Studio · Google Auth Platform → Audience
+                    {t("settings.connectors.testUser")}
                   </Step>
                   <Step
                     n={4}

@@ -78,10 +78,11 @@ export function ConnectorDetail({
   authState,
   tools,
   toolsLoading,
-  toolsError,
+  toolsFailed,
   busy,
   checking,
   signIn,
+  signInPrompted,
   onBack,
   onEnabledChange,
   onSignIn,
@@ -99,10 +100,11 @@ export function ConnectorDetail({
   authState: ConnectorAuthState | undefined;
   tools: McpServerToolInfo[] | null;
   toolsLoading: boolean;
-  toolsError: string | null;
+  toolsFailed: boolean;
   busy: boolean;
   checking: boolean;
   signIn: SignInState | undefined;
+  signInPrompted: boolean;
   onBack: () => void;
   onEnabledChange: (enabled: boolean) => void;
   onSignIn: (fresh: boolean) => void;
@@ -221,6 +223,8 @@ export function ConnectorDetail({
                     variant="primary"
                     disabled={busy || Boolean(waiting)}
                     onClick={() => onSignIn(false)}
+                    autoFocus={signInPrompted}
+                    className={signInPrompted ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : undefined}
                     data-connector-sign-in-button=""
                   >
                     {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
@@ -286,14 +290,24 @@ export function ConnectorDetail({
           {toolsLoading ? (
             <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
               <Spinner className="size-3.5" />
-              {t("decisions.modelLoading")}
+              {t("settings.connectors.loading")}
             </div>
           ) : tools === null ? (
-            <p className="py-3 text-xs text-muted-foreground">
-              {status.action === "sign-in" || status.action === "reconnect"
-                ? t("settings.connectors.signIn")
-                : (toolsError ?? t("settings.connectors.check"))}
-            </p>
+            status.action !== "sign-in" && status.action !== "reconnect" && toolsFailed ? (
+              <div className="flex items-center justify-between gap-3 py-3" data-connector-tools-error="">
+                <p className="text-xs text-muted-foreground">{t("settings.connectors.toolsFailed")}</p>
+                <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
+                  {checking ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
+                  {t("settings.connectors.check")}
+                </Button>
+              </div>
+            ) : (
+              <p className="py-3 text-xs text-muted-foreground">
+                {status.action === "sign-in" || status.action === "reconnect"
+                  ? t("settings.connectors.signIn")
+                  : t("settings.connectors.check")}
+              </p>
+            )
           ) : tools.length === 0 ? (
             <p className="py-3 text-xs text-muted-foreground">{t("shell.commandPalette.noResults")}</p>
           ) : (

@@ -9,19 +9,21 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { useEnabledMcpServersStore } from "./stores/mcp-servers-dialog-store";
 
 export function ToolCallsPausedNotice({
   checkpoints = [],
 }: { checkpoints?: readonly string[] } = {}): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const enabledMcpServers = useEnabledMcpServersStore((s) => s.count);
   const toolsOn = useChatRuntimeStore(
     (s) =>
       paused &&
       (checkpoints.length > 0
         ? checkpoints.some((checkpoint) =>
-            selectedToolsRunInStudio({ ...s, params: { ...s.params, checkpoint } }),
+            selectedToolsRunInStudio({ ...s, enabledMcpServers, params: { ...s.params, checkpoint } }),
           )
-        : selectedToolsRunInStudio(s)),
+        : selectedToolsRunInStudio({ ...s, enabledMcpServers })),
   );
   const anyToolOn = useChatRuntimeStore(
     (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat,

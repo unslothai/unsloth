@@ -63,7 +63,10 @@ import {
 } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
+import {
+  useEnabledMcpServersStore,
+  useMcpServersDialogStore,
+} from "./stores/mcp-servers-dialog-store";
 
 type McpPreset = {
   id: string;
@@ -122,6 +125,7 @@ export function McpComposerButton({
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const dialogOpen = useMcpServersDialogStore((s) => s.open);
   const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
+  const settingsOpen = useSettingsDialogStore((s) => s.open);
   const [menuOpen, setMenuOpen] = useState(false);
   const [blenderOpen, setBlenderOpen] = useState(false);
   const [blenderBusy, setBlenderBusy] = useState(false);
@@ -251,9 +255,9 @@ export function McpComposerButton({
   }, [replying, refresh]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
-  // chord as well as from this menu.
+  // chord as well as from this menu. Settings → Connectors signs servers in and out.
   useEffect(() => {
-    if (dialogOpen) return;
+    if (dialogOpen || settingsOpen) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) void refresh();
@@ -261,7 +265,7 @@ export function McpComposerButton({
     return () => {
       cancelled = true;
     };
-  }, [refresh, dialogOpen]);
+  }, [refresh, dialogOpen, settingsOpen]);
 
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
@@ -292,6 +296,10 @@ export function McpComposerButton({
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
   ).length;
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
+
+  useEffect(() => {
+    if (serversLoaded) useEnabledMcpServersStore.setState({ count: enabledCount });
+  }, [serversLoaded, enabledCount]);
 
   function renderEditorRow(id: EditorMcpId) {
     const enabled = servers.some((server) => server.builtin_id === id && server.is_enabled);
@@ -384,7 +392,7 @@ export function McpComposerButton({
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
-        if (signIn && opts.existing) {
+        if (signIn && opts.existing && !opts.enabled) {
           openConnectors(opts.existing.id, true);
           return;
         }

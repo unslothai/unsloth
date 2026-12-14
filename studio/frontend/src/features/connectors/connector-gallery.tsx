@@ -52,7 +52,7 @@ function Tile({
         )}
       >
         <HugeiconsIcon icon={added ? Tick02Icon : PlusSignIcon} className="size-3.5" />
-        {added ? t("studio.preview.saved") : null}
+        {added ? t("settings.connectors.added") : null}
       </span>
     </button>
   );
@@ -113,7 +113,7 @@ export function ConnectorGallery({
       {groups.length === 0 && !showCustom && !showGoogle ? (
         <p className="py-3 text-xs text-muted-foreground">
           {loading
-            ? t("decisions.modelLoading")
+            ? t("settings.connectors.loading")
             : t("shell.commandPalette.noResults")}
         </p>
       ) : (

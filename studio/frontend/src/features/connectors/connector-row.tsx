@@ -119,7 +119,7 @@ export function ConnectorRow({
           disabled={busy}
           onClick={onDelete}
           title={t("settings.connectors.remove")}
-          aria-label={`${t("settings.profile.removePhoto")} ${server.display_name}`}
+          aria-label={`${t("settings.connectors.removeAction")} ${server.display_name}`}
         >
           <HugeiconsIcon icon={TrashIcon} className="size-4" />
         </Button>

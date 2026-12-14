@@ -59,6 +59,7 @@ export function selectedToolsRunInStudio(input: {
   toolsEnabled: boolean;
   codeToolsEnabled: boolean;
   mcpEnabledForChat: boolean;
+  enabledMcpServers: number;
   deepResearchEnabled: boolean;
   external: boolean;
   supportsStudioTools: boolean;
@@ -67,6 +68,7 @@ export function selectedToolsRunInStudio(input: {
 }): boolean {
   if (input.external && !input.supportsStudioTools) return false;
   // Studio dispatches MCP even when the provider runs code in its own sandbox.
-  if (input.mcpEnabledForChat || input.toolsEnabled || input.deepResearchEnabled) return true;
+  const mcpOn = input.mcpEnabledForChat && input.enabledMcpServers > 0;
+  if (mcpOn || input.toolsEnabled || input.deepResearchEnabled) return true;
   return input.external ? selectCodeToolNames(input).local.length > 0 : input.codeToolsEnabled;
 }

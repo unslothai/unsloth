@@ -22,6 +22,7 @@ export {
   deleteMcpServer,
   listMcpServers,
   listMcpServerTools,
+  mcpErrorStatus,
   mcpRequest,
   refreshMcpServerTools,
   testMcpServer,

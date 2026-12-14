@@ -20,7 +20,7 @@ import { useState } from "react";
 import type { ConnectorEntry } from "./api";
 import { CopyField, FieldRow, SubpageHeader } from "./connector-layout";
 import { ConnectorLogo } from "./connector-logo";
-import { serverHost } from "./connector-model";
+import { canParseUrl, serverHost } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 export type CustomAuth = "oauth" | "token" | "none";
@@ -39,14 +39,17 @@ function SecretInput({
   id,
   value,
   placeholder,
+  showLabel,
+  hideLabel,
   onChange,
 }: {
   id: string;
   value: string;
   placeholder?: string;
+  showLabel: string;
+  hideLabel: string;
   onChange: (value: string) => void;
 }) {
-  const t = useT();
   const [shown, setShown] = useState(false);
   return (
     <div className="relative">
@@ -64,7 +67,7 @@ function SecretInput({
         type="button"
         onClick={() => setShown((open) => !open)}
         className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        aria-label={t("settings.connectors.token")} aria-pressed={shown}
+        aria-label={shown ? hideLabel : showLabel}
       >
         <HugeiconsIcon icon={shown ? ViewOffSlashIcon : ViewIcon} className="size-3.5" />
       </button>
@@ -171,7 +174,8 @@ export function ConnectorConnect({
   const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const needsClient = entry?.needs_client ?? false;
-  const urlOk = /^https?:\/\//i.test(values.url.trim()) && URL.canParse(values.url.trim());
+  const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
+  const urlInvalid = Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(custom && editing && editingHeader && values.auth === "token"
     && values.tokenHeader === editingHeader[0] && values.url.trim() === editing.url);
   const canSubmit =
@@ -243,11 +247,13 @@ export function ConnectorConnect({
                   value={values.url}
                   placeholder="https://example.com/mcp"
                   spellCheck={false}
+                  aria-invalid={urlInvalid || undefined}
+                  aria-describedby={urlInvalid ? "connector-url-error" : undefined}
                   onChange={(event) => set({ url: event.target.value })}
                   className="h-9 font-mono text-sm"
                 />
-                {values.url.trim() && !urlOk ? (
-                  <p className="mt-1 text-xs text-destructive">http://… · https://…</p>
+                {urlInvalid ? (
+                  <p id="connector-url-error" className="mt-1 text-xs text-destructive">http://… · https://…</p>
                 ) : null}
               </FieldRow>
               <FieldRow id="connector-auth" label={t("settings.connectors.signIn")} description={advancedHeaders ? t("shell.commandPalette.manageMcpServers") : undefined}>
@@ -266,7 +272,7 @@ export function ConnectorConnect({
                 <FieldRow
                   id="connector-header"
                   label={t("settings.connectors.header")}
-                  description="Authorization"
+                  description={t("settings.connectors.headerHint", { header: "Authorization" })}
                 >
                   <Input
                     id="connector-header"
@@ -309,6 +315,8 @@ export function ConnectorConnect({
                 id="connector-token"
                 value={values.token}
                 placeholder={keepsSavedToken ? t("settings.connectors.saved") : t("settings.connectors.token")}
+                showLabel={t("settings.general.showToken")}
+                hideLabel={t("settings.general.hideToken")}
                 onChange={(token) => set({ token })}
               />
             </FieldRow>
@@ -356,6 +364,8 @@ export function ConnectorConnect({
                     <SecretInput
                       id="connector-client-secret"
                       value={values.clientSecret}
+                      showLabel={t("settings.connectors.showSecret")}
+                      hideLabel={t("settings.connectors.hideSecret")}
                       onChange={(clientSecret) => set({ clientSecret })}
                     />
                   </FieldRow>

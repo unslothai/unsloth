@@ -24,7 +24,7 @@ export function SubpageHeader({ title, onBack }: { title: string; onBack: () => 
         aria-label={t("tour.back")}
         title={t("tour.back")}
       >
-        <ArrowLeftIcon className="size-4" />
+        <ArrowLeftIcon className="size-4 rtl:rotate-180" />
       </Button>
       <div className="flex min-w-0 items-center gap-2 leading-none">
         <span className="text-xs font-medium text-muted-foreground">{t("settings.tabs.connectors")}</span>

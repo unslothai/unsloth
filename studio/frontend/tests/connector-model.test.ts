@@ -9,12 +9,14 @@ import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.t
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
   buildConnectorGallery,
+  canParseUrl,
   connectorEdits,
   connectorForServer,
   connectorStatus,
   googleWorkspaceMatches,
   isRemoteServer,
   isSafeAuthorizationUrl,
+  sameConnectorView,
   tokenHeaders,
   toolsSummary,
 } from "../src/features/connectors/connector-model.ts";
@@ -183,4 +185,31 @@ test("moving to another origin never copies old credentials", () => {
   assert.deepEqual(connectorEdits(old, {
     catalog: false, name: old.display_name, url, auth: "token", clientId: null, headers,
   }), { url, headers });
+});
+
+test("a finished sign-in only steers the view it was started from", () => {
+  assert.equal(sameConnectorView({ kind: "google" }, { kind: "google" }), true);
+  assert.equal(sameConnectorView({ kind: "google" }, { kind: "list" }), false);
+  assert.equal(sameConnectorView({ kind: "google" }, { kind: "detail", serverId: "gmail" }), false);
+  assert.equal(sameConnectorView({ kind: "detail", serverId: "a" }, { kind: "detail", serverId: "a" }), true);
+  assert.equal(sameConnectorView({ kind: "detail", serverId: "a" }, { kind: "detail", serverId: "b" }), false);
+  assert.equal(
+    sameConnectorView({ kind: "connect", entryId: "linear" }, { kind: "connect", entryId: "linear", editId: undefined }),
+    true,
+  );
+  assert.equal(
+    sameConnectorView({ kind: "connect", entryId: "linear" }, { kind: "connect", entryId: "linear", editId: "s1" }),
+    false,
+  );
+});
+
+test("URL checks do not need URL.canParse, which WebKit before 17 lacks", (context) => {
+  const original = Object.getOwnPropertyDescriptor(URL, "canParse");
+  Reflect.deleteProperty(URL, "canParse");
+  context.after(() => {
+    if (original) Object.defineProperty(URL, "canParse", original);
+  });
+  assert.equal(canParseUrl("https://example.com/mcp"), true);
+  assert.equal(canParseUrl("https://exa mple.com/mcp"), false);
+  assert.equal(canParseUrl("not a url"), false);
 });

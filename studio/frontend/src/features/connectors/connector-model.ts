@@ -44,6 +44,29 @@ export function connectorForServer(
   );
 }
 
+export type ConnectorView =
+  | { kind: "list" }
+  | { kind: "connect"; entryId: string | null; editId?: string }
+  | { kind: "detail"; serverId: string }
+  | { kind: "google" };
+
+export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
+  if (a.kind === "detail" && b.kind === "detail") return a.serverId === b.serverId;
+  if (a.kind === "connect" && b.kind === "connect") {
+    return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null);
+  }
+  return a.kind === b.kind;
+}
+
+export function canParseUrl(value: string): boolean {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function serverHost(url: string): string {
   try {
     return new URL(url).host;

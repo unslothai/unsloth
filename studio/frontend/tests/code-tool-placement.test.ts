@@ -229,6 +229,7 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
     toolsEnabled: false,
     codeToolsEnabled: false,
     mcpEnabledForChat: false,
+    enabledMcpServers: 0,
     deepResearchEnabled: false,
     external: true,
     supportsStudioTools: true,
@@ -252,7 +253,7 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
     false,
   );
   assert.equal(selectedToolsRunInStudio(off), false);
-  const mcpOnly = { ...off, mcpEnabledForChat: true };
+  const mcpOnly = { ...off, mcpEnabledForChat: true, enabledMcpServers: 1 };
   assert.equal(selectedToolsRunInStudio({ ...mcpOnly, external: false }), true);
   assert.equal(selectedToolsRunInStudio(mcpOnly), true);
   assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
@@ -272,6 +273,30 @@ test("both the single and the compare composer show the tool-calls-paused notice
   );
   assert.match(
     readSrc("features/chat/tool-calls-paused-notice.tsx"),
-    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
+});
+
+test("the MCP toggle alone does not report paused tools when no MCP server is enabled", () => {
+  const mcpToggleOnly = {
+    toolsEnabled: false,
+    codeToolsEnabled: false,
+    mcpEnabledForChat: true,
+    enabledMcpServers: 0,
+    deepResearchEnabled: false,
+    external: false,
+    supportsStudioTools: false,
+    hostedCodeExecutionForThisTurn: false,
+    providerHostsCodeExecution: false,
+  };
+  assert.equal(selectedToolsRunInStudio(mcpToggleOnly), false);
+  assert.equal(selectedToolsRunInStudio({ ...mcpToggleOnly, external: true, supportsStudioTools: true }), false);
+  assert.equal(selectedToolsRunInStudio({ ...mcpToggleOnly, enabledMcpServers: 2 }), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpToggleOnly, mcpEnabledForChat: false, enabledMcpServers: 2 }), false);
+  const notice = readSrc("features/chat/tool-calls-paused-notice.tsx");
+  assert.match(notice, /useEnabledMcpServersStore\(\(s\) => s\.count\)/);
+  assert.match(
+    readSrc("features/chat/mcp-composer-button.tsx"),
+    /if \(serversLoaded\) useEnabledMcpServersStore\.setState\(\{ count: enabledCount \}\)/,
   );
 });

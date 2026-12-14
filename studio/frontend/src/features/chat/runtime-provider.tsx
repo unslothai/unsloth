@@ -1263,7 +1263,7 @@ export function selectedToolsRunInStudio(
     Pick<
       ReturnType<typeof useChatRuntimeStore.getState>,
       "toolsEnabled" | "deepResearchEnabled" | "mcpEnabledForChat"
-    > = useChatRuntimeStore.getState(),
+    > & { enabledMcpServers: number },
 ): boolean {
   const external = parseExternalModelId(state.params.checkpoint);
   const provider = external
@@ -1274,6 +1274,7 @@ export function selectedToolsRunInStudio(
   return selectToolsRunInStudio({
     toolsEnabled: state.toolsEnabled,
     mcpEnabledForChat: state.mcpEnabledForChat,
+    enabledMcpServers: state.enabledMcpServers,
     codeToolsEnabled: codeToolsOn(state),
     deepResearchEnabled: state.deepResearchEnabled,
     external: Boolean(external),

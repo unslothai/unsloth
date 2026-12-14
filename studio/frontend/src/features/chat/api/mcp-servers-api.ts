@@ -170,9 +170,17 @@ export async function mcpRequest<T>(
   if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`);
+    throw Object.assign(
+      new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`),
+      { status: response.status },
+    );
   }
   return json as T;
+}
+
+export function mcpErrorStatus(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
 }
 
 export function listMcpServers({

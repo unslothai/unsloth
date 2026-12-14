@@ -21,6 +21,7 @@ import {
   deleteMcpServer,
   listMcpServerTools,
   listMcpServers,
+  mcpErrorStatus,
   type McpServerConfig,
   type McpServerToolInfo,
   refreshMcpServerTools,
@@ -29,6 +30,7 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { SettingsSection } from "@/features/settings";
+import { isTauri } from "@/lib/api-base";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -54,10 +56,12 @@ import { ConnectorDetail } from "./connector-detail";
 import { ConnectorGallery } from "./connector-gallery";
 import {
   type ConnectorProbe,
+  type ConnectorView,
   connectorForServer,
   connectorEdits,
   connectorStatus,
   isRemoteServer,
+  sameConnectorView,
   serverHost,
   tokenHeaders,
 } from "./connector-model";
@@ -66,11 +70,7 @@ import { useConnectorsDeepLink } from "./deep-link-store";
 import { GoogleWorkspace } from "./google-workspace";
 import { connectorCallbackUrl, type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
 
-type View =
-  | { kind: "list" }
-  | { kind: "connect"; entryId: string | null; editId?: string }
-  | { kind: "detail"; serverId: string }
-  | { kind: "google" };
+type View = ConnectorView;
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
 const probeCache = new Map<string, ConnectorProbe>();
@@ -104,8 +104,10 @@ export function ConnectorsPage() {
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
   const [toolsLoading, setToolsLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const [toolsError, setToolsError] = useState<Record<string, string>>({});
+  const [toolsFailed, setToolsFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const [signInPrompt, setSignInPrompt] = useState<string | null>(null);
   const newServers = useRef(new Map<string, string>());
+  const signInViews = useRef(new Map<string, View>());
   const autoChecked = useRef(new Set<string>());
   const mounted = useRef(true);
   const topRef = useRef<HTMLDivElement>(null);
@@ -144,6 +146,7 @@ export function ConnectorsPage() {
 
   useEffect(() => {
     void refreshToolCallsPaused();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the list on mount
     void reload();
     listConnectorCatalog()
       .then((entries) => mounted.current && setCatalog(entries))
@@ -192,17 +195,32 @@ export function ConnectorsPage() {
 
   const loadTools = useCallback(async (serverId: string) => {
     setFlag(setToolsLoading, serverId, true);
+    setFlag(setToolsFailed, serverId, false);
     try {
       const list = await listMcpServerTools(serverId);
       if (mounted.current) setTools((current) => ({ ...current, [serverId]: list }));
     } catch (error) {
+      let list: McpServerToolInfo[] | null = null;
+      // 409: the backend has no tool list for this server yet (restart, or just turned on).
+      if (mcpErrorStatus(error) === 409) {
+        const result = await refreshMcpServerTools(serverId).catch(() => null);
+        if (result) {
+          recordProbe(serverId, {
+            ok: result.ok,
+            toolCount: result.tool_count,
+            error: result.error,
+            checkedAt: Date.now(),
+          });
+        }
+        if (result?.ok) list = await listMcpServerTools(serverId).catch(() => null);
+      }
       if (!mounted.current) return;
-      setTools((current) => ({ ...current, [serverId]: null }));
-      setToolsError((current) => ({ ...current, [serverId]: errorText(error) }));
+      setTools((current) => ({ ...current, [serverId]: list }));
+      setFlag(setToolsFailed, serverId, list === null);
     } finally {
       if (mounted.current) setFlag(setToolsLoading, serverId, false);
     }
-  }, []);
+  }, [recordProbe]);
 
   const check = useCallback(
     async (server: McpServerConfig, { quiet = false } = {}) => {
@@ -240,6 +258,9 @@ export function ConnectorsPage() {
       const serverId = result.serverId;
       const initialRevision = serverId && newServers.current.get(serverId);
       if (serverId) newServers.current.delete(serverId);
+      const origin = signInViews.current.get(result.key);
+      signInViews.current.delete(result.key);
+      const stillThere = () => Boolean(origin && sameConnectorView(origin, viewRef.current));
       if (result.ok && serverId) {
         recordProbe(serverId, {
           ok: true,
@@ -254,7 +275,7 @@ export function ConnectorsPage() {
           description: initialRevision ? t("settings.connectors.off") : undefined,
         });
         void loadTools(serverId);
-        if (mounted.current) {
+        if (mounted.current && stillThere()) {
           setConnectError(null);
           if (viewRef.current.kind !== "google") setView({ kind: "detail", serverId });
         }
@@ -265,13 +286,21 @@ export function ConnectorsPage() {
       }
       if (mounted.current) await reload();
       if (result.cancelled) return;
-      if (mounted.current) setConnectError(result.error);
+      if (mounted.current && stillThere()) setConnectError(result.error);
       if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
     [loadTools, recordProbe, reload, t],
   );
 
   const signIn = useConnectorSignIn((result) => void onSignInFinished(result));
+  const startSignIn = signIn.start;
+  const beginSignIn = useCallback(
+    (key: string, from: View, options?: Parameters<typeof startSignIn>[1]) => {
+      signInViews.current.set(key, from);
+      void startSignIn(key, options);
+    },
+    [startSignIn],
+  );
 
   useEffect(() => {
     if (!loaded) return;
@@ -279,6 +308,7 @@ export function ConnectorsPage() {
       if (!server.is_enabled || autoChecked.current.has(server.id) || probes[server.id]) continue;
       if (server.use_oauth && (server.oauth_flow !== "web" || authState[server.id] !== "signed_in")) continue;
       autoChecked.current.add(server.id);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- probes each server once
       void check(server, { quiet: true });
     }
   }, [loaded, listed, authState, probes, check]);
@@ -289,10 +319,14 @@ export function ConnectorsPage() {
     const { serverId, signIn: wantsSignIn } = useConnectorsDeepLink.getState().consume();
     const server = listed.find((row) => row.id === serverId);
     if (!server) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     setView({ kind: "detail", serverId: server.id });
     void loadTools(server.id);
-    if (wantsSignIn && server.use_oauth) void signIn.start(server.id);
-  }, [deepLink, loaded, listed, loadTools, signIn]);
+    if (!wantsSignIn || !server.use_oauth) return;
+    // Browsers block a popup opened outside a click; the desktop app uses the system browser.
+    if (isTauri) beginSignIn(server.id, { kind: "detail", serverId: server.id });
+    else setSignInPrompt(server.id);
+  }, [deepLink, loaded, listed, loadTools, beginSignIn]);
 
   useEffect(() => {
     viewRef.current = view;
@@ -420,8 +454,9 @@ export function ConnectorsPage() {
           clientId !== (editing.oauth_client_id ?? null) ||
           Boolean(clientSecret));
       if (signInChanged) {
-        setView({ kind: "detail", serverId: editing.id });
-        void signIn.start(editing.id, { create: async () => (await save()).id });
+        const detail: View = { kind: "detail", serverId: editing.id };
+        setView(detail);
+        beginSignIn(editing.id, detail, { create: async () => (await save()).id });
         return;
       }
       setConnectBusy(true);
@@ -452,7 +487,7 @@ export function ConnectorsPage() {
 
     if (auth === "oauth") {
       const key = `new:${entry?.id ?? "custom"}`;
-      void signIn.start(key, {
+      beginSignIn(key, viewRef.current, {
         create: async () => {
           const created = await createMcpServer(payload);
           newServers.current.set(created.id, created.updated_at);
@@ -522,7 +557,7 @@ export function ConnectorsPage() {
               if (server) void remove(server);
             }}
           >
-            {t("settings.profile.removePhoto")}
+            {t("settings.connectors.removeAction")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -587,7 +622,7 @@ export function ConnectorsPage() {
               null,
             );
           }}
-          onSignIn={(server) => void signIn.start(server.id, { fresh: authState[server.id] === "expired" })}
+          onSignIn={(server) => beginSignIn(server.id, { kind: "google" }, { fresh: authState[server.id] === "expired" })}
           onReopen={(key) => signIn.reopen(key)}
           onCancel={(key) => void signIn.cancel(key)}
         />
@@ -639,16 +674,21 @@ export function ConnectorsPage() {
             authState={authState[server.id]}
             tools={tools[server.id] ?? null}
             toolsLoading={toolsLoading.has(server.id)}
-            toolsError={toolsError[server.id] ?? null}
+            toolsFailed={toolsFailed.has(server.id)}
             busy={busyIds.has(server.id)}
             checking={checking.has(server.id)}
             signIn={signIn.states[server.id]}
+            signInPrompted={signInPrompt === server.id}
             onBack={() => {
               signIn.dismiss(server.id);
+              setSignInPrompt(null);
               setView({ kind: "list" });
             }}
             onEnabledChange={(enabled) => void setEnabled(server, enabled)}
-            onSignIn={(fresh) => void signIn.start(server.id, { fresh })}
+            onSignIn={(fresh) => {
+              setSignInPrompt(null);
+              beginSignIn(server.id, view, { fresh });
+            }}
             onSignOut={() => void signOut(server)}
             onCheck={() => void check(server)}
             onEdit={() => {
@@ -718,7 +758,7 @@ export function ConnectorsPage() {
         >
           {listed.length === 0 ? (
             <div className="py-3 text-xs text-muted-foreground">
-              {loaded ? t("settings.connectors.add") : t("decisions.modelLoading")}
+              {loaded ? t("settings.connectors.add") : t("settings.connectors.loading")}
             </div>
           ) : (
             listed.map((server) => {
@@ -736,7 +776,9 @@ export function ConnectorsPage() {
                   onOpen={() => openServer(server)}
                   onSignIn={() => {
                     openServer(server);
-                    void signIn.start(server.id, { fresh: authState[server.id] === "expired" });
+                    beginSignIn(server.id, { kind: "detail", serverId: server.id }, {
+                      fresh: authState[server.id] === "expired",
+                    });
                   }}
                   onCheck={() => void check(server)}
                   onDelete={() => setPendingDelete(server)}
