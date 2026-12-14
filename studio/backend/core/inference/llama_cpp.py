@@ -3724,7 +3724,6 @@ _TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
 # Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
-# Qwen3.8 only (not Qwen4), same anchoring.
 _QWEN38_NAME_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.8(?:$|[-_/\\\s])", re.IGNORECASE)
 
 
@@ -9936,10 +9935,7 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
-# unslothai/llama.cpp#648: CUDA FA kernel for the 3-token GQA-6 D=256 MTP verify that keeps Q8_0 K/V compressed; it
-# gates itself (24/4 heads, width 3, >= 8192 cells, one device). Qwen3.8-27B UD-Q4_K_XL, one slot, Q8_0 K/V, MTP2,
-# RTX 4090: decode +4.0% at 16K, +25.6% at 64K, flat at 0; verify-path KL vs F16 K/V unchanged. Kill switch:
-# UNSLOTH_QWEN38_VERIFY6=0.
+# unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; the kernel enforces >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
 
@@ -23610,8 +23606,7 @@ class LlamaCppBackend:
         )
 
     def _is_qwen38_gqa6_model(self, model_path: Optional[str]) -> bool:
-        """Qwen3.8 by name with the qwen35 GQA-6 D=256 attention (24 Q / 4 KV heads, key length 256) that
-        unslothai/llama.cpp#648 was measured on. Unknown geometry is not GQA-6."""
+        """Qwen3.8 by name with the qwen35 GQA-6 geometry that unslothai/llama.cpp#648 was measured on."""
         if (
             getattr(self, "_architecture", None) != "qwen35"
             or getattr(self, "_n_heads", None) != 24
