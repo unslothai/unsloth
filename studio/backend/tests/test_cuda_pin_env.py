@@ -400,7 +400,6 @@ def test_qwen38_spilled_mtp_gets_pack_q_and_verify_kv():
     out = _pin(QWEN38_SPILLED_CMD, env, qwen38_gqa6 = True)
     assert out == {"A": "1", **QWEN38_SPILLED}
     assert env == {"A": "1"}
-    # Also accepts --fit-target=512 inline form and LLAMA_ARG_FIT_TARGET env.
     cmd_eq = [*QWEN38_SPILLED_CMD[:-2], "--fit-target=512"]
     assert _pin(cmd_eq, qwen38_gqa6 = True) == QWEN38_SPILLED
     cmd_env = QWEN38_SPILLED_CMD[:-2]
@@ -459,14 +458,14 @@ def test_inherited_qwen38_pack_and_verify_kv_win(value):
 @pytest.mark.parametrize(
     "edit",
     [
-        lambda c: [a if a != "on" else "off" for a in c],  # resident 24/32 GB (--fit off)
-        lambda c: c[:-2],  # unset --fit-target (Windows default 1024 MiB)
+        lambda c: [a if a != "on" else "off" for a in c],
+        lambda c: c[:-2],
         lambda c: [*c[:-1], "592"],  # elevated --fit-target (>512 prefetch-drop risk)
-        lambda c: [*c[:-1], "512,512"],  # multi-device target list
-        lambda c: [*c, "-md", "draft.gguf"],  # sidecar draft, not embedded draft-mtp
-        lambda c: [a if a != "draft-mtp" else "none" for a in c],  # no MTP
-        lambda c: [*c, "--parallel", "2"],  # two slots
-        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 KV
+        lambda c: [*c[:-1], "512,512"],
+        lambda c: [*c, "-md", "draft.gguf"],
+        lambda c: [a if a != "draft-mtp" else "none" for a in c],
+        lambda c: [*c, "--parallel", "2"],
+        lambda c: [a if a != "q8_0" else "f16" for a in c],
     ],
 )
 def test_qwen38_pack_verify_kv_gates(edit):
@@ -482,7 +481,6 @@ def test_qwen38_pack_verify_kv_needs_single_cuda_and_qwen38_gqa6(backend):
 
 @pytest.mark.parametrize("total", [6114, 8152, 10190, 11775, 0, None])
 def test_qwen38_pack_verify_kv_skips_unmeasured_small_cards(total):
-    # v06 / v08 / v10 launch-plan cells (and 0 / unknown totals) were never measured.
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) is None
 
 
