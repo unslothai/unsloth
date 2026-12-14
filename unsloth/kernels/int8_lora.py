@@ -126,6 +126,7 @@ _SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 # 0 turns ROCm off. Other AMD GPUs stay off: gfx1151 measured slower than bf16 (see the recipe's rocm gate).
 _ROCM_INT8 = os.environ.get("UNSLOTH_INT8_LORA_ROCM", "1") != "0"
 _ROCM = is_rocm_torch(torch)
+_ROCM_FUSED_LORA = os.environ.get("UNSLOTH_INT8_LORA_ROCM_FUSED", "1") != "0"
 
 
 def _rocm_arch_name(device) -> str:
@@ -190,9 +191,16 @@ def _arch_for(cap) -> _Arch:
 _ARCH = {}
 
 
-# ROCm: every GEMM on torch._int_mm, the rotation and quantization in the two-pass Triton kernel, one-pass row
-# quantization.
-_ROCM_ARCH = _Arch((False, _DGRAD_TILE, True, False, True))
+# Tiles tuned on an R9700 (gfx1201) over Qwen3-1.7B/4B projections: fwd 0.60x, dgrad 0.73x of the torch._int_mm + LoRA GEMM.
+_ROCM_TILE = (128, 128, 128, 8, 8, 2)
+_ROCM_DGRAD_TILE = (128, 128, 8, 8, 2)
+_ROCM_ARCH = _Arch((False, _ROCM_DGRAD_TILE, True, False, True))
+
+
+def _fused_epilogue_arch(device) -> bool:
+    """True when the LoRA term may run in a Triton int8 GEMM epilogue on this device."""
+    arch = _arch(device)
+    return not arch.cublas or (_ROCM and _ROCM_FUSED_LORA)
 
 
 def _arch(device) -> _Arch:
@@ -1091,7 +1099,7 @@ _FUSED_LORA_MAX_RANK = int(os.environ.get("UNSLOTH_INT8_LORA_FUSED_LORA_MAX_RANK
 def _fused_lora_ok(xq, XA, Bt) -> bool:
     return (
         _FUSED_LORA_MAX_RANK > 0
-        and not _arch(xq.device).cublas
+        and _fused_epilogue_arch(xq.device)
         and XA.dim() == 2
         and Bt.dim() == 2
         and 0 < XA.shape[1] == Bt.shape[0] <= _FUSED_LORA_MAX_RANK
@@ -1112,7 +1120,7 @@ def _fused_dgrad_lora_ok(dY, L, Rm, alpha) -> bool:
         _FUSED_DGRAD_LORA_MAX_RANK > 0
         and type(alpha) in (int, float)
         and _fused_lora_alpha_ok(alpha)
-        and not _arch(dY.device).cublas
+        and _fused_epilogue_arch(dY.device)
         and dY.dim() == L.dim() == Rm.dim() == 2
         and 0 < L.shape[1] == Rm.shape[0] <= _FUSED_DGRAD_LORA_MAX_RANK
         and L.shape[0] == dY.shape[0]
@@ -1140,7 +1148,7 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
         XA = XA.contiguous()
     alpha = float(alpha)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
-    bm, bn, bk, gm, warps, stages = _TILE
+    bm, bn, bk, gm, warps, stages = _ROCM_TILE if _ROCM else _TILE
     off = _arch(xq.device).prefetch_off
     with _device_ctx(xq), _no_prefetch(off):
         _launch(
