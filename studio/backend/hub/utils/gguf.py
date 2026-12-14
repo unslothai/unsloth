@@ -1334,7 +1334,9 @@ def iter_snapshots_preferring_whole(
     whole, torn = [], []
     for snapshot in ordered:
         try:
-            is_whole = needle in {v.strip().lower() for v in complete_snapshot_variants(str(snapshot))}
+            is_whole = needle in {
+                v.strip().lower() for v in complete_snapshot_variants(str(snapshot))
+            }
         except Exception:
             is_whole = True
         (whole if is_whole else torn).append(snapshot)
