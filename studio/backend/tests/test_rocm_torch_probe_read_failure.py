@@ -124,9 +124,7 @@ def test_one_failed_read_is_filled_from_list_devices(gr33n):
 
 def test_a_readable_apu_row_survives_the_fallback(gr33n, monkeypatch):
     # Strix Halo + eGPU: the APU reads fine, the discrete card does not; the listing drops APUs.
-    monkeypatch.setattr(
-        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
-    )
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0}))
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**6)
     )
