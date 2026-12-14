@@ -4991,7 +4991,7 @@ export function createOpenAIStreamAdapter(
           ) ?? undefined
         );
       };
-      // A group member's own model answers this turn; the chat keeps its pick.
+      // The chat keeps its own pick when a speaker's model answers.
       let speakerChatModel: { checkpoint: string; variant: string | null } | undefined;
       const persistRunModel = async (
         modelId: string,
@@ -5533,7 +5533,7 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
-      // Resolved before the model is read: a group member with a model of its own answers with it.
+      // Before params are read: the speaker's model replaces the chat's for this turn.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,
         messages: rawMessages,

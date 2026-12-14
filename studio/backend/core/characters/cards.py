@@ -50,7 +50,7 @@ MAX_STARTER_CHARS = 500
 MAX_EMOJI_CHARS = 16
 MAX_CONTEXT_MESSAGES = 200
 REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
-# The model a character speaks with: a local model or a connection of this install, so never exported either.
+# Names this install's models and connections, so never exported either.
 MODEL_EXTENSION = "unsloth_model"
 LOCAL_EXTENSIONS = (VOICE_EXTENSION, MODEL_EXTENSION)
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.

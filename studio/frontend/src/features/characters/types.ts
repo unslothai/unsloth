@@ -75,7 +75,6 @@ export interface AssistantSettings {
 }
 
 export interface CharacterModel {
-  /** A local checkpoint id, or a connection model id (`buildExternalModelId`). */
   id: string;
   /** A local GGUF's quant; unset matches any loaded quant of the repo. */
   variant?: string;

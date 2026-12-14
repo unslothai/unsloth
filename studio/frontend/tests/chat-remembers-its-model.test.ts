@@ -827,7 +827,6 @@ test("a send records the model and GGUF variant it ran on", () => {
   assert.match(persistence, /modelGgufVariant,/);
   assert.match(
     persistence,
-    // A group member's own model may answer the turn; the chat still records its own pick.
     /await persistChatModelSelection\(\s*resolvedThreadId,\s*speakerChatModel\?\.checkpoint \?\? modelId,\s*speakerChatModel \? speakerChatModel\.variant : modelGgufVariant,\s*runModelIntent,\s*\);/,
   );
   assert.match(adapter, /activeGgufVariant: state\.activeGgufVariant/);

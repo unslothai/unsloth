@@ -18,10 +18,9 @@ export type SpeakerModelRoute =
   | { kind: "external"; checkpoint: string }
   | { kind: "fallback" };
 
-// A Hugging Face repo id with an optional `:QUANT`: never a connection id or a path, which name this install.
+// A repo id with an optional `:QUANT`, never a connection id or path: a card can carry it from any install.
 const PORTABLE_MODEL = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)(?::([\w.-]+))?$/;
 
-/** The character's own model, else an assistant's preferred one, which a card may carry from anywhere. */
 export function speakerModelOf(
   character: Pick<Character, "model" | "assistant"> | undefined,
 ): { model: CharacterModel; preferred: boolean } | null {
@@ -38,7 +37,7 @@ export function preferredModelOf(model: CharacterModel | null): string | undefin
   return model.variant ? `${repo}:${model.variant}` : repo;
 }
 
-/** Never loads anything: a model that is not loaded, or a connection that is off, falls back to the chat's model. */
+/** Never loads: an unloaded model or an off connection falls back to the chat's model. */
 export function routeSpeakerModel(
   model: CharacterModel | null | undefined,
   context: {

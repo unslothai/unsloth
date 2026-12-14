@@ -62,7 +62,7 @@ export function CharacterSpeakerBar() {
   if (thread?.soloAssistant) {
     const settings = thread.soloAssistant.assistant;
     const starters = settings?.starters ?? [];
-    // Only a local model that is not loaded at all: one loaded beside the chat's answers on its own.
+    // A model loaded beside the chat's answers on its own, so only suggest one not loaded at all.
     const chosen = speakerModelOf(thread.soloAssistant)?.model;
     const wanted = chosen && !isExternalModelId(chosen.id) ? { modelId: chosen.id, ggufVariant: chosen.variant ?? null } : null;
     const suggested =

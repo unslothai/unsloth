@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each group member can answer with a model of its own: a loaded local model or a connection model.
-// Nothing is ever loaded for it; an unavailable one falls back to the chat's model with one notice.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -173,7 +170,6 @@ test("an unavailable speaker model falls back to the chat's model with one notic
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
 
-  // Another quant of a loaded repo is a different load, and an off connection never takes the turn.
   assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q4_K_M" }, context()), { kind: "fallback" });
   const connection = buildExternalModelId("conn-1", "llama-3.1-8b");
   assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
