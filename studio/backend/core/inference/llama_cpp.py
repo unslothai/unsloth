@@ -10012,6 +10012,32 @@ _LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
 # unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
+# unslothai/llama.cpp#669
+_QWEN38_PACK_Q_ENV = "UNSLOTH_QWEN38_PACK_Q"
+_ALLOC_PACK_Q_ENV = "GGML_ALLOC_PACK_Q"
+# unslothai/llama.cpp#656
+_QWEN38_VERIFY_KV_ENV = "UNSLOTH_QWEN38_VERIFY_KV"
+_MTP_VERIFY_KV_ENV = "LLAMA_MTP_VERIFY_KV"
+_QWEN38_PACK_MAX_FIT_TARGET_MIB = 512.0
+# Measured on 12 and 16 GB cards only.
+_QWEN38_PACK_MIN_TOTAL_MIB = 11.5 * 1024
+
+
+def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib: float) -> bool:
+    fit = _last_flag_value(cmd, frozenset({"-fit", "--fit"}))
+    if str(fit or "").strip().lower() != "on":
+        return False
+    targets = _fit_target_values(cmd, env)
+    if not targets:
+        return False
+    raw = str(targets[-1]).strip()
+    if "," in raw or "/" in raw:
+        return False
+    try:
+        val = float(raw)
+    except ValueError:
+        return False
+    return 0.0 < val <= max_mib
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -10035,6 +10061,7 @@ def _cuda_pin_env(
     qwen4: bool,
     inkling2: bool = False,
     qwen38_gqa6: bool = False,
+    gpu_total_mib: Optional[float] = None,
     switch_env: Optional[Mapping[str, str]] = None,
     qwen35moe: bool = False,
 ) -> Optional[dict]:
@@ -10113,6 +10140,27 @@ def _cuda_pin_env(
         and _CUDA_FA_Q8_VERIFY6_ENV not in env
     ):
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
+    qwen38_spilled_mtp = (
+        qwen38_gqa6
+        and (gpu_total_mib or 0) >= _QWEN38_PACK_MIN_TOTAL_MIB
+        and _extra_args_requests_mtp(cmd, env)
+        and not _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _argv_fit_on_max_target(cmd, env, _QWEN38_PACK_MAX_FIT_TARGET_MIB)
+    )
+    if (
+        qwen38_spilled_mtp
+        and _moe_switch(_QWEN38_PACK_Q_ENV, switch_env) != "off"
+        and _ALLOC_PACK_Q_ENV not in env
+    ):
+        added[_ALLOC_PACK_Q_ENV] = "1"
+    if (
+        qwen38_spilled_mtp
+        and _moe_switch(_QWEN38_VERIFY_KV_ENV, switch_env) != "off"
+        and _MTP_VERIFY_KV_ENV not in env
+    ):
+        added[_MTP_VERIFY_KV_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -43093,6 +43141,17 @@ class LlamaCppBackend:
                                 inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
                                 qwen35moe = self._is_qwen35moe_model(model_path),
+                                gpu_total_mib = min(
+                                    (
+                                        total_by_idx.get(int(_idx)) or 0
+                                        for _idx in (
+                                            gpu_indices
+                                            or [_g[0] for _g in gpus]
+                                            or [_g[0] for _g in _detected_gpus]
+                                        )
+                                    ),
+                                    default = 0,
+                                ),
                             )
                         )
                         if _pin_env is not None:
@@ -43110,6 +43169,8 @@ class LlamaCppBackend:
                                             _LLAMA_MOE_PROMPT_DOWN_DMA_ENV,
                                             _LLAMA_MOE_PROMPT_UP_DMA_ENV,
                                             _SCHED_EARLY_FA_MASK_ENV,
+                                            _ALLOC_PACK_Q_ENV,
+                                            _MTP_VERIFY_KV_ENV,
                                         )
                                     )
                                 ),
