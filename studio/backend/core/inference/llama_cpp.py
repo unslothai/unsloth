@@ -42408,7 +42408,8 @@ class LlamaCppBackend:
                             gpus or _detected_gpus,
                         )
 
-                # --kv-resident pair the last launch added; only the first unlabelled attempt carries it.
+                # --kv-resident pair the first unlabelled attempt added; kept for the whole load so a restored
+                # argv snapshot (the flash-attention recovery's) is stripped too.
                 _kv_resident_pair: list = []
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
@@ -42764,7 +42765,7 @@ class LlamaCppBackend:
                         self._follow_swapped_cache_ram(run_cmd)
                         if _kv_resident_pair:
                             run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
-                        _kv_resident_pair = (
+                        _kv_resident_now = (
                             []
                             if label or _spawn_attempt or _spawn_cpu_only or not _detected_gpus
                             else _kv_resident_flags(
@@ -42778,8 +42779,9 @@ class LlamaCppBackend:
                                 pinned = _argv_loads_pinned(run_cmd, env),
                             )
                         )
-                        if _kv_resident_pair:
-                            run_cmd = [*run_cmd, *_kv_resident_pair]
+                        if _kv_resident_now:
+                            _kv_resident_pair = _kv_resident_now
+                            run_cmd = [*run_cmd, *_kv_resident_now]
                             logger.info(
                                 "Qwen4 resident KV window: the newest %s cells of the sparse attention layers stay "
                                 "in VRAM, the rest in host memory, for %.0f%% projected expert residency "

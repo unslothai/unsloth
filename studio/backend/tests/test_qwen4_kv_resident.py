@@ -159,3 +159,22 @@ def test_the_probe_reads_the_flag(tmp_path, monkeypatch):
 def test_a_missing_binary_fails_closed(tmp_path):
     caps = lc.LlamaCppBackend.probe_server_capabilities(str(tmp_path / "absent"))
     assert caps["supports_kv_resident"] is False
+
+
+def test_the_emitted_pair_stays_recorded_for_the_whole_load():
+    # The flash-attention recovery restores an argv snapshot taken from the first launch; a retry must still
+    # strip its --kv-resident pair, so the record is set once and never cleared within a load.
+    import ast
+
+    tree = ast.parse(Path(lc.__file__).read_text())
+    assigned = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name) and target.id == "_kv_resident_pair"
+    ]
+    assert len(assigned) == 2
+    init, emitted = assigned
+    assert isinstance(init, ast.List) and not init.elts
+    assert isinstance(emitted, ast.Name) and emitted.id == "_kv_resident_now"
