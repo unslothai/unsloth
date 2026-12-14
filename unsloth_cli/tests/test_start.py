@@ -11604,7 +11604,6 @@ def test_reload_keeps_only_a_chosen_slot_count(monkeypatch, requested, default, 
 @pytest.mark.parametrize("named", [True, False])
 @pytest.mark.parametrize("default, sent", [(4, None), (8, 4), (None, 4)])
 def test_typed_slot_count_equal_to_the_default_stays_defaulted(monkeypatch, default, sent, named):
-    # A cold start passes --parallel to `unsloth run` as the server's default; a sent count would stop the reuse of a resident whose slots Auto cut.
     status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "requested_parallel_slots": 4}
     monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
     load = start.LoadOptions(parallel = 4, supplied = frozenset({"parallel"}))

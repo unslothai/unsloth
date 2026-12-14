@@ -1439,7 +1439,7 @@ class _ModelDownloadProgress:
                 "variant": self._variant,
                 "expected_bytes": self._expected_bytes,
             }
-            # An alternate Engram table is fetched in place of the quant's own; without it the bytes never grow.
+            # An alternate Engram table replaces the quant's own download.
             if self._engram:
                 query["engram_precision"] = self._engram
             params = urlencode(query)
@@ -2381,7 +2381,7 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
     elif engine not in (None, "auto"):
         # A managed engine forces load_in_4bit off and status echoes it; the server inherits it only on the same engine.
         carried.pop("load_in_4bit", None)
-    # A positional ratio fits only the ordered GPUs it was written for (reconcileTensorSplit; the server's replay drops it too).
+    # A positional ratio fits only the ordered GPUs it was written for (reconcileTensorSplit).
     if "gpu_ids" in payload and payload["gpu_ids"] != status.get("requested_gpu_ids"):
         carried.pop("tensor_split", None)
     # Pipeline or data on one GPU is a no-op, so a switch into them leaves a carried one-GPU pick (often Automatic's [0]) to the server, which gives them every GPU.
@@ -3007,7 +3007,7 @@ def _resolve_model(
                         carried["llama_extra_args"], payload
                     )
             payload.update(carried)
-            # As `unsloth run --parallel N` loads it: a count equal to the server's default stays that default, which Auto may still cut, so a repeated command reuses the model.
+            # As `unsloth run --parallel N` loads it: a count equal to the server's default stays that default, which Auto may cut.
             if "parallel" in overrides and payload.get("n_parallel") == default_slots:
                 payload.pop("n_parallel", None)
             # The server reads context 0 as "no preference" and cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus), so force only a difference status PROVED: an older server cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap.
