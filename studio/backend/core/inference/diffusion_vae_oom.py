@@ -83,19 +83,26 @@ def _empty_cache(device: Any) -> None:
         elif kind == "mps":
             # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
             from .diffusion_device import mps_synchronize
-            mps_synchronize()
+            try:
+                mps_synchronize()
+            except Exception:  # noqa: BLE001 - the drain allocates and can OOM itself: still flush the cache
+                pass
             torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 
 
-def _release_cache(z: Any, vae: Any = None) -> None:
+def _clear_causal_cache(vae: Any) -> None:
     try:
         clear = getattr(vae, "clear_cache", None)
         if callable(clear):
             clear()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _release_cache(z: Any, vae: Any = None) -> None:
+    _clear_causal_cache(vae)
     gc.collect()
     _empty_cache(getattr(z, "device", None))
 
@@ -944,6 +951,11 @@ def install(
                         vae, strict = True
                     )  # a split VAE never decodes before it is repaired
                 return _retrying(z, args, kwargs, holder)
+            except BaseException as exc:
+                # Nothing retries a non-OOM error, so drop the causal cache here; an OOM keeps the ladder's release.
+                if not is_oom(exc):
+                    _clear_causal_cache(vae)
+                raise
             finally:
                 depth[0] -= 1
                 if owns:

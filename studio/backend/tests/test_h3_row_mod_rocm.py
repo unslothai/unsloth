@@ -164,24 +164,12 @@ def test_the_batched_race_verdict_is_keyed_on_the_row_mod_switch(rocm, monkeypat
 
 
 def _hip_compile(kernel, sig, const):
-    triton = pytest.importorskip("triton")
     try:
-        from triton.backends.compiler import GPUTarget
-        from triton.compiler import ASTSource
-    except Exception:  # noqa: BLE001
-        pytest.skip(reason = "this Triton has no cross-compile API")
-    if "amd" not in getattr(triton.backends, "backends", {}):
-        pytest.skip(reason = "this Triton ships no AMD backend to cross-compile for gfx1151")
-    try:
-        return triton.compile(
-            ASTSource(kernel, sig, const),
-            target = GPUTarget("hip", "gfx1151", 32),
-            options = {"num_warps": 4, "enable_fp_fusion": False},
-        )
-    except Exception as exc:  # noqa: BLE001
-        if "AttributeError" in type(exc).__name__ or "has no attribute" in str(exc):
-            raise
-        pytest.skip(f"no HIP toolchain here: {type(exc).__name__}")
+        from ._hip_cross_compile import hip_compile
+    except ImportError:
+        from _hip_cross_compile import hip_compile
+
+    return hip_compile(kernel, sig, const)
 
 
 @pytest.mark.parametrize("dt", ["bf16", "fp16"])
@@ -189,6 +177,7 @@ def _hip_compile(kernel, sig, const):
 def test_the_hip_build_has_no_ptx_and_no_contraction(dt, which):
     import re
 
+    pytest.importorskip("triton")  # before the kernel factory imports it
     kernel = R._kernels()[which]
     if which == 0:
         names = [
@@ -231,3 +220,26 @@ def test_rocm_takes_bf16_only(rocm, monkeypatch, dtype, ok):
     x, (s0, s1, *_r), idx, _out = R._probe("cpu", dtype, 64, 5, rows = 9)
     monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
     assert R._eligible(x, idx, s1, s0) is ok
+
+
+def test_layouts_and_autograd_the_raw_kernels_cannot_honour_keep_the_stock_ops(monkeypatch):
+    """Raw kernels read idx[row] at idx_ptr + row, need one row stride for all tables and no autograd: else decline."""
+    x, (s0, s1, s2, *_r), idx, out = R._probe("cpu", torch.bfloat16, 64, 5, rows = 9)
+    monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(R, "verdict", lambda t: {"exact": True, "use": True})
+    assert R._use(x, idx, s1, s0)
+    wide = torch.stack([idx, torch.zeros_like(idx)], dim = 1)[:, 0]
+    assert torch.equal(wide, idx) and wide.stride(0) == 2
+    assert not R._use(x, wide, s1, s0)
+    other = torch.cat([s0, s0], dim = 1)[:, : s0.shape[1]]
+    assert other.stride(0) != s1.stride(0)
+    assert not R._use(x, idx, s1, other)
+    xg = x.clone().requires_grad_(True)
+    assert not R._use(xg, idx, s1, s0)
+    with torch.no_grad():
+        assert R._use(xg, idx, s1, s0)
+    launched = []
+    monkeypatch.setattr(R, "_launch_gated", lambda *a: launched.append(1))
+    og = out.clone().requires_grad_(True)
+    y = R.gated_residual(x, s2, og, idx)
+    assert launched == [] and y.requires_grad

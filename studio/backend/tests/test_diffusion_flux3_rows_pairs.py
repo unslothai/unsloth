@@ -71,12 +71,45 @@ def test_pairs_plan_two_rows_per_call_and_an_odd_tail_alone(n, plan):
         assert chunks == [[jobs[i] for i in c] for c in plan]
 
 
-def test_pairs_only_rows_of_one_prompt():
+def test_without_window_keys_pair_only_rows_of_one_prompt():
     jobs = [("a", 1), ("b", 2), ("b", 3), ("a", 4), ("a", 5)]
     chunks = D._generation_chunks(
         _family(FLUX3_KLEIN_FAMILY_NAME), jobs, 1, rows_alone = True, rows_pairs = True
     )
     assert chunks == [[("a", 1)], [("b", 2), ("b", 3)], [("a", 4), ("a", 5)]]
+
+
+def test_distinct_prompts_pair_only_adjacent_matching_windows(monkeypatch):
+    from core.inference import diffusion_flux3 as f3
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS", raising = False)
+    monkeypatch.delenv(f3.BATCH_ROWS_ENV, raising = False)
+    windows = {"a": 80, "b": 80, "c": 160, "d": 160}
+    monkeypatch.setattr(f3, "flux3_row_key", lambda pipe, text: windows.get(text))
+
+    def plan(texts, distilled = True):
+        jobs = [(p, 17 + i) for i, p in enumerate(texts)]
+        chunks = D._generation_chunks(
+            _family(FLUX3_KLEIN_FAMILY_NAME if distilled else FLUX3_KLEIN_BASE_FAMILY_NAME),
+            jobs,
+            1,
+            pipe = SimpleNamespace(is_distilled = distilled),
+            rows_alone = True,
+            rows_pairs = True,
+        )
+        assert [job for chunk in chunks for job in chunk] == jobs
+        return [len(chunk) for chunk in chunks]
+
+    assert plan("abcd") == [2, 2]
+    assert plan("acd") == [1, 2]
+    assert plan("xyab") == [1, 1, 2]
+    assert plan("abbcd") == [1, 2, 2]
+    assert plan("abc", distilled = False) == [1, 1, 1]
+    monkeypatch.setenv(f3.BATCH_ROWS_ENV, "0")
+    assert plan("abcc") == [1, 1, 2]
+    monkeypatch.delenv(f3.BATCH_ROWS_ENV)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS", "0")
+    assert plan("abcc") == [1, 1, 2]
 
 
 def test_without_pairs_rows_stay_alone_and_without_rows_alone_the_batch_is_whole():

@@ -3,7 +3,6 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import types
@@ -15,9 +14,8 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_grpo_tp_eval
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 def test_grpo_rloo_tensor_parallel_eval_keeps_whole_groups(tmp_path):

@@ -2897,28 +2897,6 @@ async def get_gguf_variants_answer(
                         ),
                     )
 
-        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
-        for variant in partial_scan_variants:
-            if variant.quant in partial_quants:
-                continue
-            requirement = requirements_by_quant.get(variant.quant.lower())
-            if requirement is None or _is_fully_downloaded(variant):
-                continue
-            if not (
-                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
-                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
-            ):
-                continue
-            partial_quants.add(variant.quant)
-            partial_quant_transports.setdefault(
-                variant.quant,
-                _partial_transport_for_variant(
-                    repo_id,
-                    variant.quant,
-                    repo_cache_dir,
-                ),
-            )
-
         local_blobs_by_quant = (
             _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir, hf_token)
             if cache_reads_authorized
@@ -2980,10 +2958,8 @@ async def get_gguf_variants_answer(
                 return False
             from hub.utils.gguf_sources import cached_gguf_manifest_complete
 
-            companions = _non_mmproj_companions(requirement)
+            # Not today's drafters: the manifest check below holds the ones this revision had.
             for snap, (files, _) in zip(cached_snapshot_paths, cached_snapshots):
-                if not _snapshot_has_companions(files, companions):
-                    continue
                 if requirement.mmproj_filenames and not _any_mmproj_cached(
                     requirement.mmproj_filenames
                 ):
@@ -3004,9 +2980,16 @@ async def get_gguf_variants_answer(
                         ):
                             break
                         if cached.is_symlink():
+                            # Hub >= 1.32 links this repo's blob on to the shared <cache>/blobs/<xx>/<hash>.
+                            repo_blob = Path(os.path.normpath(cached.parent / os.readlink(cached)))
+                            shared = blob.parent.parent == blobs_dir.parent.parent / "blobs" and (
+                                blob.parent.name == blob.name[:2]
+                            )
                             if (
-                                blob.parent != blobs_dir
+                                repo_blob.parent.resolve() != blobs_dir
+                                or re.fullmatch(r"[0-9a-f]{64}", repo_blob.name) is None
                                 or re.fullmatch(r"[0-9a-f]{64}", blob.name) is None
+                                or (blob.parent != blobs_dir and not shared)
                             ):
                                 break
                         else:
@@ -3038,6 +3021,37 @@ async def get_gguf_variants_answer(
                 except (OSError, RuntimeError, ValueError):
                     continue
             return False
+
+        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
+        for variant in partial_scan_variants:
+            if variant.quant in partial_quants:
+                continue
+            requirement = requirements_by_quant.get(variant.quant.lower())
+            if requirement is None or _is_fully_downloaded(variant):
+                continue
+            # A finished copy of a revision whose files changed upstream is out of date, not partial.
+            if _variant_update_available_from_requirement(
+                local_blobs_by_quant.get(variant.quant.lower(), {}),
+                requirement,
+                variant.quant,
+                alternates,
+                missing_is_update = False,
+            ) and _has_previous_download(variant.quant, requirement):
+                continue
+            if not (
+                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
+                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
+            ):
+                continue
+            partial_quants.add(variant.quant)
+            partial_quant_transports.setdefault(
+                variant.quant,
+                _partial_transport_for_variant(
+                    repo_id,
+                    variant.quant,
+                    repo_cache_dir,
+                ),
+            )
 
         hf_update_requirements = (
             _hf_update_requirements(repo_id)

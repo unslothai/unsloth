@@ -5465,15 +5465,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	row-gap: calc(10px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer] :is(
-		button[aria-label="Run settings for this model"],
-		button[aria-label="Rename this setting"],
+		[data-run-settings-picker],
+		[data-run-settings-rename],
 		[data-run-settings-name],
 		[data-slot="button"]
 	) {
 	height: calc(32px * var(--ui-space-scale, 1));
 	padding-block: 0;
 }
-.composer-run-settings [data-pinned-footer] button[aria-label="Rename this setting"] {
+.composer-run-settings [data-pinned-footer] [data-run-settings-rename] {
 	width: calc(32px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer]::before {
@@ -7187,6 +7187,11 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
 /* On the root, not the masked viewport, so the header strip gets the same shade. The visual novel panel brings its own rounded glass. */
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   background: color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent);
+}
+/* The thread extends behind the Windows caption. Start its reading tint at the
+   scroller edge so the glass title bar samples the wallpaper across the window. */
+html.tauri.client-windows:is([data-glass], [data-glass-clear]):not([data-chat-welcome]) [data-wallpaper-workspace][data-wallpaper-image] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
+  background: linear-gradient(to bottom, transparent var(--studio-chat-scroller-top, 0px), color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent) 0) fixed;
 }
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;
