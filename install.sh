@@ -3692,6 +3692,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3819,14 +3820,14 @@ _uv_probe_terminate() {
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_upe_secs" "$1" --version >/dev/null 2>&1 </dev/null
+        timeout -k 5 "$_upe_secs" "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null
         return $?
     fi
     # Monitor mode gives the probe its own process group so signals reach its children.
     _upe_monitor=off
     case "$-" in *m*) _upe_monitor=on ;; esac
     [ "$_upe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >/dev/null 2>&1 </dev/null &
+    "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null &
     _upe_pid=$!
     [ "$_upe_monitor" = on ] || set +m 2>/dev/null || :
     _upe_target="$_upe_pid"
@@ -3862,6 +3863,28 @@ _uv_probe_exec() {
     _UV_PROBE_PID=""
     unset _upe_pid _upe_waited _upe_target _upe_pgid _upe_self
     return $_upe_rc
+}
+
+# Asks --help, not --version: another program named uv (#21474) answers --version too.
+# Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
+_uv_is_astral() {
+    # No temp file to ask with: refuse the uv, and say it went unchecked.
+    _UV_ASTRAL_UNCHECKED=false
+    if ! _uia_file=$(mktemp 2>/dev/null); then
+        _UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
+    _uia_rc=1
+    # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
+    _uia_esc=$(printf '\033')
+    if _uv_probe_exec "$1" --help "$_uia_file" \
+       && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_uia_file" 2>/dev/null; then
+        _uia_rc=0
+    fi
+    rm -f "$_uia_file" 2>/dev/null || :
+    unset _uia_file _uia_esc
+    return $_uia_rc
 }
 
 _uv_install_pinned() {
@@ -3967,7 +3990,13 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A non-astral uv on PATH (#21474) is the user's: the pinned uv goes to Studio's own dir, not ~/.local/bin, and a copy left there stays fresh, as Studio puts it first at runtime.
+_UV_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_PATH_FOREIGN=$(command -v uv)
+fi
+if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
@@ -4028,8 +4057,15 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_PATH_FOREIGN" ]; then
+            _uv_foreign_why="is a different program"
+            [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -4046,6 +4082,25 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     # And put the pinned destination back in front. UV_INSTALL_DIR and friends can put uv somewhere other than ~/.local/bin, and both the line above and astral's env file prepend ~/.local/bin, so a stale uv there would shadow the pinned one we just verified.
     if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] && [ "$_UNSLOTH_UV_BIN_DIR" != "$HOME/.local/bin" ]; then
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
+    fi
+fi
+# The uv that runs next must be astral's (#21474); astral's installer may put it in a dir off PATH, behind the other program.
+if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
+    for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
+        "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
+        if [ -n "$_uv_final_dir" ] && [ -x "$_uv_final_dir/uv" ] && _uv_is_astral "$_uv_final_dir/uv"; then
+            export PATH="$_uv_final_dir:$PATH"
+            break
+        fi
+    done
+    unset _uv_final_dir
+    if ! _uv_is_astral uv; then
+        tauri_log "ERROR" "Could not install uv"
+        _uv_foreign_why="is a different program"
+        [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+        step "error" "the uv at $_UV_PATH_FOREIGN $_uv_foreign_why, and astral's uv is not on PATH" "$C_ERR"
+        substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
+        exit 1
     fi
 fi
 
@@ -4179,12 +4234,122 @@ _macos_has_selected_install_name_tool() {
     return 1
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
-_run_uv_venv() {  # label, uv-venv args...
+# uv writes a downloaded Python through <dir>, <dir>/.temp and <dir>/.lock; probe the nearest
+# existing ancestor so a missing <dir> is not created here.
+_uv_python_dir_is_writable() {
+    _uvp_probe=$1
+    while [ ! -e "$_uvp_probe" ] && [ "$_uvp_probe" != / ]; do
+        _uvp_probe=$(dirname "$_uvp_probe")
+    done
+    [ -d "$_uvp_probe" ] && _uv_cache_root_is_writable "$_uvp_probe" || return 1
+    if [ -d "$1/.temp" ]; then _uv_cache_root_is_writable "$1/.temp" || return 1; fi
+    if [ -e "$1/.lock" ]; then [ -w "$1/.lock" ] || return 1; fi
+    return 0
+}
+
+# A sudo run (macOS sudo keeps HOME) can leave uv's Python directory root-owned, failing every
+# download with os error 13 (#22156). Only after uv failed, and only for an unwritable default,
+# download into this install instead; a Python already there keeps working as before.
+_uv_python_dir_fallback() {
+    case "${UV_PYTHON_INSTALL_DIR-}" in *[![:space:]]*) return 1 ;; esac
+    _uvp_dir=$(uv python dir 2>/dev/null | tail -n 1)
+    case "$_uvp_dir" in /*) ;; *) return 1 ;; esac
+    _uv_python_dir_is_writable "$_uvp_dir" && return 1
+    UV_PYTHON_INSTALL_DIR="$STUDIO_HOME/python"
+    # Created even before a download: Studio reads it as this choice at runtime.
+    mkdir -p "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || { unset UV_PYTHON_INSTALL_DIR; return 1; }
+    export UV_PYTHON_INSTALL_DIR
+    step "uv python" "$_uvp_dir is not writable (owned by another user?); using $UV_PYTHON_INSTALL_DIR" "$C_WARN"
+    return 0
+}
+
+# uv counts a managed Python with no interpreter as installed, so uv venv fails on it and a plain uv python install does nothing.
+_uv_repair_managed_python() {
+    _urmp_suffix=""
+    _urmp_range=false
+    case "$1" in
+        cpython-[0-9]*-*)
+            _urmp_version=${1#cpython-}
+            _urmp_version=${_urmp_version%%-*}
+            _urmp_suffix=${1#"cpython-$_urmp_version"}
+            ;;
+        ">="*)
+            [ "$1" = "$(_python_request "$PYTHON_VERSION")" ] || return 1
+            _urmp_version=$PYTHON_VERSION
+            _urmp_range=true
+            ;;
+        [0-9]*) _urmp_version=$1 ;;
+        *) return 1 ;;
+    esac
+    case "$_urmp_version" in
+        [0-9]*.[0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version${_urmp_suffix:--*}" ;;
+        [0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version.*${_urmp_suffix:--*}" ;;
+        *) return 1 ;;
+    esac
+    _urmp_minor=$(printf '%s' "$_urmp_version" | cut -d. -f1-2)
+    _urmp_store=$(uv python dir 2>/dev/null | tail -n 1)
+    [ -n "$_urmp_store" ] || return 1
+    # uv resolves a relative store from its working directory.
+    case "$_urmp_store" in /*) ;; *) _urmp_store="${UV_WORKING_DIR:-${UV_WORKING_DIRECTORY:-$PWD}}/$_urmp_store" ;; esac
+    _urmp_rc=1
+    for _urmp_dir in "$_urmp_store"/$_urmp_glob; do
+        [ -d "$_urmp_dir" ] || continue
+        _urmp_key=${_urmp_dir##*/}
+        # +freethreaded and +debug builds name their interpreter differently.
+        case "$_urmp_key" in *+*) continue ;; esac
+        # uv runs the interpreter from install/ when a build has one.
+        _urmp_base=$_urmp_dir
+        [ -d "$_urmp_dir/install" ] && _urmp_base=$_urmp_dir/install
+        [ -e "$_urmp_base/bin/python$_urmp_minor" ] && continue
+        _urmp_patch=${_urmp_key#cpython-}
+        [ "$_urmp_range" = true ] && _python_is_skipped "${_urmp_patch%%-*}" && continue
+        _urmp_rc=0
+        substep "uv's Python $_urmp_key is incomplete; reinstalling it." "$C_WARN"
+        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps a mirror
+        # retry's switch to the mirror and spare use from later downloads; its traps clean up what the installer can't see.
+        (
+            _urmp_clean='rm -rf "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" "${_ric_log:-}" 2>/dev/null'
+            trap "$_urmp_clean; exit 129" HUP
+            trap "$_urmp_clean; exit 130" INT
+            trap "$_urmp_clean; exit 143" TERM
+            _run_uv_guarded "reinstall uv-managed Python" python install --reinstall --no-bin "$_urmp_key"
+        ) || true
+    done
+    return "$_urmp_rc"
+}
+
+_run_uv_venv_repairing() {
+    _run_uv_venv_once "$@" && return 0
+    _urv_rc=$?
+    _urv_request=""
+    _urv_prev=""
+    for _urv_arg in "$@"; do
+        [ "$_urv_prev" = --python ] && _urv_request=$_urv_arg
+        _urv_prev=$_urv_arg
+    done
+    _uv_repair_managed_python "$_urv_request" || return "$_urv_rc"
+    _run_uv_venv_once "$@"
+}
+
+_run_uv_venv() {
+    _run_uv_venv_repairing "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_repairing "$@"
+}
+
+_run_uv_venv_once() {  # label, uv-venv args...
+    _uvvo_label="$1"
+    shift
+    _run_uv_guarded "$_uvvo_label" venv "$@"
+}
+
+# uv runs install_name_tool on the CPython it installs. With none real, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_guarded() {
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
-        run_install_cmd "$_uvv_label" uv venv "$@"
+        run_install_cmd "$_uvv_label" uv "$@"
         return $?
     fi
 
@@ -4205,7 +4370,7 @@ _run_uv_venv() {  # label, uv-venv args...
     fi
 
     if run_install_cmd "$_uvv_label" env \
-        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv venv "$@"; then
+        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv "$@"; then
         _uvv_status=0
     else
         _uvv_status=$?
@@ -7770,8 +7935,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.4}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.3"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.8}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.6"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -8719,10 +8884,11 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Also persist uv's destination, as astral's installer does, but never Studio's own: in a shell it would shadow the user's uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.

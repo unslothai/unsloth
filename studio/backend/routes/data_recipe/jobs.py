@@ -65,6 +65,7 @@ from models.data_recipe import (
     RecipePayload,
 )
 from utils.client_ip import client_ip
+from utils.content_disposition import attachment_disposition
 from utils.hf_endpoint import client_reachable_endpoint, get_hf_endpoint
 from utils.host_policy import dial_host, self_request_host
 from utils.temporary_file_response import TemporaryFileResponse
@@ -200,27 +201,18 @@ def _resolve_local_v1_endpoint(request: Request) -> str:
     return f"http://{host}:{int(port)}/v1"
 
 
-def _used_llm_model_aliases(recipe: dict[str, Any]) -> set[str]:
-    """Return model_aliases actually referenced by an LLM column. Narrows the "Chat model loaded" gate
-    so orphan model_config nodes don't block unrelated runs."""
-    return _used_model_aliases(recipe, lambda column_type: column_type.startswith("llm-"))
-
-
-def _used_image_model_aliases(recipe: dict[str, Any]) -> set[str]:
-    return _used_model_aliases(recipe, lambda column_type: column_type == "image")
-
-
-def _used_model_aliases(recipe: dict[str, Any], matches: Any) -> set[str]:
+def _used_llm_model_aliases(recipe: dict[str, Any], *, image: bool = False) -> set[str]:
     aliases: set[str] = set()
     for column in recipe.get("columns", []):
         if not isinstance(column, dict):
             continue
         column_type = column.get("column_type")
-        if not isinstance(column_type, str) or not matches(column_type):
+        if not isinstance(column_type, str):
             continue
-        alias = column.get("model_alias")
-        if isinstance(alias, str) and alias:
-            aliases.add(alias)
+        if (column_type == "image") if image else column_type.startswith("llm-"):
+            alias = column.get("model_alias")
+            if isinstance(alias, str) and alias:
+                aliases.add(alias)
     return aliases
 
 
@@ -229,29 +221,9 @@ def _is_image_model_config(model_config: dict[str, Any]) -> bool:
     return isinstance(params, dict) and params.get("generation_type") == "image"
 
 
-def _loaded_local_image_model() -> str | None:
-    """The name /v1/images/generations serves with the loaded image model, or None."""
+def _local_image_model_loaded() -> bool:
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
-    from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
-
-    status = get_active_diffusion_engine().status()
-    if not status.get("loaded"):
-        return None
-    # With media auto-switch off the request's model is informational.
-    if not get_media_auto_switch_enabled():
-        return str(status.get("repo_id") or status.get("display_repo_id") or "local-image-model")
-    from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_auto_switch import resident_request_name
-
-    name = resident_request_name(status, owner = DIFFUSION)
-    if name is None:
-        # Any other name would make the switch replace the loaded model or refuse every row.
-        raise ValueError(
-            "Media auto-switch can't keep the loaded image model, since it isn't in the model list. "
-            "Load one from the Images page list, or turn off media auto-switch in Settings, then "
-            "run the recipe."
-        )
-    return name
+    return bool(get_active_diffusion_engine().status().get("loaded"))
 
 
 def _used_local_model_selections(
@@ -428,32 +400,9 @@ def _inject_local_structured_response_format(
         model_configs.extend(new_configs)
 
 
-# Data Designer waits 60s by default; a FLUX image can take minutes.
 _LOCAL_IMAGE_TIMEOUT_S = 600
 # Data Designer's own default for max_parallel_requests.
 _DD_DEFAULT_PARALLEL_REQUESTS = 4
-
-
-def _point_image_model_config_at_studio(
-    model_config: dict[str, Any],
-    params: dict[str, Any],
-    extra_body: dict[str, Any],
-    image_model: str | None,
-) -> None:
-    from core.data_recipe.service import DIFFUSION_ROUTE_KEY
-
-    if image_model:
-        # Auto-switch, when on, 404s an unknown name.
-        model_config["model"] = image_model
-    model_config[DIFFUSION_ROUTE_KEY] = True
-    # Keyless callers get a 403 for the default url format.
-    extra_body["response_format"] = "b64_json"
-    params["extra_body"] = extra_body
-    # Studio renders concurrent requests mostly one at a time, so each one also waits on those queued ahead of it.
-    parallel = params.get("max_parallel_requests")
-    if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
-        parallel = _DD_DEFAULT_PARALLEL_REQUESTS
-    params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S * parallel)
 
 
 # Generation settings a recipe may send to the loaded model. Every other field Studio's own /v1 chat
@@ -520,7 +469,6 @@ def _inject_local_providers(
     # Orphan model_config nodes never reach /v1, so they must not block runs.
     local_names = {providers[i].get("name") for i in local_indices if providers[i].get("name")}
 
-    # Data Designer uses the first provider when a config omits its provider.
     first = providers[0] if isinstance(providers[0], dict) else {}
     default_name = first.get("name")
     local_configs = []
@@ -532,16 +480,10 @@ def _inject_local_providers(
 
     local_aliases = {mc["alias"] for mc in local_configs if isinstance(mc.get("alias"), str)}
     uses_local_chat = bool(local_aliases & _used_llm_model_aliases(recipe))
-    uses_local_image = bool(local_aliases & _used_image_model_aliases(recipe))
+    uses_local_image = bool(local_aliases & _used_llm_model_aliases(recipe, image = True))
 
-    # Point-in-time checks; /v1 still returns a clear error if a model changes later.
-    image_model: str | None = None
-    if uses_local_image:
-        image_model = _loaded_local_image_model()
-        if image_model is None:
-            raise ValueError(
-                "No image model loaded. Load one on the Images page, then run the recipe."
-            )
+    if uses_local_image and not _local_image_model_loaded():
+        raise ValueError("No image model loaded. Load one on the Images page, then run the recipe.")
     served, slot = None, None
     if uses_local_chat:
         try:
@@ -592,7 +534,15 @@ def _inject_local_providers(
         control = _local_extra_body_control_keys()
         extra_body = {key: value for key, value in extra_body.items() if key not in control}
         if _is_image_model_config(mc):
-            _point_image_model_config_at_studio(mc, params, extra_body, image_model)
+            from core.data_recipe.service import DIFFUSION_ROUTE_KEY
+
+            mc[DIFFUSION_ROUTE_KEY] = True
+            params["extra_body"] = {**extra_body, "response_format": "b64_json"}
+            # Studio renders concurrent requests mostly one at a time, so each one also waits on those queued ahead of it.
+            parallel = params.get("max_parallel_requests")
+            if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
+                parallel = _DD_DEFAULT_PARALLEL_REQUESTS
+            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S * parallel)
             continue
         if served:
             mc["model"] = served
@@ -804,17 +754,6 @@ def job_dataset(
     }
 
 
-def _content_disposition_attachment(filename: str) -> str:
-    ascii_name = "".join(
-        ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\"} else "_" for ch in filename
-    )
-    if not ascii_name.strip("_"):
-        ascii_name = "dataset.jsonl"
-    from urllib.parse import quote
-
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
-
-
 _IN_MEMORY_DOWNLOAD_PAGE_SIZE = 10_000
 
 
@@ -1002,7 +941,7 @@ def download_job_dataset(
         file_path,
         media_type = media_type,
         filename = download_name,
-        headers = {"Content-Disposition": _content_disposition_attachment(download_name)},
+        headers = {"Content-Disposition": attachment_disposition(download_name, "dataset.jsonl")},
         background = background_tasks,
     )
 

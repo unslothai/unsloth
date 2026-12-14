@@ -64,6 +64,9 @@ def retire_account_roots(account: AccountContext):
         raise ValueError("The installation owner cannot be retired")
     active_generations.fence(account.account_id)
     active_generations.cancel_all(account.account_id)
+    from core.inference.tool_tasks import stop_account
+
+    stop_account(account.account_id)
     account_access.retire_resident_shares(account.account_id)
     from core.inference.external_provider import retire_account_clients
 
@@ -237,6 +240,9 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             # Fence first, so a request registering after the sweep is cancelled too.
             active_generations.fence(account_id)
             active_generations.cancel_all(account_id)
+            from core.inference.tool_tasks import stop_account
+
+            stop_account(account_id)
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)

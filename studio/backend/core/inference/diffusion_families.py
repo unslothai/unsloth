@@ -257,7 +257,8 @@ class DiffusionFamily:
     # VAE latent-format override for sd-cli (--vae-format): "flux2" for FLUX.2, None otherwise
     sd_cpp_vae_format: Optional[str] = None
     # True: on Apple Silicon Metal this family's VAE takes direct conv by default (``--conv-direct off,vae=on``). Set
-    # only for VAEs measured there: the FLUX.2 VAE and the FLUX.1 ``ae`` (sd_cpp_args.metal_vae_conv_direct_decision).
+    # only for VAEs measured there: the FLUX.2 VAE, the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE
+    # (sd_cpp_args.metal_vae_conv_direct_decision).
     sd_cpp_metal_vae_conv_direct: bool = False
     sd_cpp_text_encoders: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
     # (repo_id, filename) of a tokenizer.json for sd-cli --tokenizer (MOSS-Image requires it).
@@ -373,6 +374,27 @@ _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block, as FLUX.3 Klein: weight-only int8 measured slower than "
     "bf16 on gfx1151"
 )
+# Krea-2 / Z-Image explicit int8 on gfx1151 (1024^2, 8 steps, compiled, ROCm 7.14, base vs head ABBA on AMD CI): weight-only
+# int8 widened every weight per call and ran slower than bf16; W8A8 ConvRot g256 runs the int8 GEMM. LPIPS vs the same
+# process's bf16 Auto render is no worse than weight-only (figures in the PR that added these rows).
+_KREA2_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
+    "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
+)
+_ZIMAGE_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
+    "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
+)
+# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), ROCm 7.13, 1024^2 edit, compiled,
+# AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
+# (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
+# Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
+# faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
+# Krea-2 has no hosted file: its W8A8 build quantises at load and stays 3-8 s slower cold, so AUTO keeps bf16 there.
+_FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
+    "(Windows) against compiled bf16 on gfx1151 (1024^2 edit, 16 steps)"
+)
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.
 _FLUX3_FP16_INCOMPATIBLE = (
     os.environ.get("UNSLOTH_STUDIO_FLUX3_FP16") or ""
@@ -433,6 +455,11 @@ _ZIMAGE_TURING_AUTO_INT8 = "T4: 29.4 -> 24.5 s/image against the streamed fp16 b
 _FLUX3_KLEIN_TURING_AUTO_INT8 = (
     "T4: 42.6 -> 37.7 s/image against the fp16 build (1.13x), partly offloaded -> resident at 13.6 GB peak, "
     "LPIPS 0.011 (4 prompts)"
+)
+# Turbo only: the undistilled Qwen-Image-2.1 stays fp16 (r29 T4 re-gate kept it out on a 0.01 paired LPIPS line).
+_QWENIMAGE21_TURBO_TURING_AUTO_INT8 = (
+    "T4: 34.2 -> 25.5 s/image against fp16 (1.34x, 3.71 -> 2.67 s/step), same partial offload and 11.8 GB torch "
+    "peak, LPIPS 0.048 (4 prompts)"
 )
 _FLUX3_KLEIN_BASE_TURING_AUTO_INT8 = (
     "T4: 270.9 -> 224.4 s/image against the streamed fp16 build (1.21x); resident int8 at 12.0 GB peak (LPIPS 0.023 "
@@ -504,6 +531,7 @@ _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.ffn_down",
 )
 
+_FLUX2_KLEIN_FP8_KEEP = ("modulation", "timestep_embed", "norm_out", "context_embedder")
 # All 101 int8 Linear widths are 256-divisible.
 _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "context_embedder",
@@ -626,6 +654,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.2 Klein",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX2_KLEIN_TURING_AUTO_INT8,
+            # FP8 only: timestep conditioning and text projection stay bf16, the layers BFL's own fp8 file keeps
+            # bf16. L4, 4B, 4 steps, 16 renders vs bf16: LPIPS mean 0.108 -> 0.081 (BFL fp8 0.082), max 0.314 -> 0.147.
+            # The hosted fp8 file predates this: refused online (dense weights quantised instead), used offline; int8 unchanged.
+            fp8_exclude_tokens = _FLUX2_KLEIN_FP8_KEEP,
             # LPIPS vs fp16 (4B, T4 W8A8, 16 renders): plain 0.103 -> ConvRot 0.037; A100 0.092 -> 0.034.
             int8_convrot = ConvRotSpec(
                 group = 256,
@@ -793,6 +825,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "unsloth/flux-3-image-klein-base-FP8",
             "vae/diffusion_pytorch_model.safetensors",
         ),
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         sd_cpp_sampling_method = "euler",
         # BFL's reference shift; sd.cpp's built-in FLUX.3 default is still 6.93.
@@ -815,6 +848,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX3_KLEIN_TURING_AUTO_INT8,
             rdna_explicit_w8a8 = _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _FLUX3_KLEIN_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
                 group = 256,
                 suffixes = _FLUX3_CONVROT_SUFFIXES,
@@ -866,6 +900,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # in both FP8 repos and in unsloth/FLUX.2-VAE (sha256 d64f3a68...), taken from this family's own FP8 repo,
         # which prequant_repos keeps loadable. sd.cpp detects its layout itself, so no --vae-format.
         sd_cpp_vae = ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
+        # Byte-identical to the FLUX.2 VAE the Metal direct conv default was measured on (sd_cpp_args.py).
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX3_SD_CPP_TEXT_ENCODERS,
         # sd.cpp's documented invocation (docs/flux3.md) at BFL's reference shift (sd.cpp's built-in is still 6.93).
         sd_cpp_sampling_method = "euler",
@@ -1169,6 +1205,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             auto_prefer = _GATED_AUTO_PREFER,
+            turing_auto_int8_variants = (
+                ("Qwen/Qwen-Image-2.1-Turbo", _QWENIMAGE21_TURBO_TURING_AUTO_INT8),
+            ),
             preview_factors = "qwen_image_21",
             auto_static_skip = (
                 ("qwen/qwen-image-2.1", (("default", 3), ("max", 3), ("steps", 25))),
@@ -1246,6 +1285,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # 2.1 has its own VAE class, so the qwen-image or Wan 2.2 file decodes to noise here
         # rather than failing.
         sd_cpp_vae = ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors"),
+        sd_cpp_metal_vae_conv_direct = True,
         # Bit-identical to the fp32 vae/ cast to bf16, so a bf16 render cannot change. Turbo's vae/ is already bf16.
         hosted_bf16_vae = (
             (
@@ -1298,10 +1338,12 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ),
             auto_prefer = _GATED_AUTO_PREFER,
             turing_auto_int8 = _ZIMAGE_TURING_AUTO_INT8,
+            rdna_explicit_w8a8 = _ZIMAGE_RDNA_EXPLICIT_W8A8,
             preview_factors = "zimage",
         ),
-        # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents.
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0),),
+        # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents. gfx1151: the
+        # explicit int8 W8A8 build rendered one seed at LPIPS 0.03-0.10 apart across fresh processes; pinned, identical.
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,  # ComfyUI shift 3 for Turbo and base (Turbo already ships 3.0)
         pipeline_class = "ZImagePipeline",
@@ -1354,6 +1396,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "krea-2",
         comfy_shift_node = "flux",
         label = "Krea 2",
+        profile = FamilyProfile(rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
         # homes rendered one seed two ways (A100 INT8 1024 px, 12 prompts, LPIPS 0.146 mean); the filter pins one.
@@ -1513,7 +1556,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         pipeline_class = "Ideogram4Pipeline",
         uses_negative_prompt = False,
         prompt_hint = (
-            "Ideogram 4 follows long, descriptive prompts, and text in quotes renders as lettering."
+            "Ideogram 4 was trained on JSON captions; plain prompts often return a 'blocked by safety filter'"
+            " image. Put lettering in a caption element of type text."
         ),
         transformer_class = "Ideogram4Transformer2DModel",
         base_repo = "ideogram-ai/ideogram-4-fp8",
@@ -2105,10 +2149,8 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
         else:
             from utils.hf_cache_settings import active_hf_hub_cache
 
-            copy_id = next(c for c in _RETIRED_FULL_COPIES if c == key.lower())
-            # A load by id resolves refs/main (offline too): a commit-pinned snapshot with no main ref is not found.
-            repo = Path(active_hf_hub_cache()) / f"models--{copy_id.replace('/', '--')}"
-            commit = (repo / "refs" / "main").read_text(encoding = "utf-8").strip()
+            repo = Path(active_hf_hub_cache()) / f"models--{key.replace('/', '--')}"
+            commit = (repo / "refs" / "main").read_text(encoding = "utf-8")
             root = repo / "snapshots" / commit if commit else None
         if root is None or not root.is_dir():
             return False
@@ -2120,7 +2162,7 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
             excluded_components = ("transformer",) if companion else (),
             fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
         )
-    except (OSError, UnicodeDecodeError, StopIteration):
+    except (OSError, UnicodeDecodeError):
         return False
 
 

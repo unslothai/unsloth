@@ -221,6 +221,42 @@ class TestGgufRuntimeBytes:
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "pooling_type": pooling_type})
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch == priced_ubatch
 
+    @pytest.mark.parametrize("ctx_last_wins", [False, True])
+    def test_pooled_auto_context_stops_at_the_batch_ceiling(self, tmp_path, ctx_last_wins):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": 1}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(gguf, 0, ctx_last_wins = ctx_last_wins)
+        assert runtime.n_ctx == _POOLED_AUTO_MAX_CTX
+        assert runtime.n_ubatch == _POOLED_AUTO_MAX_CTX
+        assert runtime.compute_bytes < 2 * _GIB
+
+    @pytest.mark.parametrize(
+        "pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx",
+        [
+            (1, 32768, None, None, None, 32768),
+            (1, 0, ["-c", "32768"], None, None, 32768),
+            (1, 0, ["-c", "0"], None, None, 262144),
+            (1, 0, None, 4096, 4096, 262144),
+            (3, 0, None, None, None, 262144),
+        ],
+    )
+    def test_pooled_auto_ceiling_leaves_explicit_choices_alone(
+        self, tmp_path, pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx
+    ):
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": pooling_type}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(
+            gguf,
+            max_seq,
+            extras,
+            n_batch = n_batch,
+            n_ubatch = n_ubatch,
+            ctx_last_wins = True,
+        )
+        assert runtime.n_ctx == expected_ctx
+
     def test_undeclared_embedding_pooling_keeps_the_default_micro_batch(self, tmp_path):
         gguf = _write_gguf(tmp_path, "nomic-bert", _GQA_FIELDS)
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch is None
@@ -5078,6 +5114,44 @@ def test_a_weightless_probe_never_runs_the_evaluations_its_model_asks_for(monkey
     assert elsewhere and all(elsewhere)
     mx.eval(mx.ones((64, 1024, 1024)))
     assert mx.get_peak_memory() >= 2**28
+
+
+@_NEEDS_MLX
+@pytest.mark.parametrize("first_out", [0, 1])
+def test_evaluation_is_mlxs_own_once_the_last_weightless_forward_ends(first_out):
+    import threading
+
+    import mlx.core as mx
+
+    originals = (mx.eval, mx.async_eval)
+    opened = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    deferred = [None, None]
+
+    def probe(i):
+        with mm.weightless_forward():
+            opened[i].set()
+            release[i].wait(5)
+            before, weights = mx.get_active_memory(), mx.ones((64, 1024, 1024))
+            mx.eval(weights)
+            deferred[i] = mx.get_active_memory() - before < weights.nbytes
+
+    def wrapped():
+        return mx.eval is not originals[0] and mx.async_eval is not originals[1]
+
+    threads = [threading.Thread(target = probe, args = (i,)) for i in range(2)]
+    for thread, event in zip(threads, opened):
+        thread.start()
+        assert event.wait(5)
+    assert wrapped()
+    for i in (first_out, 1 - first_out):
+        release[i].set()
+        threads[i].join(5)
+        assert not threads[i].is_alive() and wrapped() is (i == first_out)
+    assert deferred == [True, True]
+    with pytest.raises(RuntimeError), mm.weightless_forward():
+        raise RuntimeError
+    assert mx.eval is originals[0] and mx.async_eval is originals[1]
 
 
 @pytest.mark.skipif(not _HAVE_MLX, reason = "resolves an mlx-vlm architecture")

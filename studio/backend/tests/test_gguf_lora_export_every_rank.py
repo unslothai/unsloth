@@ -89,6 +89,7 @@ def _trainer(rank, world, out, base, save_pretrained_gguf):
         is_cpt = False,
         _early_stopping = None,
         _early_stopping_summary = lambda: "",
+        _report_fp8_lora_gemms = lambda: None,
         _update_progress = lambda **k: progress.append(k),
         progress = progress,
     )

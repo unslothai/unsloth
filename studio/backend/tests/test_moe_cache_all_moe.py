@@ -315,3 +315,24 @@ def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
     assert _flag(cmd, "--load-mode") == "none", cmd
     assert placement._has_moe_cache(cmd), cmd
     assert _flag(cmd, "--lazy-mode") != "off", cmd
+
+
+def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_host, monkeypatch):
+    calls = []
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        calls.append((fit_kwargs.get("host_only_bytes", 0), fit_kwargs.get("lazy_read_bytes", 0)))
+        return len(calls) > 1
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+    assert _flag(cmd, "--lazy-mode") != "off", cmd
+    assert len(calls) >= 2 and all(c[1] == calls[0][1] for c in calls), calls

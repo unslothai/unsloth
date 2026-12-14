@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { formatDate as formatCachedDate } from "@/lib/intl-cache";
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
@@ -771,14 +771,14 @@ function groupedTime(
   bucket: DateBucket["kind"],
   locale: string,
 ): string {
-  const date = new Date(ts);
   if (bucket === "today" || bucket === "yesterday") {
     return formatCachedDate(
-      date,
+      new Date(ts),
       locale,
       withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale),
     );
   }
+  const date = displayDay(ts);
   if (bucket === "week") {
     return formatCachedDate(date, locale, { weekday: "long" });
   }
@@ -786,7 +786,7 @@ function groupedTime(
     month: "short",
     day: "numeric",
     year:
-      date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+      date.getFullYear() === displayDay(Date.now()).getFullYear() ? undefined : "numeric",
   });
 }
 

@@ -283,7 +283,6 @@ export type ModelConfig = {
   inference_extra_body?: string;
   // biome-ignore lint/style/useNamingConvention: api schema
   skip_health_check?: boolean;
-  // "image" presets serve Image blocks and send generation_type "image".
   generation?: ModelGeneration;
   // biome-ignore lint/style/useNamingConvention: api schema
   image_size?: string;

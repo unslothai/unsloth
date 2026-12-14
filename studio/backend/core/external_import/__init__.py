@@ -47,6 +47,7 @@ class SourceProject:
     name: str
     sessions: list[Path]
     instructions: str = ""
+    archived: bool = False
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
     # The name an earlier build gave this project; a project still carrying it is renamed.
@@ -595,7 +596,7 @@ def _import_project(
                 "id": project_id,
                 "name": name,
                 "instructions": existing.get("instructions") or project.instructions,
-                "archived": bool(existing.get("archived")),
+                "archived": bool(existing.get("archived")) if existing else project.archived,
                 "createdAt": existing.get("createdAt") or now_ms,
                 "updatedAt": existing.get("updatedAt") or now_ms,
             }

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The bitsandbytes stand-in refuses skip_zeros / max_unorm in its constructors; a per-parameter GlobalOptimManager
-override of either reaches update_step instead. It must be refused there too, before the weight or the optimizer
-state change, not silently ignored (Lion with skip_zeros would move a weight on a zero-gradient step). CPU, fresh
-interpreter that loads the installer by path."""
+"""The bitsandbytes stand-in refuses skip_zeros (and max_unorm outside Adam / AdamW) in its constructors; a
+per-parameter GlobalOptimManager override of either reaches update_step instead. It must be refused there too,
+before the weight or the optimizer state change, not silently ignored (Lion with skip_zeros would move a weight on
+a zero-gradient step). Adam / AdamW apply a max_unorm override (32-bit state). CPU, fresh interpreter that loads
+the installer by path."""
 
 import json
 import os
@@ -47,6 +48,8 @@ for cls in ("Lion8bit", "Lion32bit", "AdamW8bit", "AdamW32bit", "AdEMAMix8bit"):
                 refused = False
             except ValueError as error:
                 refused = "skip_zeros" in str(error)
+            except Exception as error:
+                refused = repr(error)
             out[f"{{cls}}/{{key}}/{{where}}"] = {{
                 "refused": refused,
                 "weights_unchanged": all(torch.equal(x, p) for x, p in zip(before, params)),
@@ -74,5 +77,10 @@ def test_per_parameter_unsupported_override_is_refused():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
     for case, row in out.items():
-        assert row["refused"] and row["weights_unchanged"], (case, row)
+        if case.startswith("AdamW") and "/max_unorm/" in case:
+            # applied: every weight steps once
+            assert row["refused"] is False and not row["weights_unchanged"], (case, row)
+            assert row["stepped"] == 4 and row["state_allocated"] == 4, (case, row)
+            continue
+        assert row["refused"] is True and row["weights_unchanged"], (case, row)
         assert row["stepped"] == 0 and row["state_allocated"] == 0, (case, row)

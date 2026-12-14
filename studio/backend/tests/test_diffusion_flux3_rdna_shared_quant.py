@@ -225,8 +225,15 @@ def test_explicit_w8a8_unreadable_arch_stays_weight_only(rocm, monkeypatch):
 
 
 def test_explicit_w8a8_ships_for_the_measured_families_only():
-    assert set(tq._FAMILY_RDNA_EXPLICIT_W8A8) == {"flux.3-klein", "flux.3-klein-base", "ltx-2.5"}
-    assert "flux.3-klein" not in tq._FAMILY_RDNA_AUTO_W8A8
+    assert set(tq._FAMILY_RDNA_EXPLICIT_W8A8) == {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "ltx-2.5",
+        "krea-2",
+        "z-image",
+    }
+    # Klein's AUTO row is gfx1151 only (test_diffusion_rdna_auto_w8a8_gfx1151.py)
+    assert "flux.3-klein" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert "flux.3-klein-base" not in tq._FAMILY_RDNA_AUTO_W8A8
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
 

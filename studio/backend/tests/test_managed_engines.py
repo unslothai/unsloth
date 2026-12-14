@@ -940,7 +940,8 @@ def test_studio_tool_execution_refuses_a_response_format_it_cannot_honor(monkeyp
     class Backend:
         active_model_name = "m"
         models = {"m": {"engine": "vllm", "context_length": 2048, "supports_tools": True}}
-        _managed_engine = None
+        # The route reads _managed_engine before refusing, so a served vllm model needs one.
+        _managed_engine = ManagedEngine("vllm")
 
         def reset_generation_state(self, caller_cancel_event = None):
             pass
@@ -1293,6 +1294,46 @@ def test_managed_load_launches_the_validated_local_path(monkeypatch):
     )
     assert args[args.index("--model") + 1] == "/mnt/c/models/foo"
     assert args[args.index("--served-model-name") + 1] == "C:\\models\\foo"
+
+
+def test_a_server_engine_gguf_load_records_the_build_it_serves(monkeypatch):
+    import threading as _threading
+    from types import SimpleNamespace
+    from core.inference import managed_engine, worker
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    class Engine:
+        context = 4096
+
+        def __init__(self, name):
+            pass
+
+        def start(self, *args, **kwargs):
+            pass
+
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(managed_engine, "ManagedEngine", Engine)
+    monkeypatch.setattr(worker, "_run_security_gates", lambda *a, **k: True)
+    orchestrator = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orchestrator._managed_engine = None
+    orchestrator._subprocess_shutdown_lock = _threading.RLock()
+    orchestrator._shutdown_subprocess = lambda *args, **kwargs: True
+    orchestrator.models, orchestrator.loading_models = {}, set()
+    orchestrator.active_model_name, orchestrator.load_generation = None, 0
+    config = SimpleNamespace(
+        identifier = "unsloth/Qwen3.8-Flash-Next-GGUF",
+        path = "/cache/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf",
+        is_local = True,
+        is_vision = False,
+        gguf_variant = "UD-Q4_K_XL",
+        gguf_hf_repo = "unsloth/Qwen3.8-Flash-Next-GGUF",
+    )
+    assert orchestrator._load_managed_engine("strata", config, 4096, [0], None, None, None, False)
+    entry = orchestrator.models["unsloth/Qwen3.8-Flash-Next-GGUF"]
+    assert entry["gguf_variant"] == "UD-Q4_K_XL"
+    assert entry["gguf_hf_repo"] == "unsloth/Qwen3.8-Flash-Next-GGUF"
 
 
 def test_validate_rejects_engine_settings_before_the_picker_unloads(monkeypatch, tmp_path):

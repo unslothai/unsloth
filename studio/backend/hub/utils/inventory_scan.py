@@ -247,7 +247,8 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        entries = sorted(refs_dir.rglob("*"))
+        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
+        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
@@ -260,6 +261,14 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         # Ref names keep the platform-native separator huggingface_hub stores.
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
     return refs_by_commit
+
+
+def _refs_metadata_count(refs_dir: Path) -> int:
+    try:
+        entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
+    except OSError:
+        return 0
+    return len(entries) - len(drop_appledouble_metadata(entries))
 
 
 def _recover_repo_dropped_by_scan(
@@ -284,8 +293,8 @@ def _recover_repo_dropped_by_scan(
     blob_stats: dict[Path, object] = {}
     revisions: set[_RecoveredRevisionInfo] = set()
     dangling = dict(refs_by_commit)
-    # Entries that explain why upstream dropped the repo.
-    skipped = 0
+    # Entries that explain why upstream dropped the repo; refs/ Finder metadata read as a ref counts.
+    skipped = _refs_metadata_count(repo_dir / "refs")
     for snapshot in snapshot_entries:
         if snapshot.name in _CACHE_ENTRIES_TO_IGNORE:
             continue

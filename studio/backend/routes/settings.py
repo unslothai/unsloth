@@ -247,13 +247,16 @@ from utils.lan_access_settings import (
     save_lan_access_addresses,
     save_lan_access_port,
     set_lan_access_auto_start,
+    restart_lan_access,
     start_lan_access,
     stop_lan_access,
 )
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
     remote_access_status,
+    set_remote_access_allowed,
     set_remote_access_auto_start,
+    restart_remote_access,
     start_remote_access,
     stop_remote_access,
 )
@@ -1203,6 +1206,8 @@ class ModelOverridePayload(BaseModel):
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
+    engine_mtp: Optional[Literal["auto", "on", "off"]] = None
+    engine_parallel_requests: Optional[int] = Field(default = None, ge = 1, le = 64)
     # None leaves the stored value alone (the UI has no control for flags); [] clears them.
     llama_extra_args: Optional[list[str]] = None
     # ge=1: the setter drops a falsy value, so reject 0 here instead of discarding it silently.
@@ -3238,6 +3243,8 @@ def update_openai_auto_switch_override(
                         "engine_kv_cache_dtype",
                         "engine_seed",
                         "engine_gpu_memory_utilization",
+                        "engine_mtp",
+                        "engine_parallel_requests",
                     )
                 },
                 # Omitted keeps what the row a load reads holds, which may be an alias retired below.
@@ -3666,11 +3673,13 @@ def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
 
 
-def _pick_downloadable_gguf(names: list[str]) -> Optional[list[str]]:
+def _pick_downloadable_gguf(
+    names: list[str], *, repo_id: Optional[str] = None
+) -> Optional[list[str]]:
     """Pick the loader's preferred GGUF, skipping torn split families."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
-    _picked, files = LlamaServerBackend._pick_complete_gguf(names)
+    _picked, files = LlamaServerBackend._pick_complete_gguf(names, repo_id = repo_id)
     return files or None
 
 
@@ -3714,7 +3723,9 @@ def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[
         ):
             continue
         try:
-            files = _pick_downloadable_gguf(_list_repo_files_bounded(hit.id, hf_token))
+            files = _pick_downloadable_gguf(
+                _list_repo_files_bounded(hit.id, hf_token), repo_id = hit.id
+            )
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             continue
         if files:
@@ -3767,7 +3778,7 @@ def _remote_embedding_gguf_plan(
         except Exception:  # noqa: BLE001 - missing/gated repo: try the next
             continue
         try:
-            files = _pick_downloadable_gguf(names)
+            files = _pick_downloadable_gguf(names, repo_id = candidate)
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             files = None
         if files:
@@ -4549,12 +4560,21 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessAllowPayload(BaseModel):
+    tools: Optional[StrictBool] = None
+    mcp: Optional[StrictBool] = None
+
+
 class RemoteAccessResponse(BaseModel):
     state: Literal["off", "starting", "online", "stopping", "error"]
     url: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
     default_auto_start: bool = DEFAULT_REMOTE_ACCESS_AUTO_START
+    # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
+    allow_tools: bool = False
+    allow_mcp: bool = False
+    tool_calls_paused: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -4596,6 +4616,20 @@ def start_remote_access_route(
     return response
 
 
+@_owner_settings_router.post("/remote-access/restart", response_model = RemoteAccessResponse)
+def restart_remote_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        response = RemoteAccessResponse(**restart_remote_access(request.app.state))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.remote_access_restart_requested subject=%s", current_subject)
+    return response
+
+
 @_owner_settings_router.post("/remote-access/stop", response_model = RemoteAccessResponse)
 def stop_remote_access_route(
     request: Request,
@@ -4633,6 +4667,23 @@ def update_remote_access_auto_start(
         "settings.remote_access_auto_start_updated subject=%s enabled=%s",
         current_subject,
         payload.enabled,
+    )
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.put("/remote-access/allow", response_model = RemoteAccessResponse)
+def update_remote_access_allow(
+    request: Request,
+    payload: RemoteAccessAllowPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    set_remote_access_allowed(tools = payload.tools, mcp = payload.mcp)
+    logger.info(
+        "settings.remote_access_allow_updated subject=%s tools=%s mcp=%s",
+        current_subject,
+        payload.tools,
+        payload.mcp,
     )
     return _remote_access_response(request)
 
@@ -4710,6 +4761,20 @@ def start_lan_access_route(
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     logger.info("settings.lan_access_start_requested subject=%s", current_subject)
+    return response
+
+
+@_owner_settings_router.post("/lan-access/restart", response_model = LanAccessResponse)
+def restart_lan_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> LanAccessResponse:
+    try:
+        response = LanAccessResponse(**restart_lan_access(request.app))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.lan_access_restart_requested subject=%s", current_subject)
     return response
 
 
@@ -4932,7 +4997,7 @@ def _chat_memory_response() -> ChatMemoryResponse:
         enabled = agents_md.memory_enabled(),
         text = agents_md.read_memory(),
         path = agents_md._label(agents_md.global_agents_md_path()),
-        max_bytes = agents_md.MAX_AGENTS_MD_BYTES,
+        max_bytes = agents_md.max_agents_md_bytes(),
         locked_by_environment = not agents_md.agents_md_enabled(),
     )
 
@@ -5311,6 +5376,9 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "api": False,
     "tasks": False,
     "translate": False,
+    "characters": False,
+    "monitor": False,
+    "assistants": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5355,6 +5423,9 @@ SidebarNavItemId = Literal[
     "api",
     "tasks",
     "translate",
+    "characters",
+    "monitor",
+    "assistants",
 ]
 
 
@@ -5629,6 +5700,7 @@ class ChatPrefsPayload(BaseModel):
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]
 _PinnedId = Annotated[str, Field(max_length = 256)]
+_PlusMenuHeading = Annotated[str, Field(max_length = 40)]
 
 
 class PlusMenuPrefsPayload(BaseModel):
@@ -5636,8 +5708,14 @@ class PlusMenuPrefsPayload(BaseModel):
 
     pins: Optional[dict[_PlusMenuId, bool]] = Field(None, max_length = 64)
     order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
+    headingLabels: Optional[dict[_PlusMenuId, _PlusMenuHeading]] = Field(None, max_length = 32)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    showDescriptions: Optional[bool] = None
+    # Share of the composer's width; the client clamps to the same range.
+    widthPercent: Optional[int] = Field(None, ge = 40, le = 100)
+    # Default-layout generation; a client upgrades a record saved on an older one.
+    layout: Optional[int] = Field(None, ge = 1, le = 1000)
 
 
 _GlassMaterial = Literal["transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"]
@@ -5867,6 +5945,7 @@ class TranslateHistoryEntryPayload(BaseModel):
     model: Optional[Annotated[str, Field(max_length = 512)]] = None
     # The page's dedupe key: dropping it would keep every retranslation as a new row.
     settings: Optional[_TranslateText] = None
+    clipped: Optional[bool] = None
 
     model_config = ConfigDict(populate_by_name = True)
 

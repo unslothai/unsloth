@@ -94,13 +94,14 @@ _DSH_SAFE_PERMISSION_MODE = "workspace-write"
 _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
-# First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1 and OpenCode 1.19 / 2.1. MCP servers and project instructions add to it.
+# First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
 _CLAUDE_PROMPT_TOKENS = 16_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
+_VIBE_PROMPT_TOKENS = 11_000
 _PI_PROVIDER = "unsloth"
 _SUBAGENT_NAME = "unsloth"
 _SUBAGENT_DESCRIPTION = (
@@ -2076,7 +2077,20 @@ def _public_model_ids(value: Optional[str]) -> set:
             if part.startswith("models--") and parts[index + 1 : index + 2] == ["snapshots"]:
                 ids.add(part[len("models--") :].replace("--", "/"))
                 break
+        ids |= {_ollama_public_model_id(value)} - {None}
     return ids
+
+
+def _ollama_public_model_id(path: str) -> Optional[str]:
+    try:
+        from hub.services.models.ollama import (
+            ollama_manifest_ref_for_path,
+            ollama_model_ref_public_id,
+        )
+        ref = ollama_manifest_ref_for_path(path)
+        return ollama_model_ref_public_id(ref) if ref else None
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def _model_id_matches(
@@ -2457,11 +2471,15 @@ def _resolve_model(
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         same_checkpoint = not _names_another_quant(status_snapshot, load)
         # preload_check deliberately survives: it is the only gate before the load evicts the shared model (_require_gguf_for_codex runs after _connect returns). An older server answers this listing from the full catalog, which also carries cached-but-unloaded entries (loaded == False); matching one would skip /api/inference/load and leave the agent pointed at a model that is not resident, so only attach to an entry that is actually loaded.
+    ollama_id = _ollama_public_model_id(requested) if requested else None
     loaded_match = next(
         (
             m
             for m in models
-            if _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+            if (
+                _model_id_matches(m.get("id"), requested, allow_casefold = allow_casefold)
+                or (ollama_id is not None and m.get("id") == ollama_id)
+            )
             and m.get("loaded") is not False
         ),
         None,
@@ -5611,7 +5629,7 @@ def _ask_for_local_model(
     picker = functools.partial(pick_model_entry, keep = accepts if needs_format_check else None)
 
     def choose(check_access: bool):
-        from unsloth_cli._model_catalog import list_chat_models
+        from unsloth_cli._model_catalog import list_chat_models, ollama_load_target
 
         entries = (
             list_chat_models(gguf_variant = gguf_variant) if gguf_variant else list_chat_models()
@@ -5622,7 +5640,7 @@ def _ask_for_local_model(
             entries = [entry for entry in entries if entry.model in allowed]
             empty_hint = f"No {kind} available to this account. Pass an allowed model with --model <hf-id-or-path>."
         entry = picker(Console(), prompt = "Load", empty_hint = empty_hint, entries = entries)
-        return entry.model, _picked_load_options(entry, load)
+        return ollama_load_target(entry.model), _picked_load_options(entry, load)
 
     if account is None:
         return choose(False)
@@ -5743,6 +5761,9 @@ def _connect(
     gguf_only: bool = False,
 ) -> tuple:
     _refuse_npu_model(model)
+    if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
+        from unsloth_cli._model_catalog import ollama_load_target
+        model = ollama_load_target(model)
     local_model_picked = False
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)
@@ -6283,11 +6304,16 @@ def _openclaw_provider(
     model: dict,
     max_tokens: Optional[int] = None,
     vision: bool = False,
+    thinking: bool = False,
 ) -> dict:
     # Unsloth is a generic OpenAI-compatible /v1 endpoint (the vLLM/LM Studio path).
     provider_model = {"id": model["id"], "name": model["id"]}
     if vision:
         provider_model["input"] = ["text", "image"]
+    if thinking:
+        # Without reasoning OpenClaw hides the thinking and drops it from replayed tool rounds; no effort keeps Studio's default.
+        provider_model["reasoning"] = True
+        provider_model["compat"] = {"supportsReasoningEffort": False}
     window = model.get("context_length") or model.get("max_context_length")
     if window:
         window = int(window)
@@ -6328,6 +6354,7 @@ def write_openclaw_config(
     request_body: Optional[dict] = None,
     max_tokens: Optional[int] = None,
     vision: bool = False,
+    thinking: bool = False,
 ) -> None:
     config = _read_json_object(path)
     if config is None:
@@ -6341,7 +6368,7 @@ def write_openclaw_config(
     models = _subdict(config, "models")
     models.setdefault("mode", "merge")
     _subdict(models, "providers")["unsloth"] = _openclaw_provider(
-        base, key, model, max_tokens, vision
+        base, key, model, max_tokens, vision, thinking
     )
     # Memory search is on by default and defaults to openai, so a local session reaches OpenAI unless this block is written.
     search = _subdict(_subdict(config, "memory"), "search")
@@ -6492,11 +6519,14 @@ def _agent_compacts_at(
     if agent == "claude":
         output = min(opencode_output_limit(window), _CLAUDE_COMPACT_OUTPUT_RESERVE)
         return min(window * 9 // 10, window - output - _CLAUDE_COMPACT_BUFFER)
+    if agent == "vibe":
+        return min(window * 9 // 10, window - min(24_000, math.ceil(window / 4)))
     return window - opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
 
 
 _CLAUDE_RESUME_ARGS = ({"-c", "--continue", "--fork-session"}, {"-r", "--resume", "--session-id"})
 _OPENCODE_RESUME_ARGS = ({"-c", "--continue", "--fork", "--no-replay"}, {"-s", "--session"})
+_VIBE_RESUME_ARGS = ({"-c", "--continue"}, {"--resume", "--session-id"})
 
 
 def _only_resumes(args: list, resume_args: tuple) -> bool:
@@ -6573,6 +6603,7 @@ def _check_agent_context(
     gguf_variant: Optional[str] = None,
     ctx = None,
     alternative: str = "",
+    connections: bool = True,
 ) -> None:
     window = entry.get("context_length") or entry.get("max_context_length")
     if not window:
@@ -6627,7 +6658,11 @@ def _check_agent_context(
         hint = (
             f"Run unsloth start {agent}{target} --max-seq-length {suggested}{tail} "
             "(a smaller quant if that does not fit in memory"
-            + ("" if loaded else "; for a Connection, a model with a longer context")
+            + (
+                ""
+                if loaded or not connections
+                else "; for a Connection, a model with a longer context"
+            )
             + ")."
         )
     state = "is loaded" if loaded else "would load"
@@ -6953,6 +6988,57 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     return sorted(found - local)
 
 
+_HERMES_DOCKER_PASTES = "/root/.hermes/pastes"
+_HERMES_VOLUME_TARGET = re.compile(r"^.+:(/[^:]+?)/*(?::[^:]*)?$")
+
+
+def _hermes_mounts_pastes_itself() -> bool:
+    # A second -v onto the same target fails container creation, so defer once Hermes mounts it.
+    executable = shutil.which("hermes")
+    roots = list(Path(executable).resolve().parents)[:3] if executable else []
+    roots.append(_hermes_user_home() / "hermes-agent")
+    for root in roots:
+        try:
+            source = (root / "terminal_backends" / "credential_files.py").read_text(
+                encoding = "utf-8"
+            )
+        except (OSError, ValueError):
+            continue
+        return re.search(r"\(\s*[\"']pastes[\"']\s*,", source) is not None
+    return False
+
+
+def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
+    # Hermes' Docker backend mounts composer-pastes but not the CLI / TUI pastes dir (#23405).
+    terminal = config.get("terminal")
+    if (
+        not isinstance(terminal, dict)
+        or str(terminal.get("backend", "")).strip().lower() != "docker"
+    ):
+        return
+    volumes = terminal.get("docker_volumes")
+    if volumes is None:
+        volumes = []
+    if not isinstance(volumes, list):
+        return
+    pastes = home / "pastes"
+    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}:ro"
+    if _hermes_mounts_pastes_itself():
+        if ours in volumes:
+            terminal["docker_volumes"] = [volume for volume in volumes if volume != ours]
+        return
+    for volume in volumes:
+        match = _HERMES_VOLUME_TARGET.match(volume.strip()) if isinstance(volume, str) else None
+        if match and match.group(1) == _HERMES_DOCKER_PASTES:
+            return
+    try:
+        # Docker would create a missing source root-owned, and Hermes could no longer save pastes.
+        pastes.mkdir(parents = True, exist_ok = True)
+    except OSError:
+        return
+    terminal["docker_volumes"] = [*volumes, ours]
+
+
 def write_hermes_config(
     base: str,
     model: dict,
@@ -6984,6 +7070,7 @@ def write_hermes_config(
             )
             return
     _set_hermes_provider(config, base, model, request_body)
+    _with_hermes_docker_pastes(config, path.parent)
     if keep_mcp_servers:
         _with_user_hermes_mcp_servers(config, path.parent)
     text = yaml.safe_dump(config, sort_keys = False)
@@ -7012,9 +7099,7 @@ def _vibe_env(
         window = int(window)
         entry["max_context_length"] = window
         # Vibe's 200k default is past most local windows; Vibe 3 needs min(24k, window / 4) free.
-        entry["auto_compact_threshold"] = min(
-            int(window * 0.9), window - min(24_000, math.ceil(window / 4))
-        )
+        entry["auto_compact_threshold"] = _agent_compacts_at("vibe", window)
     provider = {
         "name": _VIBE_PROVIDER,
         "api_base": f"{base}/v1",
@@ -8151,7 +8236,8 @@ def _openclaw_app_updates(
     defaults = agents.get("defaults") if isinstance(agents, dict) else None
     defaults = defaults if isinstance(defaults, dict) else {}
     ref = f"unsloth/{entry['id']}"
-    provider = _openclaw_provider(base, key, entry, max_tokens, _accepts_images(base, key, entry))
+    _, vision, thinking = _vscode_capabilities(base, key, entry)
+    provider = _openclaw_provider(base, key, entry, max_tokens, vision, thinking)
     changes = [(("models", "providers", "unsloth"), provider)]
     # The picker only offers allowlisted models once an allowlist exists; never create one.
     policy = defaults.get("modelPolicy")
@@ -9024,6 +9110,7 @@ def openclaw(
     if not openclaw_args:
         openclaw_args = ["tui", "--local"]
     command = ["openclaw", *openclaw_args]
+    _, vision, thinking = _vscode_capabilities(base, key, entry)
     with _session_config("openclaw", launch, persist = persist) as cfg:
         config_path = cfg / "openclaw.json"
         # The key lives in the config, not the env; --yolo writes the exec policy here too. Resolve the project only when the recipe executes: a --no-launch command may be generated in one directory, saved, and intentionally run later from another.
@@ -9037,7 +9124,8 @@ def openclaw(
             embedding_model = _studio_embedding_model(base, key),
             request_body = server_options.request_body(),
             max_tokens = max_tokens,
-            vision = _accepts_images(base, key, entry),
+            vision = vision,
+            thinking = thinking,
         )
         # Scope config and state so OpenClaw never touches ~/.openclaw. Shell env off, else it re-imports keys.
         env = {
@@ -9787,6 +9875,26 @@ def vibe(
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_as_subagent("vibe", ctx.args)
     install_hint = _vibe_install_hint()
+    refuse_small_context = launch and _only_resumes(ctx.args, _VIBE_RESUME_ARGS)
+
+    def check_context(entry, loaded = True):
+        _check_agent_context(
+            "vibe",
+            "Mistral Vibe",
+            entry,
+            _VIBE_PROMPT_TOKENS,
+            loaded = loaded,
+            refuse = refuse_small_context,
+            model = model,
+            gguf_variant = gguf_variant,
+            ctx = ctx,
+            connections = False,
+        )
+
+    if max_seq_length > 0:
+        check_context(
+            {"id": model or "The loaded model", "context_length": max_seq_length}, loaded = False
+        )
     _require_agent_for_launch("vibe", install_hint, launch)
     server_options = ServerOptions(
         enable_tools = enable_tools,
@@ -9812,6 +9920,11 @@ def vibe(
         launch = launch,
         server_options = server_options,
     )
+    try:
+        check_context(entry)
+    except BaseException:
+        _shutdown_auto_served()
+        raise
     command = ["vibe", *_yolo_command_flags("vibe", yolo), *ctx.args]
     # Vibe keeps its own home; the env layer pins provider and model above its config files.
     request_body = server_options.request_body()

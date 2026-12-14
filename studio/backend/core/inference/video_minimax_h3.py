@@ -1017,6 +1017,8 @@ def _decode_h3_video_by_timestamp(
         last_relative = None
         last_duration = None
 
+        correct_rounding = os.environ.get("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", "1") != "0"
+
         def _fill_until(relative_limit: float) -> None:
             nonlocal fitted_size
             if candidate is None:
@@ -1046,12 +1048,13 @@ def _decode_h3_video_by_timestamp(
                 raise _H3MediaTimestampsUnavailable
             time_base = getattr(frame, "time_base", None)
             if candidate is not None:
-                # At the target rate, a rounded timestamp can fall just after its output slot.
-                tolerance = (
-                    min(float(time_base), 1 / H3_FPS) / 2
-                    if whole_clip and source_fps == H3_FPS and time_base
-                    else 0.0
-                )
+                # Matroska/WebM store 1/24 s as 42 ms: half a tick of slack, only on nominal source frames.
+                tolerance = 0.0
+                if time_base and (correct_rounding or (whole_clip and source_fps == H3_FPS)):
+                    slot = round((relative - start) * H3_FPS)
+                    source_frame = (start + slot / H3_FPS) * source_fps
+                    if abs(source_frame - round(source_frame)) <= 1e-6:
+                        tolerance = min(float(time_base), 1 / H3_FPS) / 2
                 _fill_until(relative - tolerance)
                 if not whole_clip and len(frames) >= target_count:
                     return frames, timeline_start, end - start
@@ -1162,11 +1165,13 @@ def _decode_audio_stream(
     timeline_start_seconds: Optional[float] = None,
     untrimmed_duration_seconds: Optional[float] = None,
 ) -> tuple[Optional[Any], Optional[int]]:
-    """Decode first audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
+    """Decode the default audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
     import av
 
+    from core.inference.audio_inputs import default_audio_stream
+
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
-    stream = container.streams.audio[0]
+    stream = default_audio_stream(container)
     sample_rate = int(stream.codec_context.sample_rate or 48_000)
     if trim is not None:
         try:
@@ -1225,7 +1230,7 @@ def _decode_audio_stream(
         return end_sample is not None and block_end >= end_sample
 
     stopped = False
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True
@@ -1295,7 +1300,7 @@ def _decode_audio_trim_by_timestamp(
             copied_any = True
         return next_sample >= target_count
 
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True

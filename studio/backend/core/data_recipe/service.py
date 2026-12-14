@@ -522,15 +522,12 @@ def _apply_data_designer_sql_inline_config_patch() -> None:
     setattr(SQLValidator, "_unsloth_sql_inline_config_patch_applied", True)
 
 
-# Set by the jobs route on a local image model config; stripped before Data Designer sees it.
 DIFFUSION_ROUTE_KEY = "unsloth_diffusion_route"
-
-# Aliases of the configs the jobs route marked. Per process: each job runs in its own.
 _studio_diffusion_aliases: set[str] = set()
 
 
 def _apply_data_designer_local_image_route_patch() -> None:
-    # Data Designer sends only names like "dall-e-" to /images/generations; Studio's image models match none.
+    # Data Designer routes images only for "dall-e-" names; Studio's image models match none.
     from data_designer.engine.models.facade import ModelFacade  # pyright: ignore[reportMissingImports]
 
     if getattr(ModelFacade, "_unsloth_local_image_route_patch_applied", False):
@@ -541,9 +538,9 @@ def _apply_data_designer_local_image_route_patch() -> None:
     @functools.wraps(original_build)
     def _patched_build(self, prompt, multi_modal_context, kwargs):
         request = original_build(self, prompt, multi_modal_context, kwargs)
-        # By alias, not model name: a remote preset naming the same model keeps its own route.
-        if request.messages is not None and self.model_alias in _studio_diffusion_aliases:
-            return dataclasses.replace(request, messages = None)
+        # Keyed by alias, not model; an empty model lets media auto-switch keep the loaded image model.
+        if self.model_alias in _studio_diffusion_aliases:
+            return dataclasses.replace(request, model = "", messages = None)
         return request
 
     ModelFacade._build_image_generation_request = _patched_build
@@ -553,11 +550,10 @@ def _apply_data_designer_local_image_route_patch() -> None:
 def _register_studio_diffusion_aliases(recipe: dict[str, Any]) -> None:
     _studio_diffusion_aliases.clear()
     for model_config in recipe.get("model_configs") or []:
-        if not isinstance(model_config, dict) or model_config.get(DIFFUSION_ROUTE_KEY) is not True:
-            continue
-        alias = model_config.get("alias")
-        if isinstance(alias, str) and alias:
-            _studio_diffusion_aliases.add(alias)
+        if isinstance(model_config, dict) and model_config.get(DIFFUSION_ROUTE_KEY) is True:
+            alias = model_config.get("alias")
+            if isinstance(alias, str) and alias:
+                _studio_diffusion_aliases.add(alias)
 
 
 def _require_public_provider_endpoint(endpoint: str) -> None:
@@ -660,16 +656,12 @@ def build_model_providers(recipe: dict[str, Any]):
     return providers
 
 
-def _is_model_column_type(column_type: Any) -> bool:
-    """LLM and image columns call a model through a provider."""
-    return isinstance(column_type, str) and (
-        column_type.startswith("llm-") or column_type == "image"
-    )
-
-
 def _recipe_has_model_columns(recipe: dict[str, Any]) -> bool:
     for column in recipe.get("columns", []):
-        if isinstance(column, dict) and _is_model_column_type(column.get("column_type")):
+        column_type = column.get("column_type") if isinstance(column, dict) else None
+        if isinstance(column_type, str) and (
+            column_type.startswith("llm-") or column_type == "image"
+        ):
             return True
     return False
 

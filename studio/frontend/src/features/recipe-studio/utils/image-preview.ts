@@ -13,7 +13,6 @@ type PreviewImagePayload = {
 type UnknownRecord = Record<string, unknown>;
 
 export type ImagePreviewResult =
-  // count: images in the cell when a model returned more than one; src is the first.
   | { kind: "ready"; src: string; count?: number }
   | { kind: "too_large"; estimatedBytes: number };
 

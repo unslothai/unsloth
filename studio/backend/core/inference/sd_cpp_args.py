@@ -348,6 +348,7 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-udcf9aa9",
         "master-982-0518b34-ucfeb012",
         "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -382,6 +383,7 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-udcf9aa9",
         "master-982-0518b34-ucfeb012",
         "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
     }
 )
 
@@ -1147,6 +1149,7 @@ VAE_ATTN_CHUNKED_TAGS = frozenset(
         "master-982-0518b34-udcf9aa9",
         "master-982-0518b34-ucfeb012",
         "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
     }
 )
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))

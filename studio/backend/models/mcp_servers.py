@@ -68,6 +68,7 @@ class McpServerResponse(BaseModel):
     image_input_mappings: list[McpImageInputMapping] = Field(default_factory = list)
     # False when no mapping matches a cached tool schema any more; true while the tools are unknown.
     image_mappings_active: bool = False
+    probe_error: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -138,6 +139,7 @@ class McpBuiltinResponse(BaseModel):
     min_blender_version: Optional[str] = None
     project_path: str = ""
     installed: Optional[bool] = None
+    hosted: bool = False
 
 
 class McpStdioDecodeRequest(BaseModel):

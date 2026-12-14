@@ -537,7 +537,7 @@ def test_safetensors_stream_sends_the_backends_progress_as_frames(monkeypatch, u
             "enable_tools": tools,
             "permission_mode": "off",
         },
-        headers = {route.UI_STREAM_EVENTS_HEADER: "1"} if ui_events else {},
+        headers = {route.UI_EVENTS_HEADER: "1"} if ui_events else {},
     )
     assert resp.status_code == 200, resp.text
     assert "perf_callback" in seen, "the request never reached the expected generation path"

@@ -118,7 +118,7 @@ test("both composers show the pill through the shared selector", () => {
   // ImagesToggle and the + menu.
   assert.equal(thread.split("useChatRuntimeStore(imageToolAvailable)").length - 1, 2);
   assert.ok(thread.includes("if (!imageToolShown) {"));
-  assert.ok(thread.includes("{imageToolShown && ("));
+  assert.match(thread, /images: \{\s*on: imageToolShown,/);
 });
 
 test("readiness changes never clear the stored Images preference (D3)", () => {

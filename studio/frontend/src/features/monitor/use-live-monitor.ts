@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { authFetch } from "@/features/auth";
+import { getApiMonitor } from "@/features/chat/api/chat-api";
+import type { ApiMonitorResponse } from "@/features/chat/types/api";
+import {
+  type GpuDevice,
+  type SystemGpuInfo,
+  type SystemInfoResponse,
+  fetchSystemInfo,
+} from "@/hooks/use-system";
+import { useCallback, useEffect, useState } from "react";
+import { create } from "zustand";
+import {
+  type GpuSample,
+  type LiveCounters,
+  type MonitorSample,
+  accumulateEnergy,
+  appendSample,
+  throughputAt,
+} from "./live-history";
+import { retainWindowMs, useMonitorWindowStore } from "./window-store";
+
+const REQUEST_TIMEOUT_MS = 10_000;
+
+interface LiveMonitorState {
+  samples: MonitorSample[];
+  system: SystemInfoResponse | null;
+  counters: LiveCounters | null;
+  api: ApiMonitorResponse | null;
+  failures: number;
+  energyWh: Record<string, number>;
+}
+
+// Module scope keeps history across page visits.
+export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
+  samples: [],
+  system: null,
+  counters: null,
+  api: null,
+  failures: 0,
+  energyWh: {},
+}));
+
+export function displayedGpu(
+  system: SystemInfoResponse | null,
+): SystemGpuInfo | null {
+  if (!system) {
+    return null;
+  }
+  return system.gpu?.available
+    ? system.gpu
+    : (system.inference_gpu ?? system.gpu ?? null);
+}
+
+export function gpuKey(device: GpuDevice, position: number): string {
+  return String(device.visible_ordinal ?? device.index ?? position);
+}
+
+function finite(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function gpuSamples(system: SystemInfoResponse | null): GpuSample[] {
+  const gpu = displayedGpu(system);
+  if (!gpu?.available) {
+    return [];
+  }
+  return gpu.devices.map((device, position) => ({
+    key: gpuKey(device, position),
+    load: finite(device.gpu_utilization_pct),
+    vramUsedGb: finite(device.vram_used_gb),
+    temperatureC: finite(device.temperature_c),
+    powerW: finite(device.power_draw_w),
+  }));
+}
+
+async function fetchCounters(): Promise<LiveCounters> {
+  const response = await authFetch("/api/system/live", {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return (await response.json()) as LiveCounters;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("timed out")), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function settled<T>(result: PromiseSettledResult<T | null>): T | null {
+  return result.status === "fulfilled" ? result.value : null;
+}
+
+async function poll(intervalMs: number): Promise<void> {
+  const [systemResult, countersResult, apiResult] = await Promise.allSettled([
+    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
+    fetchCounters(),
+    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
+  ]);
+  const system = settled(systemResult);
+  const counters = settled(countersResult);
+  const api = settled(apiResult);
+  useLiveMonitorStore.setState((state) => {
+    if (!(system || counters || api)) {
+      return { failures: state.failures + 1 };
+    }
+    const rates = throughputAt(api, state.api);
+    const memory = system?.memory;
+    const sample: MonitorSample = {
+      t: Date.now(),
+      cpu: system ? finite(system.cpu?.usage_percent) : null,
+      cpuTempC: finite(counters?.cpu.temperature_c),
+      ramUsedGb:
+        memory && memory.total_gb > 0
+          ? Math.max(0, memory.total_gb - memory.available_gb)
+          : null,
+      gpus: gpuSamples(system),
+      decode: rates.decode,
+      prefill: rates.prefill,
+      diskRead: counters?.disk?.read_bytes_per_s ?? null,
+      diskWrite: counters?.disk?.write_bytes_per_s ?? null,
+      netRecv: counters?.network?.recv_bytes_per_s ?? null,
+      netSent: counters?.network?.sent_bytes_per_s ?? null,
+    };
+    return {
+      samples: appendSample(
+        state.samples,
+        sample,
+        retainWindowMs(useMonitorWindowStore.getState().customMinutes),
+      ),
+      energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
+      system: system ?? state.system,
+      counters: counters ?? state.counters,
+      api: api ?? state.api,
+      failures: 0,
+    };
+  });
+}
+
+export function useLiveMonitorPolling(
+  intervalMs: number,
+  paused: boolean,
+): void {
+  useEffect(() => {
+    if (paused) {
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+
+    const tick = () => {
+      timer = null;
+      if (cancelled || document.hidden) {
+        return;
+      }
+      inFlight = true;
+      void poll(intervalMs).finally(() => {
+        inFlight = false;
+        if (!(cancelled || document.hidden)) {
+          timer = window.setTimeout(tick, intervalMs);
+        }
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.hidden || inFlight || cancelled) {
+        return;
+      }
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      tick();
+    };
+
+    tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [intervalMs, paused]);
+}
+
+export type MonitorView = "overview" | "detailed";
+const VIEW_KEY = "unsloth_monitor_view";
+
+function storedView(): MonitorView {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === "detailed"
+      ? "detailed"
+      : "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+export function useMonitorView(): [MonitorView, (view: MonitorView) => void] {
+  const [view, setView] = useState<MonitorView>(storedView);
+  const choose = useCallback((next: MonitorView) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Storage blocked: kept for this visit only.
+    }
+  }, []);
+  return [view, choose];
+}

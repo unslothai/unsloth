@@ -7288,6 +7288,7 @@ class TestInProcessMessages:
             self._serve(monkeypatch, 0, **fields)
         sw = self.seen["switch"]
         assert sw["gguf_only"] is (reason is not None)
+        assert sw["managed_engine_ok"] is (reason is None)
         assert reason in sw["gguf_only_reason"] if reason else sw["gguf_only_reason"] is None
         assert (sw["image_preflight"] or {}).get("multiple") is multiple
 

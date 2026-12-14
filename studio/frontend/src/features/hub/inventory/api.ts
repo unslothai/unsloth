@@ -99,6 +99,7 @@ export interface CachedInventoryResponse<Repo> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   inventory_id?: string | null;
   load_id?: string | null;
@@ -192,6 +193,7 @@ export interface ScanFolderInfo {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Opaque stand-in for `cache_path` under host-path redaction. */

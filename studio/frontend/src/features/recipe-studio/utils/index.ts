@@ -21,7 +21,6 @@ export {
 export {
   isCategoryConfig,
   isExpressionConfig,
-  isImageConfig,
   isImageModelConfig,
   isLlmConfig,
   isSamplerConfig,
