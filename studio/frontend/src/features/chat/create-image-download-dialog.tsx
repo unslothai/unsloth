@@ -12,6 +12,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { formatBytes } from "@/features/hub";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -211,8 +213,9 @@ function DownloadsInner() {
           {/* The model's Hub page, where its files, card and quantizations are; the dialog closes. */}
           <Button
             type="button"
-            variant="ghost"
-            className="sm:mr-auto"
+            variant="muted"
+            className="gap-1.5 sm:mr-auto"
+            title="Open this model's page in the Model hub: its card, files, sizes and whether it fits"
             onClick={() => {
               if (!pending) return;
               setPending(null);
@@ -227,7 +230,12 @@ function DownloadsInner() {
               });
             }}
           >
-            More info
+            <HugeiconsIcon
+              icon={InformationCircleIcon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+            View model details
           </Button>
           <AlertDialogCancel className="border-0 shadow-none">
             Cancel

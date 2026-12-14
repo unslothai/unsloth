@@ -471,7 +471,8 @@ test("the picker has a back button to the + menu", () => {
 
 test("the download dialog links the model's Hub page and its Cancel has no border", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /More info/);
+  assert.match(dialog, /View model details/);
+  assert.match(dialog, /title="Open this model's page in the Model hub/);
   assert.match(
     dialog,
     /to: "\/hub",\s+search: \{\s+tab: "discover",\s+kind: "models",\s+model: pending\.repoId,/,
