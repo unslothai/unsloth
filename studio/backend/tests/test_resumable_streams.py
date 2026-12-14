@@ -436,3 +436,33 @@ def test_a_failed_reply_marks_the_request_scope_the_middleware_reads(monkeypatch
     # Else the 200 SSE end claims the slot and clears preview ownership after a failed turn.
     assert scope.get(llama_keepwarm._RESPONSE_FAILED_SCOPE_KEY)
     assert claims == []
+
+
+def test_replay_memory_is_bounded_per_stream_and_across_kept_replies(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_BUFFER", 64)
+    monkeypatch.setattr(resumable_streams, "_MAX_KEPT_BYTES", 100)
+
+    async def run():
+        sid = _id("m")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(_reply(["x" * 10] * 20, [])))
+        stream = resumable_streams._STREAMS[sid]
+        await stream.task
+        kept = len(stream.data)
+        # Too far behind what is kept: a 404, so the tab shows the turn as interrupted.
+        lost = resumable_streams.resume(sid, OWNER, 0)
+        tail = resumable_streams.resume(sid, OWNER, stream.end - 10)
+        rest = b"".join([chunk async for chunk in tail])
+
+        later = _id("n")
+        assert resumable_streams.reserve(later, OWNER)
+        resumable_streams.wrap(later, StreamingResponse(_reply(["y" * 60], [])))
+        await resumable_streams._STREAMS[later].task
+        # Together over the kept budget: the next sweep drops the older reply first.
+        assert resumable_streams.reserve(_id("s"), OWNER)
+        return kept, stream.end, lost, rest, sid in resumable_streams._STREAMS, later
+
+    kept, end, lost, rest, older_kept, later = asyncio.run(run())
+    assert kept <= 64 and end == 200
+    assert lost is None and rest == b"x" * 10
+    assert not older_kept and later in resumable_streams._STREAMS

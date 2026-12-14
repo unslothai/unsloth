@@ -24,21 +24,49 @@ _KEEP_AFTER_DONE_S = 600.0
 # Generating at once; finished replies are kept up to _MAX_KEPT, oldest evicted first.
 _MAX_LIVE = 64
 _MAX_KEPT = 256
+# Replay memory: a stream keeps at most its last _MAX_BUFFER bytes (a reader further behind gets a
+# 404 and the turn reads as interrupted), and finished replies together at most _MAX_KEPT_BYTES.
+_MAX_BUFFER = 8 * 1024 * 1024
+_MAX_KEPT_BYTES = 128 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 class _Stream:
-    __slots__ = ("owner", "data", "done", "changed", "task", "finished_at", "cancelled", "started")
+    __slots__ = (
+        "owner",
+        "data",
+        "base",
+        "done",
+        "changed",
+        "task",
+        "finished_at",
+        "cancelled",
+        "started",
+    )
 
     def __init__(self, owner: tuple[str, str]) -> None:
         self.owner = owner
         self.data = bytearray()
+        # Absolute offset of data[0]; offsets readers send are absolute.
+        self.base = 0
         self.done = False
         self.changed = asyncio.Event()
         self.task: Optional[asyncio.Task] = None
         self.finished_at = 0.0
         self.cancelled = False
         self.started = False
+
+    @property
+    def end(self) -> int:
+        return self.base + len(self.data)
+
+    def append(self, chunk: bytes) -> None:
+        self.data += chunk
+        if len(self.data) > _MAX_BUFFER:
+            drop = len(self.data) - _MAX_BUFFER // 2
+            del self.data[:drop]
+            self.base += drop
+        self.wake()
 
     def wake(self) -> None:
         event, self.changed = self.changed, asyncio.Event()
@@ -82,8 +110,10 @@ def _sweep() -> None:
         (stream.finished_at, stream_id) for stream_id, stream in _STREAMS.items() if stream.done
     )
     excess = len(_STREAMS) - _MAX_KEPT + 1
+    kept_bytes = sum(len(_STREAMS[stream_id].data) for _, stream_id in finished)
     for index, (finished_at, stream_id) in enumerate(finished):
-        if finished_at < cutoff or index < excess:
+        if finished_at < cutoff or index < excess or kept_bytes > _MAX_KEPT_BYTES:
+            kept_bytes -= len(_STREAMS[stream_id].data)
             del _STREAMS[stream_id]
 
 
@@ -123,8 +153,7 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
         if stream.cancelled:
             return
         async for chunk in body:
-            stream.data += chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8")
-            stream.wake()
+            stream.append(chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8"))
         completed = not stream.cancelled
     except asyncio.CancelledError:
         raise
@@ -139,7 +168,7 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             except Exception:
                 pass
         # Nothing yielded: the generator may never have entered its finally, so release eager state.
-        if cleanup is not None and not stream.data:
+        if cleanup is not None and not stream.end:
             try:
                 await cleanup()
             except Exception:
@@ -158,8 +187,11 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
     while True:
-        if offset < len(stream.data):
-            chunk = bytes(stream.data[offset:])
+        # Fell behind what is kept: end here, and the reattach at this offset gets a 404.
+        if offset < stream.base:
+            return
+        if offset < stream.end:
+            chunk = bytes(stream.data[offset - stream.base :])
             offset += len(chunk)
             yield chunk
             continue
@@ -205,10 +237,10 @@ def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[Asyn
     """Also follows a reservation not yet producing, for a tab that lost the first response."""
     _sweep()
     stream = _STREAMS.get(stream_id)
-    if stream is None or stream.owner != owner or offset > len(stream.data):
+    if stream is None or stream.owner != owner or not stream.base <= offset <= stream.end:
         return None
     # Finished with nothing left: a 404 tells the tab the reply really ended there.
-    if stream.done and offset == len(stream.data):
+    if stream.done and offset == stream.end:
         return None
     return _follow(stream, offset)
 
