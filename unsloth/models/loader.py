@@ -77,6 +77,7 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _fp8_checkpoint_is_prequantized,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
@@ -2023,6 +2024,17 @@ class FastLanguageModel(FastLlamaModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
+            # as when the mapper resolves to a pre-quantized FP8 repo.
+            print(
+                f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+            )
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -3180,6 +3192,17 @@ class FastModel(FastBaseModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it,
+            # as when the mapper resolves to a pre-quantized FP8 repo.
+            print(
+                f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+            )
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
