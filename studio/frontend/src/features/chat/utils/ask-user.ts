@@ -7,6 +7,8 @@ export const ASK_USER_SHOWN_PREFIX = "Asked the user:";
 const MAX_OPTIONS = 4;
 const OPTION_CHARS = 120;
 const LIST_MARKER = /^\s*(?:[-*•]|\d+[.)]|[A-Da-d][.)])\s+/;
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 export function askUserOptions(raw: unknown): string[] {
   let value = raw;
@@ -27,12 +29,17 @@ export function askUserOptions(raw: unknown): string[] {
       item = entry.label || entry.text || entry.value || "";
     }
     if (typeof item !== "string" && typeof item !== "number") continue;
-    const option = String(item)
-      .replace(LIST_MARKER, "")
-      .split(/\s+/)
-      .filter(Boolean)
-      .join(" ")
-      .slice(0, OPTION_CHARS);
+    // By code point, so the cut never leaves half an emoji (a lone surrogate the server cannot encode).
+    const option = Array.from(
+      String(item)
+        .replace(LONE_SURROGATE, "\uFFFD")
+        .replace(LIST_MARKER, "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .join(" "),
+    )
+      .slice(0, OPTION_CHARS)
+      .join("");
     const key = option.toLocaleLowerCase();
     if (option && !seen.has(key)) {
       seen.add(key);

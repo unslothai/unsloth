@@ -50,6 +50,14 @@ def test_options_are_normalized(raw, expected):
     assert ask_user_options(raw) == expected
 
 
+def test_lone_surrogates_never_reach_the_stored_result():
+    options = ask_user_options(["a" * 119 + "\U0001F600tail", "half \ud83d emoji"])
+    assert options == ["a" * 119 + "\U0001F600", "half \ufffd emoji"]
+    result = tools_mod._ask_user_result({"question": "Pick \udc00?", "options": options})
+    assert result.startswith("Asked the user: Pick \ufffd?")
+    result.encode("utf-8")
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

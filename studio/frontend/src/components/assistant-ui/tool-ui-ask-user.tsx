@@ -43,6 +43,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const aui = useAui();
   const [sent, setSent] = useState<string | null>(null);
   const injected = useRef<string | null>(null);
+  const keptDraft = useRef<string | null>(null);
   const question = toolArgText((args as { question?: unknown })?.question);
   const options = askUserOptions((args as { options?: unknown })?.options);
   const isRunning = status?.type === "running";
@@ -61,6 +62,17 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
       .trim();
   });
   const isLast = useAuiState(({ message }) => message.isLast);
+
+  // The reply has gone out: give back what the user was typing, unless they started something new.
+  useEffect(() => {
+    if (answer === null) return;
+    const draft = keptDraft.current;
+    keptDraft.current = null;
+    injected.current = null;
+    if (!draft?.trim()) return;
+    const composer = aui.thread().composer();
+    if (!composer.getState().text.trim()) composer.setText(draft);
+  }, [answer, aui]);
 
   // A send the composer refused or parked leaves the question open again.
   useEffect(() => {
@@ -88,17 +100,14 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     if (!answerable || !form) return;
     // The thread's composer: inside a message, aui.composer() is that message's edit composer.
     const composer = aui.thread().composer();
-    let draft = composer.getState().text.trim();
-    // A parked or refused earlier choice is still in the draft: replace it, do not send both.
-    const previous = injected.current;
-    if (
-      previous &&
-      (draft === previous || draft.startsWith(`${previous}\n\n`))
-    ) {
-      draft = draft.slice(previous.length).trim();
+    const text = composer.getState().text;
+    // Only the choice is sent; an unfinished draft waits in keptDraft. A parked or refused earlier
+    // choice still in the composer is replaced, and the draft kept then stays kept.
+    if (injected.current === null || text.trim() !== injected.current) {
+      keptDraft.current = text;
     }
     injected.current = option;
-    composer.setText(draft ? `${option}\n\n${draft}` : option);
+    composer.setText(option);
     setSent(option);
     // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>

@@ -14579,6 +14579,11 @@ ASK_USER_TOOL = {
 }
 
 
+def _well_formed(text: str) -> str:
+    # A lone surrogate (half an emoji from an escaped JSON string) cannot be encoded as UTF-8.
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
 def ask_user_options(raw) -> list[str]:
     if isinstance(raw, str):
         text = raw.strip()
@@ -14594,7 +14599,7 @@ def ask_user_options(raw) -> list[str]:
             item = item.get("label") or item.get("text") or item.get("value") or ""
         if not isinstance(item, (str, int, float)) or isinstance(item, bool):
             continue
-        option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", str(item))
+        option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
         option = " ".join(option.split())[:_ASK_USER_OPTION_CHARS]
         if option and option.casefold() not in {o.casefold() for o in options}:
             options.append(option)
@@ -14602,7 +14607,7 @@ def ask_user_options(raw) -> list[str]:
 
 
 def _ask_user_result(arguments: dict) -> str:
-    question = " ".join(str(arguments.get("question") or "").split())
+    question = " ".join(_well_formed(str(arguments.get("question") or "")).split())
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."

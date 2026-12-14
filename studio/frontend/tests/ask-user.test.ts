@@ -118,7 +118,7 @@ test("a chosen option is sent once as a reply, never as a command", () => {
   }
 });
 
-test("retrying a parked choice replaces it instead of sending both", () => {
+test("a choice sends only itself and gives the draft back after the reply", () => {
   const card = readFileSync(
     new URL(
       "../src/components/assistant-ui/tool-ui-ask-user.tsx",
@@ -126,8 +126,35 @@ test("retrying a parked choice replaces it instead of sending both", () => {
     ),
     "utf8",
   );
-  assert.match(card, /draft = draft\.slice\(previous\.length\)\.trim\(\)/);
+  assert.match(card, /composer\.setText\(option\);/);
+  assert.doesNotMatch(card, /\$\{option\}\\n\\n/);
+  assert.match(
+    card,
+    /if \(injected\.current === null \|\| text\.trim\(\) !== injected\.current\) \{\s+keptDraft\.current = text;/,
+  );
+  assert.match(
+    card,
+    /if \(answer === null\) return;[\s\S]*?if \(!composer\.getState\(\)\.text\.trim\(\)\) composer\.setText\(draft\);/,
+  );
   assert.match(card, /markAskUserLiteralReply\(\);\s+form\.requestSubmit\(\);/);
+});
+
+test("options are cut by code point, never through an emoji", () => {
+  const lone =
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const [cut] = askUserOptions([`${"a".repeat(119)}\u{1F600}tail`, "B"]);
+  assert.equal(cut, `${"a".repeat(119)}\u{1F600}`);
+  assert.equal(Array.from(cut).length, 120);
+  assert.doesNotMatch(cut, lone);
+  const [fixed] = askUserOptions([`half \uD83D emoji`, "B"]);
+  assert.equal(fixed, "half \uFFFD emoji");
+  for (const option of askUserOptions([
+    `${"a".repeat(118)}\u{1F600}\u{1F600}`,
+    `${"b".repeat(200)}`,
+  ])) {
+    assert.doesNotMatch(option, lone);
+    assert.ok(Array.from(option).length <= 120);
+  }
 });
 
 test("Skip is recognised so the next turn cannot ask again", () => {
