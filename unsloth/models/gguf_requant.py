@@ -44,6 +44,12 @@ def _divs(t, denominator):
     return t / torch.full_like(t, denominator)
 
 
+def _sqrt(x):
+    """Correctly rounded float32 sqrt, as C's sqrtf: torch's vectorized CPU sqrt is 1 ulp off on ~0.7% of inputs.
+    A float64 sqrt rounded once to float32 is exact (53 >= 2 * 24 + 2 bits)."""
+    return torch.sqrt(x.to(torch.float64)).to(torch.float32)
+
+
 def _f32(value):
     return torch.tensor(value, dtype = torch.float32).item()
 
@@ -150,7 +156,7 @@ def _pack_k_scales(ls, lm):
 def _quantize_qk_min(x, nmax, rmin, rdelta, nstep):
     nb = x.shape[0]
     sub = x.reshape(nb * 8, 32)
-    av_x = torch.sqrt(_sum(sub * sub) / 32)
+    av_x = _sqrt(_sum(sub * sub) / 32)
     weights = av_x[:, None] + sub.abs()
     scales, mins, L = _make_qkx2_quants(sub, weights, nmax, rmin, rdelta, nstep)
     scales, mins, L = scales.reshape(nb, 8), mins.reshape(nb, 8), L.reshape(nb, 8, 32)

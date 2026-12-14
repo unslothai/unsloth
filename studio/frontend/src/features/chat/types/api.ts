@@ -69,6 +69,8 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
@@ -238,6 +240,8 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
@@ -372,6 +376,8 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
@@ -717,9 +723,13 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
-  tool_choice?: "auto" | "none";
+  tool_choice?:
+    | "auto"
+    | "none"
+    | { type: "function"; function: { name: string } };
   mcp_enabled?: boolean;
   mcp_image?: string;
+  image_generator?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */

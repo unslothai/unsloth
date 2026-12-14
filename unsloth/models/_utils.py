@@ -168,6 +168,7 @@ import textwrap
 import logging
 import warnings, subprocess, inspect, psutil, os, math
 import contextvars
+import types
 import collections.abc
 from unsloth_zoo.utils import Version, get_quant_type
 from importlib.metadata import version as importlib_version
@@ -6745,6 +6746,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             if _has_ccm and _inner.training:
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
+    _unsloth_fp16_amp_init_scale(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6877,6 +6879,62 @@ def _parallel_forced_scaler(trainer, init_scale):
     # Keep the forced float32 start, not fp16's 2**16.
     accelerator.scaler._init_scale = init_scale
     return accelerator.scaler
+
+
+_TORCH_DEFAULT_INIT_SCALE = 2.0**16
+
+
+def _unsloth_fp16_amp_init_scale(trainer):
+    """Opt-in: UNSLOTH_FP16_INIT_SCALE=<positive> starts native fp16 AMP's GradScaler there instead of torch's
+    2**16 (large MoE GGUF LoRA on T4-class GPUs overflows at 2**16, e.g. 8192). Unset leaves it at 2**16."""
+    override = os.environ.get("UNSLOTH_FP16_INIT_SCALE", "").strip()
+    if not override:
+        return None
+    try:
+        value = float(override)
+    except ValueError:
+        return None
+    if not (value > 0 and math.isfinite(value)):
+        return None
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_init_checked", False):
+        return None
+    try:
+        scaler._unsloth_fp16_init_checked = True
+    except Exception:
+        return None
+    if getattr(accelerator, "mixed_precision", None) != "fp16":
+        return None
+    scaler_types = tuple(
+        t
+        for t in (
+            getattr(getattr(torch, "amp", None), "GradScaler", None),
+            getattr(getattr(getattr(torch, "cuda", None), "amp", None), "GradScaler", None),
+        )
+        if isinstance(t, type)
+    )
+    # Exact type only: subclasses (e.g. FSDP's ShardedGradScaler) manage their own scaling.
+    if type(scaler) not in scaler_types:
+        return None
+    if getattr(accelerator, "scaler_handler", None) is not None:
+        return None
+    if getattr(scaler, "_scale", None) is not None or not getattr(scaler, "_enabled", True):
+        return None
+    # Resumed: _load_scaler already restored the checkpoint's scale, which may itself be 2**16.
+    if int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0) > 0:
+        return None
+    if float(getattr(scaler, "_init_scale", 0.0)) != _TORCH_DEFAULT_INIT_SCALE:
+        return None
+    try:
+        from accelerate.utils import DistributedType
+        if accelerator.distributed_type not in (DistributedType.NO, DistributedType.MULTI_GPU):
+            return None
+    except Exception:
+        return None
+    # The value is used as given on every rank, DDP included.
+    scaler._init_scale = value
+    return value
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
@@ -7089,6 +7147,32 @@ def _fla_rocm_host_is_mixed():
         return False
 
 
+def _fla_rocm_own_hooks(tuner, original):
+    # Triton's and zoo's restore_value / reset_to_zero hooks close over the tuner that built them; a copy
+    # keeping them would save and restore through the original's restore_copies, so two architectures
+    # tuning at once could write one launch's buffer back into the other. Rebind them to the copy.
+    for name in ("pre_hook", "post_hook"):
+        hook = tuner.__dict__.get(name)
+        cells = getattr(hook, "__closure__", None)
+        if not cells:
+            continue
+        rebound, changed = [], False
+        for cell in cells:
+            try:
+                if cell.cell_contents is original:
+                    cell, changed = types.CellType(tuner), True
+            except ValueError:  # empty cell
+                pass
+            rebound.append(cell)
+        if changed:
+            fn = types.FunctionType(
+                hook.__code__, hook.__globals__, hook.__name__, hook.__defaults__, tuple(rebound)
+            )
+            fn.__kwdefaults__ = hook.__kwdefaults__
+            tuner.__dict__[name] = fn
+    tuner.restore_copies = {}
+
+
 def _fla_rocm_arch_tuner(self, args, kwargs):
     # Triton's key has no device: a shared tuner launches one architecture's config on the other.
     arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
@@ -7108,6 +7192,7 @@ def _fla_rocm_arch_tuner(self, args, kwargs):
             tuner.__dict__.pop(name, None)
         tuner.cache = copy.copy(self.cache)
         tuner.cache.clear()
+        _fla_rocm_own_hooks(tuner, self)
         tuner = tuners.setdefault(arch, tuner)
     elif type(tuner.cache) is not type(self.cache):
         # zoo swapped in its reuse cache after this architecture's first launch.
@@ -8089,6 +8174,50 @@ def guard_config_cp_after_patch_failure(trainer_cls, error):
     trainer_cls.__init__ = __init__
 
 
+def _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model):
+    """Upcast before sharding: a later `param.data = ...` on a DTensor changes its dtype but not its local shard."""
+    holder = None
+    for candidate in (model, getattr(model, "base_model", None)):
+        if (
+            candidate is not None
+            and vars(candidate).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+        ):
+            holder = candidate
+            break
+    if holder is None or _prebuilt_optimizer(trainer, init, args, kwargs) is not None:
+        return 0
+    if any(hasattr(p, "placements") for p in model.parameters()):
+        return 0
+    override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+    if isinstance(override, (tuple, list)) and override:
+        torch_adamw = override[0] is torch.optim.AdamW
+    elif override is not None:
+        return 0
+    else:
+        from ..parallel_capabilities import _optimizer_name
+        training_args = _trainer_init_args(trainer, init, args, kwargs)
+        # No args: the Trainer's default optim is torch AdamW.
+        torch_adamw = training_args is None or _optimizer_name(training_args) in (
+            "adamw_torch",
+            "adamw_torch_fused",
+        )
+    try:
+        from unsloth_zoo.cpu.loader import _cast_lora_adapters
+        from unsloth_zoo.cpu.stochastic_rounding import cpu_bf16_stochastic_rounding_enabled
+    except ImportError:
+        return 0
+    if torch_adamw and cpu_bf16_stochastic_rounding_enabled():
+        return 0
+    count = _cast_lora_adapters(model, torch.float32)
+    holder._unsloth_cpu_lora_dtype = None
+    if count:
+        print(
+            f"Unsloth (CPU): this optimizer cannot round bfloat16 updates stochastically here, so the {count} "
+            "LoRA weights train in float32 (lora_dtype = torch.bfloat16 needs torch AdamW)."
+        )
+    return count
+
+
 def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from .. import fsdp2_launch as _launch
 
@@ -8109,6 +8238,10 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)
+    # Upcast before PP resume loads float32 checkpoints: bf16 would round them.
+    pp_env_set = os.environ.get("UNSLOTH_PP_SIZE", "").strip() not in ("", "1")
+    if native_fsdp2 or tp_env_set or pp_env_set:
+        _cpu_float32_lora_before_shard(trainer, init, args, kwargs, model)
     _refuse_unwrapped_config_cp(trainer, init, args, kwargs)
     if not any(
         os.environ.get(name, "").strip() not in ("", "1")
@@ -12464,7 +12597,11 @@ def _fp8_checkpoint_dequantizes_below_sm89():
         return False
 
 
-def verify_fp8_support_if_applicable(model_config, fast_inference = False):
+def verify_fp8_support_if_applicable(
+    model_config,
+    fast_inference = False,
+    keep_fp8_experts = False,
+):
     quant_method = get_quant_type(model_config)
     if quant_method == "fbgemm_fp8" and DEVICE_TYPE not in ("cuda", "xpu"):
         raise ValueError(
@@ -12492,6 +12629,11 @@ def verify_fp8_support_if_applicable(model_config, fast_inference = False):
             )
         if quant_method == "fp8" and major_version * 10 + minor_version < 89:
             # Only vLLM keeps FP8 weights; transformers dequantizes them.
+            if not fast_inference and keep_fp8_experts:
+                logger.warning_once(
+                    f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher); this checkpoint's FP8 MoE experts stay FP8 and are decoded inside Unsloth's grouped GEMM. This saves memory but is slower per step than 16-bit experts."
+                )
+                return
             if not fast_inference and _fp8_checkpoint_dequantizes_below_sm89():
                 logger.warning_once(
                     f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher), so this FP8 checkpoint is dequantized to 16-bit on load."
@@ -15632,6 +15774,8 @@ def _arm_measured_host_promotion(trainer):
         "no",
         "off",
     ):
+        # A plan an earlier arming left pending must not copy either.
+        swapper.__dict__.pop("_unsloth_measured_promotion", None)
         return None
     # "after" is set from the first step this run sees: a run resumed from a checkpoint starts past step 1.
     plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": None}
@@ -15653,16 +15797,27 @@ def _input_tokens(inputs):
         return 0
 
 
-def _activation_growth_bytes(model, seen, tokens):
-    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one);
-    an unknown measured length (seen 0) is charged the growth from one token."""
+def _activation_growth_bytes(
+    model,
+    seen,
+    tokens,
+    device = None,
+):
+    """Reserve the estimate adds on `device` from `seen` to `tokens` tokens per micro-batch (a longer batch than the
+    measured one); an unknown measured length (seen 0) is charged the growth from one token."""
     seen = max(int(seen), 1)
     if seen >= tokens or estimate_training_reserve_bytes is None:
         return 0
+
+    def estimate(n):
+        try:
+            # The flash attention workspace depends on the card holding the layers, not the current one.
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1, device = device)
+        except TypeError:
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1)
+
     try:
-        grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
-        have = estimate_training_reserve_bytes(model.config, seen, batch_size = 1)
-        return max(0, int(grow) - int(have))
+        return max(0, int(estimate(tokens)) - int(estimate(seen)))
     except Exception:
         return 0
 
@@ -15678,7 +15833,16 @@ def _promote_host_layers_measured(
     what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
     estimate), less a margin and the growth to the longest batch the trainer can send."""
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
-    if plan is None or plan.get("done"):
+    if plan is None:
+        return 0
+    # Measured once per train() run (each builds a new TrainerState): a later run measures again, so a card that had
+    # no room in an earlier run is tried again.
+    run = _host_promotion_run(trainer)
+    if run is not None and plan.get("run") is not run:
+        if "run" in plan:
+            plan.update(done = False, after = None, seen = 0)
+        plan["run"] = run
+    if plan.get("done"):
         return 0
     state = getattr(trainer, "state", None)
     step = int(getattr(state, "global_step", 0) or 0)
@@ -15687,11 +15851,14 @@ def _promote_host_layers_measured(
         # second step's peak holds that state and the activations together.
         plan["after"] = step + 2
     if step < plan["after"]:
-        tokens = _input_tokens(inputs)
-        # One micro-batch of unknown length makes the measured step's length unknown.
-        plan["seen"] = (
-            -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
-        )
+        # Only micro-batches of the step before the measurement count: a longer one run before the optimizer state
+        # existed peaked lower than it would now, so the measured peak does not cover its length.
+        if step >= plan["after"] - 1:
+            tokens = _input_tokens(inputs)
+            # One micro-batch of unknown length makes the measured step's length unknown.
+            plan["seen"] = (
+                -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
+            )
         return 0
     plan["done"] = True
     if _trainer_generates_or_teaches(trainer) or os.environ.get(
@@ -15699,9 +15866,9 @@ def _promote_host_layers_measured(
     ).strip().lower() in ("0", "false", "no", "off"):
         return 0
     caps = _offload_device_caps(model)
-    growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0))
     budgets = {}
     for device in _layer_devices(find_decoder_layers(model)):
+        growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0), device)
         try:
             usable = _capped_usable_bytes(device, caps)
             held = torch.cuda.memory_allocated(device)
@@ -15800,7 +15967,8 @@ def _demote_host_layers_for_eval(trainer):
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
     if plan is not None and plan.get("done"):
         state = getattr(trainer, "state", None)
-        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1)
+        # The lengths seen before the evaluate do not describe the step measured after it.
+        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1, seen = 0)
     if moved:
         torch.cuda.empty_cache()
     return moved
@@ -16242,6 +16410,7 @@ def attach_offload_layers(
     load_in_4bit,
     skip_modules = (),
     prefetch_depth = 2,
+    auto = False,
     **hub_kwargs,
 ):
     if saved is None:
@@ -16292,6 +16461,8 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 
@@ -16372,7 +16543,7 @@ _MOE_FALLBACK_EXPERT_PATHS = tuple(
 _MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
-def _moe_expert_paths(model) -> tuple:
+def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
     """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
     decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
     stacks = {}
@@ -16382,9 +16553,8 @@ def _moe_expert_paths(model) -> tuple:
             stacks.setdefault(matched.group(1), set()).add(
                 f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
             )
-    if not stacks:
-        return _MOE_FALLBACK_EXPERT_PATHS
-    return tuple(sorted(max(stacks.values(), key = len)))
+    paths = sorted(max(stacks.values(), key = len)) if stacks else _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(path_prefix + path for path in paths)
 
 
 @functools.lru_cache(maxsize = 64)
@@ -16403,6 +16573,25 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+    """MLP leaves the regex fullmatches on any expert path (fused, per-expert, or Gemma4 sibling); None if it does not compile."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return None
+    reachable = set()
+    for path in expert_paths:
+        bare = path[: -len("experts.")]
+        blocks = [path, path + "0.", bare]
+        if not bare.endswith("mlp."):
+            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+        for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
+            if any(pattern.fullmatch(block + leaf) for block in blocks):
+                reachable.add(leaf)
+    return frozenset(reachable)
+
+
 def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     return isinstance(target_modules, str) and any(
         re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
@@ -16410,7 +16599,11 @@ def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     )
 
 
-def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
+def _moe_target_set_from_string(
+    target_modules: str,
+    model = None,
+    path_prefix: str = "",
+) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -16423,10 +16616,16 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set()
     if not targets_mlp_path:
         # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
-        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
+        return set(
+            _moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model, path_prefix))
+        )
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
-        return named
+        # A leaf named only under a sibling such as shared_expert is not expert intent.
+        reachable = _moe_regex_reachable_mlp_leaves(
+            target_modules, _moe_expert_paths(model, path_prefix)
+        )
+        return named & reachable if reachable is not None else named
     # A generic projection under an mlp path (".*mlp.*proj"): any proj occurrence that is not an attention leaf name.
     if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
         return set(_MOE_BROAD_MLP_TARGETS)
@@ -16441,6 +16640,7 @@ def get_moe_target_parameters(
     model,
     target_modules = None,
     moe_module_targets = None,
+    path_prefix: str = "",
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
@@ -16468,7 +16668,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules, model)
+        target_set = _moe_target_set_from_string(target_modules, model, path_prefix)
     else:
         target_set = {
             target

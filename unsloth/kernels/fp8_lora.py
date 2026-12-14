@@ -1030,7 +1030,8 @@ def _fp8_base_forward(self, x):
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
             else:
-                weight = state._dense(weight)
+                # The dequantized codes must follow a tracked edit of the host master, as the fp8 path does.
+                weight = state.refresh(weight)._dense(weight)
         counting = not _compiling()
         if (
             counting

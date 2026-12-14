@@ -463,6 +463,11 @@ def normalize_model_override(
         and 0.05 <= utilization <= 0.99
     ):
         entry["engine_gpu_memory_utilization"] = round(float(utilization), 3)
+    if payload.get("engine_mtp") in ("on", "off"):
+        entry["engine_mtp"] = payload["engine_mtp"]
+    parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
+    if parallel is not None:
+        entry["engine_parallel_requests"] = parallel
 
     extra_args = payload.get("llama_extra_args")
     if isinstance(extra_args, (list, tuple)) and extra_args:
@@ -697,7 +702,13 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
         kwargs["engine"] = override["engine"]
         kwargs["engine_parallelism"] = override.get("engine_parallelism", "tensor")
         kwargs["engine_precision"] = override.get("engine_precision", "auto")
-        for key in ("engine_kv_cache_dtype", "engine_seed", "engine_gpu_memory_utilization"):
+        for key in (
+            "engine_kv_cache_dtype",
+            "engine_seed",
+            "engine_gpu_memory_utilization",
+            "engine_mtp",
+            "engine_parallel_requests",
+        ):
             if key in override:
                 kwargs[key] = override[key]
         kwargs["load_in_4bit"] = False

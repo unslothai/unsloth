@@ -172,6 +172,8 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
+    if type(x) is not torch.Tensor:  # FakeTensor and other subclasses
+        return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
     if rocm_refused(torch) or _rows(x) is None:
@@ -183,7 +185,13 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if idx.shape[0] != _rows(x)[0]:
         return False
-    return all(_table_ok(t, x) for t in tables)
+    # the kernels read idx[row] at idx_ptr + row and every table at one row stride
+    if idx.shape[0] > 1 and idx.stride(0) != 1:
+        return False
+    if not all(_table_ok(t, x) for t in tables) or len({t.stride(0) for t in tables}) > 1:
+        return False
+    # no autograd graph for the raw launch: grad-enabled inputs keep the differentiable stock ops
+    return not (torch.is_grad_enabled() and any(t.requires_grad for t in (x, *tables)))
 
 
 def _on_card(t: Any) -> Any:
@@ -415,8 +423,18 @@ def _launch_failed(x: Any, exc: BaseException) -> None:
         _ERRORED.add(key)
 
 
+def _raw_launch_blind() -> bool:
+    try:
+        from .diffusion_native_w8a8_cuda import eager_traced
+        return eager_traced()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
-    if not (row_mod_enabled() and _eligible(x, idx, *tables)):
+    if not row_mod_enabled() or _raw_launch_blind():
+        return False
+    if not _eligible(x, idx, *tables):
         return False
     v = verdict(x)
     return bool(v and v["use"])
@@ -446,6 +464,11 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     return reference_modulate(x, scale, shift, idx)
 
 
+def _grad_on() -> bool:
+    import torch
+    return torch.is_grad_enabled()
+
+
 def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
     if _tracing():
         return reference_gated_residual(residual, gate, out, idx)
@@ -453,6 +476,7 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         out.dtype == residual.dtype
         and out.shape == residual.shape
         and _rows(out) is not None
+        and not (out.requires_grad and _grad_on())
         and _use(residual, idx, gate)
     ):
         try:
@@ -480,11 +504,14 @@ def _row_mod_block_forward(
     residual = hidden_states
     norm_hidden_states = modulate(self.norm1(hidden_states), scale_msa, shift_msa, adaln_indices)
     attn_output = self.attn(norm_hidden_states, rotary_emb, attention_mask)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_msa, attn_output, adaln_indices)
+    del attn_output
 
     residual = hidden_states
     norm_hidden_states = modulate(self.norm2(hidden_states), scale_mlp, shift_mlp, adaln_indices)
     ff_output = self.ff(norm_hidden_states)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_mlp, ff_output, adaln_indices)
 
     return hidden_states

@@ -6,6 +6,8 @@
 import functools
 import inspect
 import os
+import sys
+import types
 from typing import Optional
 
 import torch
@@ -398,6 +400,177 @@ try:
     _gdn_chunk.register_autograd(_gdn_chunk_backward, setup_context = _gdn_chunk_setup)
 except Exception:
     _gdn_chunk = None
+
+
+# float32 on ROCm gfx11, where fla's float32 kernels fault: the callable the block adapter wrapped (zoo's
+# pure-torch path, behind torch.compiler.disable) runs inside an opaque op, so a compiled block keeps one
+# graph (fullgraph=True works) and packed rows' Python document loop never meets the tracer.
+# The op is registered once per process; a re-imported module must share its callables.
+_FP32_FNS = sys.modules.setdefault(
+    "unsloth._gdn_fp32_registry", types.ModuleType("unsloth._gdn_fp32_registry")
+).__dict__.setdefault("fns", [])
+
+
+def fp32_fn_id(fn):
+    for index, known in enumerate(_FP32_FNS):
+        if known is fn:
+            return index
+    _FP32_FNS.append(fn)
+    return len(_FP32_FNS) - 1
+
+
+def _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens):
+    kwargs = {"use_qk_l2norm_in_kernel": True}
+    if cu_seqlens is not None:
+        kwargs["cu_seqlens"] = cu_seqlens
+    return _FP32_FNS[fn_id](q, k, v, g, beta, **kwargs)[0]
+
+
+# Backward calls that had to run the torch path again (the forward's autograd graph was not kept).
+_FP32_RECOMPUTES = [0]
+
+
+@functools.lru_cache(maxsize = 1)
+def _edge_outputs():
+    # torch.autograd.grad takes a GradientEdge as an output from torch 2.5.
+    try:
+        with _autograd_inside_op():
+            x = torch.ones(2, requires_grad = True)
+            edge = torch.autograd.graph.get_gradient_edge((x * 2.0).clone())
+            (grad,) = torch.autograd.grad(edge, x, torch.ones(2))
+        return bool(torch.equal(grad, torch.full((2,), 2.0)))
+    except Exception:
+        return False
+
+
+def _autograd_inside_op():
+    # A custom op's body runs with the autograd keys (and, in a compiled graph's runtime, several more)
+    # excluded; recording a graph needs an eager dispatch state back. Autocast stays as it was.
+    import contextlib
+
+    C = torch._C
+    exclude = C._dispatch_tls_local_exclude_set()
+    keep = C.DispatchKeySet(C.DispatchKey.Undefined)
+    for name in dir(C.DispatchKey):
+        key = getattr(C.DispatchKey, name)
+        if name.startswith("Autocast") and isinstance(key, C.DispatchKey) and exclude.has(key):
+            keep = keep | C.DispatchKeySet(key)
+    stack = contextlib.ExitStack()
+    stack.enter_context(C._ForceDispatchKeyGuard(C._dispatch_tls_local_include_set(), keep))
+    stack.enter_context(torch.enable_grad())
+    return stack
+
+
+try:
+
+    @torch.library.custom_op("unsloth::qwen3_5_gdn_fp32_torch", mutates_args = ())
+    def _gdn_fp32(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+        fn_id: int,
+        keep: int,
+        cu_seqlens: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if not keep:
+            with torch.no_grad():
+                return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
+        # Training: record the torch path's autograd graph once and hang it on the output, which the
+        # backward receives; it then costs what the eager call did, with no second forward.
+        ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+        with _autograd_inside_op():
+            ref = _fp32_scan(fn_id, *ins, cu_seqlens)
+        # The backward's saved output may be a new tensor object over the same storage, so the graph
+        # hangs on the storage. Keeping only ref's gradient edge returns ref's own buffer: no copy, and
+        # no reference cycle. Without edge outputs (torch < 2.5) a copy breaks the cycle instead.
+        if _edge_outputs() and ref._base is None and ref.is_contiguous():
+            out = ref.detach()
+            handle = torch.autograd.graph.get_gradient_edge(ref)
+        else:
+            out = ref.detach().clone(memory_format = torch.contiguous_format)
+            handle = ref
+        del ref
+        out.untyped_storage()._unsloth_fp32_graph = (handle, ins)
+        return out
+
+    @_gdn_fp32.register_fake
+    def _gdn_fp32_fake(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        fn_id,
+        keep,
+        cu_seqlens = None,
+    ):
+        return v.new_empty(v.shape, dtype = q.dtype)
+
+    @torch.library.custom_op("unsloth::qwen3_5_gdn_fp32_torch_bwd", mutates_args = ())
+    def _gdn_fp32_bwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+        o: torch.Tensor,
+        do: torch.Tensor,
+        fn_id: int,
+        cu_seqlens: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        graph = o.untyped_storage().__dict__.pop("_unsloth_fp32_graph", None)
+        if graph is not None:
+            out, ins = graph
+        else:
+            _FP32_RECOMPUTES[0] += 1
+            ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+            with _autograd_inside_op():
+                out = _fp32_scan(fn_id, *ins, cu_seqlens)
+        graph = None
+        with _autograd_inside_op():
+            grads = list(torch.autograd.grad(out, ins, do, allow_unused = True))
+        del out
+        # Drop each gradient once converted: at most one layout copy and its source are alive together.
+        for i, t in enumerate(ins):
+            grad, grads[i] = grads[i], None
+            grads[i] = (torch.zeros_like(t) if grad is None else grad.to(t.dtype)).contiguous()
+            del grad
+        return tuple(grads)
+
+    @_gdn_fp32_bwd.register_fake
+    def _gdn_fp32_bwd_fake(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        o,
+        do,
+        fn_id,
+        cu_seqlens = None,
+    ):
+        return tuple(t.new_empty(t.shape) for t in (q, k, v, g, beta))
+
+    def _gdn_fp32_setup(ctx, inputs, output):
+        q, k, v, g, beta, fn_id = inputs[:6]
+        cu_seqlens = inputs[7] if len(inputs) > 7 else None
+        ctx.save_for_backward(q, k, v, g, beta, output, cu_seqlens)
+        ctx.fn_id = fn_id
+
+    def _gdn_fp32_backward(ctx, do):
+        q, k, v, g, beta, o, cu_seqlens = ctx.saved_tensors
+        grads = _gdn_fp32_bwd(q, k, v, g, beta, o, do.contiguous(), ctx.fn_id, cu_seqlens)
+        return (*grads, None, None, None)
+
+    _gdn_fp32.register_autograd(_gdn_fp32_backward, setup_context = _gdn_fp32_setup)
+except Exception:
+    # Re-imported module: the op from the first import still runs, on the shared registry.
+    try:
+        _gdn_fp32 = getattr(torch.ops.unsloth, "qwen3_5_gdn_fp32_torch", None)
+    except Exception:
+        _gdn_fp32 = None
 
 
 def _self_check(q, k, v, g, beta):

@@ -469,6 +469,91 @@ def _unsupported_setup(
     return (getattr(args, "n_gpu", 1) or 1) > 1
 
 
+_COMPOSED_PARALLEL_ENV = (
+    "UNSLOTH_TP_SIZE",
+    "UNSLOTH_PP_SIZE",
+    "UNSLOTH_CP_SIZE",
+    "UNSLOTH_EP_SIZE",
+)
+_COMPOSED_PARALLEL_MARKS = ("_unsloth_pp", "_unsloth_tp", "_unsloth_ep")
+
+
+def _fsdp_sharded_params(model):
+    ids = set()
+    for module in model.modules():
+        get = getattr(module, "_get_fsdp_state", None)
+        if get is None:
+            continue
+        try:
+            state = get()
+        except Exception:
+            continue
+        groups = getattr(state, "_fsdp_param_groups", None)
+        if groups is None:
+            group = getattr(state, "_fsdp_param_group", None)
+            groups = [] if group is None else [group]
+        for group in groups:
+            for fsdp_param in getattr(group, "fsdp_params", None) or ():
+                ids.add(id(getattr(fsdp_param, "sharded_param", None)))
+    return ids
+
+
+def _data_parallel_candidate(args):
+    """World size if pure data parallel, else 1; must be the same on every rank."""
+    try:
+        import torch.distributed as dist
+        if not (dist.is_available() and dist.is_initialized()):
+            return 1
+        world = dist.get_world_size()
+    except Exception:
+        return 1
+    if world <= 1 or getattr(args, "world_size", world) != world:
+        return 1
+    for name in _COMPOSED_PARALLEL_ENV:
+        if os.environ.get(name, "").strip() not in ("", "1"):
+            return 1
+    parallelism = getattr(args, "parallelism_config", None)
+    for name in ("tp_size", "cp_size", "sp_size", "pp_size"):
+        size = getattr(parallelism, name, 1)
+        if isinstance(size, int) and size > 1:
+            return 1
+    return world
+
+
+def _model_is_replica(model, world):
+    """DDP, or FSDP2 on one 1-D mesh of all ranks. TP/PP/CP/EP ranks share or split rows, so summing overcounts."""
+    for module in model.modules():
+        if any(key.startswith(_COMPOSED_PARALLEL_MARKS) for key in module.__dict__):
+            return False
+    sharded = None
+    for param in model.parameters():
+        mesh = getattr(param, "device_mesh", None)
+        if mesh is None:
+            continue
+        if sharded is None:
+            sharded = _fsdp_sharded_params(model)
+        if id(param) not in sharded or mesh.ndim != 1 or mesh.size() != world:
+            return False
+    return True
+
+
+def _collective_device():
+    import torch.distributed as dist
+
+    if "gloo" in str(dist.get_backend()).lower():
+        return torch.device("cpu")
+    if torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    accelerator = getattr(torch, "accelerator", None)
+    if accelerator is not None and accelerator.is_available():
+        # torch 2.6 spells it current_device_idx; current_device_index arrived in 2.7.
+        index = getattr(accelerator, "current_device_index", None) or getattr(
+            accelerator, "current_device_idx"
+        )
+        return torch.device(accelerator.current_accelerator().type, index())
+    return torch.device("cpu")
+
+
 class UnslothMFUCallback(TrainerCallback):
     """Adds `train_tflops_per_gpu` / `train_mfu` (model FLOPs) and `train_hw_tflops_per_gpu` /
     `train_hfu` (recompute included) to training logs. Prefer `add_mfu_callback`."""
@@ -492,6 +577,7 @@ class UnslothMFUCallback(TrainerCallback):
         self._unsloth_head_window = False
         self._enabled = True
         self._trainer_name = ""
+        self._dp_world = 1
         self._reset()
 
     def _reset(self):
@@ -585,6 +671,20 @@ class UnslothMFUCallback(TrainerCallback):
             ]
             if all(peaks):
                 self.peak_tflops = sum(peaks) / len(peaks)
+        self._dp_world = _data_parallel_candidate(args)
+        if self._dp_world > 1:
+            # Every candidate rank joins, whatever its own model says: the on_log gather is a collective.
+            import torch.distributed as dist
+            try:
+                local = _model_is_replica(model, self._dp_world)
+            except Exception:
+                local = False
+            try:
+                flag = torch.tensor([int(local)], dtype = torch.int64, device = _collective_device())
+                dist.all_reduce(flag, op = dist.ReduceOp.MIN)
+                self._dp_world = self._dp_world if int(flag) == 1 else 1
+            except Exception:
+                self._dp_world = 1
         if self._handle is None:
             self._handle = model.register_forward_pre_hook(self._count_batch, with_kwargs = True)
         self._reset()
@@ -643,21 +743,60 @@ class UnslothMFUCallback(TrainerCallback):
                 torch.cuda.synchronize(index)
         elapsed = time.perf_counter() - self._window_start - self._excluded
         self._reset()
-        if tokens <= 0 or elapsed <= 0:
-            return
         head = head_tokens * self._head_per_token
         flops = tokens * self._linear_per_token + head + pairs * self._attention_per_pair
         hw_flops = tokens * self._hw_linear_per_token + head + pairs * self._hw_attention_per_pair
-        tflops = flops / self._num_devices / elapsed / 1e12
-        hw_tflops = hw_flops / self._num_devices / elapsed / 1e12
-        extra = {"train_tflops_per_gpu": tflops, "train_hw_tflops_per_gpu": hw_tflops}
-        if self.peak_tflops:
-            extra["train_mfu"] = tflops / self.peak_tflops
-            extra["train_hfu"] = hw_tflops / self.peak_tflops
+        if self._dp_world > 1:
+            extra = self._group_rates(tokens, flops, hw_flops, elapsed)
+            if extra is None:
+                return
+        else:
+            if tokens <= 0 or elapsed <= 0:
+                return
+            tflops = flops / self._num_devices / elapsed / 1e12
+            hw_tflops = hw_flops / self._num_devices / elapsed / 1e12
+            extra = {"train_tflops_per_gpu": tflops, "train_hw_tflops_per_gpu": hw_tflops}
+            if self.peak_tflops:
+                extra["train_mfu"] = tflops / self.peak_tflops
+                extra["train_hfu"] = hw_tflops / self.peak_tflops
         logs.update(extra)
         # Trainer.log appended a copy of logs to log_history before calling the callbacks.
         if state.log_history and state.log_history[-1].get("step") == state.global_step:
             state.log_history[-1].update(extra)
+
+    def _group_rates(self, tokens, flops, hw_flops, elapsed):
+        """Time is the slowest rank's window (pauses excluded), so every rank reports the same rate."""
+        import torch.distributed as dist
+
+        known = 1.0 if self.peak_tflops else 0.0
+        capacity = (self.peak_tflops or 0.0) * self._num_devices
+        row = [
+            float(tokens),
+            float(flops),
+            float(hw_flops),
+            float(self._num_devices),
+            capacity,
+            known,
+        ]
+        mine = torch.tensor(
+            row + [max(elapsed, 0.0)], dtype = torch.float64, device = _collective_device()
+        )
+        table = [torch.empty_like(mine) for _ in range(self._dp_world)]
+        dist.all_gather(table, mine)
+        table = torch.stack(table).cpu()
+        total = table[:, :6].sum(dim = 0).tolist()
+        elapsed = float(table[:, 6].max())
+        tokens, flops, hw_flops, devices, capacity, known = total
+        if tokens <= 0 or elapsed <= 0:
+            return None
+        extra = {
+            "train_tflops_per_gpu": flops / devices / elapsed / 1e12,
+            "train_hw_tflops_per_gpu": hw_flops / devices / elapsed / 1e12,
+        }
+        if known == self._dp_world and capacity > 0:
+            extra["train_mfu"] = flops / elapsed / 1e12 / capacity
+            extra["train_hfu"] = hw_flops / elapsed / 1e12 / capacity
+        return extra
 
     def on_train_end(self, args, state, control, **kwargs):
         if self._handle is not None:
