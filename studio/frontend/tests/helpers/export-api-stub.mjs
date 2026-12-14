@@ -21,11 +21,28 @@ export function resetStub() {
   responses.clear();
 }
 
-export const loadCheckpoint = record("loadCheckpoint");
-export const exportGGUF = record("exportGGUF");
-export const exportMerged = record("exportMerged");
-export const exportLoRA = record("exportLoRA");
-export const cleanupExport = record("cleanupExport");
+export function finishedRun(request, outputs) {
+  const steps =
+    (request.merged?.length ?? 0) + (request.gguf ? 1 : 0) + (request.lora ? 1 : 0);
+  return {
+    id: request.op_id,
+    phase: "success",
+    steps_done: steps,
+    steps_total: steps,
+    outputs: outputs ?? Array(steps).fill(null),
+    error: null,
+    summary: request.summary ?? null,
+  };
+}
+
+export async function startExportRun(request) {
+  calls.push({ name: "startExportRun", args: [request] });
+  const answer = responses.get("startExportRun");
+  if (typeof answer === "function") return answer(request);
+  if (answer instanceof Error) throw answer;
+  return finishedRun(request, answer);
+}
+
 export const cancelExport = record("cancelExport");
 export const getExportStatus = record("getExportStatus");
 

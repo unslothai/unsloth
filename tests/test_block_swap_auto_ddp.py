@@ -157,6 +157,7 @@ def resolve(monkeypatch):
                 "auto_offload_for_launch",
                 "_as_bytes",
                 "expert_lora_shortfall_note",
+                "expert_lora_rank_cap",
                 "_placement_report",
                 "_map_swapped_layers",
             ),

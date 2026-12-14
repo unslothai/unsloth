@@ -1133,3 +1133,49 @@ def test_audio_generate_answers_with_the_text_the_clip_speaks(monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json()["choices"][0]["message"]["content"] == text
+
+
+def test_audio_generate_passes_a_builtin_voice(monkeypatch):
+    cli, calls, _saved = _make_client(monkeypatch)
+    body = {"messages": [{"role": "user", "content": "Hi."}], "voice": "ryan", "persist": False}
+    assert cli.post("/v1/audio/generate", json = body).status_code == 200
+    assert calls[0]["voice"] == "ryan"
+
+
+def test_audio_generate_saved_voice_wins_over_a_builtin_voice(monkeypatch):
+    cli, calls, _saved = _make_client(monkeypatch)
+    runs = []
+
+    async def _fake_speak(
+        run,
+        request,
+        current_subject,
+        *,
+        persist = True,
+        **tts_kwargs,
+    ):
+        runs.append({"run": run, **tts_kwargs})
+        return None, _WAV, 24000, "qwen3-tts-base"
+
+    monkeypatch.setattr(routes_module, "_speak", _fake_speak)
+    body = {
+        "messages": [{"role": "user", "content": "Hi."}],
+        "voice_id": "voice1",
+        "voice": "ryan",
+        "persist": False,
+    }
+    assert cli.post("/v1/audio/generate", json = body).status_code == 200
+    assert calls == []
+    assert runs[0]["run"].inputs.reference.voice_id == "voice1"
+    assert "voice" not in runs[0]
+    assert "voice" not in (runs[0]["run"].options or {})
+
+
+def test_audio_generate_from_chat_completions_sends_no_voice(monkeypatch):
+    from models.inference import ChatCompletionRequest
+
+    _cli, calls, _saved = _make_client(monkeypatch)
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "Hi."}], voice = "ryan")
+    request = SimpleNamespace(url = SimpleNamespace(path = "/v1/chat/completions"))
+    asyncio.run(routes_module.generate_audio(payload, request, current_subject = "test-user"))
+    assert calls[0]["voice"] is None

@@ -108,6 +108,12 @@ def _log_failed(exc: BaseException) -> None:
         pass
 
 
+def _must_propagate(exc: BaseException) -> bool:
+    from .diffusion_batched import is_oom_error
+    from .video_vae_multigpu import sticky_cuda_error
+    return is_oom_error(exc) or sticky_cuda_error(exc)
+
+
 def _fused_apply_rotary_emb(
     x,
     freqs_cis,
@@ -132,7 +138,14 @@ def _fused_apply_rotary_emb(
             _CALLS[0] += 1
             return out
         except Exception as exc:  # noqa: BLE001 -- never fail a render over the fast path
+            # OOM goes to the caller's memory recovery (stock allocates more), a poisoned context fails stock too.
+            if _must_propagate(exc):
+                raise
             _FAILED[0] = True
+            from .host_pinning import consume_cuda_error
+
+            # a failed HIP / CUDA launch can leave the error pending for stock's next launch
+            consume_cuda_error()
             _log_failed(exc)
     return stock(
         x,

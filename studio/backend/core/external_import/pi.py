@@ -20,9 +20,13 @@ from core.external_import import (
     iso_ms,
     linear_transcript,
     read_jsonl,
+    stable_id,
     text_part,
     tool_call,
 )
+
+# Ledger revision: the untagged reader skipped bashExecution messages.
+_REVISION = "shell"
 
 
 def _roots(home: Path) -> list[Path]:
@@ -82,6 +86,7 @@ def _parts(message: dict) -> list[dict]:
     content = message.get("content")
     if isinstance(content, str):
         return text_part(content)
+    images: list[dict] = []
     parts: list[dict] = []
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
@@ -94,18 +99,37 @@ def _parts(message: dict) -> list[dict]:
             and block.get("data")
             and str(block.get("mimeType") or "").startswith("image/")
         ):
-            parts.insert(
-                0, {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
+            images.append(
+                {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
             )
         elif kind == "toolCall":
             args = block.get("arguments")
             parts.append(
                 tool_call(
-                    str(block.get("id") or len(parts)),
+                    str(block.get("id") or (len(images) + len(parts))),
                     {"name": block.get("name"), "input": args if isinstance(args, dict) else {}},
                 )
             )
-    return parts
+    return images + parts
+
+
+def _bash_parts(message: dict) -> list[dict]:
+    text = f"Ran `{message.get('command') or ''}`\n"
+    output = message.get("output")
+    text += f"```\n{output}\n```" if output else "(no output)"
+    if message.get("cancelled"):
+        text += "\n\n(command cancelled)"
+    elif message.get("exitCode") not in (None, 0):
+        text += f"\n\nCommand exited with code {message['exitCode']}"
+    if message.get("truncated"):
+        if message.get("fullOutputPath"):
+            note = f"Output truncated. Full output: {message['fullOutputPath']}"
+        elif message.get("fullOutputError"):
+            note = f"Output truncated. Could not save the full output: {message['fullOutputError']}"
+        else:
+            note = "Output truncated"
+        text += f"\n\n[{note}]"
+    return text_part(text)
 
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
@@ -117,6 +141,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             name = str(entry.get("name") or "")  # an empty name clears it
     turns = []
     calls: dict[str, dict] = {}
+    reread: set[str] = set()
+    shells = 0
     branch = _active_branch(entries)
     forks = _forks(entries, branch)
     inherited = 0
@@ -143,11 +169,18 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                     )
                 )
             continue
+        if role == "bashExecution":
+            # v1 entries have no ids: keep the positional ids the old reader gave the other turns.
+            message_id = str(entry.get("id") or f"bash{index}")
+            turns.append((message_id, "user", _bash_parts(message), stamp))
+            reread.add(stable_id("pi", session_id, message_id, length = 16))
+            shells += 1
+            continue
         if role not in ("user", "assistant"):
             continue
         parts = _parts(message)
         calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
-        turns.append((str(entry.get("id") or len(turns)), role, parts, stamp))
+        turns.append((str(entry.get("id") or len(turns) - shells), role, parts, stamp))
     transcript = linear_transcript(
         "pi",
         session_id,
@@ -161,6 +194,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     if forks:
         transcript.revision = str(branch[forks[-1]]["id"])
         transcript.inherited = inherited
+    transcript.revision += f":{_REVISION}"
+    transcript.reread = frozenset(reread)
     return transcript
 
 

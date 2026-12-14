@@ -40,9 +40,11 @@ export type ShortcutId =
   | "findInPage"
   | "newBrowserTab"
   | "toggleBrowserFullView"
+  | "toggleEditorPreview"
   | "toggleApiMonitor"
   | "toggleSidebar"
   | "openMcpServers"
+  | "openChatFiles"
   | "clearAllUnreads"
   | "logOut"
   | "openSettings"
@@ -181,12 +183,16 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
+  def("toggleEditorPreview", "Mod+Shift+KeyE"),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyM",
   }),
   def("toggleSidebar", "Mod+KeyB"),
   def("openMcpServers", null),
+  def("openChatFiles", "Ctrl+Shift+KeyL", {
+    nonMacDefaultBinding: "Mod+Alt+KeyL",
+  }),
   // ⇧Esc is Chrome's and Edge's task manager off macOS.
   def("clearAllUnreads", "Shift+Escape", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyU",
@@ -197,7 +203,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("approveToolRequest", "Enter", { allowBareKey: true }),
   def("declineToolRequest", "Escape", { allowBareKey: true }),
 
-  def("attachFiles", null),
+  // ⌘U is free on macOS (view source is ⌥⌘U); Ctrl+U's view source yields to the page.
+  def("attachFiles", "Mod+KeyU"),
   // No browser or OS claims ⇧⌘. / Ctrl+Shift+., and ⌘. beside it already stops generation.
   def("openComposerMenu", "Mod+Shift+Period"),
   def("cycleReasoningEffort", null),
@@ -232,7 +239,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openKeyboardShortcuts", "Mod+Slash"),
 ];
 
-export type ShortcutGroupId = "composer" | "chat" | "navigation" | "app";
+export type ShortcutGroupId = "chat" | "voice" | "navigation" | "browsers" | "other";
 
 export interface ShortcutGroup {
   id: ShortcutGroupId;
@@ -250,59 +257,57 @@ function group(id: ShortcutGroupId, ids: ShortcutId[]): ShortcutGroup {
 
 /** Sections of the shortcuts tab. Display only: SHORTCUT_DEFS order still owns contested chords. */
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  group("composer", [
+  group("chat", [
     "sendMessage",
+    "newChat",
+    "newTemporaryChat",
+    "newStandaloneChat",
+    "forkChat",
     "queueMessage",
     "steerMessage",
     "stopGeneration",
-    "cycleReasoningEffort",
-    "decreaseReasoningEffort",
-    "increaseReasoningEffort",
-    "startDictation",
     "attachFiles",
-    "openComposerMenu",
-    "openModelPicker",
-    "openProjectPicker",
-    "approveToolRequest",
-    "declineToolRequest",
-  ]),
-  group("chat", [
-    "archiveChat",
-    "deleteSelectedChats",
+    "openChatFiles",
+    "copyChatAsMarkdown",
+    "copySessionId",
     "renameChat",
     "togglePinChat",
     "markChatUnread",
     "clearAllUnreads",
-    "forkChat",
-    "copyChatAsMarkdown",
-    "copySessionId",
-    "findInPage",
+    "archiveChat",
+    "deleteSelectedChats",
     "selectAllChats",
     "clearChatSelection",
+    "openModelPicker",
+    "cycleReasoningEffort",
+    "increaseReasoningEffort",
+    "decreaseReasoningEffort",
+    "openComposerMenu",
+    "openProjectPicker",
+    "approveToolRequest",
+    "declineToolRequest",
   ]),
+  group("voice", ["startDictation"]),
   group("navigation", [
+    "toggleSidebar",
+    "openCommandPalette",
+    "searchChats",
+    "findInPage",
     "nextChat",
     "previousChat",
+    "nextChatNeedingAttention",
     "nextRecentlyViewedChat",
     "previousRecentlyViewedChat",
-    "nextChatNeedingAttention",
     ...RECENT_SLOT_DEFS.map((d) => d.id),
     ...WORKSPACE_IDS,
   ]),
-  group("app", [
-    "newChat",
-    "newTemporaryChat",
-    "newStandaloneChat",
-    "searchChats",
-    "openCommandPalette",
-    "toggleSidebar",
-    "openKeyboardShortcuts",
-    "openSettings",
-    "newBrowserTab",
-    "toggleBrowserFullView",
-    "toggleApiMonitor",
-    "openMcpServers",
+  group("browsers", ["newBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
+  group("other", [
     "logOut",
+    "toggleApiMonitor",
+    "openSettings",
+    "openKeyboardShortcuts",
+    "openMcpServers",
   ]),
 ];
 

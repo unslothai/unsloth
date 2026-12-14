@@ -87,6 +87,7 @@ interface LocalOnDeviceCardProps {
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
   isGguf: boolean;
@@ -238,6 +239,7 @@ export function LocalOnDeviceCard({
   sourceLabel,
   source,
   path,
+  isStrataPle,
   showMemoryBar = true,
   isGguf,
   requiresVariant = false,
@@ -496,8 +498,9 @@ export function LocalOnDeviceCard({
   const selectedVariantReady =
     !needsVariantSelection ||
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
+  const pleTable = selectedVariant?.is_strata_ple ?? isStrataPle;
   const showRunAction =
-    Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+    !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
 
   return (
     <div className="flex w-full flex-col gap-2">

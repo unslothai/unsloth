@@ -410,6 +410,81 @@ def test_native_fsdp2_and_tp_accept_4bit_adamw():
     )
 
 
+def _quantize_4bit_one_pass(m, v, st, table, eps, seed):
+    """The whole-tensor conversion the streamed _quantize_4bit must match bit for bit."""
+    tab = table.to(st["m_scale"].device)
+    lv = tab[32:48]
+    n = m.numel()
+    m = m.reshape(-1).to(device = tab.device, dtype = torch.float32)
+    s = v.reshape(-1).to(device = tab.device, dtype = torch.float32).clamp_min(0).sqrt()
+    cols = st["v_col"].numel() if "v_col" in st else 0
+    if cols:
+        st["v_col"].copy_(s.view(-1, cols).amax(0).clamp_min(0))
+    for e0, e1 in A._chunks(n, cols):
+        b0, b1 = e0 // A.BLOCK, e1 // A.BLOCK
+        sc = s[e0:e1]
+        vsn = sc.view(-1, A.BLOCK).amax(1)
+        nn = vsn.repeat_interleave(A.BLOCK)
+        if cols:
+            nn = torch.minimum(nn.view(-1, cols), st["v_col"][None, :]).reshape(-1)
+        q = A._sr_code(sc, nn, lv, torch.arange(e0, e1, device = tab.device), seed)
+        st["v_codes"][e0 // 2 : e1 // 2] = A._pack(q)
+        st["v_scale"][b0:b1] = vsn
+        r = (m[e0:e1] / (lv[q] * nn + eps)).view(-1, A.BLOCK)
+        msn = r.abs().amax(1)
+        st["m_codes"][e0 // 2 : e1 // 2] = A._pack(A._nf4_code(r, msn[:, None], tab[16:31]))
+        st["m_scale"][b0:b1] = msn
+
+
+class _LargestFloat32(torch.utils._python_dispatch.TorchDispatchMode):
+    largest = 0
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        out = func(*args, **(kwargs or {}))
+        for t in () if func.is_view else out if isinstance(out, (tuple, list)) else (out,):
+            if isinstance(t, torch.Tensor) and t.dtype == torch.float32:
+                self.largest = max(self.largest, t.numel())
+        return out
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("columns", [False, True])
+def test_dense_to_4bit_streams_moments_bitwise(monkeypatch, columns, dtype):
+    torch.manual_seed(117)
+    p = torch.nn.Parameter(torch.empty(40, 256))
+    opt = A.AdamW4bit([p])
+    opt._columns = columns
+    m, v = torch.randn(40, 256).to(dtype), torch.rand(40, 256).mul_(3).to(dtype)
+    v[0].zero_()
+    v[-1, ::2] = 1024
+    v[5, 7] = -0.0
+    v[6, 9] = -1e-30
+    original = (m.clone(), v.clone())
+    monkeypatch.setattr(A, "_CHUNK_ROWS_ELEMS", 3 * 256)
+
+    def pack(fn):
+        st = {}
+        opt._init_state(p, st, opt.param_groups[0])
+        fn(m, v, st, opt._table, 1e-8, 37)
+        return st
+
+    whole = pack(_quantize_4bit_one_pass)
+    mode = _LargestFloat32()
+    with mode:
+        streamed = pack(A._quantize_4bit)
+    assert ("v_col" in whole) == columns and "v_codes" in whole
+    for k in whole:
+        assert torch.equal(whole[k], streamed[k]), k
+    assert torch.equal(m, original[0]) and torch.equal(v, original[1])
+    assert mode.largest <= 3 * 256, mode.largest
+
+
 @pytest.mark.parametrize("columns", ["1", "0"])
 def test_dense_moments_load_into_4bit_state(monkeypatch, columns):
     monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)

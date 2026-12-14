@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { errorMessage } from "@/lib/error-message";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,15 +16,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useNativeFileDrop } from "@/features/native-intents";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
-import { ImageUpload01Icon } from "@hugeicons/core-free-icons";
+import { ImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useObjectUrl } from "@/hooks/use-object-url";
 import { useEffect, useState } from "react";
 import { createPersona, removePersonaAvatar, updatePersona, uploadPersonaAvatar } from "../api";
-import { applyAvatarChoice, AVATAR_ACCEPT, avatarFits, type AvatarChoice } from "../avatar-upload";
+import { applyAvatarChoice, AVATAR_ACCEPT, AVATAR_EXTENSIONS, avatarFits, type AvatarChoice } from "../avatar-upload";
 import { useCharactersStore } from "../store";
 import type { Persona } from "../types";
 import { Portrait } from "./portrait";
@@ -44,6 +47,13 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
   // A persona this dialog created, kept so a retry after a failed portrait upload updates it.
   const [created, setCreated] = useState<Persona | null>(null);
   const previewUrl = useObjectUrl(avatar instanceof File ? avatar : null);
+  const drop = useNativeFileDrop({
+    onFiles: ([file]) => {
+      if (file && avatarFits(file, t)) setAvatar(file);
+    },
+    accept: AVATAR_EXTENSIONS,
+    multiple: false,
+  });
   useEffect(() => {
     if (!open) return;
     setName(persona?.name ?? "");
@@ -93,7 +103,11 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
             void save();
           }}
         >
-          <div className="flex items-center gap-4">
+          <div
+            ref={drop.ref}
+            {...drop.dragHandlers}
+            className={cn("-m-2 flex items-center gap-4 rounded-2xl p-2", drop.dragging && "ring-2 ring-primary")}
+          >
             <Portrait
               kind="persona"
               subject={{ id: persona?.id, name: name || "?", hasAvatar: showAvatar, avatarRev: persona?.avatarRev ?? 0 }}
@@ -111,7 +125,7 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
                   })
                 }
               >
-                <HugeiconsIcon icon={ImageUpload01Icon} strokeWidth={1.75} className="size-icon" />
+                <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className="size-icon" />
                 {showAvatar ? t("characters.editor.changePicture") : t("characters.editor.uploadPicture")}
               </Button>
               {showAvatar ? (

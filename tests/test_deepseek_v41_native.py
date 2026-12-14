@@ -9,6 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from dsv41_native import native_experts_forward  # noqa: E402
 from real_accelerator import has_real_cuda  # noqa: E402
 from unsloth.models.deepseek_v41 import register_deepseek_v41, transformers_has_deepseek_v41  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
@@ -1584,7 +1585,9 @@ def test_plain_and_right_padded_batches_take_no_relayout(monkeypatch):
     assert calls == []
 
 
-def test_experts_fallback_matches_a_per_token_fp64_oracle():
+def test_experts_fallback_matches_a_per_token_fp64_oracle(monkeypatch):
+    # The subject is Unsloth's sorted loop; zoo's MoE backend may have replaced forward earlier in this process.
+    monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     config = _tiny_config(swiglu_limit = 0.5).text_config  # small limit: the clamps really fire
     torch.manual_seed(0)
     experts = dsv41._DeepseekV41Experts(config, 4)

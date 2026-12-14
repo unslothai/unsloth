@@ -138,14 +138,16 @@ _GENERIC_PROFILE = (2.5, 1.5)
 _VULKAN_GENERIC_PROFILE = (1.85, 4.5)
 # Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
 _UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
-# family -> (per_weight, fixed, largest package measured): audio.cpp v0.9.3 CUDA peak plus at least
-# 0.9 GiB, at default options and each family's generation cap; a raised token cap can exceed it.
+# family -> (per_weight, fixed, largest package GiB), or several such lines by ascending size.
+# Each covers CUDA peak (v0.9.3 unless noted) + 0.9 GiB at default options; a raised token cap can exceed it.
 _MEASURED_PROFILES = {
     "ace_step": (0.98, 6.46, 9.4),
     "breeze_tts": (0.55, 5.18, 6.9),
     # Covers convert sources up to 30 s; a 60 s source peaks at 12.7 GiB.
     "chatterbox": (0.05, 5.98, 3.5),
     "cosyvoice3": (0.6, 2.82, 6.6),
+    # v0.9.6 peaks; flat from 1,000 to 6,000 characters.
+    "fish_audio": (0.7, 6.19, 9.6),
     "heartmula": (2.5, 1.48, 7.2),
     # Measured at the default 2048-token chunk cap; a higher max_tokens grows the cache.
     "higgs_audio_tts": (1.0, 2.4, 8.0),
@@ -155,8 +157,8 @@ _MEASURED_PROFILES = {
     "minimax_music3": (0.7, 8.49, 12.7),
     "moss_tts_v15": (0.95, 0.74, 19.2),
     "omnivoice": (0.05, 5.29, 1.6),
-    # Steeper than the tightest fit so 0.6B Q8_0 (7.2 GB) stays loadable on an 8 GB card.
-    "qwen3_tts": (1.5, 4.44, 4.3),
+    # 0.6B gets its own line (v0.9.6 peaks); one through 1.7B put 0.6B Q8_0 past a used 8 GB card.
+    "qwen3_tts": ((0.98, 5.16, 2.35), (1.5, 4.44, 4.3)),
     "stable_audio": (1.5, 1.17, 5.5),
     # Covers a 600-word script (about 3 min of audio, v0.9.6) on CUDA and Vulkan; longer can OOM.
     "vibevoice": (1.84, 3.2, 9.86),
@@ -171,6 +173,8 @@ _VULKAN_PROFILES = {
     "breeze_tts": (0.0, 12.1, 6.9),
     "chatterbox": (0.25, 5.25, 3.5),
     "cosyvoice3": (0.6, 4.38, 6.6),
+    # Not measured on Vulkan: the Vulkan fallback.
+    "fish_audio": (1.85, 4.5, 9.6),
     "heartmula": (2.5, 2.7, 7.2),
     "higgs_audio_tts": (0.95, 2.94, 8.0),
     "kokoro_tts": (0.1, 3.89, 0.9),
@@ -236,9 +240,20 @@ def estimate_resident_gb(size_bytes: int, family: Optional[str] = None) -> float
     if profile is None or (family in _NOT_BEFORE_AMPERE and _may_have_pre_ampere_nvidia_card()):
         return round(generic, 2)
     profiles = pick(profile, _VULKAN_PROFILES[family]) if family in _VULKAN_PROFILES else [profile]
-    measured = max(weights_gb * per_weight + fixed for per_weight, fixed, _largest in profiles)
-    measured_up_to_gb = min(largest for _per_weight, _fixed, largest in profiles)
+    lines = [_profile_line(profile, weights_gb) for profile in profiles]
+    measured = max(weights_gb * per_weight + fixed for per_weight, fixed, _largest in lines)
+    measured_up_to_gb = min(_profile_lines(profile)[-1][2] for profile in profiles)
     return round(measured if weights_gb <= measured_up_to_gb else max(measured, generic), 2)
+
+
+def _profile_lines(profile: tuple) -> tuple:
+    return profile if isinstance(profile[0], tuple) else (profile,)
+
+
+def _profile_line(profile: tuple, weights_gb: float) -> tuple:
+    """The first line measured up to this size; past them all, the last."""
+    lines = _profile_lines(profile)
+    return next((line for line in lines if weights_gb <= line[2]), lines[-1])
 
 
 def smaller_variants(

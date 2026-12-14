@@ -5,6 +5,7 @@
 indexer) and V4 (sink attention) on their own forwards. transformers' own forwards are the single-rank reference."""
 
 import os
+import sys
 import tempfile
 import types
 
@@ -141,6 +142,41 @@ def _model(kind):
     return model
 
 
+def _stock_shard_forward(module):
+    """Stock forward on a shard for negative controls; CP passes no mask, so build the one a shard-alone run sees."""
+    from unsloth.utils import ulysses_deepseek as ud
+
+    orig = module._unsloth_cp_orig_forward
+    compressor = getattr(sys.modules[type(module).__module__], "DeepseekV4Compressor", None)
+    if type(module).__name__ != "DeepseekV4Attention" or compressor is None:
+        return orig
+    if not ud._compressor_takes_mask(compressor.forward):
+        return orig
+
+    def forward(
+        hidden_states,
+        position_embeddings,
+        position_ids,
+        attention_mask = None,
+        *args,
+        **kwargs,
+    ):
+        if attention_mask is None:
+            batch, seq = hidden_states.shape[:2]
+            idx = torch.arange(seq, device = hidden_states.device)
+            diff = idx[:, None] - idx[None, :]
+            keep = (diff >= 0) & (diff < module.sliding_window)
+            sliding = hidden_states.new_zeros((batch, 1, seq, seq))
+            sliding = sliding.masked_fill(~keep, torch.finfo(hidden_states.dtype).min)
+            counts = torch.arange(seq + 1, device = hidden_states.device).expand(batch, -1)
+            attention_mask = {"sliding_attention": sliding, "compression": counts.contiguous()}
+        return orig(
+            hidden_states, position_embeddings, position_ids, attention_mask, *args, **kwargs
+        )
+
+    return forward
+
+
 def _manager(size, rank):
     manager = object.__new__(cp.ContextParallelManager)
     manager.size = size
@@ -177,7 +213,7 @@ def _parity_worker(rank, world, kind, control):
     if control:
         for module in model.modules():
             if getattr(module, "_unsloth_cp_orig_forward", None) is not None:
-                module.forward = module._unsloth_cp_orig_forward
+                module.forward = _stock_shard_forward(module)
     calls = []
     if not control:
         # The new path provably runs: once per layer, no silent fallback to the stock forward.

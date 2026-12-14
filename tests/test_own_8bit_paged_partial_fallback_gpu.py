@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """A paged optimizer whose second multi-tensor launch fails steps the rest per tensor and still fences the launch
-device before step() returns (the host may read managed state right after it)."""
+device before step() returns (the host may read managed state right after it). The weights are large enough for
+bitsandbytes to page their state (100,000 elements or more), and the test checks that it did."""
 
 import json
 import os
@@ -48,7 +49,7 @@ sync = torch.cuda.synchronize
 torch.cuda.synchronize = lambda device = None: (synced.append(str(device)), sync(device))[1]
 g = torch.Generator().manual_seed(0)
 params = [
-    torch.nn.Parameter((torch.randn(8192, generator = g) * 0.02).to("cuda", dtype))
+    torch.nn.Parameter((torch.randn(131072, generator = g) * 0.02).to("cuda", dtype))
     for dtype in (torch.float32, torch.float16)
 ]  # two dtypes: two launches
 before = [p.detach().clone() for p in params]
@@ -57,6 +58,11 @@ for p in params:
     p.grad = torch.randn(p.shape, generator = g).to("cuda", p.dtype)
 opt.step()
 out["launches"] = calls["launch"]
+out["device"] = str(params[0].device)
+out["paged"] = [
+    bool(getattr(opt.state[p][k], "is_paged", False)) for p in params for k in ("state1", "state2")
+]
+out["steps"] = [int(opt.state[p]["step"]) for p in params]
 out["synced"] = synced
 out["moved"] = [bool((p.detach() != b).any()) for p, b in zip(params, before)]
 out["routed"] = own_8bit.ROUTED["multi_tensor"]
@@ -79,5 +85,11 @@ def test_partial_launch_fallback_still_fences():
     assert (
         out["launches"] == 2 and out["routed"] == 1
     ), out  # first launch ran, second failed, step routed
-    assert out["moved"] == [True, True], out  # the failed partition was stepped per tensor
-    assert out["synced"] and all(s.startswith("cuda") for s in out["synced"]), out
+    assert (
+        out["paged"] == [True] * 4
+    ), out  # both moments of both weights are managed (paged) memory
+    assert out["moved"] == [True, True] and out["steps"] == [
+        1,
+        1,
+    ], out  # the failed partition stepped once per tensor
+    assert out["device"] in out["synced"], out  # the weights' device was fenced after the failure

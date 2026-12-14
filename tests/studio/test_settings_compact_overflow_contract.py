@@ -30,7 +30,17 @@ def test_dialog_content_can_shrink_inside_the_dialog_grid():
 def test_api_monitor_entries_and_expanded_text_can_shrink():
     source = API_MONITOR_PAGE.read_text(encoding = "utf-8")
     # Flex parents need min-w-0 or long model ids widen layout; rows are cards since #14455.
-    assert '"flex w-full min-w-0 flex-col gap-1 ' in source
+    entry_cards = [
+        set(literal.split())
+        for literal in re.findall(r'"([^"\n]*)"', source)
+        if {"flex", "flex-col", "w-full"} <= set(literal.split())
+        and any(token.startswith("gap-") for token in literal.split())
+        and not any(token.startswith("max-w-") for token in literal.split())
+    ]
+    # The lifecycle and request row cards; the width-capped <main> is not one.
+    assert len(entry_cards) >= 2, "the API monitor entry card containers moved; re-derive this"
+    for tokens in entry_cards:
+        assert "min-w-0" in tokens, sorted(tokens)
     assert '<section className="flex min-w-0 flex-col gap-1.5">' in source
     # Prompt and reply are unbounded user text: height-capped, scrollable, wrapped; read as tokens.
     # The rounding is now conditional (pill for one line), so whitespace-pre-wrap marks the box.

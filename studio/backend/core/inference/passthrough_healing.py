@@ -551,6 +551,15 @@ def heal_openai_message_events(
     return events
 
 
+def client_tool_call_id(call_id: str) -> str:
+    """Generated call_N ids restart every reply; a client must not see one reused in a conversation."""
+    return (
+        f"call_{uuid.uuid4().hex}"
+        if call_id.startswith("call_") and call_id[5:].isdigit()
+        else call_id
+    )
+
+
 def has_separate_reasoning(fields: dict) -> bool:
     return isinstance(fields.get("reasoning_content"), str) or isinstance(
         fields.get("reasoning"), str
@@ -1249,14 +1258,11 @@ class OpenAIChunkHealer:
             else:
                 if self._single_call and self.call_index >= 1:
                     continue
-                call_id = value["id"]
-                if call_id.startswith("call_") and call_id[5:].isdigit():
-                    call_id = f"call_{uuid.uuid4().hex}"
                 delta = {
                     "tool_calls": [
                         {
                             "index": self.call_index,
-                            "id": call_id,
+                            "id": client_tool_call_id(value["id"]),
                             "type": "function",
                             "function": value["function"],
                         }

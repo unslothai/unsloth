@@ -27,7 +27,7 @@ import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { CardSelectionContext } from "./card-selection";
 import { LibraryActionsMenu } from "./library-actions";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 export const CARD_SURFACE = cn(
   RAISED_SURFACE,
@@ -46,12 +46,12 @@ export function KindIcon({ item, className }: { item: LibraryItem; className?: s
   );
 }
 
-export const CARD_ICON_CLASS = "size-7";
-const LARGE_CARD_ICON_CLASS = "size-8.5";
+export const CARD_ICON_CLASS = "size-6.5";
+const LARGE_CARD_ICON_CLASS = "size-7.5";
 
 function cardIconClass(item: LibraryItem): string {
   const kind = fileKind(item);
-  return kind === "audio" || kind === "code" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
+  return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
 const MIN_THUMB_RATIO = 2 / 3;
@@ -307,8 +307,8 @@ function FolderCard({
           className="flex aspect-square items-center justify-center"
           style={{ minHeight: CARD_MIN_HEIGHT }}
         >
-          {/* 4.4's folder draws smaller: 30px matches 4.1's at 28px. */}
-          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7.5" />
+          {/* 4.4's folder draws smaller: 28px matches 4.1's at 26px. */}
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7" />
         </div>
       </CardFrame>
       <button
