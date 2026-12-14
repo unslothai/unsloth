@@ -1319,6 +1319,10 @@ def list_partial_gguf_variants_from_state(
     return variants, has_vision
 
 
+def _variant_key(value: Optional[str]) -> Optional[str]:
+    return value.strip().lower() if isinstance(value, str) else None
+
+
 def iter_snapshots_preferring_whole(
     repo_id: str,
     gguf_variant: Optional[str],
@@ -1326,7 +1330,7 @@ def iter_snapshots_preferring_whole(
 ):
     """Cache snapshots newest first, but ones holding *gguf_variant* whole ahead of ones short a shard. The lister and the load both take the whole copy, so mtime order alone would read metadata out of a newer half download nothing will load."""
     ordered = list(iter_hf_cache_snapshots(repo_id, root = root))
-    needle = gguf_variant.strip().lower() if isinstance(gguf_variant, str) else ""
+    needle = _variant_key(gguf_variant) or ""
     if not needle or len(ordered) < 2:
         return ordered
     from hub.utils.inventory_scan import complete_snapshot_variants
@@ -1334,9 +1338,10 @@ def iter_snapshots_preferring_whole(
     whole, torn = [], []
     for snapshot in ordered:
         try:
-            is_whole = needle in {
+            complete = {
                 v.strip().lower() for v in complete_snapshot_variants(str(snapshot))
             }
+            is_whole = needle in complete
         except Exception:
             is_whole = True
         (whole if is_whole else torn).append(snapshot)
@@ -1345,7 +1350,7 @@ def iter_snapshots_preferring_whole(
 
 def resolve_local_gguf_path(repo_id: str, gguf_variant: Optional[str]) -> Optional[str]:
     """Absolute path to the (shard-1) GGUF file for ``repo_id`` + ``gguf_variant`` if it is already downloaded in the HF cache, else ``None``. Read-only, never triggers a download. Lets callers read header metadata before a load."""
-    needle = gguf_variant.strip().lower() if gguf_variant is not None else None
+    needle = _variant_key(gguf_variant)
     for snapshot in iter_snapshots_preferring_whole(repo_id, gguf_variant):
         variants, _ = list_local_gguf_variants(str(snapshot))
         for variant in variants:
