@@ -5,6 +5,7 @@
 
 import asyncio
 import concurrent.futures
+import contextvars
 import os
 import subprocess
 import sys
@@ -234,6 +235,30 @@ def test_a_folder_cut_short_by_the_deadline_is_not_rescanned_while_stuck(monkeyp
         assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
         assert time.monotonic() - started < 1
         assert len(calls) == 1
+    finally:
+        release.set()
+
+
+def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+
+    def identity(raw):
+        release.wait(10)
+        return raw
+
+    def resolve():
+        local_inventory._listing_deadline.set(time.monotonic() + 1.5)
+        return local_inventory.custom_folder_identities(
+            [{"path": "/mnt/nas1"}, {"path": "/mnt/nas2"}, {"path": "/mnt/nas3"}], identity
+        )
+
+    started = time.monotonic()
+    try:
+        assert contextvars.copy_context().run(resolve) == ["/mnt/nas1", "/mnt/nas2", "/mnt/nas3"]
+        # 1.0s + 0.5s + the 0.1s floor; a budget per folder would be 3.0s.
+        assert time.monotonic() - started < 2.5
     finally:
         release.set()
 
