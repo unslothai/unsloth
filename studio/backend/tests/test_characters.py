@@ -889,15 +889,15 @@ def test_assistant_templates_list_and_add_copies(client):
     assert [t["id"] for t in templates] == list(TEMPLATES)
     assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
     assert all(t["instructions"] and "greeting" not in t for t in templates)
-    added = client.post("/api/characters/assistant-templates/budget-coach")
+    added = client.post("/api/characters/assistant-templates/financial-advisor")
     assert added.status_code == 201, added.text
     character = added.json()
-    assert character["name"] == "Budget Coach" and character["tags"] == ["Finance"]
-    budget = next(t for t in templates if t["id"] == "budget-coach")
+    assert character["name"] == "Financial Advisor" and character["tags"] == ["Finance"]
+    budget = next(t for t in templates if t["id"] == "financial-advisor")
     assert character["assistant"]["starters"] == budget["starters"]
     chat = client.post("/api/characters/chats", json = {"characterIds": [character["id"]]}).json()
     assert chat["greetingIds"] == []
-    second = client.post("/api/characters/assistant-templates/budget-coach").json()
+    second = client.post("/api/characters/assistant-templates/financial-advisor").json()
     assert second["id"] != character["id"]
     assert client.post("/api/characters/assistant-templates/nope").status_code == 404
     researcher = client.post("/api/characters/assistant-templates/research-assistant").json()
@@ -1054,7 +1054,7 @@ def test_malformed_assistant_extension_reads_as_clean_settings(client):
 def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
     from core.characters import cards
 
-    added = client.post("/api/characters/assistant-templates/budget-coach").json()
+    added = client.post("/api/characters/assistant-templates/financial-advisor").json()
     client.patch(f"/api/characters/{added['id']}", json = {"clear": ["assistant"]})
     stored = db.get_character(added["id"])
     for build in (cards.build_card_v2, cards.build_card_v3):
