@@ -32,6 +32,7 @@ _EVICTED_FRAME = (
     b'\n\ndata: {"error": {"message": "This reply got too far ahead of the connection to resume. '
     b'Please retry."}}\n\n'
 )
+_FAILED_FRAME = b'\n\ndata: {"error": {"message": "Generation failed. Please retry."}}\n\n'
 _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
@@ -172,6 +173,8 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
         raise
     except Exception:
         logger.exception("Resumable chat stream failed")
+        # Not a clean end: after a tool round's finish_reason that would read as a finished reply.
+        stream.append(_FAILED_FRAME)
     finally:
         # A Stop that landed while the generator sat at a yield is delivered as the cancellation it
         # is: its CancelledError handler (e.g. finishing the API monitor row) never sees aclose().

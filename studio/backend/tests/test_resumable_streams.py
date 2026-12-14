@@ -628,3 +628,17 @@ def test_a_live_reader_left_behind_gets_an_error_not_a_clean_end(monkeypatch):
 
     first, rest = asyncio.run(run())
     assert first == b"x" * 40 and rest == resumable_streams._EVICTED_FRAME
+
+
+def test_a_producer_that_raises_ends_its_stream_with_an_error_not_a_clean_end():
+    async def run():
+        async def body():
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+            raise RuntimeError("tool loop broke")
+
+        sid = _id("x")
+        assert resumable_streams.reserve(sid, OWNER)
+        return b"".join([chunk async for chunk in _attach(sid, body())])
+
+    out = asyncio.run(run())
+    assert out.endswith(resumable_streams._FAILED_FRAME)
