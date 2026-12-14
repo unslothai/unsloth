@@ -13759,7 +13759,7 @@ class _AutoCheckpointSkip:
             self.pp_multi = (multi, counts)
         else:
             count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-            count = self._loop_limited(count, per_layer, cap)
+            count = self._loop_limited(count, per_layer, cap, headroom - margin)
             if vote_only:
                 count = 0
             count = count if single else self._agree_across_ranks(count, device)
@@ -14328,7 +14328,8 @@ class _AutoCheckpointSkip:
         if s.get("cap") is not None:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        return min(self._loop_limited(count, per_layer, s.get("cap")), s["eligible"])
+        free = s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
+        return min(self._loop_limited(count, per_layer, s.get("cap"), free), s["eligible"])
 
     def _call_ratio(self):
         """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
@@ -14341,18 +14342,24 @@ class _AutoCheckpointSkip:
         ratio = self._call_ratio()
         return sum(max(1.0, ratio.get(i, 1.0)) for i in kept)
 
-    def _loop_limited(self, count, per_layer, cap):
+    def _loop_limited(
+        self,
+        count,
+        per_layer,
+        cap,
+        free = None,
+    ):
         """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
-        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap; then the most layers within it. Without a cap the plan is
-        unchanged: the peak-margin re-plan (_fit_to_peak) already trims a plan that comes close to the card."""
-        if (
-            cap is None
-            or count <= 0
-            or per_layer <= 0
-            or not any(r > 1 for r in self._call_ratio().values())
-        ):
+        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap, or more than the free VRAM left after the step's activations,
+        the optimizer and the margin (`free`); then the most layers within it. The call-blind count is spent from
+        a FRACTION of the headroom; counting every call it can pass all of it, and the first planned step then
+        peaks inside the margin before _fit_to_peak can trim it (Inkling 2 Mini on 40 GB: 9 kept, 38.5 GB)."""
+        if count <= 0 or per_layer <= 0 or not any(r > 1 for r in self._call_ratio().values()):
             return count
-        limit = cap
+        limits = [x for x in (cap, free) if x is not None]
+        if not limits:
+            return count
+        limit = min(limits)
         eligible = self._eligible()
         n = len(eligible)
         for fit in range(min(count, n), 0, -1):

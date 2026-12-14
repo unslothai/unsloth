@@ -482,8 +482,9 @@ def _fake_looped_step(monkeypatch, model, rows, order):
 @pytest.mark.parametrize(
     "looped, usable_gib, cap_gb, kept, note, repeat",
     [
-        # No cap: the plan is the call-blind one, also when the 6 GB the looped layers hold passes the 5 GB budget
-        # (fits the 7 GB of free VRAM minus the margin) or the 3.5 GB one (does not; _fit_to_peak re-plans).
+        # No cap: the plan is the call-blind one while the 6 GB the looped layers hold fits the 7 GB of free VRAM
+        # minus the margin (passing the 5 GB budget). With 5 GB free it would not: the first planned step would
+        # peak inside the margin, so the plan keeps the most layers whose calls fit (4.5 GB).
         (
             True,
             14,
@@ -496,8 +497,8 @@ def _fake_looped_step(monkeypatch, model, rows, order):
             True,
             12,
             None,
-            [0, 1, 2, 3, 4, 5],
-            "est. 6.0 GB held with looped layers counted per call; later steps",
+            [0, 1, 2, 3, 5],
+            "est. 4.5 GB held with looped layers counted per call; fits free VRAM",
             1,
         ),
         (False, 14, None, [0, 1, 2, 3, 4, 5], None, 1),
