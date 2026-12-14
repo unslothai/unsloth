@@ -406,7 +406,20 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
     assert.equal(app.inbox.getSnapshot()?.id, id);
     assert.equal(app.errors.length, 2);
   }
-  Object.assign(app.platform, { fetched: true, verdictStale: false, detectionDeferred: false });
+  for (const [deviceType, refused] of [["linux", true], ["mac", false]] as const) {
+    Object.assign(app.platform, { deviceType, fetched: false, verdictStale: false, detectionDeferred: true, deviceTypeReported: true });
+    const stale = app.inbox.getSnapshot();
+    if (stale) app.inbox.clear(stale.id);
+    const seen: number = app.lookups.length;
+    app.inbox.submit({ id: `deferred-${deviceType}`, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+    assert.equal(app.inbox.getSnapshot() === null, refused);
+    assert.equal(app.lookups.length, seen + (refused ? 0 : 1));
+  }
+  assert.equal(app.errors.length, 3);
+  assert.equal(app.errors[2], app.errors[1]);
+  app.errors.pop();
+  Object.assign(app.platform, { fetched: true, verdictStale: false, detectionDeferred: false, deviceTypeReported: false });
   app.inbox.clear(app.inbox.getSnapshot()!.id);
   for (const mlxRefused of [false, true]) {
     app.inbox.submit({ id: `bare-${mlxRefused}`, value: { format: "mlx", config: { nParallel: 3 } } });
@@ -421,7 +434,7 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
     assert.equal(app.inbox.getSnapshot(), null);
     assert.equal(app.errors.at(-1), app.errors[1]);
   }
-  assert.match(readFileSync(new URL("../src/features/model-picker/sharing/link-editor.tsx", import.meta.url), "utf8"), /mlx &&\s*s\.fetched &&\s*!s\.verdictStale &&\s*!s\.detectionDeferred &&\s*!isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference\),[\s\S]*!currentModel &&\s*!mlxRefused;/);
+  assert.match(readFileSync(new URL("../src/features/model-picker/sharing/link-editor.tsx", import.meta.url), "utf8"), /mlx && platformServesMlx\(s\) === false,[\s\S]*!currentModel &&\s*!mlxRefused;/);
 });
 
 for (const failure of [false, true]) {

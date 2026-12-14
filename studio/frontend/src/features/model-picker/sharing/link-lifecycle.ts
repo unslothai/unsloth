@@ -22,6 +22,35 @@ import {
   runConfigFormatError,
 } from "./target";
 
+type PlatformVerdict = Pick<
+  ReturnType<typeof usePlatformStore.getState>,
+  | "deviceType"
+  | "chatOnlyReason"
+  | "mlxInference"
+  | "fetched"
+  | "verdictStale"
+  | "detectionDeferred"
+  | "deviceTypeReported"
+>;
+
+/** null until known. Only a Mac serves MLX, so a reported non-Mac platform answers before detection. */
+export function platformServesMlx(platform: PlatformVerdict): boolean | null {
+  if (platform.verdictStale) {
+    return null;
+  }
+  if (platform.fetched && !platform.detectionDeferred) {
+    return isServedByMlx(
+      false,
+      platform.deviceType,
+      platform.chatOnlyReason,
+      platform.mlxInference,
+    );
+  }
+  return platform.deviceTypeReported && platform.deviceType !== "mac"
+    ? false
+    : null;
+}
+
 export type RunConfigNavigation = {
   id: string;
   from: string;
@@ -187,20 +216,11 @@ export function openRunConfigTarget(
   if (!target) {
     return;
   }
-  const platform = usePlatformStore.getState();
   const formatError = runConfigFormatError(
     pending.value,
     target,
     runtime,
-    !platform.fetched ||
-      platform.verdictStale ||
-      platform.detectionDeferred ||
-      isServedByMlx(
-        false,
-        platform.deviceType,
-        platform.chatOnlyReason,
-        platform.mlxInference,
-      ),
+    platformServesMlx(usePlatformStore.getState()) !== false,
   );
   if (formatError) {
     runConfigInbox.clear(pending.id);

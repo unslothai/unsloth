@@ -20,12 +20,12 @@ import { usePlatformStore } from "@/config/env";
 import { useHfTokenStore, useInventoryVersion } from "@/features/hub";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { isServedByMlx } from "../model-config/per-model-config";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import {
   type RunConfigNavigation,
   navigateRunConfig,
   openRunConfigTarget,
+  platformServesMlx,
 } from "./link-lifecycle";
 import {
   isKnownGgufModel,
@@ -51,12 +51,7 @@ export function SharedRunConfigLinkEditor({
   const inventoryVersion = useInventoryVersion();
   const mlx = pending.value.format === "mlx";
   const mlxRefused = usePlatformStore(
-    (s) =>
-      mlx &&
-      s.fetched &&
-      !s.verdictStale &&
-      !s.detectionDeferred &&
-      !isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+    (s) => mlx && platformServesMlx(s) === false,
   );
   const currentModel = useChatRuntimeStore((state) =>
     isExternalModelId(state.params.checkpoint) ||
