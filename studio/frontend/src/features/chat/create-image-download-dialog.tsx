@@ -34,8 +34,10 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { stagingBytes } from "./create-image-mode";
+import { trackCreateImageLoad } from "./create-image-ready";
 import {
   type CreateImagePick,
+  generatorName,
   useCreateImageConfirmStore,
   useCreateImageStore,
 } from "./stores/create-image-store";
@@ -60,8 +62,12 @@ async function loadPick(pick: CreateImagePick): Promise<void> {
   const fail = (message: string) =>
     toast.error(`Couldn't load ${pick.name}`, { description: message });
   try {
-    await loadDiffusionModel({ ...loadRequest(pick), hf_token: hfApiToken(getHfToken()) });
+    await trackCreateImageLoad(() =>
+      loadDiffusionModel({ ...loadRequest(pick), hf_token: hfApiToken(getHfToken()) }),
+    );
+    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
   } catch (error) {
+    if (!useCreateImageStore.getState().enabled) return;
     fail(error instanceof Error ? error.message : String(error));
     return;
   }
