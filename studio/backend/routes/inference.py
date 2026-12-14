@@ -5637,6 +5637,10 @@ _CANCEL_LOCK = threading.Lock()
 _PENDING_CANCELS: dict[str, float] = {}
 _PENDING_CANCEL_TTL_S = 30.0
 
+# Keyed requests that left Studio: key -> (monotonic time, routed slot, cancelled).
+_RECENT_EXITS: "collections.OrderedDict" = collections.OrderedDict()
+_RECENT_EXIT_TTL_S = 30.0
+
 
 def _account_cancel_key(key):
     # Tuples cannot collide with the legacy string ids of one-account installs.
@@ -5648,6 +5652,9 @@ def _account_cancel_key(key):
 def _prune_pending(now: float) -> None:
     for k in [k for k, ts in _PENDING_CANCELS.items() if now - ts > _PENDING_CANCEL_TTL_S]:
         _PENDING_CANCELS.pop(k, None)
+    # Oldest first, so pruning stops at the first live entry.
+    while _RECENT_EXITS and now - next(iter(_RECENT_EXITS.values()))[0] > _RECENT_EXIT_TTL_S:
+        _RECENT_EXITS.popitem(last = False)
 
 
 class _TrackedCancel:
@@ -5681,6 +5688,7 @@ class _TrackedCancel:
             else None
         )
         self._slot = None
+        self._routed = None
 
     @classmethod
     def for_payload(
@@ -5710,6 +5718,8 @@ class _TrackedCancel:
             for k in self.keys:
                 if k and _PENDING_CANCELS.pop(k, None) is not None:
                     should_cancel = True
+        # Captured here: some paths exit twice, and the first exit clears self._slot.
+        self._routed = routed_slot.get()
         if self._active is not None:
             self._active.__enter__()
             self._slot = routed_slot.get()
@@ -5722,6 +5732,11 @@ class _TrackedCancel:
 
     def __exit__(self, *exc):
         with _CANCEL_LOCK:
+            if self.keys:
+                exited = (time.monotonic(), self._routed, self.event.is_set())
+                for k in self.keys:
+                    _RECENT_EXITS[k] = exited
+                    _RECENT_EXITS.move_to_end(k)
             for k in self.keys:
                 bucket = _CANCEL_REGISTRY.get(k)
                 if bucket is None:
@@ -24999,6 +25014,73 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    port = getattr(llama_backend, "_port", None)
+    if not getattr(llama_backend, "is_loaded", False) or not port:
+        return None
+    from routes.llama_compat import _upstream_client
+
+    try:
+        async with _upstream_client() as client:
+            response = await client.get(
+                f"http://127.0.0.1:{port}/slots",
+                headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
+                timeout = 2.0,
+            )
+        response.raise_for_status()
+        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+    except Exception as exc:
+        logger.debug("llama-server /slots read failed: %s", exc)
+        return None
+
+
+def _live_requests_on(slot) -> int:
+    """Each model decodes on its own llama-server, so count only requests routed to the same one."""
+    if slot is not None:
+        with model_slots.lock:
+            return len(slot.generations)
+    return active_generations.count(None, model_slots.all_generations(), include_external = False)
+
+
+async def _cancel_id_state(cancel_id: str) -> dict:
+    key = _account_cancel_key(cancel_id)
+    with _CANCEL_LOCK:
+        _prune_pending(time.monotonic())
+        events = list(_CANCEL_REGISTRY.get(key, ()))
+        pending = key in _PENDING_CANCELS
+        exited = _RECENT_EXITS.get(key)
+    if events:
+        state = "cancelling" if all(ev.is_set() for ev in events) else "running"
+    elif pending and exited is None:
+        state = "cancel_pending"
+    else:
+        state = "stopped"
+        if exited is not None and exited[2]:
+            # Slots are unlabeled, so more busy slots than live Studio requests means a dropped one still decodes.
+            slot = exited[1]
+            busy = await _llama_busy_slots(slot.llama if slot is not None else _llama_cpp_backend)
+            if busy is not None and busy > _live_requests_on(slot):
+                state = "cancelling"
+            else:
+                with _CANCEL_LOCK:
+                    if _RECENT_EXITS.get(key) is exited:
+                        _RECENT_EXITS[key] = exited[:2] + (False,)
+    return {"cancel_id": cancel_id, "state": state, "requests": len(events)}
+
+
+@studio_router.get("/cancel/{cancel_id}")
+async def cancel_status(cancel_id: str, current_subject: str = Depends(get_current_subject)):
+    """State of the requests registered under a cancel_id.
+
+    running        - registered and not cancelled.
+    cancelling     - cancel signalled; Studio still holds the request, or llama-server is still
+                     decoding it after Studio closed the connection.
+    cancel_pending - cancel stashed before the request registered; applied when it does.
+    stopped        - not running in Studio or llama-server, or the id was never seen.
+    """
+    return await _cancel_id_state(cancel_id)
+
+
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
     request: ToolConfirmRequest,
@@ -33638,7 +33720,11 @@ async def _proxy_to_external_provider(
                 await _stop_local_disconnect_cancel_watcher(disconnect_task)
 
                 with _CANCEL_LOCK:
+                    # Remote provider: no llama-server slot to wait on, so never re-checked.
+                    exited = (time.monotonic(), None, False)
                     for key in cancel_keys:
+                        _RECENT_EXITS[key] = exited
+                        _RECENT_EXITS.move_to_end(key)
                         bucket = _CANCEL_REGISTRY.get(key)
                         if bucket:
                             bucket.discard(cancel_event)
