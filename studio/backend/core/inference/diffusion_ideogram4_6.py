@@ -15,6 +15,7 @@ import contextlib
 import functools
 import importlib
 import importlib.util
+import inspect
 import json
 import sys
 import types
@@ -542,17 +543,24 @@ def track_packed_scopes(pipe: Any) -> None:
     ):
         return
 
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        signature = None
+
     @functools.wraps(original)
     def check_inputs(*args: Any, **kwargs: Any) -> Any:
         label = None
         try:
+            # Keyword or positional: an unbindable call stays unlabelled (keys on its full shape, as before).
+            bound = signature.bind_partial(*args, **kwargs).arguments
             refs = tuple(
                 tuple(tuple(getattr(image, "size", ())) for image in sample)
-                for sample in (kwargs.get("reference_images") or ())
+                for sample in (bound.get("reference_images") or ())
             )
-            label = (kwargs.get("height"), kwargs.get("width"), refs)
-        except Exception:  # noqa: BLE001 - an unlabelled call keys on its full shape, as before
-            pass
+            label = (bound.get("height"), bound.get("width"), refs)
+        except Exception:  # noqa: BLE001
+            label = None
         object.__setattr__(transformer, PACKED_CANVAS_ATTR, label)
         return original(*args, **kwargs)
 

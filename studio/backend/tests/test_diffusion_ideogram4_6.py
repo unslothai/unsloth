@@ -899,14 +899,7 @@ class _PackedPipe:
         self.checked = 0
 
     def check_inputs(
-        self,
-        *,
-        prompt,
-        reference_images,
-        height,
-        width,
-        snapback,
-        callback_on_step_end_tensor_inputs,
+        self, prompt, reference_images, height, width, snapback, callback_on_step_end_tensor_inputs
     ):
         self.checked += 1
 
@@ -957,6 +950,11 @@ def test_packed_image_scope_ignores_the_prompt_length_but_keeps_the_canvas():
     # Labelled per call, not per length: the first canvas again is the first scope again (a prompt cache hit skips
     # encode_prompt, so a label kept per packed length went stale).
     assert scope(pipe("a cat")) == short_scope
+    # A positional check_inputs call labels the same canvas as the keyword one.
+    pipe.check_inputs("a cat", None, 256, 320, True, None)
+    assert scope(short) == short_scope
+    pipe.check_inputs("a cat", None, 256, 256, True, None)
+    assert scope(short) != short_scope
     # Other denoisers keep the full shape key.
     assert scope(short, module = None) == cg._image_scope((short,), {})
     assert scope(short, module = torch.nn.Linear(2, 2)) == cg._image_scope((short,), {})
