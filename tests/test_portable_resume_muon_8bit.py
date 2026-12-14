@@ -4,9 +4,9 @@
 """Unsloth Muon's 8-bit momentum (momentum_q codes + momentum_absmax block scales) through portable resume.
 
 A pipeline / expert parallel save converts each rank's optimizer state to the 1-GPU form (_local_state); a 1-GPU
-(int-keyed) optimizer.pt resumed on another layout is loaded by name (portable_load_optimizer). Both read the 8-bit
-momentum as its float32 momentum_buffer: the decoded values exactly, which a float momentum receiver steps as is and
-an 8-bit receiver packs back into the same codes. Native FSDP2 (as_named_state) keeps the codes for its own loader."""
+(int-keyed) optimizer.pt resumed on another layout is loaded by name (portable_load_optimizer). A float momentum
+receiver gets the decoded float32 momentum_buffer exactly; a by-name 8-bit receiver keeps a whole weight's saved codes
+and block scales. Native FSDP2 (as_named_state) keeps the codes for its own loader."""
 
 import os
 import sys
@@ -95,8 +95,8 @@ def test_one_gpu_8bit_checkpoint_loads_by_name(eight_bit):
                 assert torch.equal(dst.state[q][key], src.state[p][key]), key
         else:
             assert torch.equal(dst.state[q]["momentum_buffer"], _decoded(src, p))
-    # One more step with the same gradients. An 8-bit receiver packs the decoded momentum back into the saved
-    # codes, so it steps as the uninterrupted 8-bit run; a float one as a float run handed the decoded values.
+    # One more step with the same gradients: an 8-bit receiver steps as the uninterrupted 8-bit run, a float one
+    # as a float run handed the decoded values.
     if eight_bit:
         ref_model, ref = src_model, src
     else:
