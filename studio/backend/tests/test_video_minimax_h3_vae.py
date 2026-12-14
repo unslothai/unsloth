@@ -1611,12 +1611,11 @@ def test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock(monke
     """AutoencoderKLMiniMaxH3Image reuses _fast_block_stack (add+RMSNorm, QK-norm+RoPE, SwiGLU) with exact parity in
     both fp32 and mixed low-precision block-Linear weights, honours kill switches, and wires through
     install_h3_image_vae_canvas."""
-    from diffusers import AutoencoderKLMiniMaxH3Image
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.inference import diffusion_vae_canvas as canvas
 
     torch.manual_seed(0)
-    vae = AutoencoderKLMiniMaxH3Image(
+    vae = h3i.vae_class()(
         in_channels = 3,
         out_channels = 3,
         latent_channels = 4,
