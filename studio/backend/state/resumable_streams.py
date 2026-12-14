@@ -79,6 +79,8 @@ class _Stream:
         self.done = True
         self.finished_at = time.monotonic()
         self.wake()
+        # Enforce the kept-bytes budget now, not on the next request.
+        _sweep()
         # An idle server gets no next reservation to sweep, so expire this one on a timer.
         try:
             asyncio.get_running_loop().call_later(_KEEP_AFTER_DONE_S + 1, _sweep)
@@ -158,6 +160,8 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             return
         async for chunk in body:
             stream.append(chunk if isinstance(chunk, (bytes, bytearray)) else chunk.encode("utf-8"))
+            # Let woken readers copy it before a next chunk can trim it from the buffer.
+            await asyncio.sleep(0)
         completed = not stream.cancelled
     except asyncio.CancelledError:
         interrupted = True

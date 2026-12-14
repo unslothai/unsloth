@@ -509,3 +509,37 @@ def test_a_stop_that_cuts_the_generators_teardown_short_still_releases_it():
         return released
 
     assert asyncio.run(run()) == ["cleanup"]
+
+
+def test_back_to_back_oversized_frames_all_reach_an_attached_reader(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_BUFFER", 64)
+
+    async def run():
+        async def body():
+            # No await between frames, like a provider flushing two buffered images.
+            yield "a" * 200
+            yield "b" * 200
+
+        sid = _id("j")
+        assert resumable_streams.reserve(sid, OWNER)
+        return b"".join([chunk async for chunk in _attach(sid, body())])
+
+    assert asyncio.run(run()) == b"a" * 200 + b"b" * 200
+
+
+def test_finishing_enforces_the_kept_bytes_budget_without_more_traffic(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_KEPT_BYTES", 100)
+
+    async def run():
+        ids = [_id("k"), _id("l")]
+        for sid in ids:
+            assert resumable_streams.reserve(sid, OWNER)
+        tasks = []
+        for sid in ids:
+            resumable_streams.wrap(sid, StreamingResponse(_reply(["z" * 80], [])))
+            tasks.append(resumable_streams._STREAMS[sid].task)
+            await tasks[-1]
+        return [sid in resumable_streams._STREAMS for sid in ids]
+
+    # No reserve or resume after either finished: the second's own finish evicted the older reply.
+    assert asyncio.run(run()) == [False, True]
