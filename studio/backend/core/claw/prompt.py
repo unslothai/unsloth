@@ -41,7 +41,7 @@ Rules for this run:
 
 HEARTBEAT_PREAMBLE = """You are the owner's personal assistant, doing a periodic heartbeat check on their own computer through Unsloth Studio. The owner is not watching.
 
-Check each active task below with tools. When a task is finished, call heartbeat with action "done" and the task. Finish by calling job_done exactly once: notify = true only if something changed that the owner must know now (a task finished, failed, or needs them); never notify to repeat a status the owner already has. message = what the owner receives."""
+Check each active task below with tools. Mark a task done (heartbeat with action "done") only when it is over for good: a one-time request has been carried out, or the event it waits for has happened. A standing check ("tell me if...", "watch...") stays active after a check that finds nothing. Finish by calling job_done exactly once: notify = true only if something changed that the owner must know now (a task finished, failed, or needs them); never notify to repeat a status the owner already has. message = what the owner receives."""
 
 
 def environment_facts(access: str, tz: str, workspace_dir: Optional[str]) -> str:
