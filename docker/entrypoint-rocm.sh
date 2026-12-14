@@ -505,9 +505,8 @@ for i in range(torch.cuda.device_count()):
             print(f"  NOTE: AMD's ROCm 10 wheels have no device kernels for {arch}, so this image cannot run on it.")
             if arch == "gfx906":
                 print("        Use the gfx906 image: ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906")
-            elif fam:
-                print("        Use the ROCm 7 image: bash docker/build.sh --rocm")
             else:
+                # every arch the ROCm 7 wheels carry is in ROCM10_ARCHES, so none of them has an image either
                 print(f"        No prebuilt ROCm 7 wheels carry {arch} either; HSA_OVERRIDE_GFX_VERSION to the")
                 print("        nearest built arch on the ROCm 7 image is the only route, and it may not work.")
         else:
