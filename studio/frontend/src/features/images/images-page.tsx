@@ -449,6 +449,7 @@ import {
   JSON_CAPTION_GUIDE_URL,
   JSON_CAPTION_HINT,
   JSON_CAPTION_INVALID_HINT,
+  JSON_CAPTION_UNFILLED_HINT,
   jsonCaptionNote,
   jsonCaptionTemplate,
 } from "./lib/json-caption";
@@ -7497,7 +7498,11 @@ export function ImagesPage({
                 className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
               >
                 <p>
-                  {jsonNote === "invalid" ? JSON_CAPTION_INVALID_HINT : JSON_CAPTION_HINT}{" "}
+                  {jsonNote === "invalid"
+                    ? JSON_CAPTION_INVALID_HINT
+                    : jsonNote === "unfilled"
+                      ? JSON_CAPTION_UNFILLED_HINT
+                      : JSON_CAPTION_HINT}{" "}
                   <a
                     href={JSON_CAPTION_GUIDE_URL}
                     target="_blank"
