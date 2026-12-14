@@ -44,6 +44,7 @@ export type ShortcutId =
   | "toggleApiMonitor"
   | "toggleSidebar"
   | "openMcpServers"
+  | "openChatFiles"
   | "clearAllUnreads"
   | "logOut"
   | "openSettings"
@@ -189,6 +190,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   }),
   def("toggleSidebar", "Mod+KeyB"),
   def("openMcpServers", null),
+  def("openChatFiles", "Ctrl+Shift+KeyL", {
+    nonMacDefaultBinding: "Mod+Alt+KeyL",
+  }),
   // ⇧Esc is Chrome's and Edge's task manager off macOS.
   def("clearAllUnreads", "Shift+Escape", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyU",
@@ -199,7 +203,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("approveToolRequest", "Enter", { allowBareKey: true }),
   def("declineToolRequest", "Escape", { allowBareKey: true }),
 
-  def("attachFiles", null),
+  // ⌘U is free on macOS (view source is ⌥⌘U); Ctrl+U's view source yields to the page.
+  def("attachFiles", "Mod+KeyU"),
   // No browser or OS claims ⇧⌘. / Ctrl+Shift+., and ⌘. beside it already stops generation.
   def("openComposerMenu", "Mod+Shift+Period"),
   def("cycleReasoningEffort", null),
@@ -305,6 +310,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "toggleEditorPreview",
     "toggleApiMonitor",
     "openMcpServers",
+    "openChatFiles",
     "logOut",
   ]),
 ];

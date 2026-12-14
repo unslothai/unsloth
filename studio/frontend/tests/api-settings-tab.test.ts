@@ -11,7 +11,7 @@ const LAN_API = readSrc("features/settings/api/lan-access.ts");
 
 test("the API tab leaves LAN access to the Remote & LAN tab, but offers the Cloudflare URL", () => {
   assert.doesNotMatch(TAB, /<LanAccessSection|<RemoteLanSummary/);
-  assert.match(TAB, /<RemoteAccessSection title="Cloudflare HTTPS" inline=\{true\} \/>/);
+  assert.match(TAB, /<RemoteAccessSection title="Global HTTPS" inline=\{true\} \/>/);
 });
 
 test("the API tab still publishes a tunnel URL that comes up after it opens", () => {

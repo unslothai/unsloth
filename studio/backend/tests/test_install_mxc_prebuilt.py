@@ -139,6 +139,42 @@ def test_installs_only_the_official_wxc_member(tmp_path, official_release):
     )
 
 
+@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("architecture", ["x86_64", "arm64"])
+def test_installs_a_dll_only_when_its_bytes_are_approved(
+    tmp_path, monkeypatch, official_release, valid, architecture
+):
+    payload = b"approved-test-dll"
+    monkeypatch.setattr(installer.mxc_runtime, "_expected_architecture", lambda: architecture)
+    folder = "x64" if architecture == "x86_64" else "arm64"
+    member = f"package/bin/{folder}/mxc_ffi.dll"
+    exec_member = _LEGACY.artifacts[(architecture, "exec")][0]
+    prep_member = _LEGACY.artifacts[(architecture, "prep")][0]
+    archive = _archive(
+        [
+            (exec_member, b"official-wxc", None),
+            (prep_member, _HOST_PREP, None),
+            (member, payload if valid else b"x" * len(payload), None),
+        ]
+    )
+    pin = _serve(
+        monkeypatch,
+        archive,
+        {(architecture, "exec"): b"official-wxc", (architecture, "prep"): _HOST_PREP},
+    )
+    pin.artifacts[(architecture, "ffi")] = (member, *_digest(payload))
+    root = tmp_path / "installed"
+    if valid:
+        assert installer.install_mxc_release(root)
+        assert (root / "mxc_ffi.dll").read_bytes() == payload
+    else:
+        with pytest.raises(
+            installer.mxc_runtime.MxcRuntimeUnavailable, match = "digest is not approved"
+        ):
+            installer.install_mxc_release(root)
+        assert not root.exists()
+
+
 def test_a_pin_without_host_prep_installs_only_wxc_exec(tmp_path, monkeypatch, official_release):
     payload = b"official-wxc-native-only"
     archive = _archive(

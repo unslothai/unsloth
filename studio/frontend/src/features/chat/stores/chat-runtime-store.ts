@@ -88,7 +88,10 @@ import {
 } from "../utils/project-attachment-target";
 import {
   type ExternalReasoningCapabilities,
+  externalMaxOutputTokensAtWindow,
+  externalMaxTokensUnboundedAtMax,
   externalReasoningTakesEffort,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
   resolveExternalReasoningEffort,
@@ -170,6 +173,13 @@ import {
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "./chat-runtime-keys";
 import { useExternalProvidersStore } from "./external-providers-store";
+import { ensureServedWindow } from "../served-window-refresh";
+import {
+  type ServedWindowChange,
+  servedWindowBaseUrl,
+  servedWindowFor,
+  subscribeServedWindows,
+} from "../served-windows";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   type EngineLaunchFields,
@@ -5827,12 +5837,39 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
-        // Only when the provider is known: the 32,768 fallback would lower a value permanently.
-        if (provider) {
+        // Max stays Max across windows, unless this model remembers its own value.
+        if (
+          provider &&
+          externalMaxTokensUnboundedAtMax(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+          ) &&
+          externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
+          !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
+        ) {
+          nextMaxTokens = getExternalMaxOutputTokens(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          );
+        }
+        // Unresolved provider or unread window: the 32,768 fallback would lower it for good.
+        if (
+          provider &&
+          !externalServedWindowPending(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          )
+        ) {
           const cap = getExternalMaxOutputTokens(
             provider.providerType,
             parsed?.modelId,
             provider.maxOutputTokens,
+            provider,
           );
           if (nextMaxTokens > cap) {
             nextMaxTokens = cap;
@@ -7468,12 +7505,117 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   }
 }
 
+function externalAtMax(checkpoint: string, maxTokens: number): boolean {
+  const selection = parseExternalModelId(checkpoint);
+  const provider = selection
+    ? useExternalProvidersStore
+        .getState()
+        .providers.find((candidate) => candidate.id === selection.providerId)
+    : null;
+  if (!selection || !provider) return false;
+  return (
+    externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    ) &&
+    maxTokens >=
+      getExternalMaxOutputTokens(
+        provider.providerType,
+        selection.modelId,
+        provider.maxOutputTokens,
+        provider,
+      )
+  );
+}
+
+/** Max follows the server's window; a chosen value only comes down to fit. Not persisted. */
+export function followServedWindow(changes: readonly ServedWindowChange[]): void {
+  const state = useChatRuntimeStore.getState();
+  const selection = parseExternalModelId(state.params.checkpoint);
+  if (!selection) return;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) return;
+  const change = changes.find(
+    (candidate) =>
+      candidate.connectionId === provider.id &&
+      candidate.baseUrl === servedWindowBaseUrl(provider.baseUrl) &&
+      candidate.modelId === selection.modelId.trim(),
+  );
+  if (!change) return;
+  const capAt = (window: number | null) =>
+    externalMaxOutputTokensAtWindow(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+      window,
+    );
+  const current = state.params.maxTokens;
+  // First read: only the old top was Max; anything above it was chosen.
+  const atMax =
+    (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
+    externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    );
+  // An unknown window is not a smaller one: a chosen value waits for the next read.
+  if (change.next === null && !atMax) return;
+  const maxTokens = atMax ? capAt(change.next) : Math.min(current, capAt(change.next));
+  if (maxTokens !== current) {
+    state.setParams({ ...state.params, maxTokens }, { persist: false });
+  }
+}
+
+/** On selection, exactly the old top (32,768) was Max; anything above it was chosen. */
+function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
+  const selected =
+    state.params.checkpoint !== prev.params.checkpoint ||
+    (state.settingsHydrated && !prev.settingsHydrated);
+  if (!selected) return;
+  const selection = parseExternalModelId(state.params.checkpoint);
+  if (!selection) return;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) return;
+  ensureServedWindow(provider);
+  const window = servedWindowFor(provider, selection.modelId);
+  if (
+    window === undefined ||
+    !externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    )
+  ) {
+    return;
+  }
+  const capAt = (served: number | null) =>
+    externalMaxOutputTokensAtWindow(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+      served,
+    );
+  const maxTokens = capAt(window);
+  if (state.params.maxTokens === capAt(null) && maxTokens !== state.params.maxTokens) {
+    state.setParams({ ...state.params, maxTokens }, { persist: false });
+  }
+}
+
+const unsubscribeServedWindows = subscribeServedWindows(followServedWindow);
+const unsubscribeServedWindowMax = useChatRuntimeStore.subscribe(maxOnSelectedServedWindow);
 const unsubscribeHfTokenMirror = mirrorHfTokenInto(useChatRuntimeStore);
 const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
 if (import.meta.hot) {
+  import.meta.hot.dispose(unsubscribeServedWindows);
+  import.meta.hot.dispose(unsubscribeServedWindowMax);
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);

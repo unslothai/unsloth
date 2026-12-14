@@ -38,6 +38,7 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
@@ -97,6 +98,8 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
   personalization: () =>
     import("./tabs/personalization-tab").then((m) => ({
       default: m.PersonalizationTab,
@@ -353,6 +356,12 @@ const TABS: TabDef[] = [
     icon: Cursor02Icon,
   },
   {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
@@ -392,6 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
       "voice",
       "browser",
       "computer-use",
+      "characters",
       "keyboard-shortcuts",
     ],
   },
@@ -723,6 +733,7 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
     personalization: null,
     sandbox: null,
     browser: null,

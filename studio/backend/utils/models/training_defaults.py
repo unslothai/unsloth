@@ -37,24 +37,3 @@ def non_text_fallback_defaults(
         **config,
         "training": {**(config.get("training") or {}), **NON_TEXT_FALLBACK_TRAINING},
     }
-
-
-# Adapters need about 5x Muon's 0.2 update RMS to train as fast as AdamW 8-bit, hence the unit RMS target.
-MUON_ADAPTER_OPTIM_ARGS = "adjust_lr_fn=match_rms_adamw_unit"
-
-
-def muon_optim_args(
-    optim,
-    *,
-    adapter: bool,
-    optim_args: str | None = None,
-) -> str | None:
-    if not adapter or str(optim or "").strip().lower() not in ("muon", "muon_8bit"):
-        return optim_args
-    if optim_args and "adjust_lr_fn" in optim_args:
-        return optim_args
-    return f"{optim_args},{MUON_ADAPTER_OPTIM_ARGS}" if optim_args else MUON_ADAPTER_OPTIM_ARGS
-
-
-def is_adapter_model(model) -> bool:
-    return bool(getattr(model, "peft_config", None))

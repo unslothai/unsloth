@@ -67,7 +67,12 @@ except ImportError:  # unsloth_zoo predating the helper (unsloth-zoo#1751)
                 _fsdp_unshard(submodule)
 
 
-from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
+from ._utils import (
+    EXPERT_LORA_NOTE_ATTR,
+    EXPERT_LORA_RANK_ATTR,
+    cap_expert_lora_rank,
+    raise_if_expert_lora_shortfall,
+)
 from .loader_utils import (
     _resolved_revision,
     DEFAULT_DEVICE_MAP,
@@ -96,6 +101,7 @@ from .loader_utils import (
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
     auto_plan_expert_lora_note,
+    auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     sync_load_when_quantizing,
@@ -1709,6 +1715,14 @@ def LlamaModel_fast_forward(
     all_hidden_states = () if output_hidden_states else None
     all_self_attns = () if output_attentions else None
     next_decoder_cache = () if use_cache else None
+    stage_prefill = (
+        use_cache
+        and past_key_values is None
+        and not self.training
+        and not torch.is_grad_enabled()
+        and _decode_graphs.call_plan() == "graph"
+        and _decode_graphs.graphable(self)
+    )
 
     # Gradient checkpointing methods (ie sqrt).
     if hasattr(self, "_gradient_checkpointing_boundaries"):
@@ -1911,9 +1925,13 @@ def LlamaModel_fast_forward(
             hidden_states = layer_outputs[0]
 
         if use_cache:
-            next_decoder_cache += (layer_outputs[2 if output_attentions else 1],)
+            kv = layer_outputs[2 if output_attentions else 1]
+            if stage_prefill:
+                kv = _decode_graphs._stage_prefill_kv(getattr(decoder_layer, "self_attn", None), kv)
+            next_decoder_cache += (kv,)
         if output_attentions:
             all_self_attns += (layer_outputs[1],)
+        del layer_outputs
 
     # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
     _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
@@ -3537,12 +3555,18 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 graphs = False
             else:
                 _decode_graphs.start_generation(plan_len)
+        # Beam search reorders the entire prompt cache before decode, wasting an early copy.
+        generation = kwargs.get("generation_config") or getattr(self, "generation_config", None)
+        beams = kwargs.get("num_beams") or getattr(generation, "num_beams", None) or 1
+        stage_prefill = graphs and _cache_key is None and beams == 1
         redos = _decode_graphs.EAGER_REDOS
         # Mixed precision autocast.
         try:
             with (
                 _decode_graphs.eager_scope() if plan == "eager" else contextlib.nullcontext(),
-                _decode_graphs.plan_scope("graph" if graphs else "eager"),
+                _decode_graphs.plan_scope(
+                    "graph" if graphs else "eager", stage_prefill = stage_prefill
+                ),
                 _get_inference_mode_context_manager(self),
                 torch.autocast(device_type = DEVICE_TYPE_TORCH, dtype = dtype),
             ):
@@ -4620,6 +4644,9 @@ class FastLlamaModel:
             )
         _ddp_auto_swap = False
         _expert_lora_note = None
+        _expert_lora_rank = None
+        # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
+        _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
@@ -4653,6 +4680,7 @@ class FastLlamaModel:
             )
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
+            _expert_lora_rank = auto_plan_expert_lora_rank() or 0
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5091,6 +5119,8 @@ class FastLlamaModel:
         )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if _expert_lora_rank is not None:
+            setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         attach_offload_layers(
             model,
             _block_swap_saved,
@@ -5100,6 +5130,7 @@ class FastLlamaModel:
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
             prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            auto = _offload_layers_auto,
             token = token,
             revision = revision,
             cache_dir = kwargs.get("cache_dir"),
@@ -5107,6 +5138,16 @@ class FastLlamaModel:
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
         )
+        if (
+            _offload_layers_auto
+            and _embedding_needed is not None
+            and not _ddp_auto_swap
+            and not _is_distributed()
+            and getattr(model, "_unsloth_block_swap", None) is None
+        ):
+            # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
+            # mark when gradient checkpointing is off).
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
@@ -5876,6 +5917,19 @@ class FastLlamaModel:
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
+        _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
+            model,
+            r,
+            lora_alpha,
+            target_parameters,
+            kwargs.get("rank_pattern"),
+            kwargs.get("alpha_pattern"),
+            use_rslora,
+        )
+        if _rank_pattern:
+            kwargs["rank_pattern"] = _rank_pattern
+        if _alpha_pattern:
+            kwargs["alpha_pattern"] = _alpha_pattern
 
         arguments = dict(
             r = r,

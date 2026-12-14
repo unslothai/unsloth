@@ -500,4 +500,6 @@ def test_shipped_preraced_keys_name_todays_gfx1151_tile():
         assert (n, k) in ((3072, 3072), (18432, 3072), (3072, 9216)) and mb in ("m4096", "m8192")
         assert dt == "torch.bfloat16" and b == "bias0"
         cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
-        assert race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg) == skey
+        live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg)
+        # the short-K tile runs with redirected lanes by default; _preraced_today matches without that suffix
+        assert live.removesuffix("|zero_tail") == skey

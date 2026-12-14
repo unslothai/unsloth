@@ -42,6 +42,7 @@ export function PersonasList() {
   return (
     <div>
       <CharactersPageHeader
+        tab="personas"
         description={t("characters.personas.description")}
         actions={
           <Button variant="dark" onClick={() => setEditing("new")}>

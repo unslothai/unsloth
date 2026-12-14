@@ -84,7 +84,8 @@ import {
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
 import type { ExampleOs } from "./api-example-parts";
 import { buildDecisionCurl } from "./decision-api-snippets";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 

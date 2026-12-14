@@ -139,7 +139,7 @@ function NovelFigure({
       {named && active ? (
         <span
           aria-hidden={true}
-          className="character-novel-figure-name pointer-events-none absolute left-1/2 z-[3] flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-background/85 px-3.5 py-1 text-foreground shadow-[0_8px_20px_-10px_rgb(0_0_0/0.5)] ring-1 ring-border/60 backdrop-blur-md animate-in fade-in-0 duration-300"
+          className="character-novel-figure-name glass-card pointer-events-none absolute left-1/2 z-[3] flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-background/85 px-3.5 py-1 text-foreground shadow-[0_8px_20px_-10px_rgb(0_0_0/0.5)] ring-1 ring-border/60 backdrop-blur-md animate-in fade-in-0 duration-300"
           data-testid="character-novel-figure-name"
         >
           <span className="font-heading text-ui-14 font-semibold">{character.name}</span>

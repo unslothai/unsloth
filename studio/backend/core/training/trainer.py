@@ -58,6 +58,7 @@ from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
 from core.training.offload_default import default_offload_layers
+from core.training.muon_args import muon_ddp_optim_args
 from core.training.resume import checked_resume_checkpoint
 from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
@@ -684,6 +685,7 @@ class UnslothTrainer:
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
         self.qat_scheme = None
+        self.qat_distill = None
         self.full_finetuning_precision = "default"
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
@@ -754,6 +756,25 @@ class UnslothTrainer:
         # load_model drops the pre-detect tokenizer; the loader's is the same GGUF tokenizer.
         self.tokenizer = tokenizer
         logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
+
+    def _apply_muon_ddp_optim_args(self, config_args: dict) -> None:
+        """Plain DDP only: FSDP2 / TP / PP / EP / CP ranks hold different weights or sequence shards."""
+        world = _parallel_launch.world_size()
+        ddp = (
+            world > 1
+            and _parallel_launch.data_parallel_size() == world
+            and not self._gguf_export_is_collective()
+        )
+        before = config_args.get("optim_args")
+        after = muon_ddp_optim_args(
+            config_args.get("optim"),
+            before,
+            getattr(self, "_full_finetuning", False),
+            world if ddp else 1,
+        )
+        if after != before:
+            config_args["optim_args"] = after
+            logger.info(f"Muon on {world} DDP ranks: Newton-Schulz split across ranks ({after})\n")
 
     def _gguf_export_is_collective(self) -> bool:
         """FSDP2 / TP / PP / EP: save_pretrained_gguf is a collective, every rank must call it. DDP: rank 0 only."""
@@ -1117,7 +1138,14 @@ class UnslothTrainer:
         return kwargs
 
     def _qat_peft_kwargs(self) -> dict:
-        return {"qat_scheme": self.qat_scheme} if self.qat_scheme else {}
+        if not self.qat_scheme:
+            return {}
+        kwargs = {"qat_scheme": self.qat_scheme}
+        # 0 is sent as False: Core reads None (omitted) as "use UNSLOTH_QAT_DISTILL".
+        qat_distill = getattr(self, "qat_distill", None)
+        if qat_distill is not None:
+            kwargs["qat_distill"] = float(qat_distill) if qat_distill else False
+        return kwargs
 
     def _report_low_precision(self) -> None:
         chosen = self._low_precision_requested()
@@ -1450,18 +1478,6 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
-    def _apply_muon_scale(self, config: dict, training_args: dict) -> None:
-        from utils.models.training_defaults import is_adapter_model, muon_optim_args
-
-        adapter = is_adapter_model(getattr(self, "model", None)) and not training_args.get(
-            "is_cpt", False
-        )
-        optim_args = muon_optim_args(
-            config.get("optim"), adapter = adapter, optim_args = config.get("optim_args")
-        )
-        if optim_args:
-            config["optim_args"] = optim_args
-
     def _build_audio_training_args(
         self,
         training_args,
@@ -1514,7 +1530,6 @@ class UnslothTrainer:
         )
         if extra_args:
             config.update(extra_args)
-        self._apply_muon_scale(config, training_args)
 
         return config
 
@@ -1648,6 +1663,7 @@ class UnslothTrainer:
                 gpu_ids = gpu_ids,
             )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
+        self._full_finetuning = bool(full_finetuning)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.
         self._gpu_ids = list(gpu_ids) if gpu_ids else None
@@ -5413,8 +5429,6 @@ class UnslothTrainer:
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
 
-            self._apply_muon_scale(config_args, training_args)
-
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
                 config_args["packing"] = False
@@ -5494,6 +5508,7 @@ class UnslothTrainer:
             logger.info(f"The configuration is: {config_args}")
 
             logger.info("Training configuration prepared\n")
+            self._apply_muon_ddp_optim_args(config_args)
             from unsloth.optimizers.muon import build_training_args
 
             if self.is_audio_vlm and not raw_text_mode:
