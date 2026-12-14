@@ -87,10 +87,8 @@ _set_line=$(grep -n 'UV_CACHE_DIR="\$STUDIO_HOME/cache/uv"' "$INSTALL_SH" | head
 _uv_line=$(grep -n 'installing uv package manager' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "precedes uv bootstrap" "yes" \
     "$([ -n "$_set_line" ] && [ -n "$_uv_line" ] && [ "$_set_line" -lt "$_uv_line" ] && echo yes || echo no)"
-# The first top-level line that creates the venv: a direct `uv venv`, or a call to any function that runs one,
-# directly or through `_run_uv_guarded LABEL venv` and any wrapper of those (#23473 moved the call behind
-# _run_uv_guarded, so a literal `uv venv` search found nothing). Function bodies are skipped: they run when
-# called, so a definition above the cache block proves nothing. Comment lines and case globs never count.
+# First top-level line creating the venv, following wrappers down to `_run_uv_guarded LABEL venv` (#23473).
+# Function bodies are skipped: a definition above the cache block runs only when called.
 _VENV_SITE_AWK='
 function creates(text,   n) {
     if (text ~ /^[[:space:]]*#/ || text ~ /\*" uv venv "\*/) return 0
@@ -126,7 +124,7 @@ END {
 '
 venv_creation_line() { awk "$_VENV_SITE_AWK" "$1"; }
 _venv_line=$(venv_creation_line "$INSTALL_SH")
-# The matcher itself: a wrapper chain is followed, a definition is not a call, a comment or glob is not either.
+# Matcher self-checks.
 printf '%s\n' '# uv venv in a comment' 'case "$x" in *" uv venv "*) ;; esac' \
     '_make() {' '    _run_uv_guarded "make" venv "$@"' '}' '_outer() {' '    _make "$@"' '}' 'echo set' '_outer here' \
     > "$_TMP/venv_site.sh"
