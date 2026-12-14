@@ -40,7 +40,6 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   const submenu = await read("../src/features/chat/plus-menu-submenus.tsx");
   assert.match(submenu, /<SkillsMenuBody onManage=\{onManage\} onEnable=\{\(\) => setSkillsOn\(true\)\} \/>/);
   assert.match(PILL, /<SkillsMenuBody\s+onManage=/);
-  // Off after the pill's X: one row turns Skills back on without changing any skill.
   assert.match(submenu, /\{skillsOn \? null : \([\s\S]{0,80}onSelect=\{\(\) => setSkillsOn\(true\)\}>\{t\("skills\.turnOn"\)\}/);
   assert.match(submenu, /\{chatOn \? null : \([\s\S]{0,80}onSelect=\{\(\) => mcp\.setMcpEnabledForChat\(true\)\}>Turn on MCP</);
   for (const source of [THREAD, SHARED]) {
