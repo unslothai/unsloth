@@ -296,14 +296,23 @@ def test_warm_hardware_and_h3_image_seed_miopen_db_before_first_conv(monkeypatch
     from core.inference import rocm_bf16
 
     events = []
+    detected = {"device": hardware.DeviceType.CUDA}
     monkeypatch.setattr(
-        hardware, "ensure_hardware_detected", lambda epoch = None: events.append("hw")
+        hardware,
+        "ensure_hardware_detected",
+        lambda epoch = None: events.append("hw") or detected["device"],
     )
     monkeypatch.setattr(
         md, "seed_process", lambda device = None, logger = None: events.append(("seed", device)) or True
     )
     torch_warmup._warm_hardware(None)
     assert events == ["hw", ("seed", None)]
+    # A retired pass (None) or a non-CUDA host never probes torch for the seed.
+    for device in (None, hardware.DeviceType.MLX, hardware.DeviceType.CPU):
+        events.clear()
+        detected["device"] = device
+        torch_warmup._warm_hardware(None)
+        assert events == ["hw"]
 
     events.clear()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
