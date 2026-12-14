@@ -208,7 +208,6 @@ def test_one_listing_shares_the_folder_budget(monkeypatch):
                 )
                 is None
             )
-        # 1.0s + the 0.5s left; two budgets of their own would be 2.0s.
         assert time.monotonic() - started < 1.8
         assert local_inventory.run_custom_folder_bounded_sync("/ok", lambda: ["row"], deadline) == [
             "row"
@@ -257,7 +256,6 @@ def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
     started = time.monotonic()
     try:
         assert contextvars.copy_context().run(resolve) == ["/mnt/nas1", "/mnt/nas2", "/mnt/nas3"]
-        # 1.0s + 0.5s + the 0.1s floor; a budget per folder would be 3.0s.
         assert time.monotonic() - started < 2.5
     finally:
         release.set()
@@ -312,7 +310,6 @@ def test_collect_waits_once_for_all_slow_custom_folders(monkeypatch, tmp_path):
     started = time.monotonic()
     try:
         local_inventory._collect_models_from_default_sources(tmp_path / "models", sources, folders)
-        # 1.0s + 0.5s + the 0.1s floor; a budget per folder would be 3.0s.
         assert time.monotonic() - started < 2.5
     finally:
         release.set()

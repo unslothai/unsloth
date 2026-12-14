@@ -1269,10 +1269,8 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
 
 _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV = "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S"
 _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S = 10.0
-# The Hub aborts /api/hub/local at 30s and slow rows are classified after their scan, so the waits of one listing
-# share this, else slow folders add up to a failed list instead of skipped folders.
+# Hub aborts /api/hub/local at 30s: all waits in one listing, retries included, share this budget.
 _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S = 20.0
-# Past that shared deadline a folder still gets this long, so a healthy one is not skipped for its neighbours.
 _CUSTOM_FOLDER_SCAN_FLOOR_S = 1.0
 _listing_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
     "custom_folder_listing_deadline", default = None
@@ -1354,8 +1352,7 @@ def _abandon_custom_folder_scan(
         waited,
     )
     with _custom_folder_scans_lock:
-        # Given up early by a shared deadline: count it as past budget, or the next listing starts a second
-        # scan on the same hung mount.
+        # Cut short by the shared deadline: mark it past budget, or the next listing rescans the hung mount.
         if _custom_folder_scans.get(row_path, (0.0, None))[1] is future:
             _custom_folder_scans[row_path] = (-math.inf, future)
     record_scan_slow(row_path)
@@ -1367,8 +1364,8 @@ def run_custom_folder_bounded_sync(
     work,
     deadline: Optional[float] = None,
 ):
-    """``work()`` for one custom folder, or None when it was skipped for being slow. ``deadline`` (monotonic)
-    shortens the wait to what is left of a listing. Blocks, so call it off the event loop."""
+    """``work()`` for one custom folder, or None when it was skipped for being slow. Blocks, so call it off the
+    event loop."""
     future = _submit_custom_folder_scan(row_path, work)
     if future is None:
         return None
@@ -2027,12 +2024,11 @@ async def list_local_models_response(
 
     # Discard obsolete results and retry their waiters against the current cache epoch.
     superseded: Optional[LocalModelListResponse] = None
-    # Folder identities, discovery and scans share one deadline, across retries too: the client's clock keeps running.
     deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
         deadline_token = _listing_deadline.set(deadline)
         try:
-            # Epoch first: the sources and folders below are read after it, so any change to them lands in a later epoch and the post-scan check sees it.
+            # Epoch first: a change to anything read below lands in a later epoch, which the post-scan check sees.
             epoch = hf_cache_scan.hf_cache_scans_epoch()
             custom_folders = await _load_custom_folders()
             sources = requested_sources or _local_inventory_sources()
