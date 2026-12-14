@@ -88,12 +88,14 @@ def _setup_tree(tmp_path: Path, seconds: int) -> Path:
     repo_root = tmp_path / "repo"
     (repo_root / "studio").mkdir(parents = True)
     (repo_root / "studio" / "setup.sh").write_text(
-        f"echo 'Unsloth Studio Updated'\nsleep {seconds} &\nexit 0\n"
+        f"echo 'Unsloth Studio Updated'\nsleep {seconds} &\nexit 0\n",
+        encoding = "utf-8",
     )
     (repo_root / "studio" / "setup.ps1").write_text(
         "Write-Output 'Unsloth Studio Updated'\n"
         "Start-Process -NoNewWindow -FilePath ping.exe "
-        f"-ArgumentList '-n','{seconds}','127.0.0.1'\n"
+        f"-ArgumentList '-n','{seconds}','127.0.0.1'\n",
+        encoding = "utf-8",
     )
     return repo_root
 

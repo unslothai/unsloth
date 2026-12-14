@@ -3617,6 +3617,9 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
                     env = _profile_probe_env(host),
                     stdout = sink,
                     stderr = subprocess.DEVNULL,
+                    # Applied below to the file's bytes; a strict locale decode raised before the framing was read.
+                    encoding = "utf-8",
+                    errors = "replace",
                     timeout = remaining,
                     **_windows_hidden_subprocess_kwargs(),
                 )
