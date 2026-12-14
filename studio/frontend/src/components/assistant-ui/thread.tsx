@@ -551,6 +551,7 @@ import {
   plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
+  usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -7769,14 +7770,9 @@ const ComposerToolsMenu: FC<{
   const inProject = useChatRuntimeStore((s) => s.activeProjectId != null);
   const isNewChat = threadIsEmpty && !inProject;
   const { query } = search;
-  const itemLabel = (id: PlusMenuItemId) =>
-    id === "characters"
-      ? t("characters.plusMenu")
-      : id === "assistants"
-        ? t("characters.plusMenuAssistant")
-        : undefined;
-  const shows = (key: string, label?: string) =>
-    !query || matchesPlusQuery(key, query, label);
+  const searchLabel = usePlusSearchLabel();
+  const shows = (key: string) =>
+    !query || matchesPlusQuery(key, query, searchLabel(key));
   const headingLabels = plusHeadingLabels;
   const contextualRows: Record<string, { on: boolean; node: ReactNode }> = {
     images: {
@@ -7893,7 +7889,7 @@ const ComposerToolsMenu: FC<{
       ? contextualRows[key].on && shows(key)
       : plusPins[key as PlusMenuItemId] !== false &&
         panelNodes[key as PlusMenuItemId] != null &&
-        shows(key, itemLabel(key as PlusMenuItemId));
+        shows(key);
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
       heading: group.heading,

@@ -53,6 +53,7 @@ import {
   plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
+  usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 
@@ -2808,7 +2809,8 @@ export function SharedComposer({
   };
   const placement = usePlusMenuPlacement(plusRef, "top", plusOpen);
   const { query } = search;
-  const shows = (key: string) => !query || matchesPlusQuery(key, query);
+  const searchLabel = usePlusSearchLabel();
+  const shows = (key: string) => !query || matchesPlusQuery(key, query, searchLabel(key));
   const contextualRows: Record<string, { after: PlusMenuItemId; on: boolean; node: ReactNode }> = {
     uploadAudio: {
       after: "addFiles",

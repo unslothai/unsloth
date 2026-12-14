@@ -387,3 +387,18 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
   assert.deepEqual(normalizePlusMenuOrder(moved), moved);
 });
+
+test("+ menu search also matches each row's label in the UI language, in both composers", async () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  const keys = [...(parts.match(/const MENU_LABEL_KEYS = new Set\(\[([\s\S]*?)\]\)/)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  assert.ok(keys.length >= 15);
+  const { en } = await import("../src/i18n/locales/en.ts");
+  const { zhCN } = await import("../src/i18n/locales/zh-CN.ts").then((m) => ({ zhCN: Object.values(m)[0] as typeof en }));
+  for (const key of keys) {
+    assert.equal(typeof (en.settings.chat.menu as Record<string, unknown>)[key], "string", key);
+  }
+  assert.equal((zhCN.settings.chat.menu as Record<string, string>).webSearch !== undefined, true);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /matchesPlusQuery\(key, query, searchLabel\(key\)\)/, file);
+  }
+});
