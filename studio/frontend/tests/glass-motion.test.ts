@@ -316,7 +316,6 @@ test("a script-driven fade holds the standing glass like an animation event: thr
   const { doc, ctl, sidebar, frame, composer } = page();
   const panel = new FakeElement(["surface"]);
   doc.fire("keydown", doc);
-  // The fade starts with the key that opened it and outlasts that key's SETTLE_MS hold.
   motion.holdGlassMotion(panel as unknown as Element, motion.ANIMATION_HOLD_MS, motion.MOUNT_HOLD_MS);
   tick(motion.SETTLE_MS + 1);
   assert.deepEqual(moving(panel, sidebar, frame, composer), [true, true, true, true], "the key's hold ends, the fade's does not");
@@ -430,7 +429,6 @@ test("in motion, Liquid 3D drops its wide blurred inner glows on dialogs and men
 test("the API monitor's script fade and the Settings pane's scrolling skip per-frame blur and raster work", () => {
   const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
   assert.match(overlay, /onAnimationStart=\{\(\) => holdGlassMotion\(monitorRef\.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS\)\}/);
-  // Reduce motion (the default) cuts CSS fades to 0.01 ms; MotionConfig leaves opacity animating, so the panel cuts its own.
   assert.match(overlay, /const reducedMotion = useReducedMotionConfig\(\);/);
   assert.match(overlay, /transition=\{reducedMotion \? \{ duration: 0 \} : undefined\}/);
   assert.match(overlay, /onAnimationComplete=\{\(\) => holdGlassMotion\(monitorRef\.current, SETTLE_MS\)\}/);

@@ -95,19 +95,9 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# These may not get worse while a new mode or area meets MAX_RATIO / LENGTH_RATIO; a named entry may
-# also sit below MAX_RATIO to hold a fixed area to its fix. Glass: with software compositing (the
-# gate's headless Chromium; these ceilings assume it) every drawn frame redraws each of the window's
-# render surfaces in full (sidebar and composer blur, the thread viewport's mask, the wallpaper layer):
-# about 7 ms a frame against 0.6 ms in the default look. glass-motion.ts swaps the blur for a fill
-# while anything moves, keys and presses included. After the gate's fresh-page rechecks every area
-# fits MAX_RATIO in every glass mode (5 local runs: scrolling the thread <= 2.7x, Settings <= 2.9x,
-# typing <= 3.3x; runners' first readings <= 2.8x, 4.0x once, 1.6x), except:
-# - message_click: its frames are few, but each redraws every glass surface, over a default of
-#   ~50 ms (the CPU_BASE_FLOOR_MS yardstick): 2.2-4.0x after rechecks locally (4.0x in liquid-3d),
-#   1.9-3.6x on runners' first readings (one-off 4.8x and 7.9x first readings).
-# - api_monitor is held to 2.5x: Reduce motion (on by default) now cuts its 300 ms opacity fade in
-#   and out like every CSS fade, 1.2-1.8x locally; with the fade it read 3.0-3.9x (runners 3.0-8.2x).
+# Ceilings, not targets: these may not rise. message_click: its few frames each redraw every glass
+# surface, 2.2-4.0x locally. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade (1.2-1.8x
+# locally; with the fade back it reads 3.0-3.9x).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(

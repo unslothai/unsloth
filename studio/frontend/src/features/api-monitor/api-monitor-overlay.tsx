@@ -349,9 +349,7 @@ function ApiMonitorPanel({
     void navigate({ to: "/api-monitor" });
   };
   const isPresent = useIsPresent();
-  // Reduce motion (on by default) cuts every CSS fade to 0.01 ms, but MotionConfig only stops transform and
-  // layout animations, so this opacity fade would still run 300 ms in and 300 ms out. Under software
-  // compositing each of its frames redraws every glass layer in the window (blur, thread mask, wallpaper).
+  // MotionConfig stops only transform and layout animations, so this opacity fade needs its own cut.
   const reducedMotion = useReducedMotionConfig();
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
@@ -428,8 +426,7 @@ function ApiMonitorPanel({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={reducedMotion ? { duration: 0 } : undefined}
-        // A script-driven fade fires no animation events: hold its glass and the standing glass (sidebar,
-        // composer) through it, or their blur is computed again on every frame of the 300 ms fade in and out.
+        // A script-driven fade fires no DOM animation events: hold its glass and the standing glass through it.
         onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS)}
         onAnimationComplete={() => holdGlassMotion(monitorRef.current, SETTLE_MS)}
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */

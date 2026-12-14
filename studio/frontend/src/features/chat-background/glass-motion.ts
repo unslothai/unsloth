@@ -58,7 +58,6 @@ type Timer = ReturnType<typeof setTimeout>;
 export interface GlassMotion {
   /** Mark `el` moving for `ms` from now (extends a hold already running). Idempotent. */
   hold(el: Element, ms: number): void;
-  /** Hold `el` for `ms` and lengthen the standing glass's hold to `pageMs`, as an animation event does. */
   holdMotion(el: Element, ms: number, pageMs?: number): void;
   /** Surfaces a scroll of `scroller` moves: the surface holding it and the glass floating over it (null: typing). */
   scrollTargets(scroller: Element): Element[] | null;
@@ -67,11 +66,7 @@ export interface GlassMotion {
 
 let active: GlassMotion | null = null;
 
-/**
- * Pause `el` for `ms` and the standing glass for `pageMs` (only ever lengthened): a surface animated from
- * script fires no animation events, yet every frame of its fade redraws the sidebar's and composer's blur.
- * No-op while glass motion is off.
- */
+/** Pause `el` for `ms` and, unless it is a tooltip or hover card, the standing glass for `pageMs` (only ever lengthened). */
 export function holdGlassMotion(el: Element | null, ms: number, pageMs = ms): void {
   if (el && active) active.holdMotion(el, ms, pageMs);
 }

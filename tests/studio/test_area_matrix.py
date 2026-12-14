@@ -140,13 +140,11 @@ def test_appearance_check(base, mode, fails, monkeypatch):
 # runs; scrolls pause the Glass blur (glass-motion.ts), so worst readings fell from 8.3x (thread)
 # and 14.0x (Settings) to at most 4.9x in local and runner runs.
 RUNNER_READINGS = [
-    # Worst readings after the gate's fresh-page rechecks (5 local runs) or on runners' first readings.
     ("liquid", "thread_scroll", 2.8),
     ("blurred", "settings_scroll", 2.9),
     ("liquid", "type", 3.3),
     (am.GLASS, "message_click", 4.0),
     ("liquid", "message_click", 3.5),
-    # Reduce motion cuts the API monitor's fade: 1.2-1.8x (3.0-3.9x locally with it, 3.0-8.2x on runners).
     (am.GLASS, "api_monitor", 1.8),
 ]
 
@@ -187,7 +185,7 @@ def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypa
     for mode in ("frosted", "blurred", "liquid", am.GLASS):
         pages = {
             (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
-            # The 300 ms fade in and out under Reduce motion: 3.0x locally, +160 ms over the default.
+            # The fade coming back: 240 ms, 3x the default's 80 ms.
             (am.SHORT, mode): _page({"api_monitor": {"elements": 10, "cpu_ms": 240}}),
         }
         result = {**_result(pages), "areas": ["api_monitor"]}
