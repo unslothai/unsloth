@@ -418,7 +418,6 @@ def test_no_portal_is_a_reason(tmp_path, monkeypatch):
 
 
 def test_a_portal_without_remote_desktop_names_the_missing_interface(bus, tmp_path, monkeypatch):
-    # xdg-desktop-portal-hyprland and -wlr: ScreenCast only.
     monkeypatch.setenv("XDG_CURRENT_DESKTOP", "Hyprland")
     bus.interfaces.discard("org.freedesktop.portal.RemoteDesktop")
     reason = _backend(tmp_path).unavailable_reason()
