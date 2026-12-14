@@ -2685,16 +2685,14 @@ def _refuse_generate(*args, **kwargs):
 
 
 def _refuse_peft_unload(level, name):
-    """PEFT's merge_and_unload / unload on a pipeline parallel level: refused. Each rank holds only its own
-    stage's trained LoRA, so the other stages would come back untrained (or missing). Unsloth's own merged
-    exports gather every stage first and call through (tp_replica._ACTIVE on rank 0)."""
+    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
 
     def refused(*args, **kwargs):
         from . import tp_replica
         if tp_replica._ACTIVE:
             if hasattr(type(level), name):
                 return getattr(type(level), name)(level, *args, **kwargs)
-            # A forwarding wrapper (PeftModel): what its __getattr__ resolves, the level below.
+            # getattr(level, name) would find this override again: resolve via the class __getattr__.
             return type(level).__getattr__(level, name)(*args, **kwargs)
         raise RuntimeError(
             f"Unsloth: `{name}()` is not supported on a pipeline parallel model: each rank holds only its own "
