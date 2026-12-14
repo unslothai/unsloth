@@ -53,7 +53,8 @@ export function SpeakerModelEditor({
     [serving, providers, connectionsOn, names],
   );
   const byKey = new Map(options.map((option) => [speakerModelKey(option.value), option.value]));
-  const current = model?.id ? speakerModelKey(model) : CHAT;
+  const shown = model?.id && !model.variant ? (options.find((option) => option.value.id === model.id)?.value ?? model) : model;
+  const current = shown?.id ? speakerModelKey(shown) : CHAT;
   const missing = model?.id && serving !== null && !byKey.has(current) ? model : null;
   const loaded = options.filter((option) => option.group === "loaded");
   const connections = options.filter((option) => option.group === "connection");

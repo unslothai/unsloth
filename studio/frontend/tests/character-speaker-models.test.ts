@@ -101,10 +101,14 @@ const gemmaStatus = {
   context_length: 4096,
 };
 
-function turnOf(models: Record<string, { id: string; variant?: string } | null>, speakerId: string) {
+function turnOf(
+  models: Record<string, { id: string; variant?: string } | null>,
+  speakerId: string,
+  assistants: Record<string, { preferredModel?: string }> = {},
+) {
   return {
     scene: { threadId: "t1", personaId: null, settings: {}, cast: [] },
-    cast: Object.entries(models).map(([id, model]) => ({ id, name: id.toUpperCase(), model })),
+    cast: Object.entries(models).map(([id, model]) => ({ id, name: id.toUpperCase(), model, assistant: assistants[id] ?? null })),
     persona: { id: null, name: "You", description: "", hasAvatar: false, avatarRev: 0 },
     speaker: { speakerId },
   } as never;
@@ -171,4 +175,20 @@ test("an unavailable speaker model falls back to the chat's model with one notic
   assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
     kind: "fallback",
   });
+});
+
+test("an assistant's preferred model answers when loaded; a card's hint never routes to a connection or exports a path", async () => {
+  const signal = new AbortController().signal;
+  serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  const loaded = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), chatRuntime(), signal);
+  assert.equal(loaded.runtime.params.checkpoint, GEMMA);
+
+  const runtime = chatRuntime();
+  const imported = await speakerModelRun(
+    turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: buildExternalModelId("conn-1", "gpt") } }),
+    runtime,
+    signal,
+  );
+  assert.equal(imported.runtime, runtime);
+  assert.equal(speakerModel.preferredModelOf({ id: "/Users/me/models/my-model.gguf" }), undefined);
 });

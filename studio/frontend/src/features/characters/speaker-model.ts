@@ -9,14 +9,33 @@ import {
 import { buildExternalModelId, isExternalModelId } from "@/features/chat/external-providers";
 import type { ExternalProviderConfig } from "@/features/chat/external-providers";
 import { compareModelDisplayName } from "@/features/chat/lib/external-model-label";
-import { withoutNamedQuant } from "@/features/hub/lib/model-identity";
-import type { CharacterModel } from "./types";
+import { publicModelId, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import type { Character, CharacterModel } from "./types";
 
 export type SpeakerModelRoute =
   | { kind: "chat" }
   | { kind: "local"; checkpoint: string; variant: string | null }
   | { kind: "external"; checkpoint: string }
   | { kind: "fallback" };
+
+// A repo id with an optional `:QUANT`, never a connection id or path: a card can carry it from any install.
+const PORTABLE_MODEL = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)(?::([\w.-]+))?$/;
+
+export function speakerModelOf(
+  character: Pick<Character, "model" | "assistant"> | undefined,
+): { model: CharacterModel; preferred: boolean } | null {
+  if (character?.model?.id) return { model: character.model, preferred: false };
+  const portable = PORTABLE_MODEL.exec(character?.assistant?.preferredModel?.trim() ?? "");
+  if (!portable) return null;
+  return { model: portable[2] ? { id: portable[1], variant: portable[2] } : { id: portable[1] }, preferred: true };
+}
+
+export function preferredModelOf(model: CharacterModel | null): string | undefined {
+  if (!model?.id || isExternalModelId(model.id)) return undefined;
+  const repo = publicModelId(model.id);
+  if (!PORTABLE_MODEL.test(repo) || repo.includes(":")) return undefined;
+  return model.variant ? `${repo}:${model.variant}` : repo;
+}
 
 /** Never loads: an unloaded model or an off connection falls back to the chat's model. */
 export function routeSpeakerModel(
