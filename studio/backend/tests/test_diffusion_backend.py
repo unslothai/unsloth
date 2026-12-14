@@ -8911,6 +8911,52 @@ def test_download_plan_decides_the_widening_from_the_base_listing(monkeypatch):
     assert "transformer/diffusion_pytorch_model-00001-of-00003.safetensors" in base["files"]
 
 
+def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, monkeypatch):
+    from core.inference import diffusion_lora as dl
+    from models.inference import LoraSpec
+
+    repo = "org/style"
+    local = tmp_path / "local.safetensors"
+    local.write_bytes(b"local")
+    catalog = {
+        "style": dl.LoraCatalogEntry(
+            "style", "Style", "hub", "safetensors", repo_id = repo, weight_name = "style.safetensors"
+        ),
+        "local": dl.LoraCatalogEntry(
+            "local", "Local", "local", "safetensors", local_path = str(local)
+        ),
+    }
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: catalog)
+    monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
+    monkeypatch.setattr(dl, "hf_hub_download_with_xet_fallback", lambda *a, **kw: pytest.fail("download during preview"))
+    monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "bare.safetensors")
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
+    _fake_hf_api(monkeypatch, {"unsloth/some-pipeline": _FLUX_BASE_SIBLINGS})
+    backend = DiffusionBackend()
+    cached = set()
+    monkeypatch.setattr(
+        backend, "_hub_file_is_cached", lambda rid, name, *a, **kw: rid != repo or name in cached
+    )
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
+    specs = [
+        LoraSpec(id = "style"), (repo + ":sub/other.safetensors", 0.5),
+        (repo, 0.7), (repo + ":style.safetensors", 0.2), ("local", 1),
+        LoraSpec(id = "disabled", weight = 0),
+    ]
+    kwargs = dict(model_kind = "pipeline", allow_device_probe = False)
+    base = "unsloth/some-pipeline"
+    before = backend.download_plan(base, **kwargs)
+    plan = backend.download_plan(base, loras = specs, **kwargs)
+    adapters = [entry for entry in plan["entries"] if entry["repo_id"] == repo]
+    assert len(adapters) == 1
+    assert set(adapters[0]["files"]) == {"style.safetensors", "sub/other.safetensors", "bare.safetensors"}
+    assert not adapters[0]["checkpoint"]
+    assert adapters[0]["bytes"] == 369
+    assert plan["required_bytes"] == before["required_bytes"] + 369
+    cached.update(adapters[0]["files"])
+    assert backend.download_plan(base, loras = specs, **kwargs)["entries"] == before["entries"]
+
+
 def test_download_plan_pipeline_kind_is_one_entry(monkeypatch):
     _fake_hf_api(monkeypatch, {"unsloth/some-pipeline": _FLUX_BASE_SIBLINGS})
 

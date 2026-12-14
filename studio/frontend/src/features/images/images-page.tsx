@@ -4280,9 +4280,8 @@ export function ImagesPage({
       reload = false,
     ): Promise<boolean> => {
       if (reload && pinned) {
-        // Recall and LoRA reloads carry their own settings. An explicit precision can require a
-        // different file even when the engine stays the same. Keep this exact snapshot for the plan.
-        if (pinned.text_encoder_quant || pinned.transformer_quant ||
+        // Baking a LoRA can require dense weights even with both precisions on Auto.
+        if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
           status?.resolved?.transformer_quant?.source === "explicit") {
           const pending = pendingRecalledGeneration.current;
@@ -4771,6 +4770,7 @@ export function ImagesPage({
       // Only the backend knows if a retired FLUX.3 copy is complete: plan it so an incomplete one stages its base.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
+      const localPipeline = source === "local" && opts.kind === "pipeline" && !downloadOnly;
       // The retry's override rides the same snapshot, so its plan and its load both carry it.
       if (oversizedRetry) advanced = { ...advanced, allow_oversized_load: true };
       // Resolve the engine into the snapshot, so the plan and the load it fires cannot read different selects.
@@ -4778,8 +4778,8 @@ export function ImagesPage({
         advanced = { ...advanced, engine: engineFor(repoId, opts, advanced) ?? "auto" };
       }
       if (source !== "hub" && !downloadOnly) {
-        // A local denoiser can still depend on remote companions. A local pipeline is self-contained.
-        if (source !== "local" || opts.kind === "pipeline") {
+        // Even a self-contained local pipeline can have a new Hub adapter.
+        if (source !== "local" || (localPipeline && !advanced.loras?.length)) {
           return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
         }
       }
@@ -4801,7 +4801,7 @@ export function ImagesPage({
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
-            : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced),
+            : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
         );
         // A pinned snapshot needs only its companions. A retired snapshot needs every returned file.
         const entries = retiredSnapshot
@@ -4822,7 +4822,7 @@ export function ImagesPage({
             return false;
           }
           // A pinned pipeline plans by logical id but loads a local folder with its own encoder.
-          const pinnedPipeline = opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot;
+          const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
             && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";

@@ -48,6 +48,7 @@ function setup(
   const prompts: Consent[] = [];
   const loads: Settings[] = [];
   const plans: Settings[] = [];
+  const targets: string[] = [];
   const staged: ImageDownloadPlan["entries"][] = [];
   const errors: string[] = [];
   const notifications: string[] = [];
@@ -89,6 +90,7 @@ function setup(
     IMAGE_CATALOG: [],
     withSettledVramBudget: (run: () => unknown) => run(),
     requestDownloadPlan: async (_repo: string, _opts: unknown, advanced: Settings) => {
+      targets.push(_repo);
       plans.push(advanced);
       if (options.planError) throw new Error("Hub unavailable");
       if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
@@ -117,7 +119,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, prompts, staged, errors, notifications, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -263,7 +265,7 @@ test("leaving Images during an INT8 lookup prevents the late result from staging
   assert.equal(flow.pendingStagedLoad.current, null);
 });
 
-test("a remembered model or LoRA reload preserves its precision and files through consent", async () => {
+function reloadCallback() {
   const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let loader = "";
   function find(node: ts.Node) {
@@ -278,6 +280,56 @@ test("a remembered model or LoRA reload preserves its precision and files throug
   const body = ts.transpileModule("return " + loader, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
+  return body;
+}
+
+test("an Auto LoRA reload replans dense weights before a cache-only load", async () => {
+  const body = reloadCallback();
+  const advanced = { loras: [{ id: "style", weight: 0.5 }] };
+  const dense = { ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] };
+  for (const accept of [false, true]) {
+    const flow = setup({ entries: [dense] }, {
+      choose: async (request) => accept ? { ...request, upgrade: false } : null,
+    });
+    const pending = { current: { load: "next" } };
+    const load = new Function(
+      "pendingRecalledGeneration", "replanReloadRef", "status", "setExternalModelId", body,
+    )(
+      pending,
+      { current: (id: string, opts: unknown, snapshot: Settings) =>
+        flow.run(id, opts, "hub", undefined, true, undefined, true, snapshot) },
+      { resolved: { transformer_quant: { source: "auto" } } },
+      () => assert.fail("reload bypassed the download plan"),
+    );
+    assert.equal(await load("org/model", { kind: "pipeline" }, advanced, undefined, true), accept);
+    assert.deepEqual(flow.plans[0].loras, advanced.loras);
+    assert.equal(flow.prompts.length, 1);
+    assert.equal(flow.staged.length, accept ? 1 : 0);
+    assert.equal(flow.loads.length, 0);
+    if (accept) {
+      assert.equal(flow.pendingStagedLoad.current?.advanced.local_files_only, true);
+      assert.deepEqual(flow.staged[0][0].files, dense.files);
+    } else {
+      assert.equal(pending.current, null);
+    }
+  }
+});
+
+test("a local pipeline plans new adapters against the local path", async () => {
+  const adapter = { ...companion, repo_id: "org/style", files: ["style.safetensors"] };
+  const opts = { kind: "pipeline", displayRepoId: "org/model" };
+  const snapshot = { loras: [{ id: adapter.repo_id, weight: 1 }] };
+  const flow = setup({ entries: [adapter] });
+  await flow.run("/cache/model", opts, "local", undefined, true, undefined, true, snapshot);
+  assert.deepEqual(flow.targets, ["/cache/model"]);
+  assert.deepEqual(flow.plans[0].loras, snapshot.loras);
+  assert.equal(flow.prompts.length, 1);
+  assert.equal(flow.loads.length, 0);
+  assert.equal(flow.staged[0][0].repoId, "org/style");
+});
+
+test("a remembered model or LoRA reload preserves its precision and files through consent", async () => {
+  const body = reloadCallback();
   const advanced = {
     text_encoder_quant: "int8",
     loras: [{ id: "style", weight: 0.5 }],

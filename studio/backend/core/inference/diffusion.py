@@ -10468,6 +10468,16 @@ class DiffusionBackend:
             ref_size = _hub_file_size(ref.repo_id, ref.filename, hf_token)
             required_total += ref_size
             add_missing_entry(ref.repo_id, [ref.filename], {ref.filename: ref_size})
+        if _has_active_lora(load_kwargs.get("loras")):
+            from .diffusion_lora import lora_plan_files
+
+            adapters = lora_plan_files(
+                load_kwargs["loras"], family = getattr(fam, "name", None), hf_token = hf_token
+            )
+            for repo, names in adapters.items():
+                weights = {name: _hub_file_size(repo, name, hf_token) for name in names}
+                required_total += sum(weights.values())
+                add_missing_entry(repo, names, weights)
         incompatible_code: Optional[str] = None
         if incompatible is None and allow_device_probe and memory_verdict:
             incompatible = self.declared_footprint_shortfall(
