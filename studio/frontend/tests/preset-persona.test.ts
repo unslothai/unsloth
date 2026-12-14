@@ -74,5 +74,5 @@ test("preset persona snapshots across queued runs, durable recovery, and preset 
     "utf8",
   );
   assert.match(adapterSrc, /turnPersonaCustom/);
-  assert.match(adapterSrc, /queuedRunSettings\?\.activePersonaAvatarDataUrl/);
+  assert.match(adapterSrc, /runtime\.activePersonaAvatarDataUrl/);
 });

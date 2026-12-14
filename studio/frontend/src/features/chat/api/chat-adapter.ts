@@ -6527,14 +6527,8 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
-      const turnPersonaAvatar =
-        queuedRunSettings?.activePersonaAvatarDataUrl !== undefined
-          ? queuedRunSettings.activePersonaAvatarDataUrl
-          : useChatRuntimeStore.getState().activePersonaAvatarDataUrl;
-      const turnPersonaName =
-        queuedRunSettings?.activePersonaDisplayName !== undefined
-          ? queuedRunSettings.activePersonaDisplayName
-          : useChatRuntimeStore.getState().activePersonaDisplayName;
+      const turnPersonaAvatar = runtime.activePersonaAvatarDataUrl;
+      const turnPersonaName = runtime.activePersonaDisplayName;
       const turnPersonaCustom = () => ({
         ...(turnPersonaAvatar ? { personaAvatarDataUrl: turnPersonaAvatar } : {}),
         ...(turnPersonaName.trim()
