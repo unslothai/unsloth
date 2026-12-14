@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4.6 dev: family resolution, the generate kwargs (reference_images per prompt, output at the first
-reference's size), the vendor fp8 and NF4 key conversions, and the vendored diffusers pipeline on a tiny random config.
-CPU only."""
-
 from __future__ import annotations
 
 import json
@@ -17,9 +13,6 @@ from core.inference import diffusion_families as fams
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_diffusion_backend import _FakePipe, _FakeImage, _write_pipeline, fake_runtime  # noqa: E402,F401
-
-
-# ---------------------------------------------------------------- family table
 
 
 @pytest.mark.parametrize(
@@ -62,14 +55,11 @@ def test_ideogram46_family_entry():
     assert fam.condition_pixel_weight == 0.25
     assert fam.max_condition_images == 20
     assert fam.pipeline_only and not fam.gguf_loadable and not fam.single_file_loadable
-    # Negative prompt read only above guidance 1 (the frontend hides it at the default 1).
     assert fam.uses_negative_prompt and fam.cfg_kwarg == "guidance_scale"
-    # Aliases kept apart: no Ideogram 4 spelling reaches 4.6 and vice versa.
     i4 = fams.detect_family("ideogram-ai/ideogram-4-fp8")
     assert not set(fam.aliases) & set(i4.aliases)
     assert fams.detect_family("x", override = "ideogram").name == "ideogram-4"
     assert fams.detect_family("x", override = "ideogram-4.6").name == "ideogram-4.6"
-    # In-tree (vendored) pipeline, no unreleased diffusers floor, no unsloth mirror (none exists on the Hub).
     assert fams.in_tree_pipeline("Ideogram46Pipeline")
     assert "Ideogram46Pipeline" not in fams._PIPELINE_MIN_DIFFUSERS
     for repo in ("ideogram-ai/Ideogram-4.6-dev", "ideogram-ai/Ideogram-4.6-dev-fp8"):
@@ -98,12 +88,7 @@ def test_ideogram46_bf16_sizes_and_fp8_download_factor():
     assert _BASE_RESIDENT_FACTORS["ideogram-ai/ideogram-4.6-dev-fp8"] == (0.5, 0.54)
 
 
-# ---------------------------------------------------------------- generate kwargs
-
-
 class _Ideogram46FakePipe(_FakePipe):
-    """The real ``Ideogram46Pipeline.__call__`` parameter names, so generate()'s signature gates see them."""
-
     def __call__(
         self,
         *,
@@ -173,7 +158,6 @@ def ideogram46_backend(fake_runtime, tmp_path, monkeypatch):
         return pipe
 
     monkeypatch.setattr(dmod, "load_ideogram46_pipeline", _load)
-    # The fake runtime has no torch: resolve the 4.6 class names to inert stand-ins instead of the vendored source.
     from core.inference import diffusion_ideogram4_6 as m
     from test_diffusion_backend import _FakePipeline, _FakeTransformer
 
@@ -203,7 +187,6 @@ def test_t2i_passes_size_and_no_references(ideogram46_backend):
     assert call["reference_images"] is None
     assert (call["width"], call["height"]) == (1024, 768)
     assert call["num_inference_steps"] == 12 and call["guidance_scale"] == 1.0
-    # No negative prompt at the default guidance 1 (one DiT pass per step).
     assert call["negative_prompt"] == ""
 
 
@@ -224,7 +207,6 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
     refs = call["reference_images"]
     assert isinstance(refs, list) and len(refs) == 1 and len(refs[0]) == 1
     assert refs[0][0].size == (1000, 750)
-    # No size: the pipeline renders 992 x 736 on its grid and returns 1000 x 750 (and snapback can apply).
     assert call["width"] is None and call["height"] is None
     assert call["snapback"] is snapback_available()
     # An explicit size equal to that grid size is still an explicit size ("Match Image 1" sends none).
@@ -246,7 +228,6 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
         init_image = _png_b64(1040, 1040),
     )
     assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (1024, 1024)
-    # Any other size is rendered as asked.
     backend.generate(
         prompt = "make the sky green",
         width = 1024,
@@ -316,8 +297,6 @@ def test_reference_budget_helpers():
     }
 
 
-# ---------------------------------------------------------------- checkpoint conversions
-
 torch = pytest.importorskip("torch")
 
 _TINY = dict(
@@ -348,7 +327,6 @@ def _quant_fp8(w):
 
 
 def _vendor_layout(state: dict, hidden: int, quant) -> dict:
-    """A diffusers-layout state dict rewritten into the vendor checkpoint layout (fused qkv, ``attention.o``)."""
     out = {}
     for key, value in state.items():
         if ".attention.to_k." in key or ".attention.to_v." in key:
@@ -407,8 +385,7 @@ def test_fp8_checkpoint_converts_onto_the_46_transformer(tmp_path):
 
 
 def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
-    """The fp8 path casts the module to the compute dtype; RoPE ``inv_freq`` (fp32, non persistent) must survive it,
-    since image positions sit past 65536 where a bf16 table is far off."""
+    """fp8 casts to compute dtype; RoPE ``inv_freq`` must stay fp32 (image positions pass 65536, bf16 is far off)."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_ideogram4_6 as m
@@ -442,8 +419,6 @@ def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
 
 
 def _nf4_quantize(w: "torch.Tensor", blocksize: int = 64):
-    """Plain (not double-quantised) bitsandbytes NF4: per-block absmax, nearest code, two codes per byte (high nibble
-    first), row-major. Pure torch, so the split is checked without bitsandbytes."""
     code = torch.tensor(
         [
             -1.0,
@@ -539,9 +514,6 @@ def test_nf4_split_refuses_rows_that_are_not_whole_blocks():
         m.split_nf4_rows(packed, absmax, (6, 96), 64, (2, 2, 2))
 
 
-# ---------------------------------------------------------------- vendored pipeline, tiny random config
-
-
 def _tiny_pipeline(pmod, tmod):
     import diffusers
     from transformers import Qwen3VLConfig, Qwen3VLModel
@@ -585,7 +557,6 @@ def _tiny_pipeline(pmod, tmod):
 
 
 def _qwen_tokenizer():
-    """A tiny word-level tokenizer with the Qwen chat specials (no download): the pipeline only tokenizes."""
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
@@ -637,7 +608,6 @@ def test_vendored_pipeline_runs_t2i_and_edits_at_the_first_reference_size():
         generator = torch.Generator().manual_seed(0),
     ).images[0]
     assert out3.size == (300, 260)
-    # Deterministic for a seed.
     again = pipe(
         "make it green",
         reference_images = [[ref_a]],
@@ -728,8 +698,7 @@ def test_vendored_classes_are_used_only_without_the_diffusers_ones(monkeypatch):
 
 
 def test_46_quant_keeps_the_conditioning_projections_dense():
-    """L4, 8 prompts, seed 1000, int8 against bf16: keeping the conditioning / embedding / final projections dense
-    took the median LPIPS 0.032 -> 0.018 and the chalkboard lettering prompt 0.057 -> 0.019 for ~1% of the int8 speed."""
+    """Dense conditioning/embedding/final projections: median LPIPS vs bf16 0.032 -> 0.018 (L4), ~1% int8 speed."""
     from core.inference import diffusion_transformer_quant as tq
 
     keep = (
@@ -744,7 +713,6 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
         tokens = tq.exclude_tokens_for_scheme(scheme, "ideogram-4.6")
         assert set(keep) <= set(tokens), scheme
         assert not set(keep) & set(tq.exclude_tokens_for_scheme(scheme, "ideogram-4")), scheme
-    # the per-block attention / MLP Linears stay quantizable
     tokens = tq.exclude_tokens_for_scheme("int8", "ideogram-4.6")
     for name in (
         "layers.5.attention.to_q",
@@ -755,8 +723,7 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
 
 
 def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
-    """The 4.6 fp8 repo's text encoder is byte-identical to Ideogram 4 fp8's (all 1117 tensors, compared on Colab
-    2026-12-14), so its fp8 / int8 ConvRot pre-cast encoders are Ideogram 4's hosted files."""
+    """4.6 fp8 encoder is byte-identical to Ideogram 4 fp8's (1117 tensors, 2026-12-14); reuse its hosted files."""
     import types
 
     from core.inference import diffusion_te_prequant as tpq
@@ -771,7 +738,6 @@ def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
             fam, "ideogram-ai/Ideogram-4.6-dev-fp8", te_quant_mode = scheme, target = cuda
         )["text_encoder"]
         assert (src.kind, src.location) == ("repo", "unsloth/ideogram-4-FP8"), scheme
-        # exactly the files an Ideogram 4 fp8 load resolves for the same request
         want = tpq.te_prequant_sources_for_base(
             fam4, "ideogram-ai/ideogram-4-fp8", te_quant_mode = scheme, target = cuda
         )["text_encoder"]
@@ -781,16 +747,13 @@ def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
         "text_encoder",
         include_pending = True,
     ) == ("unsloth/ideogram-4-FP8", "ideogram-4-text_encoder-INT8-ConvRot.safetensors")
-    # the nf4 repo's encoder is bitsandbytes NF4: no pre-cast file (the bf16 repo's is Qwen-Image-2.1's, tested below)
     assert not tpq.te_prequant_sources_for_base(
         fam, "ideogram-ai/Ideogram-4.6-dev-nf4", te_quant_mode = "fp8", target = cuda
     )
 
 
 def test_46_bf16_repo_reuses_the_hosted_qwen_image_2_1_encoder():
-    """The 4.6 bf16 encoder is Qwen-Image-2.1's, byte for byte (749 tensors; Qwen-Image-2.1 adds lm_head, which the
-    hosted files drop). A text-encoder fp8 / int8 request on it resolves the hosted Qwen-Image-2.1 files; the nf4 repo
-    gets none."""
+    """4.6 bf16 encoder matches the hosted Qwen-Image-2.1 files byte for byte (749 tensors, sans lm_head)."""
     import types
 
     from core.inference import diffusion_te_prequant as tpq
@@ -821,9 +784,7 @@ def test_46_bf16_repo_reuses_the_hosted_qwen_image_2_1_encoder():
 
 
 def test_46_unwraps_a_conditional_generation_encoder():
-    """The hosted Qwen-Image-2.1 files build Qwen3VLForConditionalGeneration; the 4.6 pipeline runs Qwen3VLModel, which
-    is that class's ``.model``. Studio's tags move to the inner module; a full reload unwraps again; the weight-file
-    tag (keyed on the outer names) is dropped so a release snapshots instead."""
+    """Unwrap to ``.model`` (Qwen3VLModel), moving tags inside; the weight-file tag is dropped so release snapshots."""
     from core.inference import diffusion_ideogram4_6 as m
     from core.inference.diffusion_te_preload import RELOAD_ATTR
     from core.inference.diffusion_te_release import WEIGHT_FILES_ATTR
