@@ -2623,6 +2623,7 @@ export function SharedComposer({
     deepResearch: null,
     // A compare pane is one model per side, never a character chat.
     characters: null,
+    assistants: null,
     // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
     browserUse: <BrowserAgentMenuItem />,

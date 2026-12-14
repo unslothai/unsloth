@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { getInferenceStatus } from "@/features/chat/api/chat-api";
+import { chatModelIsResident, type LoadedChatModelSlot } from "@/features/chat/components/chat-model-notice-switch";
+import { isExternalModelId } from "@/features/chat/external-providers";
+import { reasoningCapsFromLoad, resolveInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
+import { isSpeechOnlyStatus } from "@/features/chat/lib/speech-only-status";
+import { resolvePreserveThinkingOnLoad, type useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { type InferenceStatusResponse, isMultimodalResponse } from "@/features/chat/types/api";
+import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
+import { mergeQueuedModelCapabilities } from "@/features/chat/utils/queued-model-capabilities";
+import { servedCheckpoint } from "@/features/hub/lib/model-identity";
+import { loadedContextFields } from "@/features/model-picker/model-config/per-model-config";
+import { getLocale, translate } from "@/i18n";
+import { toast } from "@/lib/toast";
+import type { CharacterTurn } from "./chat-runtime";
+import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
+import type { CharacterReplyMeta } from "./types";
+
+type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
+
+export type SpeakerModelRun = {
+  runtime: ChatRuntime;
+  meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+  chatModel?: { checkpoint: string; variant: string | null };
+  /** The slot name the status check confirmed; the store's copy can be stale. */
+  served?: string;
+};
+
+/** Read fresh: the store's copy only updates while a chat page polls. */
+export async function fetchServingModels(signal?: AbortSignal): Promise<LoadedChatModelSlot[]> {
+  const status = await getInferenceStatus(signal);
+  const ids = status.serving ?? [];
+  return ids.map((id, index) => ({
+    id,
+    checkpoint: status.serving_checkpoints?.[index] || id,
+    quant: status.serving_quants?.[index] ?? null,
+  }));
+}
+
+export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, status: InferenceStatusResponse): ChatRuntime {
+  const context = loadedContextFields(status);
+  return {
+    ...runtime,
+    params: { ...runtime.params, checkpoint },
+    activeGgufVariant: status.gguf_variant ?? null,
+    activeNativePathToken: null,
+    supportsTools: status.supports_tools ?? false,
+    supportsReasoning: status.supports_reasoning ?? false,
+    reasoningAlwaysOn: status.reasoning_always_on ?? false,
+    ...reasoningCapsFromLoad(status),
+    supportsPreserveThinking: status.supports_preserve_thinking ?? false,
+    preserveThinking: resolvePreserveThinkingOnLoad(status),
+    loadedContextLength: context.loadedContextLength,
+    loadedIsGguf: context.loadedIsGguf,
+    loadedIsMlx: context.loadedIsMlx,
+    loadedIsMultimodal: isMultimodalResponse(status),
+    loadedVisionDisabledByUser: status.vision_disabled_by_user ?? false,
+    mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
+    models: mergeQueuedModelCapabilities(runtime.models, checkpoint, {
+      isVision: status.is_vision ?? false,
+      isGguf: status.is_gguf ?? false,
+      isMlx: status.is_mlx ?? false,
+      isAudio: status.is_audio ?? false,
+      audioType: status.audio_type ?? null,
+      hasAudioInput: status.has_audio_input ?? false,
+      hasVideoInput: status.has_video_input ?? false,
+      speaks: status.speaks ?? false,
+    }),
+  };
+}
+
+function servesModel(status: InferenceStatusResponse, checkpoint: string, variant: string | null): boolean {
+  const served = resolveInferenceCheckpointId(status);
+  return (
+    Boolean(served) &&
+    !isSpeechOnlyStatus(status) &&
+    !status.is_diffusion &&
+    chatModelIsResident({ modelId: checkpoint, ggufVariant: variant }, served!, status.gguf_variant ?? null)
+  );
+}
+
+const noticed = new Set<string>();
+
+function noticeFallback(turn: CharacterTurn, name: string, model: string): void {
+  const key = `${turn.scene.threadId}\u0000${turn.speaker.speakerId}\u0000${model}`;
+  if (noticed.has(key)) return;
+  noticed.add(key);
+  const locale = getLocale();
+  toast.info(translate("characters.speakerModel.fallbackTitle", { name }, locale), {
+    description: translate("characters.speakerModel.fallbackBody", { model }, locale),
+  });
+}
+
+export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
+  if (!turn.cast.some((character) => speakerModelOf(character))) return { runtime };
+  const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
+  const chosen = speakerModelOf(speaker);
+  const own = chosen?.model ?? null;
+  // A preferred model is only a hint the composer already suggests, so a miss stays quiet.
+  const quiet = !turn.cast.some((character) => speakerModelOf(character)?.preferred === false);
+  const names = new Map(runtime.models.map((model) => [model.id, model.name]));
+  const chatCheckpoint = runtime.params.checkpoint;
+  const chatVariant = isExternalModelId(chatCheckpoint) ? null : (runtime.activeGgufVariant ?? null);
+  const chatLabel = speakerModelLabel({ id: chatCheckpoint, ...(chatVariant ? { variant: chatVariant } : {}) }, names);
+  const loadedModels = own && !isExternalModelId(own.id) ? await fetchServingModels(signal).catch(() => []) : runtime.loadedModels;
+  signal.throwIfAborted();
+  const route = routeSpeakerModel(own, {
+    chatCheckpoint,
+    chatVariant,
+    loadedModels,
+    externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
+  });
+  const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
+  if (route.kind === "chat") return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  if (route.kind === "external") {
+    return {
+      runtime: { ...runtime, params: { ...runtime.params, checkpoint: route.checkpoint } },
+      meta: { model: speakerModelLabel(own, names) },
+      chatModel,
+    };
+  }
+  if (route.kind === "local") {
+    const served = servedCheckpoint(loadedModels, route.checkpoint, route.variant);
+    const status = await getInferenceStatus(signal, served).catch(() => null);
+    signal.throwIfAborted();
+    if (status && servesModel(status, route.checkpoint, route.variant)) {
+      return {
+        runtime: withSpeakerStatus(runtime, route.checkpoint, status),
+        meta: { model: speakerModelLabel(own, names) },
+        chatModel,
+        served,
+      };
+    }
+  }
+  if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
+  return { runtime, meta: { model: chatLabel, modelFallback: true } };
+}
