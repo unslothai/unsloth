@@ -2536,9 +2536,7 @@ def _render(
         and base.get("frame_rate")
         and os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") != "0"
     ):
-        # Diffusers rounds duration * 25 to zero audio tokens at >= 50 fps, breaking audio RoPE.
-        # Give it one token while retaining frame_rate / motion_speed for video coordinates.
-        # Studio muxes at the original request rate, independent of this local call dictionary.
+        # At >= 50 fps diffusers rounds audio tokens to 0, breaking audio RoPE; motion_speed keeps video timing.
         fps = float(base["frame_rate"])
         audio_rate = (
             runner.audio_sampling_rate
