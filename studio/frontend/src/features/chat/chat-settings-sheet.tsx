@@ -1551,6 +1551,12 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
+          {characterChat ? (
+            // Character replies send the character prompt instead; Deep Research still reads this one, so the editor stays one click away.
+            <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
+              {t("runSettings.systemPrompt.characterChat")}
+            </p>
+          ) : (
           <div
             className={cn(
               "panel-text-surface h-20 w-full overflow-hidden corner-squircle",
@@ -1578,6 +1584,7 @@ export function ChatSettingsPanel({
               )}
             />
           </div>
+          )}
         </CollapsibleSection>
 
         <CollapsibleSection label={t("runSettings.sections.sampling")} stateKey="Sampling" defaultOpen={true}>

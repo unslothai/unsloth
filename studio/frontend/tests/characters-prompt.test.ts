@@ -15,7 +15,7 @@ import {
 import { activateLorebook, loreBudget, parseKeyList } from "../src/features/characters/prompt/lorebook.ts";
 import { applyMacros, applyNameMacros } from "../src/features/characters/prompt/macros.ts";
 import { alternatingTurns, hiddenRoleplayTurnKind } from "../src/features/characters/meta.ts";
-import { cleanReplyText, tidyCharacterDisplay, trimIncompleteSentence } from "../src/features/characters/prompt/display.ts";
+import { cleanReplyText, clipWords, tidyCharacterDisplay, trimIncompleteSentence } from "../src/features/characters/prompt/display.ts";
 import { nextInRound, resolveSpeaker, textOf } from "../src/features/characters/prompt/round.ts";
 import { mentionedIds, planReplies, seededRandom, shortName } from "../src/features/characters/prompt/speakers.ts";
 import type { Character, ChatScene, Lorebook, LorebookEntry } from "../src/features/characters/types.ts";
@@ -804,6 +804,34 @@ test("a persona named like a character is told apart in turns and stop strings",
   assert.match(built.texts[0], /^Rin \(you\): hello Rin/);
   assert.deepEqual(built.stop, ["\nRin (you):", "\nBo:"]);
   assert.ok(built.sections.some((section) => section.label === "Rin (you)"));
+});
+
+test("each system section names where it is set, so View prompt can point to its editor", () => {
+  const rin = character({
+    id: "r", name: "Rin", description: "A guide.", scenario: "Tokyo.", mesExample: "<START>\n{{char}}: Hi.",
+    systemPrompt: "{{original}} Keep it short.",
+    characterBook: book([entry({ constant: true, content: "Lore line." })]),
+  });
+  const sources = (scene: { scenario?: string }, cast = [rin]) =>
+    buildCharacterPrompt({
+      cast, speakerId: "r", persona: { name: "Sam", description: "A visitor." }, scene, history: [], now: NOW,
+    }).sections.map((section) => `${section.label}:${section.source}`);
+  assert.deepEqual(sources({}), [
+    "Instructions:cardInstructions", "Lore:lorebook", "Rin:card", "Sam (you):persona", "Scenario:cardScenario",
+    "Example dialogue:examples",
+  ]);
+  assert.ok(sources({ scenario: "A rainy night." }).includes("Scenario:chatScenario"));
+  // A group ignores card instructions, so its frame is the built-in one; an assistant member keeps its own field name.
+  const group = sources({}, [rin, character({ id: "b", name: "Bo", description: "Helps.", assistant: true })]);
+  assert.equal(group[0], "Instructions:builtIn");
+  assert.ok(group.includes("Rin:card") && group.includes("Bo:assistantCard"));
+});
+
+test("a clipped scenario preview ends at a word, and never inside an emoji", () => {
+  assert.equal(clipWords("Tokyo in spring.", 40), "Tokyo in spring.");
+  assert.equal(clipWords("Tokyo, spring of 2200. A guide waits at the gate.", 30), "Tokyo, spring of 2200. A guide…");
+  assert.equal(clipWords("🌧️".repeat(12), 5), `${"🌧️".repeat(5)}…`);
+  assert.equal(clipWords("👨‍👩‍👧".repeat(4), 2), "👨‍👩‍👧👨‍👩‍👧…");
 });
 
 test("speaker prefixes: short names, headings, and a quote that belongs to the line", () => {
