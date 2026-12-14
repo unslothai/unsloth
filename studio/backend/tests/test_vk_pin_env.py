@@ -204,7 +204,6 @@ def test_hc_up_pre_added_on_plain_and_mtp2_when_backend_carries_it(select, tmp_p
     assert select() == {**FUSIONS, PENDING: "1", HC_UP_PRE: "1"}
     assert select(cmd = CMD) == {**FUSIONS, HC_UP_PRE: "1"}
     assert select(cmd = CMD + ["--spec-type", "none"]) == {**FUSIONS, HC_UP_PRE: "1"}
-    # Composes with conv replay on builds carrying both.
     (tmp_path / "libggml-vulkan.so").write_bytes(
         b"\0".join(k.encode() for k in (*FUSIONS, PENDING, CONV_REPLAY, HC_UP_PRE)) + b"\0"
     )
