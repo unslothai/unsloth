@@ -723,6 +723,15 @@ def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
     assert store.last_delivered_message(job["id"]) == "price above 100"
 
 
+def test_a_job_that_would_never_run_is_refused(monkeypatch):
+    """In 20 minutes from 00:50 UTC on the night Berlin falls back lands in the repeated hour; the
+    stored wall time reads as its first occurrence, already past, so it must not be confirmed."""
+    monkeypatch.setattr(store, "now_ms", lambda: 1792889400000)  # 2026-10-25 00:50 UTC
+    with pytest.raises(jobs.JobError, match = "no run in the future"):
+        jobs.create("tea", "in 20m", "Remind me about the tea.", "always", "Europe/Berlin")
+    assert store.get_job("tea") is None
+
+
 def test_a_lightly_reworded_long_finding_is_a_repeat():
     """Long messages were never repeats: character matching with autojunk drops every common
     letter past 200 characters. Words are compared instead."""

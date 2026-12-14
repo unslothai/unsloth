@@ -190,8 +190,12 @@ async def test_reply_is_delivered_and_saved(claw):
     from storage import studio_db
 
     thread = store.get_state(claw_service.THREAD_STATE_KEY)
-    roles = [m["role"] for m in studio_db.list_chat_messages(thread)]
-    assert roles == ["user", "assistant"]
+    saved = studio_db.list_chat_messages(thread)
+    assert [m["role"] for m in saved] == ["user", "assistant"]
+    # Studio's file history keys the turn by both ids, so Rewind can restore what tools changed.
+    assert (
+        call["extra"]["thread_id"] == thread and call["extra"]["user_message_id"] == saved[0]["id"]
+    )
 
 
 @pytest.mark.asyncio

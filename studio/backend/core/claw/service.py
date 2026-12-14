@@ -1206,6 +1206,8 @@ class ClawService:
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,
+                # With thread_id it keys Studio's file history, so Rewind restores what tools changed.
+                "user_message_id": queued[-1]["id"],
                 "session_id": workspace.session_id(),
                 # Compacted as Chat does with auto-compaction on: the server's policy, at the limit.
                 "context_overflow": "truncate_oldest",

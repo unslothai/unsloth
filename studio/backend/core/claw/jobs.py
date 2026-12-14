@@ -196,6 +196,13 @@ def _next_run(
     return next_run_ms(schedule, tz, store.now_ms(), anchor)
 
 
+def _first_run(schedule: dict, tz: str) -> int:
+    first = _next_run(schedule, tz)
+    if first is None:
+        raise JobError("That schedule has no run in the future. Pick a later time.")
+    return first
+
+
 def create(
     name: Any,
     schedule_text: Any,
@@ -220,7 +227,7 @@ def create(
     if len([j for j in store.list_jobs() if j["kind"] == "job"]) >= MAX_JOBS:
         raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
     schedule = _schedule(schedule_text, tz)
-    next_run = _next_run(schedule, tz)
+    next_run = _first_run(schedule, tz)
     workspace.write_job_goal(slug, goal_text, focus)
     title = goal_text.splitlines()[0][:80]
     return store.create_job(
@@ -278,7 +285,7 @@ def manage(
             schedule = _pick(args, "schedule")
             if schedule is not None:
                 fields["schedule"] = _schedule(schedule, job["timezone"])
-                fields["nextRunAt"] = _next_run(fields["schedule"], job["timezone"])
+                fields["nextRunAt"] = _first_run(fields["schedule"], job["timezone"])
                 fields["anchorAt"] = fields["nextRunAt"]
             goal = _pick(args, "goal")
             focus = _pick(args, "focus")
