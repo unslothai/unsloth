@@ -543,3 +543,63 @@ def test_finishing_enforces_the_kept_bytes_budget_without_more_traffic(monkeypat
 
     # No reserve or resume after either finished: the second's own finish evicted the older reply.
     assert asyncio.run(run()) == [False, True]
+
+
+def test_a_stop_at_a_yield_reaches_the_generators_cancellation_handler():
+    async def run():
+        log = []
+
+        async def body():
+            try:
+                yield "data: a\n\n"
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # Where a local stream finishes its API monitor row.
+                log.append("cancel handler")
+                raise
+
+        sid = _id("u")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(body()))
+        stream = resumable_streams._STREAMS[sid]
+        while not stream.data:
+            await asyncio.sleep(0)
+        # The producer is in its post-append yield and the generator is suspended at its yield.
+        resumable_streams.cancel(sid, OWNER)
+        await asyncio.wait([stream.task])
+        return log
+
+    assert asyncio.run(run()) == ["cancel handler"]
+
+
+def test_a_stopped_producer_does_not_keep_its_generators_locals_alive():
+    import gc
+    import weakref
+
+    class Request:
+        pass
+
+    async def run():
+        async def body():
+            request = Request()
+            ref.append(weakref.ref(request))
+            yield "data: a\n\n"
+            await asyncio.Event().wait()
+
+        ref = []
+        sid = _id("v")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(body()))
+        stream = resumable_streams._STREAMS[sid]
+        while not stream.data:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        resumable_streams.cancel(sid, OWNER)
+        # wait() does not read the outcome, as nothing in Studio does for a kept stream.
+        await asyncio.wait([stream.task])
+        await asyncio.sleep(0)
+        gc.collect()
+        return ref[0], sid in resumable_streams._STREAMS
+
+    ref, kept = asyncio.run(run())
+    assert kept and ref() is None

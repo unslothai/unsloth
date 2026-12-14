@@ -169,6 +169,14 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
     except Exception:
         logger.exception("Resumable chat stream failed")
     finally:
+        # A Stop that landed while the generator sat at a yield is delivered as the cancellation it
+        # is: its CancelledError handler (e.g. finishing the API monitor row) never sees aclose().
+        athrow = getattr(body, "athrow", None)
+        if interrupted and athrow is not None:
+            try:
+                await athrow(asyncio.CancelledError())
+            except (asyncio.CancelledError, Exception):
+                pass
         # Closing the generator runs its cleanup, which is what stops the generation.
         aclose = getattr(body, "aclose", None)
         if aclose is not None:
@@ -193,6 +201,15 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
                 llama_keepwarm.mark_response_failed(scope)
             activity.finish()
         stream.finish()
+
+
+def _drain(task: asyncio.Task) -> None:
+    """Consume a finished producer's outcome: a kept cancelled task otherwise holds the traceback,
+    and with it the request and media the generator had in scope, for as long as the reply is kept."""
+    try:
+        task.result()
+    except (asyncio.CancelledError, Exception):
+        pass
 
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
@@ -239,6 +256,7 @@ def wrap(
     stream.task = asyncio.create_task(
         _pump(stream, response.body_iterator, cleanup, activity, scope)
     )
+    stream.task.add_done_callback(_drain)
     response.body_iterator = _follow(stream, 0)
     return response
 
