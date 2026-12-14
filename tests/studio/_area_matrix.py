@@ -842,19 +842,30 @@ TRIGGERS = """() => {
   }
   return out;
 }"""
+# Returns the distance the steps actually moved (px, the jump back excluded), null without a scroller.
 SCROLL = """async ([where, frames, step]) => {
   let el = null;
   if (where === 'thread') el = document.querySelector('.aui-thread-viewport');
   else { const dlg = document.querySelector('[role="dialog"]'); let room = 0;
     for (const e of dlg ? dlg.querySelectorAll('*') : []) { const r = e.scrollHeight - e.clientHeight;
       if (r > room && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) { el = e; room = r; } } }
-  if (!el) return false;
+  if (!el) return null;
   const sign = where === 'thread' ? -1 : 1;
+  // With Reduce motion off the thread viewport is scroll-smooth, and a smooth write reads back unmoved.
+  const behavior = el.style.scrollBehavior; el.style.scrollBehavior = 'auto';
   if (where !== 'thread') el.scrollTop = 0;
-  for (let i = 0; i < frames; i++) { el.scrollTop += sign * step; await new Promise((r) => requestAnimationFrame(r)); }
+  let moved = 0;
+  for (let i = 0; i < frames; i++) {
+    const before = el.scrollTop; el.scrollTop += sign * step; moved += Math.abs(el.scrollTop - before);
+    await new Promise((r) => requestAnimationFrame(r));
+  }
   if (where === 'thread') el.scrollTop = el.scrollHeight;
-  return true;
+  el.style.scrollBehavior = behavior;
+  return Math.round(moved);
 }"""
+# The thread scroll: SCROLL_FRAMES steps of SCROLL_STEP_PX up from the bottom, then back.
+SCROLL_FRAMES, SCROLL_STEP_PX = 20, 60
+SCROLL_PX = SCROLL_FRAMES * SCROLL_STEP_PX
 # Every tab the Settings dialog renders, in order, then back to the first: a new tab is measured
 # without a list to update. Panels are lazy and behind useDeferredValue + Suspense, so after each
 # click this waits until the resolved panel itself has committed (a hidden data-settings-panel-ready
@@ -1028,6 +1039,9 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
 class Page:
     """One app page at one chat length and one appearance mode."""
 
+    full_scroll = True  # act(("scroll", "thread")) fails unless the thread moved SCROLL_PX
+    scrolled = None  # px the last scroll action moved
+
     def __init__(self, browser, base: str, turns: int, mode: dict, settings_tabs: list[str]):
         self.browser, self.turns, self.mode, self.tabs = browser, turns, mode, settings_tabs
         self.api = Api(turns)
@@ -1146,7 +1160,17 @@ class Page:
             page.keyboard.insert_text(arg)
             return True
         if kind == "scroll":
-            return bool(page.evaluate(SCROLL, [arg, 20, 60 if arg == "thread" else 40]))
+            thread = arg == "thread"
+            moved = page.evaluate(SCROLL, [arg, SCROLL_FRAMES, SCROLL_STEP_PX if thread else 40])
+            self.scrolled = moved
+            if moved is None:
+                return False
+            # A thread too short for the whole distance times idle frames, not scrolling: never a
+            # reading (the WebKit leg compares the distances of its two arms instead).
+            if thread and self.full_scroll and moved < SCROLL_PX - 1:
+                self.last_error = f"scrolled only {moved} of {SCROLL_PX} px"
+                return False
+            return True
         if kind == "tabs":
             got = page.evaluate(TABS, TAB_READY_MS)
             expected = len(settings_tabs())
