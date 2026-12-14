@@ -525,44 +525,36 @@ def load_ideogram46_pipeline(
     return pipe
 
 
-_PACKED_SCOPES_MAX = 256
-
-
 def track_packed_scopes(pipe: Any) -> None:
-    """Record, per packed sequence length, the canvas (output grid + reference sizes) ``encode_prompt`` built it for.
+    """Label each render's denoiser calls with its canvas (requested size + reference image sizes).
 
     The transformer's ``hidden_states`` is [conditioning][image] (cond_len + grid_h * grid_w), so its length alone
-    follows the prompt; CUDA graphs seal a new prompt length per canvas (diffusion_cuda_graph._image_scope)."""
-    from .diffusion_cuda_graph import PACKED_SCOPE_ATTR
+    follows the prompt; CUDA graphs seal a new prompt length per canvas (diffusion_cuda_graph._image_scope). The label
+    comes from ``check_inputs``, which every call runs first; ``encode_prompt`` is skipped on a prompt cache hit."""
+    from .diffusion_cuda_graph import PACKED_CANVAS_ATTR
 
     transformer = getattr(pipe, "transformer", None)
-    original = getattr(pipe, "encode_prompt", None)
+    original = getattr(pipe, "check_inputs", None)
     if (
         transformer is None
         or original is None
-        or getattr(original, "_unsloth_packed_scopes", False)
+        or getattr(original, "_unsloth_packed_canvas", False)
     ):
         return
-    table: dict[int, tuple] = {}
-    object.__setattr__(transformer, PACKED_SCOPE_ATTR, table)
 
     @functools.wraps(original)
-    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
-        out = original(*args, **kwargs)
+    def check_inputs(*args: Any, **kwargs: Any) -> Any:
+        label = None
         try:
-            grid_h, grid_w = int(kwargs["grid_h"]), int(kwargs["grid_w"])
             refs = tuple(
                 tuple(tuple(getattr(image, "size", ())) for image in sample)
                 for sample in (kwargs.get("reference_images") or ())
             )
-            length = int(out[-1]) + grid_h * grid_w
-            table.pop(length, None)
-            while len(table) >= _PACKED_SCOPES_MAX:
-                table.pop(next(iter(table)))
-            table[length] = (grid_h, grid_w, refs)
-        except Exception:  # noqa: BLE001 - an unlabelled length keys on its full shape, as before
+            label = (kwargs.get("height"), kwargs.get("width"), refs)
+        except Exception:  # noqa: BLE001 - an unlabelled call keys on its full shape, as before
             pass
-        return out
+        object.__setattr__(transformer, PACKED_CANVAS_ATTR, label)
+        return original(*args, **kwargs)
 
-    encode_prompt._unsloth_packed_scopes = True
-    pipe.encode_prompt = encode_prompt
+    check_inputs._unsloth_packed_canvas = True
+    pipe.check_inputs = check_inputs

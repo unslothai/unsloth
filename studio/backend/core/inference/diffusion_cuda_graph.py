@@ -223,17 +223,14 @@ def _length_varies(module: Any) -> bool:
 _REFERENCE_KWARGS = ("image_cond_hidden_states", "image_cond_ids")
 
 
-# A denoiser whose ``hidden_states`` packs [conditioning][image] (Ideogram 4.6) maps each packed length to the canvas
-# its pipeline encoded it for (diffusion_ideogram4_6.track_packed_scopes): the length alone also carries the prompt.
-PACKED_SCOPE_ATTR = "_unsloth_packed_scopes"
+# A denoiser whose ``hidden_states`` packs [conditioning][image] (Ideogram 4.6) carries its render's canvas label
+# (diffusion_ideogram4_6.track_packed_scopes): the packed length alone also carries the prompt.
+PACKED_CANVAS_ATTR = "_unsloth_packed_canvas"
 
 
 def _packed_scope(module: Any, first: Any) -> Optional[tuple]:
-    table = getattr(module, PACKED_SCOPE_ATTR, None) if module is not None else None
-    if not table or not _torch().is_tensor(first) or len(first.shape) < 2:
-        return None
-    label = table.get(int(first.shape[1]))
-    if label is None:
+    label = getattr(module, PACKED_CANVAS_ATTR, None) if module is not None else None
+    if label is None or not _torch().is_tensor(first) or len(first.shape) < 2:
         return None
     return (
         "packed",

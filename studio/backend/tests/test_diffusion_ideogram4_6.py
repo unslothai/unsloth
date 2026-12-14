@@ -892,39 +892,41 @@ def test_46_unwraps_a_conditional_generation_encoder():
 
 
 class _PackedPipe:
-    """encode_prompt's contract: keyword grid_h / grid_w / reference_images, cond_len last."""
+    """The pipeline's call order: check_inputs (keywords) first, then the denoiser on [conditioning][image]."""
 
     def __init__(self):
         self.transformer = torch.nn.Linear(2, 2)
+        self.checked = 0
 
-    def encode_prompt(
-        self, *, prompt, reference_images, grid_h, grid_w, max_sequence_length, device
+    def check_inputs(
+        self,
+        *,
+        prompt,
+        reference_images,
+        height,
+        width,
+        snapback,
+        callback_on_step_end_tensor_inputs,
     ):
-        return (
-            None,
-            None,
-            None,
-            None,
-            None,
-            len(prompt.split()) + 7 * sum(len(s) for s in reference_images),
+        self.checked += 1
+
+    def __call__(
+        self,
+        prompt,
+        height = 256,
+        width = 320,
+        reference_images = None,
+    ):
+        self.check_inputs(
+            prompt = prompt,
+            reference_images = reference_images,
+            height = height,
+            width = width,
+            snapback = True,
+            callback_on_step_end_tensor_inputs = None,
         )
-
-
-def _packed_call(
-    pipe,
-    prompt,
-    grid = (16, 20),
-    refs = (),
-):
-    cond_len = pipe.encode_prompt(
-        prompt = prompt,
-        reference_images = [list(refs)],
-        grid_h = grid[0],
-        grid_w = grid[1],
-        max_sequence_length = 2048,
-        device = "cpu",
-    )[-1]
-    return torch.zeros(1, cond_len + grid[0] * grid[1], 128)
+        cond_len = len(prompt.split()) + 7 * sum(len(s) for s in reference_images or ())
+        return torch.zeros(1, cond_len + (height // 16) * (width // 16), 128)
 
 
 def test_packed_image_scope_ignores_the_prompt_length_but_keeps_the_canvas():
@@ -932,35 +934,32 @@ def test_packed_image_scope_ignores_the_prompt_length_but_keeps_the_canvas():
     from core.inference import diffusion_ideogram4_6 as m
 
     pipe = _PackedPipe()
-    short, long = _packed_call(pipe, "a cat"), _packed_call(pipe, "a cat on a red mat at noon")
-    # Before tracking, the packed length carries the prompt: every prompt length is a new scope.
-    assert cg._image_scope((), {"hidden_states": short}, pipe.transformer) != cg._image_scope(
-        (), {"hidden_states": long}, pipe.transformer
-    )
-
-    m.track_packed_scopes(pipe)
-    m.track_packed_scopes(pipe)  # idempotent: one wrapper, one table
-    assert getattr(pipe.encode_prompt, "__wrapped__", None) is not None
-    assert not hasattr(pipe.encode_prompt.__wrapped__, "_unsloth_packed_scopes")
 
     def scope(hidden, module = pipe.transformer):
         return cg._image_scope((), {"hidden_states": hidden, "timestep": torch.zeros(1)}, module)
 
-    # Each denoiser call follows its own encode_prompt, as in the pipeline.
-    short = _packed_call(pipe, "a cat")
+    # Before tracking, the packed length carries the prompt: every prompt length is a new scope.
+    assert scope(pipe("a cat")) != scope(pipe("a cat on a red mat at noon"))
+
+    m.track_packed_scopes(pipe)
+    m.track_packed_scopes(pipe)  # idempotent: one wrapper
+    assert not hasattr(pipe.check_inputs.__wrapped__, "_unsloth_packed_canvas")
+    short = pipe("a cat")
     short_scope = scope(short)
-    long = _packed_call(pipe, "a cat on a red mat at noon")
+    long = pipe("a cat on a red mat at noon")
     assert short.shape[1] != long.shape[1]
-    assert scope(long) == short_scope
+    assert scope(long) == short_scope and pipe.checked == 4
     # A new canvas or new references is a new scope (it records its own graphs), even at an equal packed length.
-    assert scope(_packed_call(pipe, "a cat", grid = (20, 16))) != short_scope
-    assert scope(_packed_call(pipe, "a cat", grid = (16, 16))) != short_scope
+    assert scope(pipe("a cat", height = 320, width = 256)) != short_scope
+    assert scope(pipe("a cat", height = 256, width = 256)) != short_scope
     ref = types.SimpleNamespace(size = (64, 64))
-    assert scope(_packed_call(pipe, "a cat", refs = [ref])) != short_scope
-    short = _packed_call(pipe, "a cat")
-    # Other denoisers, and a length the pipeline never encoded, keep the full shape key.
+    assert scope(pipe("a cat", reference_images = [[ref]])) != short_scope
+    # Labelled per call, not per length: the first canvas again is the first scope again (a prompt cache hit skips
+    # encode_prompt, so a label kept per packed length went stale).
+    assert scope(pipe("a cat")) == short_scope
+    # Other denoisers keep the full shape key.
     assert scope(short, module = None) == cg._image_scope((short,), {})
-    assert scope(torch.zeros(1, 999, 128)) == cg._image_scope((torch.zeros(1, 999, 128),), {})
+    assert scope(short, module = torch.nn.Linear(2, 2)) == cg._image_scope((short,), {})
 
 
 def test_vendored_pipeline_labels_each_packed_length_with_its_canvas():

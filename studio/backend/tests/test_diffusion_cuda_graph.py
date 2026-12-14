@@ -1618,11 +1618,9 @@ def test_a_new_prompt_length_after_the_first_render_records_nothing(stub_torch, 
 @side_stream
 def test_a_packed_denoiser_seals_new_prompt_lengths_at_its_canvas(stub_torch, monkeypatch):
     """Ideogram 4.6 packs [conditioning][image] into hidden_states: its length follows the prompt, so the scope is the
-    canvas its pipeline labelled that length with (track_packed_scopes), else no new prompt length ever sealed."""
+    canvas its pipeline labelled the render with (track_packed_scopes), else no new prompt length ever sealed."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     module = _len_dit("Ideogram46Transformer2DModel")
-    table: dict = {}
-    setattr(module, cg.PACKED_SCOPE_ATTR, table)
     handle = _armed(module)
     assert handle.length_varies is True
 
@@ -1631,8 +1629,7 @@ def test_a_packed_denoiser_seals_new_prompt_lengths_at_its_canvas(stub_torch, mo
         canvas = 64,
         negative = 7,
     ):
-        table[cond_len + canvas] = ("canvas", canvas)
-        table[negative + canvas] = ("canvas", canvas)
+        setattr(module, cg.PACKED_CANVAS_ATTR, ("canvas", canvas))
         for i in range(3):
             for n in (cond_len, negative):
                 handle(_t((1, n + canvas), value = float(i)), return_dict = False)
