@@ -4,6 +4,7 @@
 import sys
 import types
 
+import pytest
 import torch
 import torch.nn.functional as F
 from transformers import MistralConfig, MistralForCausalLM
@@ -35,7 +36,10 @@ def _tiny_mistral():
 def test_mistral_inputs_embeds_matches_input_ids_across_sliding_window():
     model = _tiny_mistral()
     ids = torch.tensor(
-        [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+        [
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            [0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        ]
     )
     mask = torch.tensor([[1] * 12, [0, 0] + [1] * 10], dtype = torch.long)
     embeds = model.model.embed_tokens(ids)
@@ -43,7 +47,9 @@ def test_mistral_inputs_embeds_matches_input_ids_across_sliding_window():
     with torch.no_grad():
         ref = M.MistralForCausalLM_fast_forward(model, input_ids = ids)
         got = M.MistralForCausalLM_fast_forward(model, inputs_embeds = embeds)
-        ref_masked = M.MistralForCausalLM_fast_forward(model, input_ids = ids, attention_mask = mask)
+        ref_masked = M.MistralForCausalLM_fast_forward(
+            model, input_ids = ids, attention_mask = mask
+        )
         got_masked = M.MistralForCausalLM_fast_forward(
             model, inputs_embeds = embeds, attention_mask = mask
         )
@@ -64,6 +70,7 @@ def test_mistral_inputs_embeds_training_loss_and_grads(monkeypatch):
         shift_labels = labels[..., 1:].contiguous()
         return F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
 
+    monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")
     monkeypatch.setattr(M, "fast_cross_entropy_loss", _torch_ce)
     model = _tiny_mistral().train()
     ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
@@ -136,3 +143,52 @@ def test_mistral_inputs_embeds_xformers_mask_branch(monkeypatch):
         M.MistralForCausalLM_fast_forward(model, inputs_embeds = torch.zeros(2, 10, 32))
     assert seen == [([10, 10], 8)]
     assert isinstance(captured_masks[0], _BlockDiag)
+
+
+def test_mistral_inputs_embeds_validation_continuation_and_logits_to_keep():
+    model = _tiny_mistral()
+    ids = torch.tensor([[1, 2, 3, 4]])
+    embeds = model.model.embed_tokens(ids)
+
+    with torch.no_grad():
+        prefill = M.MistralForCausalLM_fast_forward(model, inputs_embeds = embeds, use_cache = True)
+        past = prefill.past_key_values
+
+        for kwargs in (
+            {},
+            {"past_key_values": past},
+            {"input_ids": ids[:, :1], "inputs_embeds": embeds[:, :1]},
+            {"input_ids": ids[:, :1], "inputs_embeds": embeds[:, :1], "past_key_values": past},
+        ):
+            with pytest.raises(ValueError):
+                M.MistralForCausalLM_fast_forward(model, **kwargs)
+
+        keep_ref = M.MistralForCausalLM_fast_forward(model, input_ids = ids, logits_to_keep = 1)
+        keep_got = M.MistralForCausalLM_fast_forward(
+            model, inputs_embeds = embeds, logits_to_keep = 1
+        )
+        assert keep_got.logits.shape == (1, 1, 64)
+        assert torch.allclose(keep_got.logits, keep_ref.logits, atol = 1e-6)
+
+
+def test_mistral_inputs_embeds_with_past_forwards_cached_prefill_defaults(monkeypatch):
+    seen = []
+
+    def _stub_backbone(self, **kwargs):
+        seen.append((kwargs["position_ids"], kwargs["attention_mask"], kwargs["inputs_embeds"]))
+        bsz, q_len = kwargs["inputs_embeds"].shape[:2]
+        return BaseModelOutputWithPast(last_hidden_state = torch.zeros(bsz, q_len, 32))
+
+    monkeypatch.setattr(M, "_run_backbone", _stub_backbone)
+    model = _tiny_mistral()
+    past = tuple((torch.zeros(1, 2, 4, 8), torch.zeros(1, 2, 4, 8)) for _ in range(2))
+    next_embeds = torch.zeros(1, 2, 32)
+
+    with torch.no_grad():
+        out = M.MistralForCausalLM_fast_forward(
+            model, inputs_embeds = next_embeds, past_key_values = past
+        )
+    assert out.logits.shape == (1, 2, 64)
+    assert torch.equal(seen[0][0], torch.tensor([[4, 5]]))
+    assert torch.equal(seen[0][1], torch.ones((1, 6), dtype = torch.long))
+    assert seen[0][2] is next_embeds

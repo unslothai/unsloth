@@ -214,6 +214,15 @@ def MistralForCausalLM_fast_forward(
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if input_ids is not None and inputs_embeds is not None:
+        raise ValueError(
+            "Unsloth: You cannot specify both decoder_input_ids and "
+            "decoder_inputs_embeds at the same time"
+        )
+    if input_ids is None and inputs_embeds is None:
+        raise ValueError(
+            "Unsloth: You have to specify either decoder_input_ids or decoder_inputs_embeds"
+        )
     if (
         past_key_values is not None
         and input_ids is not None
@@ -237,8 +246,8 @@ def MistralForCausalLM_fast_forward(
                 loss = None, logits = graphed[0], past_key_values = graphed[1],
                 hidden_states = [], attentions = [],
             )  # fmt: skip
-    # PrefixGrouper brings its own mask; a synthesized one would force a fallback.
     ref = input_ids if input_ids is not None else inputs_embeds
+    # PrefixGrouper brings its own mask; a synthesized one would force a fallback.
     if (
         ref is not None
         and causal_mask is None
