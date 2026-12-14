@@ -143,9 +143,7 @@ def _model(kind):
 
 
 def _stock_shard_forward(module):
-    """The stock attention forward on a shard, for negative controls. CP's hooks pass attention_mask =
-    None; transformers 5.26+ V4 then needs the mask dict its model builds, so build the shard-local one
-    (causal sliding window, compression counts 0..S_local) that a model run on the shard alone sees."""
+    """Stock forward on a shard for negative controls; CP passes no mask, so build the one a shard-alone run sees."""
     from unsloth.utils import ulysses_deepseek as ud
 
     orig = module._unsloth_cp_orig_forward

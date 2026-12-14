@@ -320,8 +320,6 @@ def _parity_worker(rank, world, case):
 
 
 def _v32_counts_indexer(model):
-    """transformers 5.26+ V3.2 indexer: cumulative valid-token count mask, -1 for unavailable picks.
-    Probed on the modeling module, since unsloth_zoo may replace the indexer forward on older releases."""
     attn = next(m for m in model.modules() if type(m).__name__ == "DeepseekV32Attention")
     return hasattr(sys.modules[type(attn).__module__], "select_indexer_tokens")
 
@@ -356,9 +354,8 @@ def _parity_body(rank, world, case, kind, cp_size, dp, group, monkey):
     tol = dict(rtol = 1e-6, atol = 1e-6)
     ref_mask = mask
     if kind == "v32" and case.get("attn") in (None, "eager") and _v32_counts_indexer(reference):
-        # transformers 5.26+ V3.2 eager: a padded query selects no key (all -1), its softmax row is NaN
-        # and the next layer's 0 * NaN spreads it into valid tokens. Under right padding the mask
-        # changes no valid token (causal) nor the loss (pad labels are -100), and Ulysses drops it too.
+        # Eager V3.2 under right padding: a padded query's NaN softmax row spreads via 0 * NaN into valid tokens.
+        # Dropping the mask changes no valid token (causal) or loss (pad labels are -100), as Ulysses does.
         ref_mask = None
     ref_logits = reference(input_ids = ids, attention_mask = ref_mask, use_cache = False).logits
     (_sum_ce(ref_logits, shift) / count).backward()
@@ -532,7 +529,6 @@ def _topk_worker(rank, world, seq):
     pe = model.model.rotary_emb(hidden, pos)
     q_resid = attn.q_a_layernorm(attn.q_a_proj(hidden)).detach()
     if hasattr(modeling, "select_indexer_tokens"):
-        # transformers 5.26+: the mask is cumulative valid-token counts, unavailable picks are -1.
         counts = torch.arange(seq + 1)[None].expand(2, -1)
         ref = attn.indexer(hidden, q_resid, pe, counts)
     else:
