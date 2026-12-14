@@ -195,8 +195,6 @@ def test_server_mode_reads_the_served_max_model_len_once(name, status, monkeypat
 
 @pytest.mark.parametrize("name", NAMES)
 def test_rloo_matches_grpo_truncation(name):
-    # RLOO carries GRPO's last-token check: with mask_truncated_completions a stop-string
-    # completion below the limit would otherwise be masked out and get no gradient.
     from unsloth.models import rl_replacements
 
     assert rl_replacements._unsloth_grpo_is_truncated.__name__ in "\n".join(

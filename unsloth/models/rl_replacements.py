@@ -3591,8 +3591,7 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
 
 
 def rloo_trainer_truncation_check(function_name, function):
-    # RLOO has GRPO's last-token truncation check: a stop-string completion would lose its gradient
-    # under mask_truncated_completions.
+    # Stock check marks stop-string endings truncated: mask_truncated_completions drops their gradient.
     if function_name not in ("_generate", "_generate_and_score_completions"):
         return function
     return _unsloth_patch_grpo_truncation_check(function)
