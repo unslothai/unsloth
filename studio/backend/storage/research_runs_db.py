@@ -796,6 +796,7 @@ def retry(
     *,
     model_timeout_seconds: int | None = None,
     website_policy: dict[str, list[str]] | None = None,
+    inference_request: dict | None = None,
 ) -> str:
     conn = get_connection()
     try:
@@ -856,6 +857,9 @@ def retry(
             config.setdefault("budgets", {})["modelTimeoutSeconds"] = int(model_timeout_seconds)
         if website_policy is not None:
             config["websitePolicy"] = website_policy
+        if inference_request is not None:
+            config["model"] = inference_request["model"]
+            config["inferenceRequest"] = inference_request
         conn.execute(
             "UPDATE research_runs SET status = ?, cancel_requested = 0, retry_count = retry_count + 1, "
             "error_message = NULL, report_text = NULL, completed_at = NULL, lease_owner = NULL, "

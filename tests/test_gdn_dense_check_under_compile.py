@@ -226,10 +226,12 @@ def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
     x = torch.ones(1, 8, 4, dtype = torch.bfloat16, requires_grad = True)
     layer(x, cu_seqlens = torch.tensor([0, 4, 8], dtype = torch.int32)).sum().backward()
     wrapped = torch.compile(layer, backend = "aot_eager")
-    op, fallback = B._GDN_STATS["op"], B._GDN_STATS["fallback"]
+    op, fp32 = B._GDN_STATS["op"], B._GDN_STATS["fp32_torch"]
     _step(wrapped, 2, 8, packed = False)
     assert (B._GDN_STATS["op"] == op) == blocked
-    assert (B._GDN_STATS["fallback"] > fallback) == blocked
+    # The stock (zoo torch) function still runs, inside its own opaque op: no graph break.
+    assert (B._GDN_STATS["fp32_torch"] > fp32) == blocked
+    assert sum(counters["graph_break"].values()) == 0
     op = B._GDN_STATS["op"]
     x = torch.ones(2, 8, 4, dtype = torch.bfloat16, requires_grad = True)
     wrapped(x).sum().backward()
@@ -246,6 +248,8 @@ def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
 )
 def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
     monkeypatch.setattr(torch.version, "hip", hip)
+    # Pinned so the installed wheel's own +rocm tag (AMD CI) cannot turn the hip=None case into ROCm.
+    monkeypatch.setattr(torch, "__version__", "2.10.0+cpu")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(archs))
     monkeypatch.setattr(
         torch.cuda,
@@ -259,3 +263,18 @@ def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
             q = types.SimpleNamespace(dtype = dtype, device = torch.device("cuda", index))
             assert B._gdn_fp32_faults(q) == (dtype == torch.float32 and index in expected)
     assert not B._gdn_fp32_faults(torch.ones(1))
+
+
+def test_rocm_fp32_fault_devices_reads_the_rocm_version_tag(monkeypatch):
+    # A ROCm wheel that leaves torch.version.hip unset is still ROCm by its +rocm tag (rocm_build.is_rocm_torch).
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.2")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(gcnArchName = ("gfx942", "gfx1100")[index]),
+    )
+    assert B._rocm_fp32_fault_devices() == frozenset({1})
+    monkeypatch.setattr(torch, "__version__", "2.10.0+cpu")
+    assert B._rocm_fp32_fault_devices() == frozenset()

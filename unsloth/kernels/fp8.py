@@ -2047,6 +2047,50 @@ def _e4m3fn_bytes_dequant(
     return out
 
 
+def _per_tensor_dequant_one_pass_ok(weight, weight_scale, out_dtype):
+    # Same bits as (weight.float() * scale.float()).to(out_dtype): fp32 scale, one rounding (fp16 included:
+    # NVIDIA Triton rounds fp32 -> fp16 to nearest even). Trainable or traced tensors keep autograd / tracing.
+    if not (
+        weight.is_cuda
+        and not _is_rocm_torch(torch)
+        and weight.dtype == torch.float8_e4m3fn
+        and weight.dim() == 2
+        and weight.is_contiguous()
+        and weight.numel() > _SCALE_DEQUANT_MIN_NUMEL
+        and out_dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and weight_scale.device == weight.device
+        and not torch.compiler.is_compiling()
+        and not (torch.is_grad_enabled() and (weight.requires_grad or weight_scale.requires_grad))
+    ):
+        return False
+    from .nvfp4 import _raw_launch_declined
+    return not _raw_launch_declined(weight, weight_scale)
+
+
+def _per_tensor_dequant_one_pass(x, s, dtype):
+    m, n = x.shape
+    out = torch.empty((m, n), dtype = dtype, device = x.device)
+    xb = x.view(torch.uint8)
+    BLOCK_M, BLOCK_N, num_warps = _SCALE_DEQUANT_TILE
+    with _fp8_triton_device_context(x):
+        _e4m3fn_scale_dequant_kernel[(triton.cdiv(m, BLOCK_M), triton.cdiv(n, BLOCK_N))](
+            xb,
+            s,
+            out,
+            m,
+            n,
+            0,
+            BLOCK_M = BLOCK_M,
+            BLOCK_N = BLOCK_N,
+            SCALE_ON_COLS = False,
+            ROUND_SCALE = False,
+            LONG_INDEXING = long_indexing(xb, out, block = BLOCK_M * n),
+            num_warps = num_warps,
+            enable_fp_fusion = True,
+        )
+    return out
+
+
 def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dtype):
     """Blockwise fp8 weight dequant for any shape: triton when weight tiles evenly into block_size
     and this GPU can compile the fp8 dtype, else a torch scale expansion."""
@@ -2056,7 +2100,9 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
     # Per-tensor quant: expand scalar to (ceil(m/128), ceil(n/128)) block shape
     if weight_scale.numel() == 1:
         # Per-tensor scale: the normal forward stashes the un-expanded scalar, which repeat_interleave
-        # cannot grow to (m, n).
+        # cannot grow to (m, n). Large eager decodes take one pass (no full-size fp32 temporary).
+        if _per_tensor_dequant_one_pass_ok(weight, weight_scale, out_dtype):
+            return _per_tensor_dequant_one_pass(weight, weight_scale.reshape(1).float(), out_dtype)
         return (weight.to(torch.float32) * weight_scale.float()).to(out_dtype)
     # An fp8 dtype this device cannot compile: fall back instead of raising from the fallback.
     kernel_fp8_unsupported = _fp8_kernel_unsupported(weight)
@@ -2086,7 +2132,13 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
 
 class FP8BlockQuantLinear(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, X, weight, weight_scale):
+    def forward(
+        ctx,
+        X,
+        weight,
+        weight_scale,
+        block_size = None,
+    ):
         m, n = weight.shape
 
         if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
@@ -2108,8 +2160,10 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         else:
             # Block quantization path
             p, q = weight_scale.shape
-            block_size = getattr(weight, "block_size", None) or getattr(
-                weight_scale, "block_size", [128, 128]
+            block_size = (
+                block_size
+                or getattr(weight, "block_size", None)
+                or getattr(weight_scale, "block_size", [128, 128])
             )
             assert block_size is not None, "block_size is not set"
             if triton.cdiv(m, block_size[0]) != p or triton.cdiv(n, block_size[1]) != q:
@@ -2126,6 +2180,8 @@ class FP8BlockQuantLinear(torch.autograd.Function):
 
         if (
             X.shape[-1] % block_size[1] != 0
+            # The Triton block GEMMs tile by the block size, and tl.arange needs a power of two.
+            or any(b & (b - 1) for b in block_size)
             or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
         ):
@@ -2164,16 +2220,18 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         )
         grad_X = torch_matmul(grad_output, W_deq)
         del W_deq
-        return grad_X, None, None
+        return (grad_X,) + (None,) * (len(ctx.needs_input_grad) - 1)
 
 
 # Not torch.compiled: after a model's second weight shape, automatic dynamic shapes recompile the
 # user Triton kernel into a version 40-80x slower than eager (the only work here is that kernel).
 def fp8_torch_block_quant_forward(X, weight, weight_scale):
+    # Read the tag out here, where torch.compile still sees it, and hand it to the autograd.Function.
+    block_size = getattr(weight, "block_size", None) or getattr(weight_scale, "block_size", None)
     if not (torch.is_grad_enabled() and X.requires_grad):
         # Nothing to differentiate (decode, no_grad): skip the autograd.Function's per-call host cost.
-        return FP8BlockQuantLinear.forward(_NO_CTX(), X, weight, weight_scale)
-    return FP8BlockQuantLinear.apply(X, weight, weight_scale)
+        return FP8BlockQuantLinear.forward(_NO_CTX(), X, weight, weight_scale, block_size)
+    return FP8BlockQuantLinear.apply(X, weight, weight_scale, block_size)
 
 
 class _NO_CTX:
@@ -2928,12 +2986,16 @@ class FP8_fbgemm_block_linear(torch.autograd.Function):
         weight,
         weight_scale,
         bias = None,
+        block_size = None,
     ):
         orig_shape = X.shape
         X = X.reshape(-1, X.shape[-1])  # reshape, not view: X may be strided
 
-        bs_n, bs_k = getattr(weight, "block_size", None) or getattr(
-            weight_scale, "block_size", [128, 128]
+        # block_size: the caller's tag; torch 2.10 compile drops the weight / weight_scale tags read below.
+        bs_n, bs_k = (
+            block_size
+            or getattr(weight, "block_size", None)
+            or getattr(weight_scale, "block_size", [128, 128])
         )
         bs_m = bs_n
 
@@ -3018,7 +3080,8 @@ def fp8_fbgemm_block_linear(
     weight_scale,
     bias = None,
 ):
-    return FP8_fbgemm_block_linear.apply(X, weight, weight_scale, bias)
+    block_size = getattr(weight, "block_size", None) or getattr(weight_scale, "block_size", None)
+    return FP8_fbgemm_block_linear.apply(X, weight, weight_scale, bias, block_size)
 
 
 def test_has_fbgemm(device = None):

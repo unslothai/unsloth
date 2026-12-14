@@ -792,6 +792,93 @@ def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatc
         torch.compiler.set_stance("default")
 
 
+def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(monkeypatch):
+    """With the stance left off (another backend compiling in the background), the batch still runs eager on its own
+    thread: a batch shape the warm load never saw would otherwise compile on the request."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    torch._dynamo.reset()
+    dit = _Dit()
+    dit.compile(backend = counting)
+    pipe = types.SimpleNamespace(transformer = dit)
+    try:
+        dit(torch.ones(1, 2))
+        warm = len(graphs)
+        assert warm == 1
+        monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+        torch.compiler.set_stance("default")
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+            out = dit(torch.ones(4, 3, 2))
+            assert len(graphs) == warm  # no request-time compile
+            assert diffusion_bg_compile.eager_forced()
+        assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+        assert not diffusion_bg_compile.eager_forced()
+        dit(torch.ones(1, 2))
+        assert len(graphs) == warm
+    finally:
+        torch.compiler.set_stance("default")
+        torch._dynamo.reset()
+
+
+def test_any_compiling_survives_a_load_arming_a_compile_mid_scan(monkeypatch):
+    """A load on another thread arms a background compile while a render scans for one: the scan must not raise
+    "Set changed size during iteration" (a WeakSet iterates in Python, between bytecodes)."""
+    pytest.importorskip("torch")
+    import threading
+    import weakref
+
+    from core.inference import diffusion_bg_compile
+
+    keep: list = []
+    errors: list = []
+
+    class _Racing(weakref.WeakSet):
+        def __iter__(self):
+            first = True
+            for item in super().__iter__():
+                if first:
+                    first = False
+
+                    def _load():
+                        try:
+                            keep.append(
+                                diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            errors.append(exc)
+
+                    loader = threading.Thread(target = _load)
+                    loader.start()
+                    loader.join(0.5)
+                    keep.append(loader)
+                yield item
+
+    racing = _Racing()
+    monkeypatch.setattr(diffusion_bg_compile, "_INSTANCES", racing)
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    assert not diffusion_bg_compile.any_compiling()
+    for item in keep:
+        if isinstance(item, threading.Thread):
+            item.join(5)
+    assert not errors
+    assert len(racing) == 3
+
+
 def test_any_compiling_sees_every_armed_background_compile():
     pytest.importorskip("torch")
     from core.inference import diffusion_bg_compile

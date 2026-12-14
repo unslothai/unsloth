@@ -2815,15 +2815,6 @@ html[data-chat-font] .aui-root {
 		pointer-events: none;
 	}
 
-	/* Keep the Files list under the pointer when its side preview opens or closes. */
-	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
-		@variant sm {
-			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
-			width: var(--chat-files-expanded-width);
-			pointer-events: none;
-		}
-	}
-
 	.dialog-soft-surface {
 		@apply border-0 ring-0 bg-background/98 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-none;
 	}
@@ -5387,12 +5378,14 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* Unlayered, so the global scrollbar rule above cannot win. Each draws its own overlay thumb instead. */
 .composer-model-list,
 .composer-run-settings,
-.composer-tab-strip {
+.composer-tab-strip,
+.chat-files-list {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
-.composer-tab-strip::-webkit-scrollbar {
+.composer-tab-strip::-webkit-scrollbar,
+.chat-files-list::-webkit-scrollbar {
 	display: none;
 }
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */
@@ -5472,15 +5465,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	row-gap: calc(10px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer] :is(
-		button[aria-label="Run settings for this model"],
-		button[aria-label="Rename this setting"],
+		[data-run-settings-picker],
+		[data-run-settings-rename],
 		[data-run-settings-name],
 		[data-slot="button"]
 	) {
 	height: calc(32px * var(--ui-space-scale, 1));
 	padding-block: 0;
 }
-.composer-run-settings [data-pinned-footer] button[aria-label="Rename this setting"] {
+.composer-run-settings [data-pinned-footer] [data-run-settings-rename] {
 	width: calc(32px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer]::before {
@@ -7194,6 +7187,11 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
 /* On the root, not the masked viewport, so the header strip gets the same shade. The visual novel panel brings its own rounded glass. */
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   background: color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent);
+}
+/* The thread extends behind the Windows caption. Start its reading tint at the
+   scroller edge so the glass title bar samples the wallpaper across the window. */
+html.tauri.client-windows:is([data-glass], [data-glass-clear]):not([data-chat-welcome]) [data-wallpaper-workspace][data-wallpaper-image] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
+  background: linear-gradient(to bottom, transparent var(--studio-chat-scroller-top, 0px), color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent) 0) fixed;
 }
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;

@@ -660,18 +660,24 @@ if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
 def _gc_kind(layer):
     if not layer.training:
         return None
-    if layer.__dict__.get("_unsloth_skip_checkpoint", False):
+    state = layer.__dict__
+    if state.get("_unsloth_skip_checkpoint", False):
         return "kept"
-    return "recompute" if getattr(layer, "gradient_checkpointing", False) else None
+    if getattr(layer, "gradient_checkpointing", False):
+        return "recompute"
+    # gradient_checkpointing_enable(every_n_layers) marks the layers it leaves out (their flag reads False).
+    return "kept" if state.get("_unsloth_every_n_skip", False) else None
 
 
 def _checkpoint_keep_mixed(layer):
-    """True when blocks seen so far, read now, mix kept and recomputed layers (graphs next to kept ones slow or break)."""
+    """True when the model mixes kept and recomputed layers; reads every registered peer, not just the blocks seen."""
     seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
         seen.add(layer)
-        kinds = set()
-        for m in list(seen):
+        refs = _BLOCK_PEERS.get(layer)
+        layers = [m for m in (ref() for ref in refs) if m is not None] if refs else list(seen)
+        kinds = {_gc_kind(layer)}
+        for m in layers:
             kinds.add(_gc_kind(m))
             if "kept" in kinds and "recompute" in kinds:
                 return True
@@ -1989,6 +1995,9 @@ def _gguf_dynamic_params(layer = None):
         active = layer.__dict__.get("_unsloth_gguf_shared_graph", False) or layer.__dict__.get(
             "_unsloth_gguf_dynamic_experts", False
         )
+        if not active and "_unsloth_gguf_int8_linears" in layer.__dict__:
+            gguf = sys.modules.get(_GGUF_MODULE)
+            active = gguf is not None and gguf.int8_layer_dynamic(layer)
     else:
         gguf = sys.modules.get(_GGUF_MODULE)
         active = gguf is not None and getattr(gguf, "SHARED_GRAPH_ACTIVE", (False,))[0]
@@ -2013,6 +2022,8 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
             budget = max(getattr(config, name, 8), 4 * n)
         group = [layer for layer in compiled_layers if type(layer) is cls]
         mixes, shared = gguf.choose_shared_graph(group, budget, _layer_kind)
+        if hasattr(gguf, "_mark_int8_layer_dims"):
+            gguf._mark_int8_layer_dims(group)
         if shared and mixes:
             n_shared = sum(
                 bool(layer.__dict__.get("_unsloth_gguf_shared_graph")) for layer in group
@@ -2265,12 +2276,23 @@ _DYNAMIC_BATCH = os.environ.get("UNSLOTH_BLOCK_COMPILE_DYNAMIC_BATCH", "1") != "
 _PACKED_LENGTH_KWARGS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "cu_seqlens")
 
 
-def _mark_packed_dynamic(kwargs):
+def _mark_packed_dynamic(kwargs, seq_len = None):
     # Doc count changes between packed batches; unmarked, blocks recompile on the second batch.
     for key in _PACKED_LENGTH_KWARGS:
         value = kwargs.get(key)
         if isinstance(value, torch.Tensor) and value.dim() == 1:
             torch._dynamo.maybe_mark_dynamic(value, 0)
+    # Qwen4 QSA int counts masks run past seq_len by alignment slots, so the match above misses them.
+    mask = kwargs.get("attention_mask")
+    if (
+        seq_len is not None
+        and isinstance(mask, torch.Tensor)
+        and mask.dim() in (1, 2)
+        and not mask.is_floating_point()
+        and mask.dtype != torch.bool
+        and mask.shape[-1] > seq_len
+    ):
+        torch._dynamo.maybe_mark_dynamic(mask, mask.dim() - 1)
 
 
 # fla's opaque op state: None until a GatedDeltaNet layer ran its self-check, then True / False.
@@ -2286,7 +2308,7 @@ _GDN_FP32_FAULTS = [frozenset()]
 
 
 def _rocm_fp32_fault_devices():
-    if not getattr(torch.version, "hip", None):
+    if not is_rocm_torch(torch):
         return frozenset()
     try:
         return frozenset(
@@ -2312,6 +2334,7 @@ _GDN_STATS = {
     "routed": 0,
     "op": 0,
     "fallback": 0,
+    "fp32_torch": 0,
     "unrouted": 0,
     "conv_op": 0,
     "conv_torch": 0,
@@ -2328,6 +2351,10 @@ def _count_gdn_op(ctx = None):
 
 def _count_gdn_fallback(ctx = None):
     _GDN_STATS["fallback"] += 1
+
+
+def _count_gdn_fp32(ctx = None):
+    _GDN_STATS["fp32_torch"] += 1
 
 
 def _count_conv_op(ctx = None):
@@ -2372,8 +2399,20 @@ def _hub_forwarded_params(fn):
     return None
 
 
+def _gdn_fp32_fn_id(original):
+    # The registry keeps its callables for the process: only a host with a gfx11 GPU can take the route.
+    if not (_GDN_FP32_FAULTS[0] or _rocm_fp32_fault_devices()):
+        return None
+    try:
+        from . import _gdn_op
+        return None if _gdn_op._gdn_fp32 is None else _gdn_op.fp32_fn_id(original)
+    except Exception:
+        return None
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
+    fp32_id = _gdn_fp32_fn_id(original)
 
     # updated = (): the original's __dict__ carries torch.compiler.disable's marker.
     @functools.wraps(original, updated = ())
@@ -2415,6 +2454,33 @@ def _gdn_chunk_adapter(original):
                 )
             return out[0], None
         if _GDN_OP[0] and torch.compiler.is_compiling():
+            if (
+                fp32_id is not None
+                and _gdn_fp32_faults(q)
+                and g is not None
+                and beta is not None
+                and "tree_segment_parents" not in kwargs
+                and kwargs.get("use_qk_l2norm_in_kernel") is True
+                and all(
+                    value is None or value is False
+                    for key, value in kwargs.items()
+                    if key not in ("use_qk_l2norm_in_kernel", "cu_seqlens")
+                    and (forwarded is None or key in forwarded)
+                )
+            ):
+                # Same torch path as below, inside one opaque op: a disabled call would break the graph.
+                _count_at_trace(_count_gdn_fp32)
+                # Trace-time constant: keep the forward's autograd graph only when a backward follows.
+                keep = int(
+                    torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v, g, beta))
+                )
+                if cu_seqlens is None:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(q, k, v, g, beta, fp32_id, keep)
+                else:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(
+                        q, k, v, g, beta, fp32_id, keep, cu_seqlens
+                    )
+                return out, None
             _count_at_trace(_count_gdn_fallback)
         return original(q, k, v, g, beta, **kwargs)
 
@@ -2806,6 +2872,9 @@ def _gdn_check_inputs(
         qk_heads = heads
     B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
     dev, dt = hidden_states.device, hidden_states.dtype
+    # fla's float32 kernels fault on gfx11, so check bfloat16: a float32 check fails and leaves the op off.
+    if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
@@ -4214,7 +4283,7 @@ def _wrap(
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], marked)
-            _mark_packed_dynamic(kwargs)
+            _mark_packed_dynamic(kwargs, hidden_states.shape[1])
         # Bit 2 runs every op; bit 4 skips the MLP down projection, since a checkpoint replay never
         # reads this layer's output in backward; a no-grad call trials the graph replay uses.
         skip_down = _skip_down_eligible(self, original)

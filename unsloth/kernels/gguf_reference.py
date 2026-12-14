@@ -507,7 +507,7 @@ _TABLE_BUILDERS = {
     "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32),
     "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32),
     "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32),
-    "ksigns": lambda: torch.tensor(_ksigns_values(), dtype = torch.uint8),
+    "ksigns": lambda: _sign_from_bits(_bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8))),
 }
 for _name, _spec in _GRID_SPECS.items():
     _TABLE_BUILDERS[_name] = lambda _spec = _spec: _decode_grid(*_spec)
@@ -790,8 +790,8 @@ def _deq_f8_e4m3(b):
 
 
 def _iq_signs(idx7, device):
-    # 7-bit index -> 8 signs (+1 / -1) through ksigns_iq2xs.
-    return _sign_from_bits(_bits8(_table("ksigns", device)[idx7]))
+    # 7-bit index -> 8 signs (+1 / -1): a row of the pre-expanded ksigns_iq2xs table.
+    return _table("ksigns", device)[idx7]
 
 
 def _deq_iq2_xxs(b):
@@ -804,7 +804,7 @@ def _deq_iq2_xxs(b):
     sidx = _shifts(aux, (0, 7, 14, 21), 0x7F, -1)
     signs = _iq_signs(sidx, b.device)
     grid = _table("iq2xxs", b.device)[qs[..., :4].long()]
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _iq2_scales(scales, d):
@@ -820,7 +820,7 @@ def _deq_iq2_xs(b):
     db = _iq2_scales(b[:, 66:74], d)
     signs = _iq_signs((qs >> 9).long(), b.device).reshape(n, 16, 2, 8)
     grid = _table("iq2xs", b.device)[(qs & 511).long()].reshape(n, 16, 2, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq2_s(b):
@@ -843,7 +843,7 @@ def _deq_iq3_xxs(b):
     db = (d * (0.5 + (aux >> 28).to(torch.float32)) * 0.5).reshape(n, 8, 1, 1)
     signs = _iq_signs(_shifts(aux, (0, 7, 14, 21), 0x7F, -1), b.device)
     grid = _table("iq3xxs", b.device)[qs.long()].reshape(n, 8, 4, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq3_s(b):
@@ -1092,6 +1092,19 @@ def _eager(fn, blocks, dtype, out):
     return out
 
 
+_TRANSIENT_ERRORS = (MemoryError,) + (
+    (torch.OutOfMemoryError,) if hasattr(torch, "OutOfMemoryError") else ()
+)
+
+
+def _is_out_of_memory(error):
+    # The CPU allocator raises a plain RuntimeError, so its message is checked too.
+    if isinstance(error, _TRANSIENT_ERRORS):
+        return True
+    message = str(error)
+    return "can't allocate memory" in message or "not enough memory" in message
+
+
 def _call(
     fn,
     ggml_type,
@@ -1147,14 +1160,19 @@ def _call(
         out = torch.empty((n, block), dtype = dtype, device = blocks.device)
     key = _compile_key(ggml_type, out)
     compiled = decoders.get(key)
-    if compiled is None:
-        with _CPU_DECODER_LOCK:
-            compiled = decoders.get(key)
-            if compiled is None:
-                compiled = torch.compile(_writer(fn, ggml_type, key), dynamic = False)
-                decoders[key] = compiled
+    if compiled is False:
+        return _eager(fn, blocks, dtype, out)
     full = n - n % big
     try:
+        if compiled is None:
+            with _CPU_DECODER_LOCK:
+                compiled = decoders.get(key)
+                if compiled is None:
+                    # Inside the try: a backend can refuse at construction as well as on the first call.
+                    compiled = torch.compile(_writer(fn, ggml_type, key), dynamic = False)
+                    decoders[key] = compiled
+            if compiled is False:
+                return _eager(fn, blocks, dtype, out)
         # no_grad: one grad mode for every caller (forward, dX); inference mode is part of the key above.
         with torch.no_grad():
             for start in range(0, full, big):
@@ -1172,8 +1190,10 @@ def _call(
                     tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
                     _store(compiled, ggml_type, piece, tail)
                     out[start:n] = tail[: n - start]
-    except Exception:
-        # No working C++ toolchain, or a decoder Inductor cannot build: this type stays eager.
-        state[1] = False
+    except Exception as error:
+        if _is_out_of_memory(error):
+            # OOM is transient: this call runs eager; the next one retries the compiled decoder.
+            return _eager(fn, blocks, dtype, out)
+        decoders[key] = False
         return _eager(fn, blocks, dtype, out)
     return out

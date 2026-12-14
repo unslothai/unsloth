@@ -923,6 +923,14 @@
       "reason": "Standalone fallback (module loaded by path without its package): loads Unsloth's own unsloth/optimizers/state_size.py, path built from __file__; no model metadata or caller input selects the path."
     },
     {
+      "file": "unsloth/models/inkling2.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Standalone fallback (module loaded by path without its package, as tests do): loads Unsloth's own sibling unsloth/kernels/inkling2_residual.py, path built from __file__; no model metadata or caller input selects the path."
+    },
+    {
       "file": "unsloth/models/loader.py",
       "rule": "dynamic-import",
       "sink": "import_module",
