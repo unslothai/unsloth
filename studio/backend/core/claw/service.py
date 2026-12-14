@@ -626,7 +626,8 @@ class ClawService:
                 )
             except Exception as exc:
                 error = claw_config.redact(str(exc), self.token)
-                await self.notify(f"[claw] Could not download a file: {error}")
+                # Durable: an outage that broke the download must not also lose the notice.
+                await self.notify(f"[claw] Could not download a file: {error}", durable = True)
                 continue
             saved.append(await asyncio.to_thread(_describe_file, relative, data, mime))
         return saved
@@ -781,7 +782,8 @@ class ClawService:
                 "vision": False,
             }
         loading = bool(data.get("loading")) or bool(data.get("load_in_flight"))
-        active = data.get("active_model")
+        # The model turns name (_turn_model) answers even while the primary slot is empty.
+        active = data.get("active_model") or self._turn_model()
         return {
             "ready": bool(active) and not loading,
             "loading": loading,

@@ -283,6 +283,56 @@ async def test_a_model_kept_alongside_answers_once_selected(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_model_held_alongside_an_empty_primary_is_ready(monkeypatch):
+    """Readiness and routing agree: the configured model answers wherever Studio holds it."""
+    import routes.inference as inference_routes
+    from core.scheduled_tasks import scheduler
+
+    async def status(**kwargs):
+        return {"active_model": None, "loading": [], "context_length": None}
+
+    monkeypatch.setattr(inference_routes, "inference_status", status)
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: model == "org/b-GGUF:Q4_K_M")
+    service = claw_service.ClawService(None)
+    service.config = {"model": "org/b-GGUF:Q4_K_M"}
+    state = await service.model_state()
+    assert state["ready"] and state["model"] == "org/b-GGUF:Q4_K_M"
+    service.config = {"model": "org/c-GGUF:Q4_K_M"}
+    assert not (await service.model_state())["ready"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_is_reported_after_the_outage(claw, monkeypatch, tmp_path):
+    """The outage that breaks a download must not also lose the notice: the owner hears about
+    it once Telegram answers again, and can send the file again."""
+    from PIL import Image
+
+    from core.claw.channels.telegram import TelegramError
+
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "OUTBOX_RETRY_S", 1e9)  # only the test resends
+    real_send = service.client.send_plain
+
+    async def unreachable(*args, **kwargs):
+        raise TelegramError("getFile", 0, "network error: unreachable")
+
+    monkeypatch.setattr(service.client, "download_bytes", unreachable)
+    monkeypatch.setattr(service.client, "send_plain", unreachable)
+    picture = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), (0, 0, 0)).save(picture)
+    fake.inject_photo(str(picture))
+    deadline = time.time() + 10
+    while time.time() < deadline and not store.outbox_count():
+        await asyncio.sleep(0.05)
+    assert store.outbox_count() == 1 and script.calls == []
+    monkeypatch.setattr(service.client, "send_plain", real_send)
+    service._outbox_wake.set()
+    out = await _sent(fake, 0)
+    notice = _texts(out)[0]
+    assert notice.startswith("[claw] Could not download a file:") and "network error" in notice
+
+
+@pytest.mark.asyncio
 async def test_permanent_failure_retries_once_with_text_only_history(claw):
     service, script, fake = claw
     seen = []
