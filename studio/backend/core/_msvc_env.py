@@ -11,7 +11,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# ``0``: keep stock Windows Triton discovery without sanitizing stray VCINSTALLDIR or probing build-adjacent tcc.exe.
+# ``0`` keeps triton-windows' own compiler discovery.
 TRITON_TOOLCHAIN_FIX_ENV = "UNSLOTH_WINDOWS_TRITON_TOOLCHAIN_FIX"
 
 
@@ -158,7 +158,6 @@ def _compiles_a_trivial_translation_unit(cc: str, inc_dirs) -> bool | None:
 
 def _bundled_tcc() -> str | None:
     if _toolchain_fix_enabled():
-        # Prefer the tcc.exe bundled beside triton.runtime.build (handles user-site / editable installs).
         try:
             from triton.runtime import build  # noqa: PLC0415
             build_file = getattr(build, "__file__", None)
@@ -220,8 +219,7 @@ def _switch_to_bundled_tcc() -> bool:
 
 
 def _drop_stray_vcinstalldir() -> None:
-    """triton-windows' find_msvc_env joins VCINSTALLDIR with VCToolsVersion: one without the other raises TypeError in
-    get_cc itself (and in every later JIT build), before any discovery here runs. Clear it before the compiler is picked."""
+    """triton-windows' find_msvc_env joins VCINSTALLDIR with VCToolsVersion, so one alone raises TypeError in get_cc."""
     if os.environ.get("VCINSTALLDIR") and not os.environ.get("VCToolsVersion"):
         stale = os.environ.pop("VCINSTALLDIR", None)
         _clear_compiler_cache()
