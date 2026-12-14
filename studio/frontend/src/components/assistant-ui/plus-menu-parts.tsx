@@ -92,14 +92,21 @@ export function PlusSubContent({
       `[aria-controls="${CSS.escape(element.id)}"]`,
     );
     const chevron = trigger?.querySelector(":scope > svg:last-child");
-    const next =
-      trigger && chevron
-        ? Math.round(
-            chevron.getBoundingClientRect().right -
-              trigger.getBoundingClientRect().right +
-              16,
-          )
-        : 0;
+    let next = 0;
+    if (trigger && chevron) {
+      // The drawn glyph, not its padded box: the gap past it matches the gap from the text before it.
+      // A path's box leaves out its stroke, half of which is drawn on each side.
+      const glyph = (chevron.querySelector("path") ?? chevron).getBoundingClientRect();
+      const box = chevron.getBoundingClientRect();
+      const viewBox = (chevron as SVGSVGElement).viewBox?.baseVal?.width || box.width;
+      const halfStroke =
+        ((Number.parseFloat(chevron.getAttribute("stroke-width") ?? "0") || 0) * box.width) / viewBox / 2;
+      const text = trigger.querySelector(".plus-item-text");
+      const range = document.createRange();
+      if (text) range.selectNodeContents(text);
+      const before = text ? glyph.left - halfStroke - range.getBoundingClientRect().right : 16;
+      next = glyph.right + halfStroke + before - trigger.getBoundingClientRect().right;
+    }
     setOffset((prev) => (prev === next ? prev : next));
   }, []);
   return (
@@ -108,6 +115,7 @@ export function PlusSubContent({
       // Styled like the chat list's right-click menu; callers pass only a width.
       className={cn(PLUS_SUB_CLASS, className)}
       sideOffset={offset ?? 0}
+      alignCenter
       // Unseen for the one frame before the offset lands.
       style={offset === null ? { ...style, opacity: 0 } : style}
       {...props}
