@@ -909,3 +909,22 @@ def test_the_rocm_f16_floor_skips_weights_pinned_to_cpu(tmp_path, monkeypatch, e
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, extra_args = extra_args, env = env)
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [(["--device", "ROCm1"], None), (None, {"LLAMA_ARG_DEVICE": "ROCm1"})],
+    ids = ["argv", "env"],
+)
+def test_the_rocm_f16_floor_skips_a_user_device_pick(tmp_path, monkeypatch, extra_args, env):
+    # The pick may name the APU beside the planned card: the floor cannot tell, so the step stays.
+    cmd = _qwen4_rocm_plan(
+        tmp_path,
+        monkeypatch,
+        memory = [*_ROCM_32GB, (1, 8_000, 0)],
+        apu_ids = (1,),
+        extra_args = extra_args,
+        env = env,
+    )
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd

@@ -34228,6 +34228,10 @@ class LlamaCppBackend:
                                 and not _args_place_tensors_on_cpu(extra_args)
                                 and not _env_places_tensors_on_cpu(os.environ)
                                 and not _device_selection_is_cpu(extra_args, os.environ)
+                                # A user device pick (argv or LLAMA_ARG_DEVICE) may land on an APU the plan never classified.
+                                and not self._cache_tuning_target_unknown(
+                                    extra_args, _gpu_ids_own_device_flags, os.environ
+                                )
                             )
 
                             @functools.cache
