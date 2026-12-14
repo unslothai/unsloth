@@ -5734,7 +5734,7 @@ def test_torchao_floor_reads_an_interpolated_literal():
     interp_direct_ref = "\n".join(
         [
             '!pip install "torchao>=0.16.0"',
-            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version < \'3.10\'"',
+            "req = \"torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version < '3.10'\"",
             '!pip install --no-deps "{req}"',
         ]
     )
@@ -5743,7 +5743,7 @@ def test_torchao_floor_reads_an_interpolated_literal():
     interp_direct_ref_active = "\n".join(
         [
             '!pip install "torchao>=0.16.0"',
-            'req = "torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version >= \'3.10\'"',
+            "req = \"torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version >= '3.10'\"",
             '!pip install --no-deps "{req}"',
         ]
     )
