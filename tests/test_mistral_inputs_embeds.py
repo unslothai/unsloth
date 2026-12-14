@@ -15,7 +15,12 @@ import unsloth.models.mistral as M
 
 
 class _CpuRotaryEmbedding(torch.nn.Module):
-    def __init__(self, dim = 8, max_position_embeddings = 128, base = 10000.0):
+    def __init__(
+        self,
+        dim = 8,
+        max_position_embeddings = 128,
+        base = 10000.0,
+    ):
         super().__init__()
         self.dim = dim
         self.max_position_embeddings = max_position_embeddings
@@ -27,7 +32,11 @@ class _CpuRotaryEmbedding(torch.nn.Module):
         self.cos_cached = emb.cos()
         self.sin_cached = emb.sin()
 
-    def get_cached(self, seq_len, device_index = 0):
+    def get_cached(
+        self,
+        seq_len,
+        device_index = 0,
+    ):
         return self.cos_cached[:seq_len], self.sin_cached[:seq_len]
 
     def extend_rope_embedding(self, x, seq_len):
