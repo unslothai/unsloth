@@ -332,9 +332,7 @@ export function ConnectorsPage() {
         const rows = await reload();
         const server = rows?.find((row) => row.id === serverId);
         if (!server || !mounted.current) return;
-        toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`, {
-          description: initialRevision ? t("settings.connectors.off") : undefined,
-        });
+        toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
         void loadTools(serverId);
         if (mounted.current && stillThere()) {
           setConnectError(null);
@@ -544,7 +542,6 @@ export function ConnectorsPage() {
     const payload = {
       displayName: name,
       url,
-      isEnabled: false,
       useOauth: auth === "oauth",
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
       connectorId: entry?.id ?? null,
@@ -581,9 +578,7 @@ export function ConnectorsPage() {
         error: null,
         checkedAt: Date.now(),
       });
-      toast.success(`${name} · ${t("settings.connectors.connected")}`, {
-        description: t("settings.connectors.off"),
-      });
+      toast.success(`${name} · ${t("settings.connectors.connected")}`);
       setView({ kind: "detail", serverId: created.id });
       void check(created, { quiet: true });
     } catch (error) {

@@ -146,6 +146,7 @@ export function ConnectorDetail({
   const headers = Object.keys(server.headers);
   const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
 
+  const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
       <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
@@ -169,6 +170,11 @@ export function ConnectorDetail({
                 {t("settings.apiKeys.audioApi.edit")}
               </Button>
             )}
+            {!server.is_enabled && (
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEnabledChange(true)}>
+                {t("settings.connectors.use")}
+              </Button>
+            )}
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
                 {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
@@ -186,85 +192,72 @@ export function ConnectorDetail({
 
         {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
         <RemoteToolsPausedNotice />
-        <section className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4 py-0.5">
-          <div className="flex items-center justify-between gap-4 py-3">
-            <label htmlFor="connector-enabled" className="flex flex-col gap-0.5">
-              <span className="text-sm font-medium">{t("settings.connectors.use")}</span>
-              <span className="text-xs leading-relaxed text-muted-foreground">
-                {t("settings.connectors.scope")}
-              </span>
-            </label>
-            <Switch
-              id="connector-enabled"
-              checked={server.is_enabled}
-              disabled={busy}
-              onCheckedChange={onEnabledChange}
-              aria-label={t("settings.connectors.use")}
-            />
-          </div>
-          {server.use_oauth ? (
-            <FieldRow
-              label={t("settings.tabs.profile")}
-              description={
-                signedIn
-                  ? t("settings.connectors.signedIn")
-                  : authState === "expired"
-                    ? t("settings.connectors.expired")
-                    : t("settings.connectors.signedOut")
-              }
-            >
-              <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
-                {signedIn ? (
-                  <>
+        {(server.use_oauth || tokenRow || headers.length > 1) && (
+          <section className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4 py-0.5">
+            {server.use_oauth ? (
+              <FieldRow
+                label={t("settings.tabs.profile")}
+                description={
+                  signedIn
+                    ? t("settings.connectors.signedIn")
+                    : authState === "expired"
+                      ? t("settings.connectors.expired")
+                      : t("settings.connectors.signedOut")
+                }
+              >
+                <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
+                  {signedIn ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || Boolean(waiting)}
+                        onClick={() => onSignIn(true)}
+                      >
+                        {t("settings.connectors.switchAccount")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || Boolean(waiting)}
+                        onClick={onSignOut}
+                      >
+                        {t("settings.connectors.signOut")}
+                      </Button>
+                    </>
+                  ) : (
                     <Button
                       type="button"
                       size="sm"
-                      variant="ghost"
+                      variant="primary"
                       disabled={busy || Boolean(waiting)}
-                      onClick={() => onSignIn(true)}
+                      onClick={() => onSignIn(authState === "expired")}
+                      className={signInPrompted ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : undefined}
+                      data-connector-sign-in-button=""
                     >
-                      {t("settings.connectors.switchAccount")}
+                      {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
                     </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || Boolean(waiting)}
-                      onClick={onSignOut}
-                    >
-                      {t("settings.connectors.signOut")}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    disabled={busy || Boolean(waiting)}
-                    onClick={() => onSignIn(authState === "expired")}
-                    className={signInPrompted ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : undefined}
-                    data-connector-sign-in-button=""
-                  >
-                    {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
+                  )}
+                </div>
+              </FieldRow>
+            ) : tokenRow ? (
+              <FieldRow label={t("settings.connectors.token")} description={tokenHeader}>
+                <div className="flex justify-end @max-[480px]:justify-start">
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onEdit}>
+                    {t("settings.connectors.replace")}
                   </Button>
-                )}
-              </div>
-            </FieldRow>
-          ) : tokenHeader && (!entry || entry.auth === "token") ? (
-            <FieldRow label={t("settings.connectors.token")} description={tokenHeader}>
-              <div className="flex justify-end @max-[480px]:justify-start">
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onEdit}>
-                  {t("settings.connectors.replace")}
-                </Button>
-              </div>
-            </FieldRow>
-          ) : null}
-          {headers.length > 1 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}
-            </p>
-          ) : null}
-        </section>
+                </div>
+              </FieldRow>
+            ) : null}
+            {headers.length > 1 ? (
+              <p className="text-xs text-muted-foreground">
+                {t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}
+              </p>
+            ) : null}
+          </section>
+        )}
 
         {canCheck && (
           <section className="flex min-w-0 flex-col gap-3" data-settings-label={t("settings.mcp.tools.title")}>

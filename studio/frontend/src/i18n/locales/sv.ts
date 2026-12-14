@@ -1426,8 +1426,6 @@ export const sv = {
       check: "Kontrollera anslutningen",
       checkAll: "Kontrollera alla",
       use: "Använd i chatten",
-      scope: "Gäller alla chattar med MCP om inte ett projekt begränsar servrarna.",
-      off: "Chattåtkomst är avstängd från början för nya anslutningar.",
       token: "Åtkomsttoken",
       replace: "Ersätt token",
       create: "Skapa token",

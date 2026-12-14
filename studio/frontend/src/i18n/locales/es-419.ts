@@ -1482,8 +1482,6 @@ export const es419 = {
       check: "Comprobar conexión",
       checkAll: "Comprobar todo",
       use: "Usar en el chat",
-      scope: "Se aplica a todos los chats con MCP salvo que un proyecto limite sus servidores.",
-      off: "Los conectores nuevos empiezan con el acceso al chat desactivado.",
       token: "Token de acceso",
       replace: "Reemplazar token",
       create: "Crear token",

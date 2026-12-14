@@ -1377,8 +1377,6 @@ export const de = {
       check: "Verbindung prüfen",
       checkAll: "Alle prüfen",
       use: "Im Chat verwenden",
-      scope: "Gilt für alle Chats mit MCP, sofern ein Projekt die Server nicht einschränkt.",
-      off: "Der Chatzugriff ist bei neuen Konnektoren zunächst aus.",
       token: "Zugriffstoken",
       replace: "Token ersetzen",
       create: "Token erstellen",

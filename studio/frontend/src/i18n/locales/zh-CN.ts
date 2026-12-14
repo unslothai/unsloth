@@ -1367,8 +1367,6 @@ export const zhCN = {
       check: "检查连接",
       checkAll: "全部检查",
       use: "在聊天中使用",
-      scope: "适用于所有已启用 MCP 的聊天，除非项目限制了可用服务器。",
-      off: "新连接器默认不允许聊天访问。",
       token: "访问令牌",
       replace: "替换令牌",
       create: "创建令牌",

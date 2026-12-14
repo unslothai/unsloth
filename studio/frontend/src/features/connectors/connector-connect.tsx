@@ -10,7 +10,7 @@ import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ChevronDownIcon, LockKeyholeIcon, PlugIcon } from "lucide-react";
+import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
@@ -389,12 +389,6 @@ export function ConnectorConnect({
           <SignInWaiting name={name} state={signIn} onReopen={onReopen} onCancel={onCancelSignIn} />
         ) : (
           <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/70 pt-4">
-            {!editing && (
-              <p className="me-auto flex items-center gap-2 text-xs leading-relaxed text-muted-foreground">
-                <LockKeyholeIcon className="size-3.5 shrink-0" />
-                {t("settings.connectors.off")}
-              </p>
-            )}
             <div className="flex gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={busy}>
                 {t("common.cancel")}

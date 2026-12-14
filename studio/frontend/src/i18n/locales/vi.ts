@@ -1474,8 +1474,6 @@ export const vi = {
       check: "Kiểm tra kết nối",
       checkAll: "Kiểm tra tất cả",
       use: "Dùng trong trò chuyện",
-      scope: "Áp dụng cho mọi cuộc trò chuyện đã bật MCP trừ khi dự án giới hạn máy chủ.",
-      off: "Quyền truy cập trò chuyện mặc định bị tắt với trình kết nối mới.",
       token: "Mã truy cập",
       replace: "Thay mã truy cập",
       create: "Tạo mã truy cập",

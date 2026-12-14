@@ -1470,8 +1470,6 @@ export const tr = {
       check: "Bağlantıyı denetle",
       checkAll: "Tümünü denetle",
       use: "Sohbette kullan",
-      scope: "Proje sunucuları kısıtlamıyorsa MCP etkin tüm sohbetler için geçerlidir.",
-      off: "Yeni bağlayıcılarda sohbet erişimi başlangıçta kapalıdır.",
       token: "Erişim belirteci",
       replace: "Belirteci değiştir",
       create: "Belirteç oluştur",

@@ -1374,8 +1374,6 @@ export const ptBR = {
       check: "Verificar conexão",
       checkAll: "Verificar tudo",
       use: "Usar no chat",
-      scope: "Vale para todos os chats com MCP, a menos que um projeto limite os servidores.",
-      off: "O acesso ao chat vem desativado em novos conectores.",
       token: "Token de acesso",
       replace: "Substituir token",
       create: "Criar token",

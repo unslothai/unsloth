@@ -1475,8 +1475,6 @@ export const id = {
       check: "Periksa koneksi",
       checkAll: "Periksa semua",
       use: "Gunakan di obrolan",
-      scope: "Berlaku untuk semua obrolan dengan MCP aktif kecuali jika proyek membatasi server.",
-      off: "Akses obrolan untuk konektor baru awalnya nonaktif.",
       token: "Token akses",
       replace: "Ganti token",
       create: "Buat token",

@@ -1381,8 +1381,6 @@ export const en = {
       check: "Check connection",
       checkAll: "Check all",
       use: "Use in chat",
-      scope: "Applies to chats with MCP on. Project limits still apply.",
-      off: "Chat access is off by default.",
       token: "Access token",
       replace: "Replace token",
       create: "Create a token",

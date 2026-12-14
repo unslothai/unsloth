@@ -1377,8 +1377,6 @@ export const fr = {
       check: "Vérifier la connexion",
       checkAll: "Tout vérifier",
       use: "Utiliser dans le chat",
-      scope: "S’applique à tous les chats avec MCP sauf si un projet limite ses serveurs.",
-      off: "L’accès au chat est désactivé par défaut pour les nouveaux connecteurs.",
       token: "Jeton d’accès",
       replace: "Remplacer le jeton",
       create: "Créer un jeton",

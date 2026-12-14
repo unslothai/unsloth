@@ -633,15 +633,12 @@ async def create_mcp_server(
         client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
 
     server_id = uuid.uuid4().hex[:16]
-    enabled = payload.is_enabled
-    if (connector_id or payload.oauth_flow) and "is_enabled" not in payload.model_fields_set:
-        enabled = False
     mcp_servers_db.create_server(
         id = server_id,
         display_name = display_name,
         url = url,
         headers_json = json.dumps(headers) if headers else None,
-        is_enabled = enabled,
+        is_enabled = payload.is_enabled,
         use_oauth = use_oauth,
         image_input_mappings_json = _mappings_json(payload.image_input_mappings),
         oauth_client_id = client_id,

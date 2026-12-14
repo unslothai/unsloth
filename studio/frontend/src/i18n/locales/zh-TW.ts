@@ -1416,8 +1416,6 @@ export const zhTW = {
       check: "檢查連線",
       checkAll: "全部檢查",
       use: "在對話中使用",
-      scope: "適用於所有已啟用 MCP 的對話，除非專案限制可用的伺服器。",
-      off: "新連接器預設不允許對話存取。",
       token: "存取權杖",
       replace: "更換權杖",
       create: "建立權杖",

@@ -6,16 +6,15 @@ Open **Settings → Connectors** to add a catalog service such as GitHub or Line
 Choose **Custom connector** for a remote MCP endpoint. Use **Manage MCP servers**
 in chat for local commands, multiple HTTP headers and JSON import.
 
-Connecting a service leaves **Use in chat** off. Turn it on in Settings or select the
-server in the composer's **MCP** menu. This enables the server for your account.
-A chat must also have MCP enabled, and a project's explicit server selection still
-applies. Turning a server off in the menu affects other chats that use it too.
+A connected service is on for every chat that has MCP enabled. A project's explicit
+server selection still applies. Turn a service off in the composer's **MCP** menu.
+This affects other chats that use it too.
 
 Open the connector to choose individual tools. A disabled tool is unavailable to
 both the model and embedded MCP apps. **Select none** and **Select all** apply to
 the current list, including app-only tools and the resource reader when available.
-Studio remembers restrictions on temporarily missing tools. Turn **Use in chat**
-off to block the whole server, including tools it adds later.
+Studio remembers restrictions on temporarily missing tools. Turn the service off
+in the **MCP** menu to block the whole server, including tools it adds later.
 
 For a custom connector with one saved header, choosing **None** removes the
 header when you save. Use **Manage MCP servers** to keep a routing header while

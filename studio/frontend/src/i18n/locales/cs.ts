@@ -1476,8 +1476,6 @@ export const cs = {
       check: "Ověřit připojení",
       checkAll: "Ověřit vše",
       use: "Používat v chatu",
-      scope: "Platí pro všechny chaty s MCP, pokud projekt neomezuje servery.",
-      off: "Nové konektory mají přístup k chatu ve výchozím stavu vypnutý.",
       token: "Přístupový token",
       replace: "Nahradit token",
       create: "Vytvořit token",

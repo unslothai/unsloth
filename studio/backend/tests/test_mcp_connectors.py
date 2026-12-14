@@ -521,7 +521,7 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
 
     http = getattr(oauth2, "httpx2", None) or oauth2.httpx
     row = _google_row(app)
-    assert not row.is_enabled
+    assert row.is_enabled
     config = mcp_servers_db.get_server(row.id)
     kwargs = mcp_client.oauth_client_kwargs(config)
     flow = mcp_connectors.SignInFlow(row.id, CALLBACK, row.display_name)
@@ -762,7 +762,7 @@ def test_scope_denial_or_rate_limit_keeps_the_saved_web_login(studio, status):
     asyncio.run(exercise())
 
 
-def test_connector_chat_access_is_opt_in_and_respects_selection(studio):
+def test_connector_chat_access_is_on_by_default_and_respects_selection(studio):
     from core.inference import tools
 
     connector = _google_row()
@@ -781,6 +781,8 @@ def test_connector_chat_access_is_opt_in_and_respects_selection(studio):
         finally:
             tools._MCP_SERVER_IDS.reset(token)
 
+    assert enabled(None) == {legacy.id, connector.id}
+    asyncio.run(routes.update_mcp_server(connector.id, McpServerUpdate(is_enabled = False), current_subject = "u"))
     assert enabled(None) == {legacy.id}
     assert not enabled(frozenset({connector.id}))
     asyncio.run(routes.update_mcp_server(connector.id, McpServerUpdate(is_enabled = True), current_subject = "u"))

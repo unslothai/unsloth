@@ -1216,8 +1216,6 @@ export const it = {
       check: "Verifica connessione",
       checkAll: "Verifica tutto",
       use: "Usa in chat",
-      scope: "Vale per tutte le chat con MCP salvo restrizioni sui server del progetto.",
-      off: "Per i nuovi connettori l’accesso alla chat è inizialmente disattivato.",
       token: "Token di accesso",
       replace: "Sostituisci token",
       create: "Crea token",

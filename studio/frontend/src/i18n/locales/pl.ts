@@ -1484,8 +1484,6 @@ export const pl = {
       check: "Sprawdź połączenie",
       checkAll: "Sprawdź wszystkie",
       use: "Używaj w czacie",
-      scope: "Dotyczy wszystkich czatów z MCP, chyba że projekt ogranicza listę serwerów.",
-      off: "Nowe łączniki mają początkowo wyłączony dostęp do czatu.",
       token: "Token dostępu",
       replace: "Zastąp token",
       create: "Utwórz token",

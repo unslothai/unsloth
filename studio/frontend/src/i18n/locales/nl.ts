@@ -1488,8 +1488,6 @@ export const nl = {
       check: "Verbinding controleren",
       checkAll: "Alles controleren",
       use: "Gebruiken in chat",
-      scope: "Geldt voor alle chats met MCP tenzij een project de servers beperkt.",
-      off: "Bij nieuwe connectors staat chattoegang eerst uit.",
       token: "Toegangstoken",
       replace: "Token vervangen",
       create: "Token maken",
