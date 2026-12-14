@@ -89,7 +89,7 @@ export function CharacterEditorPage({
     examples: has((c) => c.mesExample.trim()),
     lorebook: has((c) => c.characterBook?.entries.length),
     personality: has((c) => c.personality.trim() || c.scenario.trim()),
-    greeting: !assistant || Boolean(original?.firstMes.trim() || original?.alternateGreetings.length),
+    greeting: has((c) => c.firstMes.trim() || c.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
   const title = original

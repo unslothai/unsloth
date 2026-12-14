@@ -1700,7 +1700,57 @@ def prepare_gguf_int8(model):
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB)."
         )
     _report_gguf_int8(model, lines)
+    _mark_int8_layer_dims(model)
     return len(bases)
+
+
+_INT8_LAYER_LINEARS = "_unsloth_gguf_int8_linears"
+
+
+def _packed_2d(m):
+    packed = m._parameters.get("weight_packed")
+    return packed if isinstance(packed, torch.Tensor) and packed.dim() == 2 else None
+
+
+def _mark_int8_layer_dims(model):
+    """Mixed-width int8 layers of one class share a compiled block: the int8 kernels never read the packed blocks.
+    `model`: a module, or the compiled layers (block compile calls it too: adapter loads prepare int8 first)."""
+    groups = {}
+    for layer in model.modules() if isinstance(model, nn.Module) else model:
+        # Compiled decoder layers only; a shared-graph layer already runs with dynamic parameter shapes.
+        if layer.__dict__.get("_unsloth_gguf_shared_graph", True):
+            continue
+        linears = tuple(m for m in layer.modules() if isinstance(m, UnslothGGUFLinear))
+        if linears:
+            groups.setdefault(type(layer), []).append((layer, linears))
+    for group in groups.values():
+        if any(_packed_2d(m) is None for _, linears in group for m in linears):
+            continue
+        widths = {tuple(tuple(_packed_2d(m).shape) for m in linears) for _, linears in group}
+        # Only the ggml type may differ: other real shapes must keep static graphs (relaxed guards would make them dynamic).
+        if len(widths) < 2 or len({tuple(m.shape for m in linears) for _, linears in group}) > 1:
+            continue
+        for layer, linears in group:
+            if not all(_gguf_int8_wanted(m) for m in linears):
+                continue
+            try:
+                for m in linears:
+                    torch._dynamo.maybe_mark_dynamic(_packed_2d(m), 1)
+            except Exception:
+                continue
+            # Weak: a densified layer must not keep its replaced Linears (packed blocks, int8 codes) alive.
+            layer.__dict__[_INT8_LAYER_LINEARS] = tuple(weakref.ref(m) for m in linears)
+
+
+def int8_layer_dynamic(layer):
+    refs = layer.__dict__.get(_INT8_LAYER_LINEARS)
+    if not refs:
+        return False
+    for ref in refs:
+        m = ref()
+        if m is None or not _gguf_int8_wanted(m):
+            return False
+    return True
 
 
 # Set on a model FSDP wraps: from then on only bases under the fused LoRA kernels run int8, also under =1.

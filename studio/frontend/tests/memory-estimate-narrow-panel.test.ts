@@ -11,6 +11,7 @@ import type * as MemoryEstimateModule from "../src/features/model-picker/compone
 import * as chevronIcons from "../src/lib/chevron-icons.ts";
 import * as memoryFit from "../src/features/model-picker/model-config/memory-fit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { enText } from "./helpers/en-text.ts";
 
 const { glueNoteItems, resolveDraftCacheNote, resolveKvNote } = memoryFit;
 const { MemoryEstimateRow } = loadWithStubs<typeof MemoryEstimateModule>(
@@ -24,6 +25,7 @@ const { MemoryEstimateRow } = loadWithStubs<typeof MemoryEstimateModule>(
     "@hugeicons/react": { HugeiconsIcon },
     "@/lib/chevron-icons": chevronIcons,
     "../model-config/memory-fit": memoryFit,
+    "@/i18n": { useT: () => enText },
     "@/components/ui/tooltip": {
       Tooltip: ({ children }: { children: React.ReactNode }) => children,
       TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
@@ -281,7 +283,7 @@ test("a note with no separator keeps every break opportunity it had", () => {
 
 test("the notes the row actually builds are left breakable", () => {
   assert.match(render({ expanded: true }), /12 of 28 layers on GPU/);
-  const hostNote = resolveDraftCacheNote(0, 1e9);
+  const hostNote = resolveDraftCacheNote(0, 1e9, enText);
   assert.equal(hostNote, "host RAM");
   for (const note of ["256 of 257 layers on GPU", hostNote ?? ""]) {
     const spaces = (glueNoteItems(note).match(/ /g) || []).length;
@@ -295,7 +297,7 @@ test("gluing round-trips the note the row actually builds", () => {
     nCtx: 262144,
     nParallel: 4,
     kvOnGpu: false,
-  });
+  }, enText);
   assert.equal(glueNoteItems(note).replace(new RegExp(NBSP, "g"), " "), note);
 });
 
