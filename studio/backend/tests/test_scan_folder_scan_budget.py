@@ -193,6 +193,59 @@ def test_a_hung_folder_cannot_stall_the_hub_folder_list(monkeypatch, tmp_path):
         release.set()
 
 
+def test_one_listing_shares_the_folder_budget(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    deadline = time.monotonic() + 1.5
+    started = time.monotonic()
+    try:
+        for path in ("/mnt/nas1", "/mnt/nas2"):
+            assert (
+                local_inventory.run_custom_folder_bounded_sync(
+                    path, lambda: release.wait(10), deadline
+                )
+                is None
+            )
+        # 1.0s + the 0.5s left; two budgets of their own would be 2.0s.
+        assert time.monotonic() - started < 1.8
+        assert local_inventory.run_custom_folder_bounded_sync("/ok", lambda: ["row"], deadline) == [
+            "row"
+        ]
+        assert _status("/mnt/nas2") == STATUS_SLOW
+    finally:
+        release.set()
+
+
+def test_collect_waits_once_for_all_slow_custom_folders(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S", 1.5)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    real_discover = local_inventory._discover_custom_folder_hf_caches
+
+    def discover(path):
+        if path.name.startswith("nas"):
+            release.wait(10)
+        return real_discover(path)
+
+    monkeypatch.setattr(local_inventory, "_discover_custom_folder_hf_caches", discover)
+    folders = []
+    for name in ("nas1", "nas2", "nas3"):
+        (tmp_path / name).mkdir()
+        folders.append({"path": str(tmp_path / name)})
+    sources = local_inventory._LocalInventorySources(
+        tmp_path / "hub", tmp_path / "legacy", tmp_path / "default", (), (), (), (), ()
+    )
+    started = time.monotonic()
+    try:
+        local_inventory._collect_models_from_default_sources(tmp_path / "models", sources, folders)
+        # 1.0s + 0.5s + the 0.1s floor; a budget per folder would be 3.0s.
+        assert time.monotonic() - started < 2.5
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize(
     "raw,expected",
     [
