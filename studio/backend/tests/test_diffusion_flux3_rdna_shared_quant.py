@@ -232,7 +232,8 @@ def test_explicit_w8a8_ships_for_the_measured_families_only():
         "krea-2",
         "z-image",
     }
-    assert "flux.3-klein" not in tq._FAMILY_RDNA_AUTO_W8A8
+    # Klein's AUTO row is gfx1151 only (test_diffusion_rdna_auto_w8a8_gfx1151.py)
+    assert "flux.3-klein" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert "flux.3-klein-base" not in tq._FAMILY_RDNA_AUTO_W8A8
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
 
