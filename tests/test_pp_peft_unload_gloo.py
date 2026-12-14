@@ -167,7 +167,7 @@ def test_pp_peft_unload_is_refused_not_silently_wrong():
             results.append(torch.load(path, weights_only = False))
     for res in results:
         if "skip" in res:
-            pytest.skip(res["skip"])
+            pytest.skip(f"import unsloth failed on this host: {res['skip']}")
         assert "fatal" not in res, res.get("fatal")
     for rank, res in enumerate(results):
         for name in ("merge_and_unload", "unload"):
