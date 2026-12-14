@@ -2486,16 +2486,23 @@ def _resident_reload_payload(
     for name in _fields_extras_override(status.get("requested_llama_extra_args"), carried):
         carried.pop(name, None)
     carried.pop("llama_extra_args", None)
-    return _without_planner_choices(carried, payload, default_slots)
+    return _without_planner_choices(carried, payload, default_slots, mlx = status.get("is_mlx"))
 
 
-def _without_planner_choices(carried: dict, payload: dict, default_slots: Optional[int]) -> dict:
+def _without_planner_choices(
+    carried: dict,
+    payload: dict,
+    default_slots: Optional[int],
+    *,
+    mlx: bool = False,
+) -> dict:
     """``carried`` without the values Auto may have chosen, which a sent copy would pin and so force a reload."""
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
     # Only a count other than the server's default was surely chosen; a sent count stops Auto cutting slots to keep a drafter or fit memory (n_parallel_from_default).
-    if default_slots is None or carried.get("n_parallel") == default_slots:
+    # MLX has no such cut, so its resident count always carries.
+    if not mlx and (default_slots is None or carried.get("n_parallel") == default_slots):
         carried.pop("n_parallel", None)
     return carried
 
@@ -2616,9 +2623,15 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
         elif name == "spec_draft_n_max":
             # As the server checks: the cap counts only beside an MTP, DSpark or DFlash drafter, and the mode decides first because the drafter kind outlives a switch.
             mode = load.speculative_type or status.get("speculative_type")
-            drafts = mode not in ("ngram", "ngram-simple", "off") and (
-                status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
-                or status.get("spec_fallback_reason") in ("runtime_error", "mtp_partial_offload")
+            # MLX's own match compares the cap whatever the mode.
+            drafts = (
+                status.get("is_mlx")
+                or mode not in ("ngram", "ngram-simple", "off")
+                and (
+                    status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
+                    or status.get("spec_fallback_reason")
+                    in ("runtime_error", "mtp_partial_offload")
+                )
             )
             if drafts and status.get(name) != load.spec_draft_n_max:
                 return True
@@ -2951,7 +2964,10 @@ def _resolve_model(
                 carried = _resident_reload_payload(status_snapshot, payload, default_slots)
             else:
                 carried = _without_planner_choices(
-                    _resident_runtime_payload(status_snapshot, payload), payload, default_slots
+                    _resident_runtime_payload(status_snapshot, payload),
+                    payload,
+                    default_slots,
+                    mlx = status_snapshot.get("is_mlx"),
                 )
                 # Sent extras are not shadow-stripped like inherited ones, so a carried --spec-type would beat the mode this load names.
                 if carried.get("llama_extra_args"):

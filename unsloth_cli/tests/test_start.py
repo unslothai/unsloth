@@ -6435,6 +6435,16 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"engine": "auto"}, dict(engine = "sglang"), True),
         # Without --engine, `unsloth run` ignores the precision, and so does the load.
         ({"engine": "vllm", "engine_precision": "auto"}, dict(engine_precision = "fp8"), False),
+        (
+            {"is_mlx": True, "spec_drafter_kind": "eagle3", "spec_draft_n_max": 2},
+            dict(spec_draft_n_max = 8),
+            True,
+        ),
+        (
+            {"is_mlx": True, "speculative_type": "off", "spec_draft_n_max": 8},
+            dict(spec_draft_n_max = 8),
+            False,
+        ),
     ],
 )
 def test_load_settings_differ_compares_run_load_options(status, load, differs):
@@ -11608,6 +11618,15 @@ def test_manual_split_is_carried_only_to_the_same_gpu_order(monkeypatch, gpus, k
     load = start.LoadOptions(gpus = gpus, supplied = frozenset({"gpus"}))
     payload = _reload(monkeypatch, status, load, named)[0]
     assert payload.get("tensor_split") == ([0.8, 0.2] if kept else None)
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("default", [2, None])
+def test_mlx_resident_keeps_its_slot_count(monkeypatch, default, named):
+    status = {"is_gguf": False, "is_mlx": True, "requested_parallel_slots": 2}
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    load = start.LoadOptions(max_seq_length = 8192)
+    assert _reload(monkeypatch, status, load, named)[0]["n_parallel"] == 2
 
 
 def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
