@@ -408,13 +408,14 @@ export const SETTINGS_NAV_GROUPS: {
       "voice",
       "browser",
       "computer-use",
+      "connectors",
       "characters",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "connectors", "agents"],
+    ids: ["api-keys", "remote-lan", "connections", "agents"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
