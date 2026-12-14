@@ -7994,6 +7994,96 @@ def test_write_hermes_config_preserves_and_idempotent(hermes_config):
     assert hermes_config.read_text() == before
 
 
+def _docker_hermes_config(
+    hermes_config,
+    yaml,
+    volumes = None,
+):
+    terminal = {"backend": "docker"}
+    if volumes is not None:
+        terminal["docker_volumes"] = volumes
+    hermes_config.write_text(yaml.safe_dump({"terminal": terminal}))
+
+
+def test_write_hermes_config_mounts_pastes_for_docker(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    pastes = hermes_config.parent / "pastes"
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data",
+        f"{pastes}:/root/.hermes/pastes:ro",
+    ]
+    assert pastes.is_dir()
+    before = hermes_config.read_text()
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert hermes_config.read_text() == before
+
+
+@pytest.mark.parametrize("backend", [None, "local", "ssh"])
+def test_write_hermes_config_leaves_other_backends_alone(hermes_config, monkeypatch, backend):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    if backend:
+        hermes_config.write_text(yaml.safe_dump({"terminal": {"backend": backend}}))
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert "docker_volumes" not in (yaml.safe_load(hermes_config.read_text()).get("terminal") or {})
+    assert not (hermes_config.parent / "pastes").exists()
+
+
+@pytest.mark.parametrize(
+    "volume",
+    ["/mine:/root/.hermes/pastes", "C:\\mine:/root/.hermes/pastes/:rw"],
+)
+def test_write_hermes_config_keeps_user_pastes_mount(hermes_config, monkeypatch, volume):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, [volume])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [volume]
+
+
+def test_write_hermes_config_drops_pastes_mount_once_hermes_mounts_it(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert len(yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"]) == 2
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: True)
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data"
+    ]
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+def test_hermes_mounts_pastes_itself_reads_the_install(tmp_path, monkeypatch, mounted):
+    checkout = tmp_path / "hermes-agent"
+    (checkout / "terminal_backends").mkdir(parents = True)
+    entries = '    ("composer-pastes", "composer-pastes"),\n'
+    if mounted:
+        entries += '    ("pastes", "pastes"),\n'
+    (checkout / "terminal_backends" / "credential_files.py").write_text(
+        f"_CACHE_DIRS = [\n{entries}]\n", encoding = "utf-8"
+    )
+    launcher = checkout / ".hermes" / "bin" / "hermes"
+    launcher.parent.mkdir(parents = True)
+    launcher.write_text("", encoding = "utf-8")
+    stale = tmp_path / "home"
+    (stale / "hermes-agent" / "terminal_backends").mkdir(parents = True)
+    (stale / "hermes-agent" / "terminal_backends" / "credential_files.py").write_text(
+        "_CACHE_DIRS = []\n" if mounted else '_CACHE_DIRS = [("pastes", "pastes")]\n',
+        encoding = "utf-8",
+    )
+    monkeypatch.setattr(start, "_hermes_user_home", lambda configured = "": stale)
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: str(launcher))
+    # The launched install wins over a stale default checkout.
+    assert start._hermes_mounts_pastes_itself() is mounted
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: None)
+    assert start._hermes_mounts_pastes_itself() is not mounted
+
+
 def test_write_hermes_config_keeps_user_fields_on_the_provider(hermes_config):
     yaml = pytest.importorskip("yaml")
     start.write_hermes_config(BASE, MODEL, hermes_config, {"temperature": 0.2})

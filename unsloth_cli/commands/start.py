@@ -6988,6 +6988,57 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     return sorted(found - local)
 
 
+_HERMES_DOCKER_PASTES = "/root/.hermes/pastes"
+_HERMES_VOLUME_TARGET = re.compile(r"^.+:(/[^:]+?)/*(?::[^:]*)?$")
+
+
+def _hermes_mounts_pastes_itself() -> bool:
+    # A second -v onto the same target fails container creation, so defer once Hermes mounts it.
+    executable = shutil.which("hermes")
+    roots = list(Path(executable).resolve().parents)[:3] if executable else []
+    roots.append(_hermes_user_home() / "hermes-agent")
+    for root in roots:
+        try:
+            source = (root / "terminal_backends" / "credential_files.py").read_text(
+                encoding = "utf-8"
+            )
+        except (OSError, ValueError):
+            continue
+        return re.search(r"\(\s*[\"']pastes[\"']\s*,", source) is not None
+    return False
+
+
+def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
+    # Hermes' Docker backend mounts composer-pastes but not the CLI / TUI pastes dir (#23405).
+    terminal = config.get("terminal")
+    if (
+        not isinstance(terminal, dict)
+        or str(terminal.get("backend", "")).strip().lower() != "docker"
+    ):
+        return
+    volumes = terminal.get("docker_volumes")
+    if volumes is None:
+        volumes = []
+    if not isinstance(volumes, list):
+        return
+    pastes = home / "pastes"
+    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}:ro"
+    if _hermes_mounts_pastes_itself():
+        if ours in volumes:
+            terminal["docker_volumes"] = [volume for volume in volumes if volume != ours]
+        return
+    for volume in volumes:
+        match = _HERMES_VOLUME_TARGET.match(volume.strip()) if isinstance(volume, str) else None
+        if match and match.group(1) == _HERMES_DOCKER_PASTES:
+            return
+    try:
+        # Docker would create a missing source root-owned, and Hermes could no longer save pastes.
+        pastes.mkdir(parents = True, exist_ok = True)
+    except OSError:
+        return
+    terminal["docker_volumes"] = [*volumes, ours]
+
+
 def write_hermes_config(
     base: str,
     model: dict,
@@ -7019,6 +7070,7 @@ def write_hermes_config(
             )
             return
     _set_hermes_provider(config, base, model, request_body)
+    _with_hermes_docker_pastes(config, path.parent)
     if keep_mcp_servers:
         _with_user_hermes_mcp_servers(config, path.parent)
     text = yaml.safe_dump(config, sort_keys = False)
