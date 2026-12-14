@@ -101,7 +101,6 @@ def test_mlx_status_carries_the_family_tip(env):
 
 
 def test_ideogram4_tip_asks_for_json_captions():
-    # Upstream docs/prompting.md: trained only on JSON captions; plain prompts often get the safety card.
     hint = detect_family("ideogram-4").prompt_hint
     assert "JSON caption" in hint
     assert "blocked by safety filter" in hint

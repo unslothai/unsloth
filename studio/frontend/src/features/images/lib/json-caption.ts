@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Ideogram 4 was trained only on JSON captions and answers most plain prompts with its own grey
-// "Image blocked by safety filter" image (upstream docs/prompting.md). Studio sends the prompt verbatim,
-// so the page points the user at the caption format instead of rewriting the prompt.
+// Ideogram 4 returns a safety-filter image for most plain prompts, so the page hints at JSON captions and never rewrites the prompt.
 
 export const JSON_CAPTION_FAMILIES: ReadonlySet<string> = new Set(["ideogram-4"]);
 
@@ -20,7 +18,7 @@ export const JSON_CAPTION_UNFILLED_HINT =
   "Fill in style_description and the elements (subject, background, any text to render); a caption with only a " +
   "description still often returns the safety card.";
 
-// Placeholders the template inserts. Any "<...>" value counts as unfilled, so an edited placeholder still warns.
+// Keep placeholders "<...>"-wrapped: blank() treats those as unfilled.
 export const JSON_CAPTION_PLACEHOLDERS = {
   aesthetics: "<mood, e.g. warm, playful>",
   lighting: "<lighting, e.g. soft daylight>",
@@ -56,11 +54,7 @@ function blank(value: unknown): boolean {
   return v === "" || (v.startsWith("<") && v.endsWith(">"));
 }
 
-/**
- * True when the caption still has only a description: a style_description with an empty or placeholder value, or a
- * compositional_deconstruction that is missing, has no background, or has no element with a description. Measured:
- * a caption with only the description gave the safety card on 8 of 8 prompts, as plain text does.
- */
+/** Flags description-only captions, which got the safety card 8 of 8 times: blank style, no background, or no element with desc or text. */
 export function captionUnfilled(caption: Obj): boolean {
   const style = caption.style_description;
   if (style !== undefined) {
@@ -76,7 +70,6 @@ export function captionUnfilled(caption: Obj): boolean {
   });
 }
 
-/** Which note the prompt box shows: none for other families, an empty prompt or a JSON object. */
 export function jsonCaptionNote(family: string | null | undefined, prompt: string): JsonCaptionNote {
   if (!wantsJsonCaption(family)) return null;
   const text = prompt.trim();
@@ -86,11 +79,7 @@ export function jsonCaptionNote(family: string | null | undefined, prompt: strin
   return text.startsWith("{") ? "invalid" : "plain";
 }
 
-/**
- * The smallest caption the official CaptionVerifier accepts with every section present: the user's text as the
- * high-level description and "<...>" placeholders to replace (the note stays until they are). Key order follows the
- * schema (it is checked), and the output is compact JSON with literal non-ASCII, as the model was trained on.
- */
+/** Smallest caption the official CaptionVerifier accepts; its key order is checked, so keep it. */
 export function jsonCaptionTemplate(prompt: string): string {
   const p = JSON_CAPTION_PLACEHOLDERS;
   return JSON.stringify({
