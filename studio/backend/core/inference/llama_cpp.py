@@ -9990,6 +9990,13 @@ _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
 _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
+# Qwen3.5 / Qwen3.6-35B-A3B (qwen35moe) use the Qwen4 expert bank shapes, so #658 engages there too (it checks the
+# bank shapes and types itself). Qwen3.6-35B-A3B UD-Q4_K_XL, RTX 5070 Ti: decode +3.3%, chat +3.1%, same text.
+_QWEN35_MOE_ARCH = "qwen35moe"
+# unslothai/llama.cpp#671: small-grid fetch of MoE cache misses for few-token lookups (one CUDA device). Measured on
+# Qwen4 only, so Qwen4 only: RTX 3060 / 5070 Ti, Q4 with #658: +2.1% to +3.3%; 5070 Ti IQ3_XXS DFlash: +5.4% to +6.4%.
+_MOE_COMPACT_FETCH_ENV = "UNSLOTH_MOE_COMPACT_FETCH"
+_CUDA_MOE_COMPACT_FETCH_ENV = "GGML_CUDA_MOE_COMPACT_FETCH"
 # unslothai/llama.cpp#660: Gemma MoE cache sends missed down banks to overlap gate/up; it gates itself.
 _GEMMA_DOWN_DMA_ENV = "UNSLOTH_GEMMA_DOWN_DMA"
 _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
@@ -10029,6 +10036,7 @@ def _cuda_pin_env(
     inkling2: bool = False,
     qwen38_gqa6: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
+    qwen35moe: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner."""
@@ -10054,12 +10062,19 @@ def _cuda_pin_env(
     ):
         added[_SCHED_EARLY_FA_MASK_ENV] = "1"
     if (
-        qwen4
+        (qwen4 or qwen35moe)
         and _moe_switch(_MOE_DOWN_OVERLAP_ENV, switch_env) != "off"
         and _CUDA_MOE_DOWN_OVERLAP_ENV not in env
         and _argv_moe_cache_auto(cmd)
     ):
         added[_CUDA_MOE_DOWN_OVERLAP_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_MOE_COMPACT_FETCH_ENV, switch_env) != "off"
+        and _CUDA_MOE_COMPACT_FETCH_ENV not in env
+        and _argv_moe_cache_auto(cmd)
+    ):
+        added[_CUDA_MOE_COMPACT_FETCH_ENV] = "1"
     if (
         gemma4
         and _moe_switch(_GEMMA_DOWN_DMA_ENV, switch_env) != "off"
@@ -23783,6 +23798,16 @@ class LlamaCppBackend:
     def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
         """Qwen4 takes the expert cache at any spilled share (see _MOE_CACHE_ANY_SPILL_ARCH)."""
         return self._is_qwen4_model(model_path)
+
+    def _is_qwen35moe_model(self, model_path: Optional[str]) -> bool:
+        """A qwen35moe GGUF (Qwen3.5 / Qwen3.6 MoE); the #658 pin checks the expert bank shapes itself."""
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        return arch == _QWEN35_MOE_ARCH
 
     def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         """Qwen4 by name among qwen4exp models: model id, path or GGUF general.name."""
@@ -43067,6 +43092,7 @@ class LlamaCppBackend:
                                 qwen4 = self._is_qwen4_model(model_path),
                                 inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
+                                qwen35moe = self._is_qwen35moe_model(model_path),
                             )
                         )
                         if _pin_env is not None:

@@ -95,6 +95,15 @@ QWEN38_MTP2_CMD = [
     "off",
 ]
 
+# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
+# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
+
+
+@pytest.fixture(autouse = True)
+def _no_compact_fetch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MOE_COMPACT_FETCH", "0")
+
 
 def _pin(
     cmd,
@@ -117,7 +126,7 @@ def _pin(
         qwen4 = qwen4,
         inkling2 = inkling2,
         qwen38_gqa6 = qwen38_gqa6,
-        switch_env = {} if switch is None else switch,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
     )
 
 
