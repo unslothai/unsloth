@@ -3545,6 +3545,11 @@ export const ptBR = {
         description:
           "Os argumentos após as flags do Unsloth são encaminhados ao próprio agente, então comandos nativos como resume continuam funcionando:",
       },
+      claudeDesktop: {
+        description:
+          "Use o modelo carregado no app Claude Desktop. Conectar reinicia o Claude.",
+        disconnect: "Desconectar",
+      },
       dryRun: {
         title: "Visualizar sem iniciar",
         description:

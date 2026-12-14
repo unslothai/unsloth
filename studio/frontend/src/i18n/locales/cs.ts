@@ -3774,6 +3774,11 @@ export const cs = {
         description:
           "Argumenty za příznaky Unsloth se předají samotnému agentovi, takže nativní příkazy jako resume fungují i nadále:",
       },
+      claudeDesktop: {
+        description:
+          "Používejte načtený model v aplikaci Claude Desktop. Připojení restartuje Claude.",
+        disconnect: "Odpojit",
+      },
       dryRun: {
         title: "Náhled bez spuštění",
         description:

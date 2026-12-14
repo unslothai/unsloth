@@ -3783,6 +3783,11 @@ export const uk = {
         description:
           "Аргументи після прапорців Unsloth передаються самому агентові, тож власні команди, як-от resume, і далі працюють:",
       },
+      claudeDesktop: {
+        description:
+          "Використовуйте завантажену модель у застосунку Claude Desktop. Під час підключення Claude перезапускається.",
+        disconnect: "Відключити",
+      },
       dryRun: {
         title: "Попередній перегляд без запуску",
         description:

@@ -3544,6 +3544,11 @@ export const ru = {
         description:
           "Аргументы после флагов Unsloth передаются самому агенту, поэтому его собственные команды вроде resume продолжают работать:",
       },
+      claudeDesktop: {
+        description:
+          "Используйте загруженную модель в приложении Claude Desktop. При подключении Claude перезапускается.",
+        disconnect: "Отключить",
+      },
       dryRun: {
         title: "Предпросмотр без запуска",
         description:

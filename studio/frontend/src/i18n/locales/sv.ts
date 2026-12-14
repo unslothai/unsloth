@@ -3677,6 +3677,11 @@ export const sv = {
         description:
           "Argument efter Unsloth-flaggorna vidarebefordras till själva agenten, så inbyggda kommandon som resume fungerar fortfarande:",
       },
+      claudeDesktop: {
+        description:
+          "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
+        disconnect: "Koppla från",
+      },
       dryRun: {
         title: "Förhandsgranska utan att starta",
         description:

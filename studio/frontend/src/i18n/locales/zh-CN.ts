@@ -3473,6 +3473,11 @@ export const zhCN = {
         description:
           "Unsloth 参数之后的参数会转发给智能体本身，因此 resume 之类的原生命令仍然可用：",
       },
+      claudeDesktop: {
+        description:
+          "在 Claude Desktop 应用中使用已加载的模型。连接时会重启 Claude。",
+        disconnect: "断开连接",
+      },
       dryRun: {
         title: "仅预览，不启动",
         description:

@@ -1252,3 +1252,89 @@ def test_vscode_warns_when_the_context_is_too_small_for_agent_mode(
 
     assert result.exit_code == 0, result.output
     assert ("--context-length 32768" in result.output) is warned
+
+
+@pytest.fixture
+def claude_desktop(studio, monkeypatch):
+    desktop = start._claude_desktop
+    root = studio["home"] / "Claude-3p"
+    monkeypatch.setattr(desktop, "root", lambda: root)
+    monkeypatch.setattr(desktop, "installed", lambda: True)
+    monkeypatch.setattr(desktop, "policy_error", lambda: None)
+    monkeypatch.setattr(desktop, "pids", lambda: [])
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
+    monkeypatch.setattr(desktop, "open_app", lambda: studio.__setitem__("opened", 1))
+    monkeypatch.setitem(MODEL, "context_length", 131072)
+    return root / "configLibrary"
+
+
+def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, claude_desktop):
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    seen = {}
+    studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code == 0, result.output
+    assert seen["inferenceGatewayBaseUrl"] == BASE
+    assert seen["inferenceGatewayApiKey"] == APP_KEY
+    assert seen["inferenceModels"][0]["labelOverride"] == MODEL["id"]
+    assert studio["opened"] == 1
+    assert list(claude_desktop.parent.rglob("*.json")) == []
+    minted = {"name": "Claude Desktop", "access": "inference"}
+    assert ("POST", f"{BASE}/api/auth/api-keys", minted) in studio["calls"]
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
+    assert APP_KEY not in result.output
+    assert "Switched Claude Desktop back" in result.output
+
+
+def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    answers = iter([True, False])
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: next(answers))
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert "still open" in result.output
+    assert desktop.connected()
+    assert desktop.state()["key_id"] == 7
+    assert not any(call[0] == "DELETE" for call in studio["calls"])
+
+
+def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_desktop):
+    start._claude_desktop.connect(BASE, "stale", "old", key_id = 3, owner = {"pid": 0, "started": 0})
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code == 0, result.output
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) in studio["calls"]
+    assert not start._claude_desktop.connected()
+
+
+def test_claude_app_needs_a_large_context(studio, claude_desktop, monkeypatch):
+    monkeypatch.setitem(MODEL, "context_length", 32768)
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code != 0
+    assert "65,536" in result.output
+    assert studio["minted"] == 0
+    assert not claude_desktop.exists()
+
+
+@pytest.mark.parametrize("flags", [["--yolo"], ["--lean"], ["--no-launch"], ["--as-subagent"]])
+def test_claude_app_rejects_flags_for_the_cli(studio, claude_desktop, flags):
+    result = CliRunner().invoke(start.start_app, ["claude", "--app", *flags])
+    assert result.exit_code != 0
+    assert studio["minted"] == 0
+
+
+def test_claude_app_needs_the_desktop_app_and_no_managed_policy(
+    studio, claude_desktop, monkeypatch
+):
+    monkeypatch.setattr(
+        start._claude_desktop, "policy_error", lambda: "managed by your organization"
+    )
+    assert "managed" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output
+    monkeypatch.setattr(start._claude_desktop, "installed", lambda: False)
+    assert "wasn't found" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output

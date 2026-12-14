@@ -3756,6 +3756,11 @@ export const vi = {
         description:
           "Các đối số sau cờ của Unsloth được chuyển tiếp đến chính tác tử, nên các lệnh gốc như resume vẫn hoạt động:",
       },
+      claudeDesktop: {
+        description:
+          "Dùng mô hình đã tải trong ứng dụng Claude Desktop. Kết nối sẽ khởi động lại Claude.",
+        disconnect: "Ngắt kết nối",
+      },
       dryRun: {
         title: "Xem trước mà không khởi chạy",
         description:

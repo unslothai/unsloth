@@ -3758,6 +3758,11 @@ export const id = {
         description:
           "Argumen setelah flag Unsloth diteruskan ke agen itu sendiri, sehingga perintah bawaan seperti resume tetap berfungsi:",
       },
+      claudeDesktop: {
+        description:
+          "Gunakan model yang dimuat di aplikasi Claude Desktop. Menghubungkan akan memulai ulang Claude.",
+        disconnect: "Putuskan",
+      },
       dryRun: {
         title: "Pratinjau tanpa meluncurkan",
         description:

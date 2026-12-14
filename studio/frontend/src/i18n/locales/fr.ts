@@ -3570,6 +3570,11 @@ export const fr = {
         description:
           "Les arguments placés après les options Unsloth sont transmis à l'agent lui-même, donc les commandes natives comme resume fonctionnent toujours :",
       },
+      claudeDesktop: {
+        description:
+          "Utilisez votre modèle chargé dans l'application Claude Desktop. La connexion redémarre Claude.",
+        disconnect: "Déconnecter",
+      },
       dryRun: {
         title: "Prévisualiser sans lancer",
         description:

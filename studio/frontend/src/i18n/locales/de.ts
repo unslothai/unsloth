@@ -3573,6 +3573,11 @@ export const de = {
         description:
           "Argumente nach den Unsloth-Optionen werden an den Agenten selbst weitergereicht, sodass native Befehle wie resume weiterhin funktionieren:",
       },
+      claudeDesktop: {
+        description:
+          "Nutze dein geladenes Modell in der Claude Desktop-App. Beim Verbinden wird Claude neu gestartet.",
+        disconnect: "Trennen",
+      },
       dryRun: {
         title: "Vorschau ohne Start",
         description:

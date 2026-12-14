@@ -3756,6 +3756,11 @@ export const tr = {
         description:
           "Unsloth bayraklarından sonraki bağımsız değişkenler ajanın kendisine iletilir, böylece resume gibi yerel komutlar çalışmaya devam eder:",
       },
+      claudeDesktop: {
+        description:
+          "Yüklü modelinizi Claude Desktop uygulamasında kullanın. Bağlanınca Claude yeniden başlatılır.",
+        disconnect: "Bağlantıyı kes",
+      },
       dryRun: {
         title: "Başlatmadan önizleyin",
         description:

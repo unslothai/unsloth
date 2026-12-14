@@ -3625,6 +3625,11 @@ export const th = {
         description:
           "อาร์กิวเมนต์ที่อยู่หลังแฟล็กของ Unsloth จะส่งต่อไปยังเอเจนต์เอง คำสั่งดั้งเดิมอย่าง resume จึงยังใช้งานได้:",
       },
+      claudeDesktop: {
+        description:
+          "ใช้โมเดลที่โหลดไว้ในแอป Claude Desktop การเชื่อมต่อจะรีสตาร์ท Claude",
+        disconnect: "ยกเลิกการเชื่อมต่อ",
+      },
       dryRun: {
         title: "ดูตัวอย่างโดยไม่เปิด",
         description:
