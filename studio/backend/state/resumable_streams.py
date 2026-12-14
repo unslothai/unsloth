@@ -28,7 +28,7 @@ _ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 class _Stream:
-    __slots__ = ("owner", "data", "done", "changed", "task", "finished_at", "cancelled")
+    __slots__ = ("owner", "data", "done", "changed", "task", "finished_at", "cancelled", "started")
 
     def __init__(self, owner: tuple[str, str]) -> None:
         self.owner = owner
@@ -38,6 +38,7 @@ class _Stream:
         self.task: Optional[asyncio.Task] = None
         self.finished_at = 0.0
         self.cancelled = False
+        self.started = False
 
     def wake(self) -> None:
         event, self.changed = self.changed, asyncio.Event()
@@ -55,7 +56,8 @@ class _Stream:
 
     def cancel(self) -> None:
         self.cancelled = True
-        if self.task is not None and not self.done:
+        # Before its first step a cancelled task never runs its finally; the flag stops it instead.
+        if self.task is not None and self.started and not self.done:
             self.task.cancel()
 
 
@@ -103,6 +105,7 @@ def release(stream_id: Optional[str]) -> None:
 
 
 async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
+    stream.started = True
     try:
         # A Stop or logout before the producer started: the finally still releases everything.
         if stream.cancelled:
@@ -168,6 +171,7 @@ def wrap(
     if not (isinstance(scope, dict) and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)):
         activity = llama_keepwarm.InferenceActivityReservation()
         activity.reserve()
+        activity.start_admitted()
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
     response.body_iterator = _follow(stream, 0)
     return response
@@ -178,6 +182,9 @@ def resume(stream_id: str, owner: tuple[str, str], offset: int) -> Optional[Asyn
     _sweep()
     stream = _STREAMS.get(stream_id)
     if stream is None or stream.owner != owner or offset > len(stream.data):
+        return None
+    # Finished with nothing left: a 404 tells the tab the reply really ended there.
+    if stream.done and offset == len(stream.data):
         return None
     return _follow(stream, offset)
 

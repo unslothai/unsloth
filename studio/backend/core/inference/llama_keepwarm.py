@@ -195,6 +195,14 @@ class InferenceActivityReservation:
                 _note_start()
                 self._state = "started"
 
+    def start_admitted(self) -> None:
+        """Count work whose request already passed the unload gate as active; waiting on it again could deadlock a swap."""
+        with self._state_lock:
+            if self._state != "pending":
+                return
+            _note_start()
+            self._state = "started"
+
     def finish(self, scope = None) -> None:
         """Balance a reservation; idempotent. Already-untracked scopes skip the started count."""
         with self._state_lock:

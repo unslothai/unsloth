@@ -191,10 +191,15 @@ test("a stream the server no longer has still reads as an interruption", async (
   await assert.rejects(drainResumable(), Interrupted);
 });
 
-test("a reattach that brings nothing new does not loop", async () => {
-  nextResponse = (url) => (url.includes("/resume/") ? sse("") : sse(FIRST));
+test("an empty resumed EOF retries until the server says the reply ended", async () => {
+  let resumes = 0;
+  nextResponse = (url) => {
+    if (!url.includes("/resume/")) return sse(FIRST);
+    resumes += 1;
+    return resumes === 1 ? sse("") : new Response(null, { status: 404 });
+  };
   await assert.rejects(drainResumable(), Interrupted);
-  assert.equal(fetched.filter((f) => f.url.includes("/resume/")).length, 1);
+  assert.equal(resumes, 2);
 });
 
 test("a stream that is not resumable sends no stream id", async () => {
@@ -313,7 +318,8 @@ test("resumed readers that keep failing back off instead of spinning", async () 
 
 test("giving up on recovery still ends the server's generation", async () => {
   deletes.length = 0;
-  nextResponse = (url) => (url.includes("/resume/") ? sse("") : sse(FIRST));
+  nextResponse = (url) =>
+    url.includes("/resume/") ? new Response(null, { status: 404 }) : sse(FIRST);
   await assert.rejects(drainResumable(), Interrupted);
   assert.deepEqual(deletes, [STREAM_ID]);
 

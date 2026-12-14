@@ -2397,7 +2397,6 @@ export async function* streamChatCompletions(
   // EOF without `[DONE]` or a finish_reason chunk means the stream was cut mid-generation.
   let sawTerminalSignal = false;
   let received = 0;
-  // A reattach that ends with nothing new means the server's stream really ended there.
   let resumedAt: number | null = null;
   // One recovery window per stall: only new bytes open a fresh one.
   let window: ResumeWindow | null = null;
@@ -2432,7 +2431,8 @@ export async function* streamChatCompletions(
       }
       const { done, value } = chunk;
       if (done) {
-        if (!sawTerminalSignal && resumedAt !== received && (await reattach())) {
+        // A proxy can cut a resumed stream as cleanly as the first; the server 404s once nothing is left.
+        if (!sawTerminalSignal && (await reattach())) {
           continue;
         }
         // Not completed: the finally stops a producer this tab is abandoning.

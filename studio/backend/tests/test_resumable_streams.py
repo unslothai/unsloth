@@ -48,6 +48,8 @@ def test_generation_outlives_its_connection_and_resumes_from_offset():
 
     first, rest, log = asyncio.run(run())
     assert first + rest == b"data: a\n\ndata: b\n\ndata: [DONE]\n\n"
+    # Finished with nothing left reads as gone, so a tab stops retrying.
+    assert resumable_streams.resume(_id("c"), OWNER, len(first + rest)) is None
     assert log == ["finished", "closed"]
 
 
@@ -208,9 +210,9 @@ def test_the_producer_owns_pre_start_cleanup_and_the_activity_hold():
         assert resumable_streams.reserve(sid, OWNER)
         response = StreamingResponse(body())
         response._unstarted_cleanup = cleanup
-        pending = llama_keepwarm._pending
+        pending = llama_keepwarm._pending + llama_keepwarm._inflight
         resumable_streams.wrap(sid, response)
-        held = llama_keepwarm._pending - pending
+        held = llama_keepwarm._pending + llama_keepwarm._inflight - pending
         # The HTTP follower can no longer run it if its first send fails.
         assert response._unstarted_cleanup is None
         await resumable_streams._STREAMS[sid].task
@@ -222,7 +224,7 @@ def test_the_producer_owns_pre_start_cleanup_and_the_activity_hold():
         empty._unstarted_cleanup = cleanup
         resumable_streams.wrap(sid2, empty)
         await resumable_streams._STREAMS[sid2].task
-        return held, llama_keepwarm._pending - pending, produced, cleaned
+        return held, llama_keepwarm._pending + llama_keepwarm._inflight - pending, produced, cleaned
 
     held, after, produced, cleaned = asyncio.run(run())
     assert held == 1 and after == 0
@@ -252,3 +254,22 @@ def test_a_stop_that_beats_its_post_keeps_that_post_cancellable(monkeypatch):
     assert not resumable_streams.reserve(sid, OWNER)
     assert resumable_streams.reserve(_id("v"), OWNER)
     resumable_streams.release(_id("v"))
+
+
+def test_a_stop_before_the_first_scheduling_step_still_finishes():
+    from core.inference import llama_keepwarm
+
+    async def run():
+        sid = _id("w")
+        assert resumable_streams.reserve(sid, OWNER)
+        before = (llama_keepwarm._pending, llama_keepwarm._inflight)
+        resumable_streams.wrap(sid, StreamingResponse(_reply(["data: a\n\n"], [])))
+        running = llama_keepwarm._inflight - before[1]
+        resumable_streams.cancel(sid, OWNER)  # no await between wrap and cancel
+        await resumable_streams._STREAMS[sid].task
+        after = (llama_keepwarm._pending, llama_keepwarm._inflight)
+        return running, resumable_streams._STREAMS[sid].done, before, after
+
+    running, done, before, after = asyncio.run(run())
+    # Counted as active (not just pending) while it runs, and fully released after a pre-start Stop.
+    assert running == 1 and done and before == after
