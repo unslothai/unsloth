@@ -934,6 +934,16 @@ def _install_cpu_parallel_resume_guard():
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
 
     add = Trainer.add_callback
+    _SYNC_REF_TRAINER_MODULES = tuple(
+        f"trl.trainer.{name}_trainer" for name in ("dpo", "kto", "grpo", "rloo")
+    )
+    # Generated trainers (unsloth_compiled_cache) replace the TRL class and live in their own module.
+    _SYNC_REF_GENERATED_TRAINERS = (
+        "_UnslothDPOTrainer",
+        "_UnslothKTOTrainer",
+        "_UnslothGRPOTrainer",
+        "_UnslothRLOOTrainer",
+    )
 
     @functools.wraps(add)
     def add_callback(self, callback):
@@ -942,7 +952,8 @@ def _install_cpu_parallel_resume_guard():
             type(callback).__name__ == "SyncRefModelCallback"
             and type(callback).__module__ == "trl.trainer.callbacks"
             and any(
-                c.__module__ in ("trl.trainer.dpo_trainer", "trl.trainer.kto_trainer")
+                c.__module__ in _SYNC_REF_TRAINER_MODULES
+                or c.__name__ in _SYNC_REF_GENERATED_TRAINERS
                 for c in type(self).__mro__
             )
             and getattr(self.args, "sync_ref_model", False)

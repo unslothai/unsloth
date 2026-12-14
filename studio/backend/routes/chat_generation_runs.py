@@ -102,6 +102,8 @@ class AssistantRoleplay(BaseModel):
     plan: Optional[list[Annotated[str, Field(max_length = characters_db.MAX_ID_CHARS)]]] = Field(
         default = None, max_length = characters_db.MAX_CAST
     )
+    model: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    modelFallback: Optional[bool] = None
 
 
 class CreateChatGenerationRun(BaseModel):

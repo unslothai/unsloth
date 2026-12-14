@@ -58,7 +58,7 @@ test("an enabled signed-out server still toggles off from the composer", () => {
 
 test("the composer reloads sign-in state when Settings closes", () => {
   assert.match(COMPOSER, /const settingsOpen = useSettingsDialogStore\(\(s\) => s\.open\);/);
-  assert.match(COMPOSER, /if \(dialogOpen \|\| settingsOpen\) return;[\s\S]*?\}, \[refresh, dialogOpen, settingsOpen\]\);/);
+  assert.match(COMPOSER, /if \(!watch \|\| dialogOpen \|\| settingsOpen\) return;[\s\S]*?\}, \[refresh, dialogOpen, settingsOpen, watch\]\);/);
 });
 
 test("client secret fields say they reveal the client secret, not a token", () => {

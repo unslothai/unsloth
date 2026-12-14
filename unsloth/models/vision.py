@@ -6118,6 +6118,9 @@ class FastBaseModel:
                     # A tied input embedding stays; untied per-layer tables still move.
                     offload_spare_embeddings(model, require_frozen = False)
             else:
+                from .loader_utils import refuse_fast_inference_use_async
+
+                refuse_fast_inference_use_async(kwargs.get("use_async", False))
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,

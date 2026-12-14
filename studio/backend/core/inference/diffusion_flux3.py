@@ -921,11 +921,15 @@ class _Flux3KleinPipelineMixin:
             token = _ROW_TEXT.set(rows) if rows is not None else None
             try:
                 _reset_guider_step(mp)
-                with self._step_hooks(
-                    mp,
-                    callback_on_step_end,
-                    num_inference_steps = int(num_inference_steps),
-                    first_call = first,
+                from .diffusion_multigpu import flux3_split_room
+                with (
+                    flux3_split_room(self, int(num_inference_steps), kwargs),
+                    self._step_hooks(
+                        mp,
+                        callback_on_step_end,
+                        num_inference_steps = int(num_inference_steps),
+                        first_call = first,
+                    ),
                 ):
                     return mp(**kwargs, output = "images")
             finally:

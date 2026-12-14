@@ -172,3 +172,114 @@ def test_switch_off_or_old_zoo_keeps_the_head_dense(monkeypatch):
     assert gph.packed_output_head_enabled()
     monkeypatch.setattr(zoo_head, "PACKED_LM_HEAD_CE", 0)
     assert not gph.packed_output_head_enabled()
+
+
+def _fill_trainable_token_deltas(model, value):
+    filled = 0
+    for module in model.modules():
+        delta = getattr(module, "trainable_tokens_delta", None)
+        if delta is not None and "default" in delta:
+            with torch.no_grad():
+                delta["default"].fill_(value)
+            filled += 1
+    return filled
+
+
+def _merged_export(model, tmp_path, monkeypatch):
+    from safetensors.torch import load_file
+    from unsloth_zoo.saving_utils import merge_and_overwrite_lora
+
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "cpu")
+    out = tmp_path / "merged"
+    with gp.gguf_dense_base_for_merge(model, out, dtype = torch.float32) as resolver:
+        merge_and_overwrite_lora(
+            resolver, model = model, save_directory = str(out), output_dtype = torch.float32
+        )
+    tensors = {}
+    for f in out.glob("*.safetensors"):
+        tensors.update(load_file(f))
+    return out, tensors
+
+
+def test_trainable_tokens_on_the_head_export_the_trained_rows(pair, tmp_path, monkeypatch):
+    peft = pytest.importorskip("peft")
+    from transformers import AutoModelForCausalLM
+
+    dense, packed = pair
+    rows = [10, 11]
+    expected_head = dense.lm_head.weight.detach().clone()
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = ["q_proj", "v_proj"],
+        trainable_token_indices = {"embed_tokens": rows, "lm_head": rows},
+    )
+    model = peft.get_peft_model(packed, config)
+    base_head = model.base_model.model.lm_head.token_adapter.base_layer
+    assert type(base_head) is nn.Linear and torch.equal(base_head.weight, expected_head)
+    assert _fill_trainable_token_deltas(model, 0.5) == 2
+    ids = torch.tensor([[1, 2, 3, 10, 11]])
+    with torch.no_grad():
+        live = model(input_ids = ids).logits
+
+    out, tensors = _merged_export(model, tmp_path, monkeypatch)
+    assert "model.embed_tokens.weight" in tensors and "lm_head.weight" in tensors
+    assert not [k for k in tensors if "trainable_tokens" in k or "token_adapter" in k]
+    torch.testing.assert_close(
+        tensors["lm_head.weight"][rows], torch.full_like(expected_head[rows], 0.5)
+    )
+    torch.testing.assert_close(tensors["lm_head.weight"][:10], expected_head[:10])
+    reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.float32).eval()
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)
+
+    merged = model.merge_and_unload()
+    with torch.no_grad():
+        torch.testing.assert_close(merged(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)
+
+
+def test_standalone_trainable_tokens_on_the_head_merge(pair):
+    peft = pytest.importorskip("peft")
+    dense, packed = pair
+    rows = [10, 11]
+    expected = dense.lm_head.weight.detach().clone()
+    model = peft.get_peft_model(
+        packed, peft.TrainableTokensConfig(target_modules = ["lm_head"], token_indices = rows)
+    )
+    assert _fill_trainable_token_deltas(model, 0.5) == 1
+    merged = model.merge_and_unload()
+    assert type(merged.lm_head) is nn.Linear
+    torch.testing.assert_close(merged.lm_head.weight[rows], torch.full_like(expected[rows], 0.5))
+    torch.testing.assert_close(merged.lm_head.weight[:10], expected[:10])
+
+
+def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_path, monkeypatch):
+    peft = pytest.importorskip("peft")
+    from transformers import AutoModelForCausalLM
+
+    dense, packed = pair
+    rows = [10, 11]
+    expected_embed = dense.model.embed_tokens.weight.detach().clone()
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = ["q_proj", "v_proj"],
+        trainable_token_indices = {"embed_tokens": rows},
+    )
+    model = peft.get_peft_model(packed, config)
+    assert isinstance(model.base_model.model.lm_head, gph.UnslothGGUFOutputHead)
+    assert _fill_trainable_token_deltas(model, 0.5) == 1
+    ids = torch.tensor([[1, 2, 3, 10, 11]])
+    with torch.no_grad():
+        live = model(input_ids = ids).logits
+
+    out, tensors = _merged_export(model, tmp_path, monkeypatch)
+    assert "model.embed_tokens.weight" in tensors and "lm_head.weight" in tensors
+    torch.testing.assert_close(
+        tensors["model.embed_tokens.weight"][rows], torch.full_like(expected_embed[rows], 0.5)
+    )
+    torch.testing.assert_close(tensors["model.embed_tokens.weight"][:10], expected_embed[:10])
+    torch.testing.assert_close(tensors["lm_head.weight"], dense.lm_head.weight)
+    reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.float32).eval()
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)

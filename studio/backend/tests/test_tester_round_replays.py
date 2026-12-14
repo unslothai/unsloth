@@ -999,12 +999,12 @@ CAPABILITY_TABLES = {
         "strip decode within A/A noise of the fused one or faster on T4 and L4 (A100 3% slower)",
     ),
     "diffusion_vae_strips.py:CARRY_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (sm120) and GB10 (sm121) (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
     ),
     "diffusion_vae_strips.py:_FOLD_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "the same strip sweep: folded upsample",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "the same strip sweep: folded upsample (sm120 + Blackwell GB10 sm121)",
     ),
     "video_minimax_h3_attn.py:H3_FLASH_FASTER_ARCHS": (
         [(8, 0), (8, 9)],

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+/* The panel row recolours descendants with !important in the utilities layer; base-layer !important wins. */
+@layer base {
+	.unsloth-plus-menu .create-image-eject,
+	.unsloth-plus-menu .create-image-eject svg {
+		color: var(--destructive) !important;
+	}
+}
+
+@layer base {
+	.unsloth-plus-menu :is(.create-image-row, .create-image-quant) {
+		padding-inline: calc(4px * var(--ui-space-scale, 1)) calc(8px * var(--ui-space-scale, 1)) !important;
+		gap: calc(6px * var(--ui-space-scale, 1)) !important;
+	}
+}
+
+@layer base {
+	.unsloth-plus-menu .create-image-row:is(:hover, :focus, [data-highlighted]) .create-image-params {
+		border-color: color-mix(in srgb, var(--foreground) 24%, transparent) !important;
+	}
+}
