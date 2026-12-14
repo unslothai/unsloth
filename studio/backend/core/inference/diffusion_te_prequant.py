@@ -61,6 +61,14 @@ TE_INT8_CONVROT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
             "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors",
         ),
     },
+    # Ideogram 4.6 dev's bf16 encoder is Qwen-Image-2.1's, byte for byte (_TE_EQUIVALENT_BASES): the same file, run
+    # as its Qwen3VLModel (diffusion_ideogram4_6.unwrap_text_encoder).
+    "ideogram-4.6": {
+        "text_encoder": (
+            "unsloth/Qwen-Image-2.1-FP8",
+            "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors",
+        ),
+    },
     # Qwen3-4B (Qwen3ForCausalLM, ``model.layers``), stock weights: the same build as above on a text-only Qwen3. The
     # distilled and base 4B repos ship identical bytes, so one file serves both.
     "flux.2-klein": {
@@ -718,6 +726,9 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
         {
             "qwen/qwen-image-2.1",
             "qwen/qwen-image-2.1-turbo",
+            # Ideogram 4.6 dev's text_encoder/: the same 749 Qwen3VLModel tensors byte for byte (Qwen-Image-2.1 adds
+            # lm_head; compared on Colab 2026-12-14). Its fp8 / nf4 repos carry other bytes and stay out.
+            "ideogram-ai/ideogram-4.6-dev",
         }
     ),
     # UMT5-XXL: Wan2.2 and Wan2.1 shards are byte-identical per pair; Wan2.1 fp32 rounds to Wan2.2

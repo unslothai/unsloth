@@ -441,6 +441,31 @@ def load_ideogram46_transformer(
     return model
 
 
+def unwrap_text_encoder(encoder: Any) -> Any:
+    """The pipeline's ``Qwen3VLModel`` out of a ``Qwen3VLForConditionalGeneration`` (the hosted Qwen-Image-2.1 pre-cast
+    files build that class): its ``.model``, the same modules and weights. Studio's ``_unsloth*`` tags move to it, a
+    full reload unwraps again, and the weight-file tag is dropped (its tensor names carry the outer ``model.`` prefix),
+    so a release snapshots instead. Anything else comes back as is."""
+    if encoder is None or not type(encoder).__name__.endswith("ForConditionalGeneration"):
+        return encoder
+    inner = getattr(encoder, "model", None)
+    if inner is None:
+        return encoder
+    from .diffusion_te_preload import RELOAD_ATTR
+    from .diffusion_te_release import WEIGHT_FILES_ATTR
+
+    for key, value in vars(encoder).items():
+        if key.startswith("_unsloth") and key not in (RELOAD_ATTR, WEIGHT_FILES_ATTR):
+            setattr(inner, key, value)
+    reload = getattr(encoder, RELOAD_ATTR, None)
+    if callable(reload):
+        setattr(inner, RELOAD_ATTR, lambda: unwrap_text_encoder(reload()))
+    logger.info(
+        "diffusion.ideogram4_6: running the pre-cast %s as its Qwen3VLModel", type(encoder).__name__
+    )
+    return inner
+
+
 def load_ideogram46_pipeline(
     repo_id: str,
     dtype: Any,
@@ -461,6 +486,8 @@ def load_ideogram46_pipeline(
         text_encoder = load_ideogram4_text_encoder(
             repo_id, dtype, hf_token = token, check_cancelled = check_cancelled
         )
+    else:
+        text_encoder = unwrap_text_encoder(text_encoder)
     check_cancelled()
     tokenizer = load_krea2_tokenizer(repo_id, hf_token = token, check_cancelled = check_cancelled)
     check_cancelled()

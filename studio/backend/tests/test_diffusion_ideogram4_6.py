@@ -724,8 +724,7 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
 
 def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
     """The 4.6 fp8 repo's text encoder is byte-identical to Ideogram 4 fp8's (all 1117 tensors, compared on Colab
-    2026-12-14), so its fp8 / int8 ConvRot pre-cast encoders are Ideogram 4's hosted files. The bf16 and nf4 repos
-    carry other bytes (dense bf16 / NF4) and get none."""
+    2026-12-14), so its fp8 / int8 ConvRot pre-cast encoders are Ideogram 4's hosted files."""
     import types
 
     from core.inference import diffusion_te_prequant as tpq
@@ -750,7 +749,69 @@ def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
         "text_encoder",
         include_pending = True,
     ) == ("unsloth/ideogram-4-FP8", "ideogram-4-text_encoder-INT8-ConvRot.safetensors")
-    for base in ("ideogram-ai/Ideogram-4.6-dev", "ideogram-ai/Ideogram-4.6-dev-nf4"):
-        assert not tpq.te_prequant_sources_for_base(
-            fam, base, te_quant_mode = "fp8", target = cuda
-        ), base
+    # the nf4 repo's encoder is bitsandbytes NF4: no pre-cast file (the bf16 repo's is Qwen-Image-2.1's, tested below)
+    assert not tpq.te_prequant_sources_for_base(
+        fam, "ideogram-ai/Ideogram-4.6-dev-nf4", te_quant_mode = "fp8", target = cuda
+    )
+
+
+def test_46_bf16_repo_reuses_the_hosted_qwen_image_2_1_encoder():
+    """The 4.6 bf16 encoder is Qwen-Image-2.1's, byte for byte (749 tensors; Qwen-Image-2.1 adds lm_head, which the
+    hosted files drop). A text-encoder fp8 / int8 request on it resolves the hosted Qwen-Image-2.1 files; the nf4 repo
+    gets none."""
+    import types
+
+    from core.inference import diffusion_te_prequant as tpq
+
+    cuda = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
+    fam = fams.detect_family("ideogram-ai/Ideogram-4.6-dev")
+    qi = fams.detect_family("Qwen/Qwen-Image-2.1")
+    assert tpq.te_base_equivalent("Qwen/Qwen-Image-2.1", "ideogram-ai/Ideogram-4.6-dev")
+    for scheme in ("fp8", "int8"):
+        src = tpq.te_prequant_sources_for_base(
+            fam, "ideogram-ai/Ideogram-4.6-dev", te_quant_mode = scheme, target = cuda
+        )["text_encoder"]
+        want = tpq.te_prequant_sources_for_base(
+            qi, "Qwen/Qwen-Image-2.1", te_quant_mode = scheme, target = cuda
+        )["text_encoder"]
+        assert (src.kind, src.location) == ("repo", want.location), scheme
+        assert tpq.te_candidate_filenames(src) == tpq.te_candidate_filenames(want), scheme
+    int8 = tpq.te_prequant_sources_for_base(
+        fam, "ideogram-ai/Ideogram-4.6-dev", te_quant_mode = "int8", target = cuda
+    )["text_encoder"]
+    assert (
+        tpq.te_candidate_filenames(int8)[0]
+        == "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"
+    )
+    assert not tpq.te_prequant_sources_for_base(
+        fam, "ideogram-ai/Ideogram-4.6-dev-nf4", te_quant_mode = "int8", target = cuda
+    )
+
+
+def test_46_unwraps_a_conditional_generation_encoder():
+    """The hosted Qwen-Image-2.1 files build Qwen3VLForConditionalGeneration; the 4.6 pipeline runs Qwen3VLModel, which
+    is that class's ``.model``. Studio's tags move to the inner module; a full reload unwraps again; the weight-file
+    tag (keyed on the outer names) is dropped so a release snapshots instead."""
+    from core.inference import diffusion_ideogram4_6 as m
+    from core.inference.diffusion_te_preload import RELOAD_ATTR
+    from core.inference.diffusion_te_release import WEIGHT_FILES_ATTR
+
+    class Inner(torch.nn.Module):
+        pass
+
+    class Qwen3VLForConditionalGeneration(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = Inner()
+
+    outer = Qwen3VLForConditionalGeneration()
+    outer._unsloth_te_prequant_scheme = "int8"
+    setattr(outer, WEIGHT_FILES_ATTR, ("x.safetensors",))
+    setattr(outer, RELOAD_ATTR, lambda: Qwen3VLForConditionalGeneration())
+    inner = m.unwrap_text_encoder(outer)
+    assert isinstance(inner, Inner)
+    assert inner._unsloth_te_prequant_scheme == "int8"
+    assert not hasattr(inner, WEIGHT_FILES_ATTR)
+    assert isinstance(getattr(inner, RELOAD_ATTR)(), Inner)
+    plain = Inner()
+    assert m.unwrap_text_encoder(plain) is plain and m.unwrap_text_encoder(None) is None
