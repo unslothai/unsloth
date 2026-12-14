@@ -483,8 +483,7 @@ export function installPageAgent(): PageAgent {
             }
           }
         }
-        // Its words are its name, already out, unless they run past it or hold controls (a linked card);
-        // a custom combobox wraps the field that matters.
+        // Its words are its name unless they run past it or hold controls (a linked card); a custom combobox wraps its field.
         const more =
           !inHeading &&
           role !== "textbox" &&
