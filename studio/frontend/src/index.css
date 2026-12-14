@@ -4200,7 +4200,10 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
 		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
 		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
-		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
+		/* Same colour, a second wider layer for a touch more presence. */
+		box-shadow:
+			0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)),
+			0 8px 28px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
