@@ -115,6 +115,11 @@ def test_pending_needs_libllama_support(select, tmp_path):
     assert select(cmd = CMD) == FUSIONS
 
 
+def test_libllama_soname_zero(select, tmp_path):
+    (tmp_path / "libllama.so.1").rename(tmp_path / "libllama.so.0")
+    assert select() == {**FUSIONS, PENDING: "1"}
+
+
 def test_partial_or_missing_backend(select, tmp_path):
     (tmp_path / "libggml-vulkan.so").rename(tmp_path / "libggml-vulkan.so.old")
     assert select() is None

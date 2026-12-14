@@ -10051,12 +10051,13 @@ def _vk_pin_env(
     elif kinds and kinds != {"none"}:
         return None
     # Every switch must be in the selected build's own libraries: an older prebuilt stays unchanged.
-    checks = [("libggml-vulkan.so", key) for key in keys]
+    # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
+    checks = [(("libggml-vulkan.so",), key) for key in keys]
     if _VK_GDN_PENDING_ENV in keys:
-        checks.append(("libllama.so.1", _VK_GDN_PENDING_ENV))
+        checks.append((_LLAMA_LIB_GLOBS[:1], _VK_GDN_PENDING_ENV))
     if not all(
-        _lib_dir_matches(lib_dir, (lib,), re.compile(re.escape(key.encode()) + b"\0"))
-        for lib, key in checks
+        _lib_dir_matches(lib_dir, globs, re.compile(re.escape(key.encode()) + b"\0"))
+        for globs, key in checks
     ):
         return None
     return {**env, **dict.fromkeys(keys, "1")}
