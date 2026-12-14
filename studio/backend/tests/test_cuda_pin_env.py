@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
-and the Gemma-4 DMA and FA-mask pins."""
+"""CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
+the Gemma-4 DMA and FA-mask pins, and the Qwen3.8 Q8_0 MTP verify kernel."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import core.inference.llama_cpp as lc  # noqa: E402
 SPLIT_D = {"GGML_CUDA_FA_Q8_SPLIT_D": "1", "GGML_CUDA_FA_Q8_COMPACT_RESERVE": "1"}
 DOWN = {"GGML_CUDA_MOE_DOWN_OVERLAP": "1"}
 GDMA = {"LLAMA_MOE_CACHE_GEMMA_DMA": "1"}
+VERIFY6 = {"GGML_CUDA_FA_Q8_VERIFY6": "1"}
 MASK = {"GGML_SCHED_EARLY_FA_MASK": "1"}
 GEMMA = {**SPLIT_D, **MASK}
 
@@ -62,6 +63,25 @@ GEMMA_CACHE_CMD = [
     "--moe-cache-mib",
     "auto",
 ]
+QWEN38_MTP2_CMD = [
+    "llama-server",
+    "-m",
+    "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+    "--spec-type",
+    "draft-mtp",
+    "--spec-draft-n-max",
+    "2",
+    "--parallel",
+    "1",
+    "-c",
+    "114944",
+    "--cache-type-k",
+    "q8_0",
+    "--cache-type-v",
+    "q8_0",
+    "--fit",
+    "off",
+]
 
 
 def _pin(
@@ -72,6 +92,7 @@ def _pin(
     single = True,
     gemma4 = False,
     qwen4 = False,
+    qwen38_gqa6 = False,
     switch = None,
 ):
     return lc._cuda_pin_env(
@@ -81,6 +102,7 @@ def _pin(
         single_gpu = single,
         gemma4 = gemma4,
         qwen4 = qwen4,
+        qwen38_gqa6 = qwen38_gqa6,
         switch_env = {} if switch is None else switch,
     )
 
@@ -331,3 +353,167 @@ def test_spawn_survives_gpu_selection_failure(tmp_path):
     backend._sysmem_fallback_risk = boom
     launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
+
+
+# unslothai/llama.cpp#648 (Q8_0 FA for the 3-token GQA-6 MTP verify): default on for the measured launch.
+V6_OFF = {"UNSLOTH_QWEN38_VERIFY6": "0"}
+
+
+def _drop(cmd, flag):
+    i = cmd.index(flag)
+    return cmd[:i] + cmd[i + 2 :]
+
+
+@pytest.mark.parametrize(
+    "cmd, kw, expected",
+    [
+        # Engaged: CUDA, one GPU, Qwen3.8 GQA-6, Q8_0 K and V, one slot, MTP n-max 2.
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True}, VERIFY6),
+        ([*QWEN38_MTP2_CMD, "--fit", "on"], {"qwen38_gqa6": True}, VERIFY6),
+        ([*QWEN38_MTP2_CMD, "--spec-draft-n-max=2"], {"qwen38_gqa6": True}, VERIFY6),
+        # Not engaged: another model.
+        (QWEN38_MTP2_CMD, {}, None),
+        (QWEN38_MTP2_CMD, {"qwen4": True}, None),
+        # Not engaged: K or V not Q8_0.
+        ([a if a != "q8_0" else "f16" for a in QWEN38_MTP2_CMD], {"qwen38_gqa6": True}, None),
+        (_drop(QWEN38_MTP2_CMD, "--cache-type-v"), {"qwen38_gqa6": True}, None),
+        (_drop(QWEN38_MTP2_CMD, "--cache-type-k"), {"qwen38_gqa6": True}, None),
+        ([*QWEN38_MTP2_CMD, "-ctk", "q4_0"], {"qwen38_gqa6": True}, None),
+        ([*QWEN38_MTP2_CMD, "-ctv", "q4_0"], {"qwen38_gqa6": True}, None),
+        # Not engaged: more than one slot, or the slot count left to the server.
+        ([*QWEN38_MTP2_CMD, "--parallel", "2"], {"qwen38_gqa6": True}, None),
+        (_drop(QWEN38_MTP2_CMD, "--parallel"), {"qwen38_gqa6": True}, None),
+        # Not engaged: no MTP, or a draft depth other than 2 (verify width 3).
+        ([a if a != "draft-mtp" else "none" for a in QWEN38_MTP2_CMD], {"qwen38_gqa6": True}, None),
+        (_drop(QWEN38_MTP2_CMD, "--spec-draft-n-max"), {"qwen38_gqa6": True}, None),
+        ([*QWEN38_MTP2_CMD, "--spec-draft-n-max", "1"], {"qwen38_gqa6": True}, None),
+        ([*QWEN38_MTP2_CMD, "--spec-draft-n-max", "3"], {"qwen38_gqa6": True}, None),
+        # Not engaged: more than one GPU, or not plain CUDA.
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "single": False}, None),
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "backend": "rocm"}, None),
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "backend": "vulkan"}, None),
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "backend": "metal"}, None),
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "backend": "sycl"}, None),
+        (QWEN38_MTP2_CMD, {"qwen38_gqa6": True, "backend": "unified"}, None),
+    ],
+)
+def test_qwen38_verify6_golden(cmd, kw, expected):
+    assert _pin(cmd, **kw) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_qwen38_verify6_kill_switch(value):
+    sw = {"UNSLOTH_QWEN38_VERIFY6": value}
+    assert _pin(QWEN38_MTP2_CMD, qwen38_gqa6 = True, switch = sw) is None
+    # It only covers its own pin.
+    assert _pin(QWEN4_CMD, qwen4 = True, switch = sw) == DOWN
+    assert _pin(GEMMA_CMD, gemma4 = True, switch = sw) == GEMMA
+
+
+@pytest.mark.parametrize("value", ["", "1", "on", "true", "auto", "garbage"])
+def test_qwen38_verify6_other_switch_values_keep_pin(value):
+    sw = {"UNSLOTH_QWEN38_VERIFY6": value}
+    assert _pin(QWEN38_MTP2_CMD, qwen38_gqa6 = True, switch = sw) == VERIFY6
+
+
+def test_qwen38_verify6_kill_switch_reads_process_env(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_QWEN38_VERIFY6", raising = False)
+
+    def run():
+        return lc._cuda_pin_env(
+            QWEN38_MTP2_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = False,
+            qwen4 = False,
+            qwen38_gqa6 = True,
+        )
+
+    assert run() == VERIFY6
+    monkeypatch.setenv("UNSLOTH_QWEN38_VERIFY6", "0")
+    assert run() is None
+
+
+def test_qwen38_verify6_off_for_callers_that_omit_it():
+    out = lc._cuda_pin_env(
+        QWEN38_MTP2_CMD,
+        {},
+        gpu_backend = "cuda",
+        single_gpu = True,
+        gemma4 = False,
+        qwen4 = False,
+        switch_env = {},
+    )
+    assert out is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1", "2"])
+def test_inherited_verify6_value_wins(value):
+    env = {"GGML_CUDA_FA_Q8_VERIFY6": value}
+    assert _pin(QWEN38_MTP2_CMD, dict(env), qwen38_gqa6 = True) is None
+
+
+def test_qwen38_verify6_reads_kv_type_from_env():
+    cmd = _drop(_drop(QWEN38_MTP2_CMD, "--cache-type-k"), "--cache-type-v")
+    env = {"LLAMA_ARG_CACHE_TYPE_K": "q8_0", "LLAMA_ARG_CACHE_TYPE_V": "q8_0"}
+    assert _pin(cmd, dict(env), qwen38_gqa6 = True) == {**env, **VERIFY6}
+    assert _pin(cmd, qwen38_gqa6 = True) is None
+
+
+def test_qwen38_verify6_composes_with_other_child_env():
+    env = {"GGML_OP_OFFLOAD_MIN_BATCH": "48"}
+    assert _pin(QWEN38_MTP2_CMD, dict(env), qwen38_gqa6 = True) == {**env, **VERIFY6}
+    assert env == {"GGML_OP_OFFLOAD_MIN_BATCH": "48"}
+
+
+def _q38_backend(**attrs):
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    base = {
+        "_architecture": "qwen35",
+        "_n_heads": 24,
+        "_n_kv_heads": 4,
+        "_kv_key_length": 256,
+        "_model_identifier": "unsloth/Qwen3.8-27B-GGUF",
+        "_gguf_general_name": None,
+        "_gguf_general_names": (),
+    }
+    for k, v in {**base, **attrs}.items():
+        setattr(backend, k, v)
+    return backend
+
+
+@pytest.mark.parametrize(
+    "attrs, path, expected",
+    [
+        ({}, "Qwen3.8-27B-UD-Q4_K_XL.gguf", True),
+        ({"_model_identifier": None}, "/models/Qwen3.8-27B-UD-Q4_K_XL.gguf", True),
+        ({"_model_identifier": "local", "_gguf_general_name": "Qwen3.8 27B"}, "x.gguf", True),
+        ({"_model_identifier": "local"}, "x.gguf", False),  # no Qwen3.8 name anywhere
+        ({"_model_identifier": "unsloth/Qwen3.6-27B-GGUF"}, "Qwen3.6-27B-Q4.gguf", False),
+        ({"_model_identifier": "Qwen3.80-27B"}, "x.gguf", False),
+        ({"_architecture": "qwen4exp"}, "Qwen3.8-Flash-Next.gguf", False),
+        ({"_architecture": None}, "Qwen3.8-27B.gguf", False),
+        ({"_n_heads": 16}, "Qwen3.8-27B.gguf", False),
+        ({"_n_kv_heads": 2}, "Qwen3.8-27B.gguf", False),
+        ({"_n_kv_heads": None}, "Qwen3.8-27B.gguf", False),  # unknown geometry is not GQA-6
+        ({"_kv_key_length": 128}, "Qwen3.8-27B.gguf", False),
+        ({"_kv_key_length": None}, "Qwen3.8-27B.gguf", False),
+    ],
+)
+def test_is_qwen38_gqa6_model(attrs, path, expected):
+    assert _q38_backend(**attrs)._is_qwen38_gqa6_model(path) is expected
+
+
+def test_pin_log_line_reports_verify6():
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
+    i = src.index('"CUDA pins: %s."')
+    window = src[i : i + 800]
+    assert '"GGML_CUDA_"' in window
+    assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"
+    # The log keeps the pins the launch added, not an inherited value.
+    out = _pin(QWEN38_MTP2_CMD, {"A": "1"}, qwen38_gqa6 = True)
+    logged = [k for k in sorted(set(out) - {"A"}) if k.startswith("GGML_CUDA_")]
+    assert logged == ["GGML_CUDA_FA_Q8_VERIFY6"]
+    inherited = {"GGML_CUDA_FA_Q8_VERIFY6": "0"}
+    assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
