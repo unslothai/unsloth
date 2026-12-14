@@ -830,7 +830,12 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     """Engagement census: unfused attention modules whose Q / K / V take the shared rotation + act quant."""
-    from .diffusion_int8_gemm import _swapped_rec, rdna_native_rotated
+    from .diffusion_int8_gemm import (
+        _swapped_rec,
+        cuda_native_rotated,
+        cuda_native_shared_rotq_on,
+        rdna_native_rotated,
+    )
 
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -839,8 +844,10 @@ def shared_qkv_count(transformer: Any) -> int:
         if not getattr(getattr(m, "processor", None), "_unsloth_shared_qkv", False):
             continue
         parts = [getattr(m, n, None) for n in ("to_q", "to_k", "to_v")]
-        if all(rdna_native_rotated(p) for p in parts):
-            # ROCm RDNA W8A8 (``_rdna_shared``): one rotation + act quant on the native Linears' own kernels
+        if all(rdna_native_rotated(p) for p in parts) or (
+            cuda_native_shared_rotq_on() and all(cuda_native_rotated(p) for p in parts)
+        ):
+            # Native W8A8 (``_rdna_shared`` / ``_cuda_native_shared``): one rotation + act quant per block
             count += 1
             continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
