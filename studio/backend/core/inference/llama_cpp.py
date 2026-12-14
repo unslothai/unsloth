@@ -5495,6 +5495,9 @@ _QWEN4_CACHE_CAPPED_MTP_DRAFT_N_MAX = 1
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# ROCm: q8_0 KV decodes slower than f16 at depth (MTP, R9700 / gfx1151, no HIP quantized-KV kernel), so a resident f16 plan keeps f16 from 64K.
+_QWEN4_KV_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
+_QWEN4_KV_ROCM_F16_ENOUGH_CTX = _QWEN4_RESIDENT_MIN_CTX
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
@@ -5578,6 +5581,8 @@ def _kv_step_pick(
     spills_at: Optional[Callable[[Optional[str]], bool]] = None,
     resident_floor: int = 0,
     f16_enough: int = 0,
+    f16_enough_resident: int = 0,
+    f16_resident_ok: Optional[Callable[[], bool]] = None,
     spill_mib_at: Optional[Callable[[Optional[str]], Optional[float]]] = None,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
     """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one.
@@ -5599,6 +5604,13 @@ def _kv_step_pick(
     for kv_type in order:
         ctx = ctx_at(kv_type)
         if kv_type is None and f16_enough > 0 and ctx >= f16_enough:
+            return None, reaches
+        if (
+            kv_type is None
+            and 0 < f16_enough_resident <= ctx
+            and not (spills_at is not None and spills_at(None))
+            and (f16_resident_ok is None or f16_resident_ok())
+        ):
             return None, reaches
         if ctx >= target_ctx:
             picked = kv_type
@@ -11081,6 +11093,29 @@ def _spill_cache_cap_load_ok(
     return load_mode_left_auto(argv, env) or _argv_loads_pinned(argv, env)
 
 
+_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX_MAPPED"
+
+
+def _spill_cache_cap_host_ram_ok(
+    available_bytes: int,
+    model_size: Optional[int],
+    lazy_bytes: Callable[[], int],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether host RAM holds the GGUF minus the lookup tables llama.cpp streams from disk."""
+    need = max(0, int(model_size or 0))
+    have = max(0, int(available_bytes or 0))
+    if have >= need:
+        return True
+    if _moe_switch(_QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, env) == "off":
+        return False
+    try:
+        streamed = max(0, int(lazy_bytes() or 0))
+    except Exception:  # noqa: BLE001 -- unpriceable keeps the whole-GGUF gate
+        return False
+    return have >= need - min(streamed, need)
+
+
 def _moe_cache_dropped_by_mmap(
     fit_load_mode: Optional[str],
     requested_load_mode: Optional[str],
@@ -14792,6 +14827,25 @@ class LlamaCppBackend:
             return True
         except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
+            return False
+
+    def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
+        """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card."""
+        if (
+            not gpu_indices
+            or _metal_capable_host()
+            or self._is_vulkan_backend(binary)
+            or self._is_sycl_only_backend(binary)
+            or not ("hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm())
+            or not self._rocm_classification_answered()
+            or self._amd_apu_wants_unified_memory(list(gpu_indices))
+        ):
+            return False
+        try:
+            from utils.llama_cpp_path_settings import host_gpu_vendors
+            return host_gpu_vendors() == {"amd"}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("GPU vendor probe failed: %s", exc)
             return False
 
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
@@ -33308,6 +33362,10 @@ class LlamaCppBackend:
                         if is_vulkan_backend
                         else set()
                     )
+
+                    def _ranked_all_shared(subset) -> bool:
+                        return bool(subset) and all(g[0] in _shared_gpu_ids for g in subset)
+
                     # Checkpoints are host RAM; discrete cards never hold them but unified-memory
                     # GPUs pay; any shared candidate keeps the charge: Auto may pick it alone.
                     _gpu_ids_now = [idx for idx, _free in gpus]
@@ -35743,12 +35801,22 @@ class LlamaCppBackend:
                                             and _spill_cache_cap_load_ok(
                                                 load_mode, extra_args, os.environ
                                             )
-                                            # The cache pins the routed experts: on a host whose RAM cannot hold the
-                                            # GGUF it is mostly refused, and fewer tokens would buy no cache.
-                                            and (self._available_system_memory_mib() or 0)
-                                            * 1024
-                                            * 1024
-                                            >= model_size
+                                            # Without host RAM for the experts, the cache is mostly refused and fewer tokens buy nothing.
+                                            and _spill_cache_cap_host_ram_ok(
+                                                (self._available_system_memory_mib() or 0)
+                                                * 1024
+                                                * 1024,
+                                                model_size,
+                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                (lambda: 0)
+                                                if self._llama_server_runs_on_rocm(binary)
+                                                else lambda: self._lazy_read_host_bytes(
+                                                    model_path,
+                                                    caps = server_caps,
+                                                    extra_args = extra_args,
+                                                    env = os.environ,
+                                                ),
+                                            )
                                             and self._moe_cache_auto_eligible(
                                                 caps = server_caps,
                                                 gpu_memory_mode = gpu_memory_mode,
@@ -35854,6 +35922,8 @@ class LlamaCppBackend:
                                             and not intent.cpu_fallback
                                             and not tensor_parallel
                                             and 0 < effective_ctx < _floor_t
+                                            # An iGPU's "host RAM" is its own pool: the raise only moves layers to the CPU.
+                                            and not _ranked_all_shared(ranked)
                                         ):
                                             _floor_host_mib = self._available_system_memory_mib()
                                             _floor_need_mib = (
@@ -35982,6 +36052,7 @@ class LlamaCppBackend:
 
                             _kv_step_spilled: dict[Optional[str], bool] = {}
                             _kv_step_spill_mib: dict[Optional[str], Optional[float]] = {}
+                            _kv_step_gpu_ids: dict[Optional[str], list[int]] = {}
                             # Dense hybrid + NextN: a smaller KV that spills fewer layers lets the MTP head pay.
                             _kv_step_dense_mtp = bool(
                                 not explicit_ctx
@@ -36017,6 +36088,7 @@ class LlamaCppBackend:
                                     _kv_step_spill_mib[kv_type] = (
                                         _walk_floor_spill_mib if use_fit else 0.0
                                     )
+                                    _kv_step_gpu_ids[kv_type] = list(gpu_indices or ())
                                     return effective_ctx
                                 finally:
                                     (
@@ -36044,6 +36116,26 @@ class LlamaCppBackend:
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
                             )
+                            _kv_step_rocm_f16 = bool(
+                                _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and not _kv_step_cuda_q8
+                                and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
+                                and not _args_place_tensors_on_cpu(extra_args)
+                                and not _env_places_tensors_on_cpu(os.environ)
+                                and not _device_selection_is_cpu(extra_args, os.environ)
+                                and not self._cache_tuning_target_unknown(
+                                    extra_args, _gpu_ids_own_device_flags, os.environ
+                                )
+                            )
+
+                            @functools.cache
+                            def _kv_step_rocm_f16_applies() -> bool:
+                                # The f16 plan's GPUs: an iGPU elsewhere in the host must not veto a dGPU plan.
+                                return self._qwen4_kv_rocm_f16_applies(
+                                    binary, _kv_step_gpu_ids.get(None)
+                                )
+
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -36061,6 +36153,10 @@ class LlamaCppBackend:
                                     and not _kv_step_cuda_q8
                                     else 0
                                 ),
+                                f16_enough_resident = (
+                                    _QWEN4_KV_ROCM_F16_ENOUGH_CTX if _kv_step_rocm_f16 else 0
+                                ),
+                                f16_resident_ok = _kv_step_rocm_f16_applies,
                                 spill_mib_at = (
                                     (lambda _t: _kv_step_spill_mib.get(_t))
                                     if _kv_step_dense_mtp
@@ -36110,6 +36206,19 @@ class LlamaCppBackend:
                                 < (_kv_step_spill_mib.get(None) or 0)
                             )
                             _dense_spill_kv_stepped = _kv_step_less_spill
+                            if (
+                                _kv_step_rocm_f16
+                                and _kv_step_chosen is None
+                                and _QWEN4_KV_ROCM_F16_ENOUGH_CTX
+                                <= _kv_step_reaches[0][1]
+                                < min(_QWEN4_KV_F16_ENOUGH_CTX, _kv_step_target)
+                                and _kv_step_rocm_f16_applies()
+                            ):
+                                logger.info(
+                                    f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens with the weights on "
+                                    f"the GPU; on ROCm q8_0 decodes slower, so f16 is kept from "
+                                    f"{_QWEN4_KV_ROCM_F16_ENOUGH_CTX:,} ({_QWEN4_KV_ROCM_F16_ENV}=off steps to q8_0)."
+                                )
                             if (
                                 _kv_step_cuda_q8
                                 and _kv_step_chosen is not None
