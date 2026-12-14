@@ -433,6 +433,25 @@ export function installPageAgent(): PageAgent {
     let inPre = 0;
     let row: string[] | null = null;
     let cell: string[] | null = null;
+    // Cells a rowspan carries down, per row group; a spanned cell repeats in every column it covers.
+    type Carry = { col: number; rows: number; text: string };
+    const carries = new Map<Element, Carry[]>();
+    let carried: Carry[] = [];
+    let fresh: Carry[] = [];
+    let span = { cols: 1, rows: 1 };
+    const fillCarried = () => {
+      for (let hit = carried.find((c) => c.col === row?.length); row && hit; hit = carried.find((c) => c.col === row?.length))
+        row.push(hit.text);
+    };
+    const addCell = (text: string) => {
+      if (!row) return;
+      fillCarried();
+      const col = row.length;
+      for (let i = 0; i < span.cols; i++) {
+        row.push(text);
+        if (span.rows > 1) fresh.push({ col: col + i, rows: span.rows - 1, text });
+      }
+    };
     const push = (line: string) => {
       if (cut) return;
       if (cell || row) {
@@ -469,13 +488,16 @@ export function installPageAgent(): PageAgent {
       bufferChars = 0;
       spaceEnd = true;
     };
-    const endRow = () => {
+    const endRow = (group?: Element | null) => {
       flush();
-      if (cell) row?.push(cell.join(" "));
+      if (cell) addCell(cell.join(" "));
+      fillCarried();
+      if (group) carries.set(group, [...carried.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0), ...fresh]);
       const cells = row;
       row = cell = null;
+      carried = fresh = [];
       if (!cells?.some(Boolean)) return;
-      const line = cells.map((text) => (text ? ` ${text} ` : " ")).join("|").trim();
+      const line = cells.map((text) => (text ? ` ${text.replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
       const room = budget - used - 1;
       if (line.length <= room) push(line);
       else {
@@ -540,9 +562,16 @@ export function installPageAgent(): PageAgent {
       if (opensRow) {
         flush();
         row = [];
+        carried = (el.parentElement && carries.get(el.parentElement)) ?? [];
+        fresh = [];
       } else if (opensCell) {
         flush();
         cell = [];
+        const native = tag === "td" || tag === "th";
+        const cols = native ? (el as HTMLTableCellElement).colSpan : Number(el.getAttribute("aria-colspan"));
+        const rows = native ? (el as HTMLTableCellElement).rowSpan : Number(el.getAttribute("aria-rowspan"));
+        // rowspan=0 runs to the end of the row group.
+        span = { cols: Math.min(Math.max(cols, 1) || 1, 1000), rows: rows === 0 && native ? 65534 : Math.max(rows, 1) || 1 };
       }
       if (block && !codeLine) flush();
       if (codeLine && lineOpen) add("\n");
@@ -585,8 +614,8 @@ export function installPageAgent(): PageAgent {
         flush();
         const text = cell.join(" ");
         cell = null;
-        row?.push(text);
-      } else if (opensRow) endRow();
+        addCell(text);
+      } else if (opensRow) endRow(el.parentElement);
     };
     walk(root);
     endRow();

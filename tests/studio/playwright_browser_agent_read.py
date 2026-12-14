@@ -304,6 +304,36 @@ def test_aria_grid_row_keeps_its_cells(page):
     assert lines[2].startswith("Pro | ✅ | [") and lines[2].endswith('link "Buy" -> /buy')
 
 
+def test_spanned_cells_keep_their_columns(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th><th>Yearly</th></tr>"
+        '<tr><td rowspan="2">Pro</td><td>$20</td><td>$200</td></tr>'
+        "<tr><td>$25</td><td>$250</td></tr>"
+        '<tr><td>Team</td><td colspan="2">Contact us</td></tr></table>'
+    )
+    assert page(html).splitlines() == [
+        "Plan | Monthly | Yearly",
+        "Pro | $20 | $200",
+        "Pro | $25 | $250",
+        "Team | Contact us | Contact us",
+    ]
+    grid = (
+        '<div role="table"><div role="row"><span role="columnheader">Plan</span>'
+        '<span role="columnheader">Monthly</span><span role="columnheader">Yearly</span></div>'
+        '<div role="row"><span role="cell" aria-rowspan="2">Pro</span><span role="cell">$20</span>'
+        '<span role="cell">$200</span></div>'
+        '<div role="row"><span role="cell">$25</span><span role="cell">$250</span></div></div>'
+    )
+    assert page(grid).splitlines()[2] == "Pro | $25 | $250"
+
+
+def test_pipe_inside_a_cell_is_escaped(page):
+    html = (
+        "<table><tr><th>Input</th><th>Volts</th></tr><tr><td>AC | DC</td><td>12</td></tr></table>"
+    )
+    assert page(html).splitlines() == ["Input | Volts", "AC \\| DC | 12"]
+
+
 def test_layout_table_keeps_its_lines(page):
     inner = "<table><tr><td>1.</td><td>Story title</td></tr></table>"
     html = f"<table><tr><td><p>Header</p><p>Intro paragraph</p>{inner}</td></tr></table>"
