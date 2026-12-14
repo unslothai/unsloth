@@ -53,21 +53,29 @@ for (const source of ["image", "video"] as const) {
     assert.deepEqual(await ejectLoadedModel(row("first")), { status: "replaced", resident: "org/model" });
   });
 
-  test(`${source} never retries an unconfirmed conditional unload or reports success`, async () => {
-    stub.state.media = resident("first");
-    for (const response of [
-      { unloaded: false, outcome: "superseded" },
-      { unloaded: false, outcome: "cancelled" },
-      { loaded: false },
-    ]) {
-      let calls = 0;
-      auth.setAuthFetchHandler(() => {
-        calls++;
-        return Response.json(response);
-      });
-      assert.deepEqual(await ejectLoadedModel(row("first")), { status: "unverified" });
-      assert.equal(calls, 1);
+  test(`${source} a superseded unload reports the replacement without retrying`, async () => {
+    for (const outcome of ["superseded", "cancelled"]) {
+      for (const [current, expected] of [
+        [{ loaded: true, repo_id: "org/other", resident_load_id: "second" }, { status: "replaced", resident: "org/other" }],
+        [{ loaded: false }, { status: "alreadyFree" }],
+      ] as const) {
+        stub.state.media = resident("first");
+        let calls = 0;
+        auth.setAuthFetchHandler(() => {
+          calls++;
+          stub.state.media = current;
+          return Response.json({ unloaded: false, outcome });
+        });
+        assert.deepEqual(await ejectLoadedModel(row("first")), expected);
+        assert.equal(calls, 1);
+      }
     }
+  });
+
+  test(`${source} an unload answer without an outcome is never reported as ejected`, async () => {
+    stub.state.media = resident("first");
+    auth.setAuthFetchHandler(() => Response.json({ loaded: false }));
+    assert.deepEqual(await ejectLoadedModel(row("first")), { status: "unverified" });
   });
 
   test(`${source} eject never guesses a missing load identity`, async () => {

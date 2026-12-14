@@ -16,8 +16,8 @@ import {
   pollSignal,
 } from "@/features/hub/lib/abort-signals";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
-import { getDiffusionStatus } from "@/features/images/api";
-import { getVideoStatus } from "@/features/video/api";
+import { type DiffusionStatus, getDiffusionStatus } from "@/features/images/api";
+import { getVideoStatus, type VideoStatus } from "@/features/video/api";
 import { unloadEmbeddingModel } from "@/features/settings/api/embedding-model";
 import { useEmbeddingModelStore } from "@/features/settings/stores/embedding-model-store";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -300,14 +300,14 @@ async function ejectRuntimeRow(
     : { status: "ejected" };
 }
 
-// A fresh name check alone cannot protect the interval between GET and POST.
-// The server compares the displayed resident's token under its load admission lock.
+// The server checks the row's load id under its admission lock: a name check cannot cover the GET to POST gap.
 async function ejectMediaRow(
   entry: LoadedModelEntry,
   source: "image" | "video",
 ): Promise<EjectOutcome> {
-  const before =
-    source === "image" ? await bounded(getDiffusionStatus) : await bounded(getVideoStatus);
+  const readStatus: (signal: AbortSignal) => Promise<DiffusionStatus | VideoStatus> =
+    source === "image" ? getDiffusionStatus : getVideoStatus;
+  const before = await bounded(readStatus);
   if (!before.loaded) return { status: "alreadyFree" };
   if (!entry.residentLoadId || !before.resident_load_id) {
     throw new Error("Missing resident load ID. Nothing was ejected. Try the model’s own page.");
@@ -327,7 +327,13 @@ async function ejectMediaRow(
   });
   if (!response.ok) throw new Error(await readFastApiError(response));
   const after = await response.json();
-  // Superseded and cancelled loads return 200 without describing the current resident.
+  if (after?.outcome === "superseded" || after?.outcome === "cancelled") {
+    // Another load took the slot after the read above; name it from a fresh read.
+    const now = await bounded(readStatus).catch(() => null);
+    if (now && !now.loaded) return { status: "alreadyFree" };
+    if (now?.repo_id) return { status: "replaced", resident: now.repo_id };
+    return { status: "unverified" };
+  }
   if (after?.unloaded !== true || after.outcome !== "unloaded") return { status: "unverified" };
   notifyModelEjected(source);
   return after.loaded
