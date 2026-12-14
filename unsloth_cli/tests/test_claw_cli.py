@@ -616,6 +616,42 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
     assert launched[1][launched[1].index("-H") - 1] == "studio" and "--model" not in launched[1]
 
 
+def test_a_connection_model_loads_nothing_in_studio(home, studio, monkeypatch):
+    """A saved connection's model answers from its provider: Studio starts without `unsloth run`,
+    and a running one is not asked to load it."""
+    config_model = "external::provider-id::gemini-3-pro"
+    _write_paired_config()
+    cfg = _cfg()
+    config = cfg.load_config()
+    config["model"] = config_model
+    cfg.save_config(config)
+    started = []
+    monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: None)
+    monkeypatch.setattr(
+        claw,
+        "_start_studio",
+        lambda base, model, run_args: started.append(model) or (studio.base, None),
+    )
+    monkeypatch.setattr(claw, "_load_model", lambda *a: pytest.fail("loaded a connection model"))
+    studio.streams = [[{"type": "ping", "running": False}], [{"type": "ping", "running": False}]]
+    CliRunner().invoke(app, ["claw"])
+    assert started == [None]
+    monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: studio.base)
+    CliRunner().invoke(app, ["claw", "--model", "external::other::model"])
+    assert studio.posted("/api/claw/start")[-1]["body"]["model"] == "external::other::model"
+
+
+def test_a_second_claw_does_not_load_its_model_over_the_first(home, studio, monkeypatch):
+    _write_paired_config()
+    studio.status_body = {"running": True}
+    monkeypatch.setattr(
+        claw, "_load_model", lambda *a: pytest.fail("swapped the running claw's model")
+    )
+    result = CliRunner().invoke(app, ["claw", "--model", "org/other-GGUF:Q4_K_M"])
+    assert result.exit_code == 1 and "already running" in result.output
+    assert not studio.posted("/api/claw/start")
+
+
 def test_run_settings_cannot_change_a_running_studio(home, studio):
     _write_paired_config()
     result = CliRunner().invoke(

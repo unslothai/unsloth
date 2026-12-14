@@ -66,6 +66,9 @@ claw_app = typer.Typer(
 )
 
 _DEFAULT_STUDIO_URL = "http://127.0.0.1:8888"
+# A saved connection's model ("external::<provider>::<model>"): its provider answers, so Studio
+# loads nothing for it.
+_CONNECTION_PREFIX = "external::"
 _TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{30,}$")
 _PAIR_TTL_S = 600
 _PAIR_MAX_WRONG = 5
@@ -1041,13 +1044,18 @@ def _run_claw(
         config = _load_config_or_fail(cfg)
     if full_access:
         typer.secho(_FULL_ACCESS_BANNER, fg = typer.colors.RED, bold = True, err = True)
-    base, server = _attach_or_start(telegram_api_base, cfg, model or config.get("model"), run_args)
+    chosen = model or config.get("model")
+    local_model = None if (chosen or "").startswith(_CONNECTION_PREFIX) else chosen
+    base, server = _attach_or_start(telegram_api_base, cfg, local_model, run_args)
     studio = _Studio(base)
     lease_id = str(uuid.uuid4())
     try:
         # A Studio this command started has loaded the claw's model; a running one loads only
         # what --model names, so the claw does not swap the model of a Studio someone is using.
-        if model and server is None:
+        if model and local_model and server is None:
+            # Checked before the load, which would swap the model of the claw already running.
+            if (_remote_status(base) or {}).get("running"):
+                _fail("A claw is already running. Stop it first (Ctrl+C in its terminal).")
             _load_model(base, studio, model)
         # A margin for the clock granularity between this process and the backend.
         since_ms = int(time.time() * 1000) - 2000
