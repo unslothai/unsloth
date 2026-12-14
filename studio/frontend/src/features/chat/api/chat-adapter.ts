@@ -565,14 +565,17 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
       let delay = 1_000;
       const attempt = async (): Promise<void> => {
         try {
-          const response = await send();
-          if (response.status === 401 && (await refreshSession())) await send();
+          let response = await send();
+          if (response.status === 401 && (await refreshSession())) response = await send();
+          // 204 stopped it; 404 / 403 mean there is nothing of ours left to stop.
+          if (response.ok || response.status === 404 || response.status === 403) return;
         } catch {
-          if (Date.now() + delay > deadline) return;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          delay = Math.min(delay * 2, 30_000);
-          return attempt();
+          // Offline: retry below.
         }
+        if (Date.now() + delay > deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 30_000);
+        return attempt();
       };
       void attempt();
     },

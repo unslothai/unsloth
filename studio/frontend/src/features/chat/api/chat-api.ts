@@ -2313,6 +2313,8 @@ async function resumeChatStream(
   offset: number,
   signal: AbortSignal,
   window: ResumeWindow,
+  // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
+  notYetReserved = false,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | null> {
   while (!signal.aborted && Date.now() < window.deadline) {
     try {
@@ -2321,7 +2323,7 @@ async function resumeChatStream(
         { signal },
       );
       if (response.ok && response.body) return response.body.getReader();
-      if (response.status === 404) return null;
+      if (response.status === 404 && !notYetReserved) return null;
     } catch (error) {
       if (signal.aborted) throw error;
     }
@@ -2381,7 +2383,7 @@ export async function* streamChatCompletions(
     // The request can reach the server even when its response never makes it back.
     const resumed =
       streamId && !signal.aborted && isTransportFailure(error)
-        ? await resumeChatStream(streamId, 0, signal, newResumeWindow())
+        ? await resumeChatStream(streamId, 0, signal, newResumeWindow(), true)
         : null;
     if (!resumed) {
       signal.removeEventListener("abort", stopStream);

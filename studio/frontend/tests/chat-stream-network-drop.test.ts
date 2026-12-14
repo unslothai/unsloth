@@ -316,7 +316,7 @@ test("resumed readers that keep failing back off instead of spinning", async () 
   assert.ok(resumes >= 2 && resumes <= 3, `resumes=${resumes}`);
 });
 
-test("giving up on recovery still ends the server's generation", async () => {
+test("giving up on recovery still ends the server's generation", async (t) => {
   deletes.length = 0;
   nextResponse = (url) =>
     url.includes("/resume/") ? new Response(null, { status: 404 }) : sse(FIRST);
@@ -328,6 +328,35 @@ test("giving up on recovery still ends the server's generation", async () => {
     if (url.includes("/resume/")) return new Response(null, { status: 404 });
     throw new TypeError("Load failed");
   };
-  await assert.rejects(drainResumable());
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  await assert.rejects(withClock(t, drainResumable()));
   assert.deepEqual(deletes, [STREAM_ID]);
 });
+
+test("a lost POST still queued behind a model load is waited for, not given up", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  let resumes = 0;
+  nextResponse = (url) => {
+    if (!url.includes("/resume/")) throw new TypeError("Load failed");
+    resumes += 1;
+    return resumes < 3 ? new Response(null, { status: 404 }) : sse(FIRST + REST);
+  };
+  deletes.length = 0;
+  assert.equal(await withClock(t, drainResumable()), "Hello");
+  assert.equal(resumes, 3);
+  assert.deepEqual(deletes, []);
+});
+
+/** Advances mocked timers until `run` settles, so retry windows do not take real minutes. */
+async function withClock<T>(t: { mock: { timers: { tick: (ms: number) => void } } }, run: Promise<T>) {
+  let settled = false;
+  run.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  for (let i = 0; i < 1_000 && !settled; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+  }
+  return run;
+}
