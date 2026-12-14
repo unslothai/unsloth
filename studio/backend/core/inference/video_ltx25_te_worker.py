@@ -938,11 +938,18 @@ def _host_fits(
         _PIN_RESERVE_MIN_BYTES,
         _available_system_memory_mib,
         _host_ram_capacity_mib,
+        _windows_commit_headroom_mib,
     )
 
     available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
     if available is None or total is None:
         return False
+    if sys.platform == "win32":
+        # Private weight clones charge Windows commit, which physical available RAM does not see (#13432).
+        commit = _windows_commit_headroom_mib()
+        if commit is None:
+            return False
+        available = min(int(available), int(commit))
     need = sum(int(t.numel()) * int(t.element_size()) for t in tensors)
     reserve = (
         _PIN_RESERVE_MIN_BYTES
