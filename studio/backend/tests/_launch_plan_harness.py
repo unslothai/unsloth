@@ -320,7 +320,6 @@ else:
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
 
 # Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
-# LLAMA_MOE_CACHE_PREFER_IN_GRAPH: the shipped libllama prefers the in-graph MoE cache lookup (and has no CPU pool)
 _LLAMA_LIB = (
     b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0LLAMA_MOE_CACHE_PREFER_IN_GRAPH\0"
 )

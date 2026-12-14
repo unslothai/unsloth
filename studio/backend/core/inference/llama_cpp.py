@@ -41900,9 +41900,7 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
-                    # Measured on NVIDIA CUDA only. The thin share stays on with a libllama that prefers the
-                    # in-graph lookup, pool or not: on 8 GB cards behind weak links dropping it cost Inkling 30%
-                    # (RTX 4060 Ti 8 GB 7.7 vs 11.4 tok/s) and Qwen4 Q4 chat 12% (RTX 2060 SUPER 39.4 vs 44.7).
+                    # Keep the thin share even with in-graph lookup: dropping it cost 12-30% on 8 GB weak-link cards.
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
                         _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
