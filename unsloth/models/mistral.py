@@ -238,12 +238,15 @@ def MistralForCausalLM_fast_forward(
                 hidden_states = [], attentions = [],
             )  # fmt: skip
     # PrefixGrouper brings its own mask; a synthesized one would force a fallback.
+    ref = input_ids if input_ids is not None else inputs_embeds
     if (
-        causal_mask is None
+        ref is not None
+        and causal_mask is None
         and past_key_values is None
         and kwargs.get("prefix_seg_info", None) is None
     ):
-        bsz, q_len = input_ids.shape
+        bsz, q_len = ref.shape[:2]
+        device = ref.device
         sliding_window = getattr(self.config, "sliding_window", None)
 
         if HAS_XFORMERS:
@@ -272,12 +275,12 @@ def MistralForCausalLM_fast_forward(
                 or q_len <= sliding_window
             ):
                 causal_mask_values = torch.triu(
-                    torch.full((q_len, q_len), -torch.inf, device = input_ids.device),
+                    torch.full((q_len, q_len), -torch.inf, device = device),
                     diagonal = 1,
                 )
             else:
-                q_indices = torch.arange(q_len, device = input_ids.device).view(-1, 1)
-                k_indices = torch.arange(q_len, device = input_ids.device).view(1, -1)
+                q_indices = torch.arange(q_len, device = device).view(-1, 1)
+                k_indices = torch.arange(q_len, device = device).view(1, -1)
 
                 causal_bool_mask = k_indices <= q_indices
                 window_bool_mask = (q_indices - k_indices) < sliding_window
