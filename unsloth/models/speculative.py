@@ -80,7 +80,13 @@ def get_mtp_head(
         from ..save import _attached_mtp_head
         attached = _attached_mtp_head(model)
         if attached is not None:
-            return attached if dtype is None else attached.to(dtype = dtype)
+            if dtype is None:
+                return attached
+            # A plain .to(dtype) would round the fp32 rope frequencies and MoE router biases build_mtp_head keeps.
+            from unsloth_zoo.speculative import mtp
+
+            cast = getattr(mtp, "cast_mtp_head", None)
+            return cast(attached, dtype) if cast is not None else attached.to(dtype = dtype)
     speculative = _zoo_speculative()
     from unsloth_zoo.speculative.mtp import build_mtp_head, load_mtp_state_dict
 
