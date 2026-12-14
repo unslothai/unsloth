@@ -1540,10 +1540,11 @@ export const it = {
       remove: "Rimuovi scorciatoia",
       sendMultilineDescription: "Invio per inviare una sola riga o {mod} per inviare un messaggio su più righe",
       groups: {
-        composer: "Editor messaggi",
         chat: "Chat",
+        voice: "Voce",
         navigation: "Navigazione",
-        app: "App",
+        browsers: "Browser",
+        other: "Altro",
       },
       actions: {
         findInPage: {

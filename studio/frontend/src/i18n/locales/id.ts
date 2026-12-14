@@ -1824,10 +1824,11 @@ export const id = {
       remove: "Hapus pintasan",
       sendMultilineDescription: "Enter untuk mengirim satu baris atau {mod} untuk mengirim pesan multibaris",
       groups: {
-        composer: "Kolom pesan",
         chat: "Chat",
+        voice: "Suara",
         navigation: "Navigasi",
-        app: "Aplikasi",
+        browsers: "Browser",
+        other: "Lainnya",
       },
       actions: {
         findInPage: {

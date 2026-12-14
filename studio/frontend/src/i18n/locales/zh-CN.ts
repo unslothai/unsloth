@@ -1678,10 +1678,11 @@ export const zhCN = {
       remove: "移除快捷键",
       sendMultilineDescription: "按 Enter 发送单行，按 {mod} 发送多行消息",
       groups: {
-        composer: "输入框",
         chat: "聊天",
+        voice: "语音",
         navigation: "导航",
-        app: "应用",
+        browsers: "浏览器",
+        other: "其他",
       },
       actions: {
         findInPage: {

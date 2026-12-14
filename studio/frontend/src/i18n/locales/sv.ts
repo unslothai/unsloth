@@ -1772,10 +1772,11 @@ export const sv = {
       remove: "Ta bort genväg",
       sendMultilineDescription: "Enter skickar en rad, {mod} skickar ett meddelande med flera rader",
       groups: {
-        composer: "Meddelandefält",
         chat: "Chatt",
+        voice: "Röst",
         navigation: "Navigering",
-        app: "App",
+        browsers: "Webbläsare",
+        other: "Övrigt",
       },
       actions: {
         findInPage: {

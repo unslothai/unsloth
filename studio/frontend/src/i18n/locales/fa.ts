@@ -1815,10 +1815,11 @@ export const fa = {
       remove: "حذف میان‌بر",
       sendMultilineDescription: "Enter برای ارسال یک خط یا {mod} برای ارسال پیام چندخطی",
       groups: {
-        composer: "کادر نوشتن",
         chat: "گفتگو",
+        voice: "صدا",
         navigation: "پیمایش",
-        app: "برنامه",
+        browsers: "مرورگرها",
+        other: "سایر",
       },
       actions: {
         findInPage: {

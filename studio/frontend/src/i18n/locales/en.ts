@@ -1700,10 +1700,11 @@ export const en = {
       remove: "Remove shortcut",
       sendMultilineDescription: "Enter to send a single line or {mod} to send a multiline message",
       groups: {
-        composer: "Composer",
         chat: "Chat",
+        voice: "Voice",
         navigation: "Navigation",
-        app: "App",
+        browsers: "Browsers",
+        other: "Other",
       },
       actions: {
         findInPage: {
