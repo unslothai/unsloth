@@ -5599,7 +5599,13 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
 	height: calc(24px * var(--ui-space-scale, 1));
-	background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--plus-bg) 85%, transparent));
+	/* ChatGPT's: rows fade out over 17px, then a solid 7px block of panel above the edge. */
+	background: linear-gradient(
+		to bottom,
+		transparent,
+		var(--plus-bg) calc(100% - 7px * var(--ui-space-scale, 1)),
+		var(--plus-bg)
+	);
 	pointer-events: none;
 }
 /* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
