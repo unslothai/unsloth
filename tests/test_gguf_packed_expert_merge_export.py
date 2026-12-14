@@ -123,7 +123,9 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
     tmp_path, monkeypatch, targets
 ):
     if gp.gguf_packed_supported() is not None:
-        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+        pytest.skip(
+            reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
+        )
     pytest.importorskip("transformers.models.qwen3_moe")
     peft = pytest.importorskip("peft")
     from safetensors.torch import load_file
