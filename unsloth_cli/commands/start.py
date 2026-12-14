@@ -3020,6 +3020,9 @@ def _resolve_model(
         if not same_checkpoint or (attach_public_id is None and loaded_match is None):
             # Nothing of this checkpoint is resident to carry from; named fields still win.
             payload["use_saved_settings"] = True
+            # Saved settings of a managed engine fill load_in_4bit=False; `--engine auto` loads like `unsloth run`, which always sends it.
+            if payload.get("engine") == "auto":
+                payload.setdefault("load_in_4bit", load.load_in_4bit)
         # Both picker flows can outlive the server state they observed before prompting.
         if require_idle:
             if not _picker_server_is_idle(base, key):

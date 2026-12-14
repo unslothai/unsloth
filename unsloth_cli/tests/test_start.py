@@ -4204,7 +4204,7 @@ def _load_payloads(calls):
         (
             "opencode",
             "unsloth/Qwen3-0.6B --engine auto",
-            {"model_path": "unsloth/Qwen3-0.6B", "engine": "auto"},
+            {"model_path": "unsloth/Qwen3-0.6B", "engine": "auto", "load_in_4bit": True},
         ),
     ],
 )
