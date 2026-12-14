@@ -476,7 +476,9 @@ def test_translate_history_keeps_whether_the_source_was_cut(client):
 
 
 def test_the_plus_menu_width_keeps_its_40_percent_floor(client):
-    response = client.put("/api/settings/client-preferences", json = {"plusMenu": {"widthPercent": 20}})
+    response = client.put(
+        "/api/settings/client-preferences", json = {"plusMenu": {"widthPercent": 20}}
+    )
     assert response.status_code == 422
 
 
