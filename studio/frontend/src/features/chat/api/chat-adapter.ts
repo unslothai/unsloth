@@ -558,21 +558,36 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
     id,
     stop: () => {
       // Plain fetch, not authFetch, as for the legacy cancel below: a 401 must not log the user out mid-stop.
-      const send = () => {
-        const token = getAuthToken();
-        return fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
-          method: "DELETE",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          keepalive: true,
-        });
+      // Each step is bounded, so a request stalled before its headers yields to the next retry.
+      const bounded = <T,>(step: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        return Promise.race([
+          step(controller.signal),
+          new Promise<never>((_, reject) =>
+            controller.signal.addEventListener("abort", () => reject(new Error("timed out"))),
+          ),
+        ]).finally(() => clearTimeout(timer));
       };
+      const send = () =>
+        bounded((signal) => {
+          const token = getAuthToken();
+          return fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+            method: "DELETE",
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            keepalive: true,
+            signal,
+          });
+        });
       // A disconnect no longer cancels, so neither an expired token nor being offline may drop Stop.
       const deadline = Date.now() + 10 * 60_000;
       let delay = 1_000;
       const attempt = async (): Promise<void> => {
         try {
           let response = await send();
-          if (response.status === 401 && (await refreshSession())) response = await send();
+          if (response.status === 401 && (await bounded(() => refreshSession()))) {
+            response = await send();
+          }
           // 204 stopped it; 404 / 403 mean there is nothing of ours left to stop.
           if (response.ok || response.status === 404 || response.status === 403) return;
         } catch {
