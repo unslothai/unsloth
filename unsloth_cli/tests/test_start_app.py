@@ -1340,3 +1340,87 @@ def test_claude_app_needs_the_desktop_app_and_no_managed_policy(
     assert "managed" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output
     monkeypatch.setattr(start._claude_desktop, "installed", lambda: False)
     assert "wasn't found" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output
+
+
+def test_claude_app_refuses_a_model_kept_next_to_the_main_one(studio, claude_desktop, monkeypatch):
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url and "claude-unsloth" in url:
+            return {"is_gguf": True, "model_identifier": "unsloth/other-GGUF"}
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code != 0
+    assert "main model" in result.output
+    assert studio["minted"] == 0
+    assert not claude_desktop.exists()
+
+
+@pytest.mark.parametrize("studio_took_it", ["disconnected", "connected"])
+def test_claude_app_leaves_the_app_alone_once_studio_took_it(
+    studio, claude_desktop, monkeypatch, studio_took_it
+):
+    desktop = start._claude_desktop
+    quits = []
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: quits.append(1) or True)
+
+    def studio_agents_tab():
+        desktop.disconnect()
+        if studio_took_it == "connected":
+            desktop.connect(BASE, "studio", MODEL["id"], key_id = 9, studio = {"pid": 1})
+
+    studio["while_running"] = studio_agents_tab
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code == 0, result.output
+    assert len(quits) == 1
+    assert desktop.connected() is (studio_took_it == "connected")
+
+
+def test_claude_app_saves_the_key_the_auto_started_server_accepted(
+    studio, claude_desktop, monkeypatch
+):
+    monkeypatch.setenv("UNSLOTH_API_KEY", "sk-unsloth-other-server")
+    entry = {**MODEL, "context_length": 131072}
+    monkeypatch.setattr(start, "_connect", lambda *args, **kwargs: (BASE, CLI_KEY, entry))
+    monkeypatch.setattr(start, "_require_gguf_for_agent", lambda *args: None)
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    seen = {}
+    studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code == 0, result.output
+    assert seen["inferenceGatewayApiKey"] == APP_KEY
+
+
+@pytest.mark.parametrize("resident, reload", [(131072, False), (32768, True)])
+def test_claude_app_model_keeps_a_resident_context_that_is_large_enough(
+    studio, claude_desktop, monkeypatch, resident, reload
+):
+    monkeypatch.setitem(MODEL, "context_length", resident)
+    serve, loads = start._http_json, []
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        *args,
+        **kwargs,
+    ):
+        if url.endswith("/api/inference/load"):
+            loads.append(payload)
+            raise start.urllib.error.HTTPError(url, 500, "stop here", {}, None)
+        return serve(method, url, token, payload, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
+
+    assert [load.get("max_seq_length") for load in loads] == ([65536] if reload else [])

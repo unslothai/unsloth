@@ -5770,8 +5770,13 @@ def _connect(
     preload_check = None,
     connections: bool = False,
     gguf_only: bool = False,
+    context_floor: int = 0,
 ) -> tuple:
     _refuse_npu_model(model)
+    # A floor only loads or enlarges: a resident already this large is attached as it is.
+    context_floor = context_floor if model and not load.max_seq_length else 0
+    if context_floor:
+        load = load._replace(max_seq_length = context_floor)
     if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
         from unsloth_cli._model_catalog import ollama_load_target
         model = ollama_load_target(model)
@@ -5877,6 +5882,18 @@ def _connect(
                     err = True,
                 )
             return base, key, connection
+        if (
+            context_floor
+            and server is None
+            and load.overrides() == {"max_seq_length"}
+            and any(
+                m.get("loaded") is not False
+                and int(m.get("context_length") or 0) >= context_floor
+                and _model_id_matches(m.get("id"), model, allow_casefold = is_loopback_url(base))
+                for m in _loaded_models(base, key)
+            )
+        ):
+            load = load._replace(max_seq_length = 0)
         # A server we just started has exactly the requested model loaded, so resolve to whatever it is serving instead of re-matching the raw --model string. Only an attach can still trigger an evicting load, so _resolve_model gets the pre-load check and runs it only when that load is imminent.
         entry = _resolve_model(
             base,
@@ -8207,13 +8224,28 @@ def _quit_claude_desktop(ask: bool) -> bool:
         _fail(str(exc))
 
 
-def _claude_app_session(base: str, explicit_key: Optional[str], entry: dict) -> None:
+def _served_identity(base: str, key: str, model_id: str) -> tuple:
+    status = _inference_status(base, key, model_id)
+    return tuple(
+        status.get(field) for field in ("active_model", "model_identifier", "gguf_variant")
+    )
+
+
+def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
     window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
     if entry.get("connection") or window < _claude_desktop.MIN_CONTEXT:
         _fail(
             f"Claude Desktop needs a local model loaded with at least {_claude_desktop.MIN_CONTEXT:,} "
             f"tokens of context; {entry['id']} has {window:,}. Pick a model that supports it and "
             f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT}."
+        )
+    # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
+    if _served_identity(base, key, entry["id"]) != _served_identity(
+        base, key, _claude_desktop.MODEL_NAME
+    ):
+        _fail(
+            f"Claude Desktop can only use the main model loaded in Unsloth, and {entry['id']} is "
+            "kept next to it. Unload the other models in Unsloth, then re-run."
         )
     if not is_loopback_url(base) and not explicit_key:
         _fail(
@@ -8267,22 +8299,23 @@ def _claude_app_session(base: str, explicit_key: Optional[str], entry: dict) -> 
         # A second Ctrl+C must not cut the switch back short.
         previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            closed = False
-            with contextlib.suppress(SystemExit, typer.Exit):
-                closed = _quit_claude_desktop(ask = False)
-            # Studio's Agents tab may have taken the app over meanwhile.
-            closed = closed and _claude_desktop.state().get("owner", {}).get("pid") == os.getpid()
+            # Studio's Agents tab may have disconnected or taken the app over meanwhile.
+            owned = lambda: (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid()
+            held, closed = owned(), False
+            if held:
+                with contextlib.suppress(SystemExit, typer.Exit):
+                    closed = _quit_claude_desktop(ask = False) and owned()
             if closed:
                 _claude_desktop.disconnect()
                 revoked = key_id is None or _revoke_app_key(base, key_id)
             _shutdown_auto_served()
             with contextlib.suppress(OSError):
-                if not closed:
+                if held and not closed:
                     typer.echo(
                         "Claude Desktop is still open, so it was left on Unsloth. Quit it, then "
                         "run this command again or use Disconnect in Unsloth → Settings → Agents."
                     )
-                else:
+                elif closed:
                     typer.echo(
                         "Switched Claude Desktop back; open it again to use your usual Claude."
                     )
@@ -8777,8 +8810,6 @@ def claude(
         error = _claude_desktop.policy_error()
         if error:
             _fail(error)
-        if model and not max_seq_length:
-            max_seq_length = _claude_desktop.MIN_CONTEXT
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
@@ -8888,6 +8919,7 @@ def claude(
         server_options = server_options,
         connections = True,
         gguf_only = True,
+        context_floor = _claude_desktop.MIN_CONTEXT if app else 0,
     )
     # Before the launch owns the server, so a rejection tears it down, not atexit.
     try:
@@ -8899,7 +8931,8 @@ def claude(
         _shutdown_auto_served()
         raise
     if app:
-        return _claude_app_session(base, api_key, entry)
+        # An auto-started server rejects a key meant for another one; _connect then minted its own.
+        return _claude_app_session(base, key, api_key if key == api_key else None, entry)
     model_id = entry["id"]
     if as_subagent:
         subagent_id = (

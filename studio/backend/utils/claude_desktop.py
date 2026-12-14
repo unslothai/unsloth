@@ -20,6 +20,8 @@ from typing import Optional
 
 PROFILE_ID = "00000000-0000-4000-8000-756e736c6f74"
 KEY_NAME = "Claude Desktop"
+# Studio serves its main model under any name; the picker needs a claude- one.
+MODEL_NAME = "claude-unsloth"
 # Claude Desktop sends tens of thousands of tokens of system prompt and tools with every message.
 MIN_CONTEXT = 65_536
 _BUNDLE = "com.anthropic.claudefordesktop"
@@ -133,8 +135,7 @@ def connect(base: str, key: str, label: str, **record) -> None:
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
-            # Studio serves its loaded model under any name; the picker needs a claude- one.
-            "inferenceModels": [{"name": "claude-unsloth", "labelOverride": label}],
+            "inferenceModels": [{"name": MODEL_NAME, "labelOverride": label}],
             "modelDiscoveryEnabled": False,
             "toolSearchEnabled": False,
             "inferenceStreamIdleTimeoutSec": 1800,
