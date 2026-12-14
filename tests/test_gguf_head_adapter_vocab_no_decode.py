@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Loading an adapter or resizing the vocabulary does not decode a packed GGUF lm_head more than needed.
-
-Reading `.weight` on an UnslothGGUFOutputHead decodes the whole matrix (1.16 GiB for Qwen3-8B's head). The adapter
-vocab check read it on every adapter load only for its row count, and resize_token_embeddings read it about seven
-times while the packed blocks stayed resident."""
 
 import pytest
 import torch

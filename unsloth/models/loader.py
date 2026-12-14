@@ -738,7 +738,7 @@ def _resize_vocab(model, new_size):
         and getattr(output, "_unsloth_packed_lm_head", False)
         and new_size != getattr(output, "out_features", None)
     ):
-        # Decode once and release weight_packed before resize_token_embeddings reads `.weight` repeatedly.
+        # Densify once: resize_token_embeddings reads `.weight` repeatedly.
         densify = getattr(output, "unsloth_densify", None)
         if callable(densify):
             densify(reason = "resizing the vocabulary needs a dense lm_head")
