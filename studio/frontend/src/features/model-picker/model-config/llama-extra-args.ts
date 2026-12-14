@@ -164,6 +164,7 @@ export function sanitizeStoredExtraArgs(
       next !== undefined &&
       isUnusableInArgv(next)
     ) {
+      skipNext = true;
       continue;
     }
     kept.push(token);

@@ -414,6 +414,17 @@ test("the stored sanitizer removes everything this build would refuse", () => {
   );
   const clean = ["--numa", "distribute"];
   assert.deepEqual(sanitizeStoredExtraArgs(clean, managed), clean);
+  assert.deepEqual(
+    sanitizeStoredExtraArgs(["--mlock", "--chat-template", control, "--no-mmap"], managed),
+    ["--mlock", "--no-mmap"],
+  );
+  assert.deepEqual(
+    sanitizeStoredExtraArgs(
+      ["--no-warmup", "--mlock", "--chat-template", control, "--grammar", surrogate, "--flash-attn"],
+      managed,
+    ),
+    ["--no-warmup", "--mlock", "--flash-attn"],
+  );
 });
 
 test("the sanitizer trims to the HOST's bounds, not the constants", () => {
