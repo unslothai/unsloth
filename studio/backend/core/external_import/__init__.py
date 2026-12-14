@@ -71,6 +71,8 @@ class Transcript:
     revision: str = ""
     inherited: int = 0
     reread: frozenset[str] = frozenset()
+    # {older reader tag: ids it skipped}, for readers whose skips differ from ``reread``.
+    skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
@@ -404,14 +406,13 @@ def _reread_messages(
     transcript: Transcript, turns: int, revision: str, stored: list[dict]
 ) -> list[dict]:
     """Backfill what an older reader skipped; rows it imported only move under their new parent."""
-    old = [m for m in transcript.messages if m["id"] not in transcript.reread]
+    reread = transcript.skipped.get(revision.partition(":")[2], transcript.reread)
+    old = [m for m in transcript.messages if m["id"] not in reread]
     if revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         start = turns
     else:
-        start = sum(
-            m["id"] not in transcript.reread for m in transcript.messages[: transcript.inherited]
-        )
-    fresh = transcript.reread | {m["id"] for m in old[start:]}
+        start = sum(m["id"] not in reread for m in transcript.messages[: transcript.inherited])
+    fresh = reread | {m["id"] for m in old[start:]}
     rows = {m["id"]: m for m in stored}
     late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
     pending = []
@@ -448,7 +449,8 @@ def _pending_messages(
     elif revision in transcript.earlier:
         ends = transcript.earlier[revision]
         pending = transcript.messages[ends[min(turns, len(ends) - 1)] :]
-    elif _reader(revision) != _reader(transcript.revision):
+    # ":shell" reads everything, so a revert that drops the tag has nothing to backfill.
+    elif _reader(revision) not in (_reader(transcript.revision), "shell"):
         pending = _reread_messages(transcript, turns, revision, stored)
     elif revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         pending = transcript.messages[turns:]

@@ -1975,6 +1975,88 @@ def test_codex_reimport_brings_shell_commands_an_older_import_missed(codex_home,
     assert run_import(codex.SOURCE).messages == 1
 
 
+def _shell_reader(tmp_path, *skip):
+    def read(path, thread_id, session_id):
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if any(mark in json.dumps(record) for mark in ("<user_shell_command>", *skip)):
+                record["type"] = "skipped"
+        return codex.read_transcript(
+            _write(tmp_path / "old" / path.name, records), thread_id, session_id
+        )
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "skip", [("input_image", "image_generation_call"), ("image_generation_call",)]
+)
+def test_codex_shell_backfill_after_an_image_reader(codex_home, tmp_path, skip):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        *_pasted(""),
+        x_line("response_item", {"type": "image_generation_call", "id": "ig", "result": PNG}),
+        _completed("AgentMessage", "Blue"),
+        _shell("echo hi", "hi\n"),
+        _completed("UserMessage", "And now?"),
+    ]
+    body = [{**r, "timestamp": f"2026-11-13T16:20:0{i}Z"} for i, r in enumerate(body)]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(dataclasses.replace(codex.SOURCE, read_transcript = _shell_reader(tmp_path, *skip)))
+
+    run_import(codex.SOURCE)
+    assert [m["content"][-1].get("text") for m in _messages(codex.SOURCE, "img")] == [
+        "Hello",
+        "Hi",
+        None,
+        None,
+        "Blue",
+        "!echo hi\n\nhi",
+        "And now?",
+    ]
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_shell_backfill_after_the_reader_before_completed_items(codex_home):
+    path = _paginated_rollout(codex_home, old = True)
+    assert run_import(codex.SOURCE).messages == 1
+    _paginated_rollout(codex_home)
+    _append(path, [{**_shell("echo hi", "hi\n", ts = "2026-11-13T16:20:00Z"), "ordinal": 38}])
+
+    run_import(codex.SOURCE)
+    assert _turns(_PAGINATED_SID) == [*_PAGINATED_TURNS, ("user", "!echo hi\n\nhi")]
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_revert_before_a_shell_command_leaves_a_deleted_turn_deleted(codex_home):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        _shell("echo hi", "hi\n"),
+    ]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(codex.SOURCE)
+    tid = thread_id_for(codex.SOURCE, "img")
+    kept = [m for m in _messages(codex.SOURCE, "img") if m["content"][-1].get("text") != "Hi"]
+    studio_db.sync_chat_messages(tid, kept, prune_missing = True)
+
+    meta = {
+        "id": "img",
+        "cwd": "/Users/me/app",
+        "history_mode": "paginated",
+        "history_base": {"thread_id": "img", "end_ordinal_exclusive": 5},
+    }
+    tail = [x_line("session_meta", meta), _completed("UserMessage", "Try again")]
+    name = "rollout-2026-09-22T12-00-01-img_r2.jsonl"
+    _write(
+        codex_home / "sessions" / "2026" / "09" / "22" / name,
+        [{**r, "ordinal": 5 + i} for i, r in enumerate(tail)],
+    )
+    assert run_import(codex.SOURCE).messages == 1
+    assert "Hi" not in _texts("img")
+
+
 def _image_revert(
     home,
     cut,

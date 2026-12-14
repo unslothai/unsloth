@@ -369,8 +369,14 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         messages = messages,
         revision = f"{base}:{tag}" if tag else revision,
         inherited = inherited,
-        # Every reader before ":shell" skipped exactly the `!` commands.
         reread = frozenset(shells or reread | pictured),
+        # Readers before ":shell" skipped the `!` commands on top of what they always skipped.
+        skipped = {
+            reader: frozenset(shells | ids)
+            for reader, ids in (("", reread | pictured), ("items", pictured), ("images", made))
+        }
+        if shells
+        else {},
         earlier = earlier if pictured and not shells else {},
     )
 
