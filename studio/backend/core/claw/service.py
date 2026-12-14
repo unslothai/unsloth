@@ -860,7 +860,9 @@ class ClawService:
             allow_model_switch_for_request,
         )
 
-        repo, _, variant = (model or "").partition(":")
+        from core.inference.model_identity import split_variant
+
+        repo, variant = split_variant(model)
 
         def configured(identity) -> bool:
             return bool(identity) and (
@@ -890,7 +892,9 @@ class ClawService:
         return True, ""
 
     async def _load_model(self, model: str) -> tuple[bool, str]:
-        repo, _, variant = model.partition(":")
+        from core.inference.model_identity import split_variant
+
+        repo, variant = split_variant(model)
         body: dict = {"model_path": repo}
         if variant:
             body["gguf_variant"] = variant
@@ -1298,6 +1302,8 @@ class ClawService:
             )
             return
         fields: dict[str, Any] = {"enabled": enabled}
+        if enabled and not job["enabled"]:
+            fields["consecutiveFailures"] = 0
         if job["schedule"] != schedule:
             from core.claw.schedule_text import next_run_ms
             fields["schedule"] = schedule
@@ -1536,8 +1542,14 @@ class ClawService:
                 )
             if failures == 5:
                 await asyncio.to_thread(store.update_job, job["id"], enabled = False)
+                resume = f"/resume {job['slug']}"
+                if job["kind"] == "heartbeat":
+                    # Off in claw.json too, so a restart keeps it paused.
+                    self.config.setdefault("heartbeat", {})["enabled"] = False
+                    await asyncio.to_thread(self._persist_config)
+                    resume = "/heartbeat on"
                 await self.notify(
-                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. /resume {job['slug']} to try again.",
+                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. {resume} to try again.",
                     durable = True,
                 )
         else:

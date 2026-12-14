@@ -515,6 +515,31 @@ async def test_heartbeat_without_tasks_never_calls_the_model(claw):
 
 
 @pytest.mark.asyncio
+async def test_a_heartbeat_paused_by_failures_stays_paused_until_turned_on(claw):
+    """The pause survives a restart, and /heartbeat on starts the failure count again, so the
+    next outage is reported and paused like the first."""
+    service, script, fake = claw
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, 0)
+    workspace.heartbeat_add("Check the render")
+    job = store.get_job("heartbeat")
+    store.update_job(job["id"], consecutiveFailures = 4)
+    script.reply = lambda messages, context, thread: TurnFailed("timeout", "No answer.")
+    seq = len(fake.sent)
+    _run_job(service, "heartbeat")
+    out = await _sent(fake, seq)
+    assert "paused. /heartbeat on to try again" in out[0]["text"]
+    assert not claw_config.load_config()["heartbeat"]["enabled"]
+    service._sync_heartbeat_job()  # as at the next start
+    assert not store.get_job("heartbeat")["enabled"]
+    seq = len(fake.sent)
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, seq)
+    job = store.get_job("heartbeat")
+    assert job["enabled"] and job["consecutiveFailures"] == 0
+
+
+@pytest.mark.asyncio
 async def test_timeout_does_not_kill_the_lane(claw):
     """2026-12-12: a timed-out turn left its event set, the retry hit Studio's gate with it, and
     the CancelledError ended the chat lane; nothing was answered after that."""
@@ -801,6 +826,22 @@ async def test_model_switch_waits_for_the_load_result(claw, monkeypatch):
     ok, error = await service._load_model("unsloth/other-GGUF:Q4_K_M")
     assert not ok and "out of memory" in error
     assert service.config.get("model") == before
+
+
+@pytest.mark.asyncio
+async def test_a_windows_model_path_loads_whole(claw, monkeypatch):
+    import routes.inference as inference_routes
+
+    service, script, fake = claw
+    loads = []
+
+    async def load(request, fastapi_request, subject, **kwargs):
+        loads.append((request.model_path, request.gguf_variant))
+
+    monkeypatch.setattr(inference_routes, "load_model_gated", load)
+    assert (await service._load_model("C:\\models\\qwen.gguf"))[0]
+    assert (await service._load_model("unsloth/other-GGUF:Q4_K_M"))[0]
+    assert loads == [("C:\\models\\qwen.gguf", None), ("unsloth/other-GGUF", "Q4_K_M")]
 
 
 def _last_user_text(messages) -> str:
