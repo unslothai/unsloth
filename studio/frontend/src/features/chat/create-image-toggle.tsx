@@ -6,6 +6,7 @@ import {
   PlusItemText,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useT } from "@/i18n";
 import {
   Cancel01Icon,
   ImageIcon,
@@ -61,6 +62,7 @@ export function CreateImageEject() {
 }
 
 export function CreateImageMenuItem() {
+  const t = useT();
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
   const on = enabled && !disabled;
@@ -80,7 +82,7 @@ export function CreateImageMenuItem() {
     >
       <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
       <PlusItemText
-        label="Create image"
+        label={t("settings.chat.menu.createImage")}
         description={
           disabled
             ? "Needs a model with tool calling"

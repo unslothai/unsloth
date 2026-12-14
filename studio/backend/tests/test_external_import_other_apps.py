@@ -3,6 +3,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
@@ -226,6 +227,127 @@ def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
     )
     assert _imported(pi.SOURCE, "s1") == ["Hi", "file", "New reply"]
     assert _chat(pi.SOURCE, "s1")[0]["title"] == "Greeting"
+
+
+def test_pi_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
+    first = {"type": "image", "mimeType": "image/png", "data": "AAA="}
+    second = {"type": "image", "mimeType": "image/jpeg", "data": "BBB="}
+    third = {"type": "image", "mimeType": "image/png", "data": "CCC="}
+    call = {"type": "toolCall", "name": "read", "arguments": {"path": "a"}}
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", [_txt("Compare these"), first, second, third]),
+            _pi("e2", "e1", "assistant", [first, call]),
+            _pi("e3", "e2", "toolResult", "ok", toolCallId = "1"),
+        ],
+    )
+    run_import(pi.SOURCE)
+    user_row, assistant_row = _chat(pi.SOURCE, "s1")[1]
+    assert user_row["content"] == [
+        {"type": "image", "image": "data:image/png;base64,AAA="},
+        {"type": "image", "image": "data:image/jpeg;base64,BBB="},
+        {"type": "image", "image": "data:image/png;base64,CCC="},
+        {"type": "text", "text": "Compare these"},
+    ]
+    assert assistant_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
+    assert assistant_row["content"][1]["toolCallId"] == "1"
+    assert assistant_row["content"][1]["result"] == "ok"
+
+
+def test_pi_imports_shell_executions(monkeypatch, tmp_path):
+    def shell(eid, parent, command, output, **status):
+        message = {
+            "role": "bashExecution",
+            "command": command,
+            "output": output,
+            "cancelled": False,
+            "truncated": False,
+            "timestamp": 1774089172000,
+            **status,
+        }
+        return {"type": "message", "id": eid, "parentId": parent, "message": message}
+
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", "Run commands", timestamp = 1774089171000),
+            shell("e2", "e1", "printf ok", "ok", exitCode = 0),
+            shell(
+                "e3",
+                "e2",
+                "sleep 10",
+                "",
+                cancelled = True,
+                excludeFromContext = True,
+                timestamp = 1774089173000,
+            ),
+            shell(
+                "e4",
+                "e3",
+                "false",
+                "error",
+                exitCode = 7,
+                truncated = True,
+                fullOutputPath = "/tmp/pi-bash-output.log",
+                timestamp = 1774089174000,
+            ),
+            _pi("e5", "e4", "assistant", "Done", timestamp = 1774089175000),
+        ],
+    )
+    assert _imported(pi.SOURCE, "s1") == [
+        "Run commands",
+        "Ran `printf ok`\n```\nok\n```",
+        "Ran `sleep 10`\n(no output)\n\n(command cancelled)",
+        (
+            "Ran `false`\n```\nerror\n```\n\nCommand exited with code 7\n\n"
+            "[Output truncated. Full output: /tmp/pi-bash-output.log]"
+        ),
+        "Done",
+    ]
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path, version):
+    path = _pi_session(monkeypatch, tmp_path)
+    shell = {
+        "role": "bashExecution",
+        "command": "printf ok",
+        "output": "ok",
+        "exitCode": 0,
+        "timestamp": 1774089172000,
+    }
+    entries = [
+        _pi("e1", None, "user", "Run it", timestamp = 1774089171000),
+        {"type": "message", "id": "e2", "parentId": "e1", "message": shell},
+        _pi("e3", "e2", "assistant", "Done", timestamp = 1774089173000),
+    ]
+    if version == 1:
+        entries = [{"type": "message", "message": entry["message"]} for entry in entries]
+    _write(path, [{**_PI_HEAD, "version": version}, *entries])
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "bare.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if record.get("message", {}).get("role") == "bashExecution":
+                record["type"] = "skipped"
+        _write(bare, records)
+        transcript = pi.read_transcript(bare, thread_id, session_id)
+        transcript.revision = transcript.revision.partition(":")[0]
+        return transcript
+
+    run_import(replace(pi.SOURCE, read_transcript = old_reader))
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == ["Run it", "Done"]
+
+    run_import(pi.SOURCE)
+    assert _texts(_chat(pi.SOURCE, "s1")[1]) == [
+        "Run it",
+        "Ran `printf ok`\n```\nok\n```",
+        "Done",
+    ]
 
 
 def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):

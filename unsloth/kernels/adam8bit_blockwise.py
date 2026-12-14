@@ -96,6 +96,26 @@ def _mul(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
 
 
 @triton.jit
+def _clip(
+    g,
+    CLIP_SCALE,
+    DTYPE: tl.constexpr,  # gradient dtype
+    EXACT: tl.constexpr,  # bnb-exact PTX rounding
+):
+    # clip_grad_norm_'s in place `grad.mul_(coef)` folded in: the coefficient in the gradient dtype (the in place
+    # multiply's result dtype), an fp32 product (torch's opmath, no flush to zero), rounded to the gradient dtype as
+    # torch stores it, then read back as the unscaled path reads the gradient
+    c = tl.load(CLIP_SCALE).to(DTYPE).to(tl.float32) + tl.zeros(g.shape, tl.float32)
+    if EXACT:
+        g = tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=r,r,r", [g, c], dtype = tl.float32, is_pure = True, pack = 1
+        )
+    else:
+        g = g * c
+    return g.to(DTYPE).to(tl.float32)
+
+
+@triton.jit
 def _add(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
     if EXACT:
         return tl.inline_asm_elementwise(
@@ -490,6 +510,7 @@ def _adam8bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient (any float dtype, 1 element)
     DTYPE: tl.constexpr,  # weight / gradient dtype of the whole launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -500,6 +521,7 @@ def _adam8bit_multi_kernel(
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
     OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
     V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
     if T == 1:
@@ -534,6 +556,9 @@ def _adam8bit_multi_kernel(
     )
     one = tl.full((ROWS, 1), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
@@ -594,6 +619,7 @@ def _adam32bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient
     DTYPE: tl.constexpr,  # weight / gradient dtype of the launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -601,6 +627,7 @@ def _adam32bit_multi_kernel(
     ALIGNED: tl.constexpr,  # every pointer 16 byte aligned
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -626,6 +653,9 @@ def _adam32bit_multi_kernel(
     )
     one = tl.full((1,), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
@@ -660,9 +690,12 @@ _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
 _INT32 = 1 << 31
 
 
+_HIP = is_rocm_torch(torch)
+
+
 def _key(kernel, device, args, constexprs):
     # what Triton specializes on: tensor dtype + 16 byte alignment; int width, == 1, % 16
-    return (
+    key = (
         kernel,
         device,
         *constexprs.values(),
@@ -673,6 +706,15 @@ def _key(kernel, device, args, constexprs):
             for a in args
         ],
     )
+    if _HIP:
+        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail.
+        # Triton <= 3.9 uses size <= 2**31 - 1, newer Triton size <= 2**31 - 2: key on both.
+        key += tuple(
+            (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
+            for a in args
+            if isinstance(a, torch.Tensor)
+        )
+    return key
 
 
 def _new_entry(kernel, grid, args, constexprs):
@@ -1119,12 +1161,15 @@ class MultiTensorPlan:
         decay_before = None,
         own = False,
         v_floor = False,
+        clip_scale = None,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
         decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
         second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
         dtype once. v_floor: the same second-moment floor with bitsandbytes' weight rounding (8-bit embedding
-        state, as adam_8bit_blockwise_step's v_floor)."""
+        state, as adam_8bit_blockwise_step's v_floor). clip_scale: a one element float tensor on this plan's device,
+        clip_grad_norm_'s clamped coefficient, applied to each gradient as its in place multiply would have been
+        (read on the device, no host sync); None: the gradients are used as they are."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1135,13 +1180,15 @@ class MultiTensorPlan:
             scalars += pad(col)
         self.steps.add_(1)
         aligned = self.aligned and self.aligned_grads
+        # unread unless CLIP; any device tensor fills the pointer argument
+        clip = self.numels if clip_scale is None else clip_scale
         with torch.cuda.device(self.device):
             if self.eight:
                 _run(
                     _adam8bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1152,13 +1199,14 @@ class MultiTensorPlan:
                     EXACT = _EXACT,
                     OWN = bool(own),
                     V_FLOOR = bool(v_floor) and not own,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
             else:
                 _run(
                     _adam32bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1166,6 +1214,7 @@ class MultiTensorPlan:
                     ALIGNED = aligned,
                     BLOCK = _MULTI_BLOCK_32,
                     EXACT = _EXACT,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
 
 

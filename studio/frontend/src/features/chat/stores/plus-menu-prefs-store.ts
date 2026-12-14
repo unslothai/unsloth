@@ -24,7 +24,8 @@ export type PlusMenuItemId =
   | "compareChat"
   | "exportChat"
   | "projects"
-  | "characters";
+  | "characters"
+  | "assistants";
 
 /** A section heading's slot in the menu; the built-in ones are below, the user can add more. */
 export type PlusMenuHeadingId = `heading:${string}`;
@@ -48,8 +49,8 @@ export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, s
 
 // The order before headings joined it, which held the movable items only.
 const LEGACY_ORDER: PlusMenuItemId[] = [
-  "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
-  "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters",
+  "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+  "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
 // Rows that only existed outside the saved order before headings joined it.
@@ -71,13 +72,22 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "mcp",
   "deepResearch",
   "computerUse",
-  "memory",
   "heading:chat",
   "enhancePrompt",
   "savedPrompts",
+  "memory",
+  "characters",
+  "assistants",
   "compareChat",
   "exportChat",
-  "characters",
+];
+
+// The first headed layout: a menu still on it moves to the one above, a rearranged one stays.
+const HEADED_V1_ORDER: PlusMenuEntry[] = [
+  "heading:add", "addFiles", "library", "projects",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "deepResearch", "computerUse", "memory",
+  "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
 export const PLUS_MENU_ITEMS = PLUS_MENU_ORDER.filter((entry): entry is PlusMenuItemId => !isPlusMenuHeading(entry));
@@ -102,6 +112,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   compareChat: true,
   exportChat: true,
   characters: true,
+  assistants: true,
 };
 
 export function plusMenuAtDefaults(
@@ -193,6 +204,10 @@ export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
     if ((isPlusMenuHeading(entry) || known.has(entry as string)) && !order.includes(entry as PlusMenuEntry)) {
       order.push(entry as PlusMenuEntry);
     }
+  }
+  const headedV1 = HEADED_V1_ORDER.filter((id) => order.includes(id));
+  if (order.length === headedV1.length && order.every((id, i) => id === headedV1[i]) && order.includes("heading:chat")) {
+    return [...PLUS_MENU_ORDER];
   }
   PLUS_MENU_ORDER.forEach((id, index) => {
     if (order.includes(id) || isPlusMenuHeading(id)) return;

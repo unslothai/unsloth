@@ -7,6 +7,7 @@ import {
   type LearnedMemory,
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { Brain03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -16,6 +17,7 @@ import { refreshContextUsage } from "./utils/refresh-context-usage";
 
 // Off turns "Use memory" off account-wide; on turns it on, plus this chat if Settings disabled it.
 export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
+  const t = useT();
   const incognito = useChatRuntimeStore((state) => state.incognito);
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
   const query = threadId
@@ -54,7 +56,7 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
             void refreshContextUsage({ invalidate: true });
           })
           .catch((error: unknown) => {
-            toast.error("Couldn't change memory", {
+            toast.error(t("chatExtras.memoryMenu.changeFailed"), {
               description:
                 error instanceof Error ? error.message : String(error),
             });
@@ -63,7 +65,7 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
     >
       <HugeiconsIcon icon={Brain03Icon} strokeWidth={2} />
       <PlusItemText
-        label="Memory"
+        label={t("settings.chat.menu.memory")}
         description={
           incognito
             ? "Off in temporary chats"

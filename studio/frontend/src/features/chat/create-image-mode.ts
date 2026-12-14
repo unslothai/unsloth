@@ -11,7 +11,7 @@ import {
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
 
-/** The Unsloth MCP server's image tool (studio_mcp/tools/images.py). */
+/** The built-in MCP server's image tool (studio_mcp/tools/images.py). */
 export const CREATE_IMAGE_MCP_TOOL = "generate_image";
 
 /** As the backend composes it (tools.py `_mcp_tool_prefix`): the row is not a managed editor, so its id. */
@@ -39,7 +39,7 @@ export type CreateImageMcpApi = {
 
 let inFlight: Promise<string> | null = null;
 
-/** The Unsloth MCP row's id, adding or switching it on first, as picking it in the MCP menu does.
+/** The built-in MCP row's id, adding or switching it on first, as picking it in the MCP menu does.
  *  Single-flight: two compare panes sending at once would otherwise add the row twice. */
 export function ensureUnslothToolsServer(
   api: CreateImageMcpApi,

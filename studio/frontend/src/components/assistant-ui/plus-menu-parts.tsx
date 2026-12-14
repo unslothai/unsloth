@@ -80,6 +80,11 @@ export function usePlusNestedSubClass(): string {
 /** A submenu that opens just past its trigger's chevron, over the panel, rather than past the
  *  panel's far edge. Radix offsets from the trigger's right edge, so the offset is measured. */
 const PLUS_SUB_PANEL_GAP = 6;
+const PLUS_SUB_CHEVRON_GAP = 56;
+const PLUS_SUB_ROW_END = 40;
+// The scrollbar thumb sits this far in from the panel's edge.
+const PLUS_SUB_EDGE_OVERLAP = 10;
+const PLUS_SUB_WORDS_GAP = 24;
 
 export function PlusSubContent({
   style,
@@ -107,14 +112,54 @@ export function PlusSubContent({
       const range = document.createRange();
       if (text) range.selectNodeContents(text);
       const before = text ? glyph.left - halfStroke - range.getBoundingClientRect().right : 16;
-      next = glyph.right + halfStroke + before - trigger.getBoundingClientRect().right;
-      // A narrowed panel leaves room beside it: the submenu opens just past its edge when it fits there.
-      const panel = trigger.closest<HTMLElement>(".composer-plus-menu[data-plus-narrow]");
-      if (panel && trigger.closest('[role="menu"]') === panel) {
-        const edge = panel.getBoundingClientRect().right + PLUS_SUB_PANEL_GAP;
-        if (edge + element.offsetWidth <= window.innerWidth - PLUS_SUB_PANEL_GAP) {
-          next = edge - trigger.getBoundingClientRect().right;
+      const rowRight = trigger.getBoundingClientRect().right;
+      const tight = glyph.right + halfStroke + before - rowRight;
+      next = tight;
+      // From the panel's own rows it opens in the room to the right of the words it sits level with,
+      // short of the row's rounded end; when they leave no room there (smaller panels) it overlaps
+      // only the panel's outer edge. Never past the composer's right edge; nested submenus stay tight.
+      const panel = trigger.closest<HTMLElement>('[role="menu"]');
+      if (panel?.classList.contains("composer-plus-menu")) {
+        const scale = Number.parseFloat(getComputedStyle(trigger).getPropertyValue("--ui-space-scale")) || 1;
+        const textRight = (el: Element) => {
+          const span = document.createRange();
+          span.selectNodeContents(el);
+          // A truncated description only shows up to its box.
+          return Math.min(span.getBoundingClientRect().right, el.getBoundingClientRect().right);
+        };
+        const row = trigger.getBoundingClientRect();
+        const middle = (row.top + row.bottom) / 2;
+        const top = middle - element.offsetHeight / 2;
+        const bottom = middle + element.offsetHeight / 2;
+        const own = text ? textRight(text) : row.left;
+        const reach = (selector: string) =>
+          Math.max(
+            own,
+            ...Array.from(panel.querySelectorAll(selector))
+              .filter((el) => {
+                const box = el.getBoundingClientRect();
+                return box.height > 0 && box.bottom > top && box.top < bottom;
+              })
+              .map(textRight),
+          );
+        const inside = rowRight - PLUS_SUB_ROW_END * scale;
+        const chevronSpot = glyph.right + halfStroke + PLUS_SUB_CHEVRON_GAP * scale;
+        const spot = (words: number) => Math.max(words + PLUS_SUB_WORDS_GAP * scale, Math.min(chevronSpot, inside));
+        let wanted = spot(reach(".plus-item-text"));
+        if (wanted > inside) {
+          // Over the panel's outer edge only, like a context submenu: up to the scrollbar, which stays.
+          wanted = panel.getBoundingClientRect().right - PLUS_SUB_EDGE_OVERLAP * scale;
         }
+        const opener = document.getElementById(panel.getAttribute("aria-labelledby") ?? "");
+        const limit =
+          opener?.closest(COMPOSER_SURFACE)?.getBoundingClientRect().right ??
+          window.innerWidth - PLUS_SUB_PANEL_GAP;
+        const width = element.offsetWidth;
+        // No room outside either: back inside, short of the row's end, as far right as fits.
+        if (wanted + width > limit && wanted > inside) {
+          wanted = Math.min(inside, limit - width);
+        }
+        next = Math.max(tight, Math.min(wanted, limit - width) - rowRight);
       }
     }
     setOffset((prev) => (prev === next ? prev : next));
@@ -158,6 +203,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   exportChat: "Export chat",
   projects: "Projects",
   characters: "Characters",
+  assistants: "Assistants",
 };
 
 export const PLUS_ITEM_DESCRIPTIONS = {
@@ -180,6 +226,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   exportChat: "JSONL, CSV, Markdown, HTML or PDF",
   projects: "Start a chat in a project",
   characters: "One persona or a whole group",
+  assistants: "Chat with a task helper",
   permissions: "Sandbox and approval mode",
 } as const;
 
@@ -193,6 +240,7 @@ const SEARCH_LABELS: Record<string, string> = {
   uploadAudio: "Upload audio",
   images: "Images",
   characters: "Chat with a character",
+  assistants: "Assistant chat",
   permissions: "Tool permissions",
 };
 
@@ -217,6 +265,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   exportChat: "download jsonl csv markdown html pdf sharegpt",
   projects: "folder workspace",
   characters: "persona roleplay character",
+  assistants: "assistant helper template task",
   permissions: "sandbox approve access",
 };
 

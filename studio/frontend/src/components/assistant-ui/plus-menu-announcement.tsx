@@ -17,6 +17,7 @@ import {
   AUTH_SESSION_STORED_EVENT,
 } from "@/features/auth";
 import { useOnboardingStore } from "@/features/onboarding/store";
+import { useT } from "@/i18n";
 import { browserAccountKey } from "@/lib/account-transition";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { MicIcon } from "@/lib/mic-icon";
@@ -246,7 +247,7 @@ export const PlusMenuAnnouncement: FC<{ className?: string }> = ({
               </li>
             ))}
           </ul>
-          <div className="mt-6 flex justify-center">{openMenuButton}</div>
+          <div className="mt-6 mb-3 flex justify-center">{openMenuButton}</div>
         </DialogContent>
       </Dialog>
     </>
@@ -302,83 +303,94 @@ const CardArt: FC = () => (
 
 const HERO_ROWS = [
   { section: "Add" },
-  { icon: Attachment01Icon, label: "Add photos & files" },
+  { icon: Attachment01Icon, labelKey: "settings.chat.menu.addFiles" },
   {
     icon: LibrariesIcon,
-    label: "Add Library files",
+    labelKey: "settings.chat.menu.library",
     description: "Browse and search your files",
   },
   { section: "Tools" },
   {
     icon: InternetIcon,
-    label: "Web search",
+    labelKey: "settings.chat.menu.webSearch",
     description: "Find real-time news, info and sources",
     active: true,
   },
-  { icon: CodeIcon, label: "Tools", description: "Run code and call tools" },
+  {
+    icon: CodeIcon,
+    labelKey: "settings.chat.menu.tools",
+    description: "Run code and call tools",
+  },
   {
     icon: FileSearchIcon,
-    label: "Chat with files",
+    labelKey: "chatComposer.chatWithFiles",
     description: "Ask questions about your docs",
   },
 ] as const;
 
 /** The panel above the composer it opens from, drawn small. */
-const DialogHero: FC = () => (
-  <div
-    aria-hidden="true"
-    className="mx-auto mt-2 flex w-full max-w-[calc(460px*var(--ui-space-scale,1))] flex-col gap-2"
-  >
-    <div className="relative z-10 flex flex-col rounded-[calc(18px*var(--ui-space-scale,1))] bg-white px-2 py-1.5 shadow-[var(--popup-shadow)] dark:bg-card">
-      {HERO_ROWS.map((row, index) =>
-        "section" in row ? (
-          <span
-            key={row.section}
-            className={cn(
-              "px-2.5 pb-1 text-muted-foreground text-ui-11",
-              index > 0 ? "pt-2" : "pt-1",
-            )}
-          >
-            {row.section}
-          </span>
-        ) : (
-          <span
-            key={row.label}
-            className={cn(
-              "flex items-center gap-2 rounded-full px-2.5 py-1 text-ui-11",
-              "active" in row && row.active && "bg-muted-foreground/10",
-            )}
-          >
-            <HugeiconsIcon
-              icon={row.icon}
-              strokeWidth={1.75}
-              className="size-3.5 shrink-0 text-foreground"
-            />
-            <span className="shrink-0 text-foreground">{row.label}</span>
-            {"description" in row ? (
-              <span className="min-w-0 truncate text-muted-foreground">
-                {row.description}
+const DialogHero: FC = () => {
+  const t = useT();
+  return (
+    <div
+      aria-hidden="true"
+      className="mx-auto mt-2 flex w-full max-w-[calc(436px*var(--ui-space-scale,1))] flex-col gap-2"
+    >
+      <div className="relative z-10 flex flex-col rounded-[calc(18px*var(--ui-space-scale,1))] bg-white px-2 py-1.5 shadow-[var(--popup-shadow)] dark:bg-card">
+        {HERO_ROWS.map((row, index) =>
+          "section" in row ? (
+            <span
+              key={row.section}
+              className={cn(
+                "px-2.5 pb-0.5 text-muted-foreground text-ui-10",
+                index > 0 ? "pt-2" : "pt-1",
+              )}
+            >
+              {row.section}
+            </span>
+          ) : (
+            <span
+              key={row.labelKey}
+              className={cn(
+                "flex items-center gap-2 rounded-full px-2.5 py-1 text-ui-11",
+                "active" in row && row.active && "bg-muted-foreground/10",
+              )}
+            >
+              <HugeiconsIcon
+                icon={row.icon}
+                strokeWidth={1.75}
+                className="size-3.5 shrink-0 text-foreground"
+              />
+              <span className="shrink-0 text-foreground">
+                {t(row.labelKey)}
               </span>
-            ) : null}
+              {"description" in row ? (
+                <span className="min-w-0 truncate text-muted-foreground">
+                  {row.description}
+                </span>
+              ) : null}
+            </span>
+          ),
+        )}
+      </div>
+      <div className="flex flex-col gap-2 rounded-[calc(20px*var(--ui-space-scale,1))] bg-white px-2.5 pt-2.5 pb-2 shadow-[var(--composer-shadow)] dark:bg-card">
+        <span className="px-1.5 text-muted-foreground text-ui-11">
+          {t("chatComposer.placeholder")}
+        </span>
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted-foreground/10 text-foreground">
+            <HugeiconsIcon
+              icon={PlusSignIcon}
+              className="size-4 stroke-[1.75px]"
+            />
           </span>
-        ),
-      )}
-    </div>
-    <div className="flex flex-col gap-3 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white px-3 pt-3 pb-2.5 shadow-[var(--composer-shadow)] dark:bg-card">
-      <span className="px-1.5 text-muted-foreground text-xs">Ask anything</span>
-      <div className="flex items-center gap-1.5 text-muted-foreground">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted-foreground/10 text-foreground">
-          <HugeiconsIcon
-            icon={PlusSignIcon}
-            className="size-4.5 stroke-[1.75px]"
-          />
-        </span>
-        <span className="flex-1" />
-        <MicIcon className="mx-1 size-4.5 shrink-0" />
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-          <ArrowUpIcon className="size-4 stroke-2" />
-        </span>
+          <span className="flex-1" />
+          <MicIcon className="mx-1 size-4 shrink-0" />
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <ArrowUpIcon className="size-3.5 stroke-2" />
+          </span>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

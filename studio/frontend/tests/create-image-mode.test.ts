@@ -55,7 +55,7 @@ test("the tool name is the backend's mcp__<row id>__generate_image", () => {
   );
 });
 
-test("the Unsloth row is found under any loopback port, an enabled duplicate first", () => {
+test("the built-in tools row is found under any loopback port, an enabled duplicate first", () => {
   const rows = [
     row("other", "https://example.test/mcp", true),
     row("stale", "http://127.0.0.1:8888/mcp/studio-tools", false),
@@ -185,7 +185,7 @@ test("a send with the mode on turns MCP on and forces the image tool", () => {
   );
 });
 
-test("the Unsloth MCP server still offers generate_image to chats", () => {
+test("the built-in MCP server still offers generate_image to chats", () => {
   const read = (path: string) =>
     readFileSync(new URL(`../../backend/${path}`, import.meta.url), "utf8");
   const images = read("studio_mcp/tools/images.py");

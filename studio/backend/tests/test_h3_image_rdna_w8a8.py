@@ -928,7 +928,8 @@ def test_other_families_keep_their_rocm_auto_tables():
     from core.inference import diffusion_transformer_quant as dtq
     from core.inference.diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
-    assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == ["qwen-image", "qwen-image-2.1"]
+    assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == ["flux.3-klein", "qwen-image", "qwen-image-2.1"]
+    assert "minimax-h3-image" not in dtq._FAMILY_RDNA_AUTO_W8A8
     assert sorted(dtq._FAMILY_RDNA_EXPLICIT_W8A8) == [
         "flux.3-klein",
         "flux.3-klein-base",

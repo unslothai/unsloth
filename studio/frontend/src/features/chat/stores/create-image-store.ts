@@ -7,7 +7,7 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
 export const CREATE_IMAGE_STORAGE_KEY = "unsloth_create_image_mode";
 
-/** The composer's Create image mode: while on, every send asks the Unsloth MCP server for an image. */
+/** The composer's Create image mode: while on, every send asks the built-in MCP server for an image. */
 export interface CreateImageState {
   enabled: boolean;
   setEnabled: (enabled: boolean) => void;

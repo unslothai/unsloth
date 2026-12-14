@@ -4084,6 +4084,10 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
 		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
 	}
+	/* Customize sits over the rows, so its hover is solid: a step lighter (dark) or darker (light). */
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]) {
+		background-color: color-mix(in oklab, var(--foreground) 13%, var(--plus-bg)) !important;
+	}
 	/* The leading icon only; ticks and chevrons keep their own size. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
 		width: calc(18px * var(--plus-s)) !important;
@@ -4109,7 +4113,8 @@ html[data-chat-font] .aui-root {
 		z-index: 1;
 		background-color: inherit;
 		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
-		font-size: var(--plus-font);
+		/* A pixel under the rows; the line height stays the rows', so spacing is unchanged. */
+		font-size: calc(var(--plus-font) - 1px * var(--plus-s));
 		line-height: calc(var(--plus-font) * 18 / 13);
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
@@ -4127,6 +4132,10 @@ html[data-chat-font] .aui-root {
 	}
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > :is(svg:last-child, .ml-auto) {
 		margin-left: 0;
+	}
+	/* The chevron's glyph sits mid-box: pulled in so it is 12px past the words, not 18.5. */
+	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"] > svg:last-child {
+		margin-left: calc(-6.5px * var(--plus-s));
 	}
 	/* A stuck heading fades the rows scrolling under it. */
 	.composer-plus-menu {
@@ -4198,7 +4207,7 @@ html[data-chat-font] .aui-root {
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
 		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
 		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
-		box-shadow: 0 4px 14px color-mix(in srgb, var(--card) 70%, var(--background)) !important;
+		box-shadow: 0 0 16px 0 color-mix(in srgb, var(--card) 70%, var(--background)) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
@@ -5729,15 +5738,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	row-gap: calc(10px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer] :is(
-		button[aria-label="Run settings for this model"],
-		button[aria-label="Rename this setting"],
+		[data-run-settings-picker],
+		[data-run-settings-rename],
 		[data-run-settings-name],
 		[data-slot="button"]
 	) {
 	height: calc(32px * var(--ui-space-scale, 1));
 	padding-block: 0;
 }
-.composer-run-settings [data-pinned-footer] button[aria-label="Rename this setting"] {
+.composer-run-settings [data-pinned-footer] [data-run-settings-rename] {
 	width: calc(32px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer]::before {

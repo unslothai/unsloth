@@ -43,7 +43,7 @@ import {
   Telescope02Icon,
   MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
-import { BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
+import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
@@ -92,6 +92,7 @@ const PLUS_MENU_SETTINGS: {
   labelKey: TranslationKey;
   icon: ReactNode;
 }[] = [
+
   {
     id: "createImage",
     labelKey: "settings.chat.menu.createImage",
@@ -233,6 +234,11 @@ const PLUS_MENU_SETTINGS: {
     id: "characters",
     labelKey: "characters.plusMenu",
     icon: <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+  },
+  {
+    id: "assistants",
+    labelKey: "characters.plusMenuAssistant",
+    icon: <HugeiconsIcon icon={AssistantIcon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
   },
 ];
 
