@@ -359,6 +359,14 @@ def _case_refusals(rank, world, tmp):
         ppn.apply_pipeline_parallel(model, mesh)
 
     catch("tied_trainable", tied_trainable)
+    rows = {"trainable_token_indices": {"embed_tokens": [3, 5]}}
+    catch(
+        "tied_token_rows", lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = True, **rows), mesh)
+    )
+    catch(
+        "untied_token_rows",
+        lambda: ppn.apply_pipeline_parallel(build(LLAMA, tie = False, **rows), mesh),
+    )
     catch("too_many_stages", lambda: ppn.apply_pipeline_parallel(build(LLAMA, layers = 1), mesh))
     catch(
         "mesh_2d",
@@ -716,6 +724,8 @@ def test_pp2_refusals():
         out["mla"] or ""
     ), out["mla"]
     assert "tied input / output embeddings" in (out["tied_trainable"] or ""), out["tied_trainable"]
+    assert "trainable_token_indices" in (out["tied_token_rows"] or ""), out["tied_token_rows"]
+    assert out["untied_token_rows"] is None, out["untied_token_rows"]
     assert "at least one layer per stage" in (out["too_many_stages"] or ""), out["too_many_stages"]
     assert "1-D pp mesh" in (out["mesh_2d"] or ""), out["mesh_2d"]
     assert "PR #2071" in (out["old_zoo_1f1b"] or ""), out["old_zoo_1f1b"]

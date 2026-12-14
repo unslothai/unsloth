@@ -1126,7 +1126,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):

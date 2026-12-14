@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   compactMarkPercent,
@@ -126,16 +127,17 @@ test("the context meter marks where a cloud chat compacts", () => {
     total: 200_000,
     cloud: true,
     compactAt: 150_000,
-  });
+  }, enText);
   assert.equal(state?.compactMarkPercent, 75);
   // The window belongs to the provider: no "raise Context Length" advice.
   assert.equal(state?.advice, "none");
-  assert.equal(deriveContextUsageBar({ used: 190_000, total: 200_000 })?.advice, "stops-at-limit");
-  assert.equal(deriveContextUsageBar({ used: 10, total: 200 })?.compactMarkPercent, null);
+  assert.equal(deriveContextUsageBar({ used: 190_000, total: 200_000 }, enText)?.advice, "stops-at-limit");
+  assert.equal(deriveContextUsageBar({ used: 10, total: 200 }, enText)?.compactMarkPercent, null);
 
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
   assert.match(bar, /data-slot="compaction-mark"/);
-  assert.match(bar, /Auto-compacts at/);
+  assert.match(bar, /t\("chatExtras\.contextUsage\.autoCompactsAt"\)/);
+  assert.equal(enText("chatExtras.contextUsage.autoCompactsAt"), "Auto-compacts at");
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /total=\{isExternalModel \? cloudContextWindow : loadedContextLength\}/);
   assert.match(page, /compactAt=\{cloudCompactAt\}/);

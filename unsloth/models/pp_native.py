@@ -1506,6 +1506,19 @@ def _refuse_unsupported(
             "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
             "last stage would each update their own copy). Freeze them, or untie them before splitting."
         )
+    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match params by id.
+    embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
+    if (
+        not at_load
+        and embed_trainables
+        and any(id(p) in embed_trainables for p in parts.lm_head.parameters())
+    ):
+        raise ValueError(
+            "Unsloth: pipeline parallelism cannot train token rows shared by tied input / output embeddings "
+            "(trainable_token_indices on a model with tie_word_embeddings): the first and last stage would each "
+            "update their own copy, and the saved adapter keeps only one. Drop trainable_token_indices (LoRA "
+            "alone trains fine), or train these rows without UNSLOTH_PP_SIZE (one GPU, DDP or UNSLOTH_FSDP2=1)."
+        )
     _check_loss_normalization(inner)
     return moe
 
@@ -2669,6 +2682,28 @@ def _refuse_generate(*args, **kwargs):
         "Unsloth: generation is not supported on a pipeline parallel model in v1; save the adapter "
         "(PipelineParallel.save_adapter) and generate on one GPU."
     )
+
+
+def _refuse_peft_unload(level, name):
+    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
+
+    def refused(*args, **kwargs):
+        from . import tp_replica
+        if tp_replica._ACTIVE:
+            if hasattr(type(level), name):
+                return getattr(type(level), name)(level, *args, **kwargs)
+            # getattr(level, name) would find this override again: resolve via the class __getattr__.
+            return type(level).__getattr__(level, name)(*args, **kwargs)
+        raise RuntimeError(
+            f"Unsloth: `{name}()` is not supported on a pipeline parallel model: each rank holds only its own "
+            "stage's trained LoRA weights, so the other stages would keep untrained adapters (or be missing). "
+            "Save a merged model with `model.save_pretrained_merged(...)` (or push_to_hub_merged), called on "
+            "every rank, which gathers every stage first, then load it on one GPU; or generate with "
+            "`model.generate(...)` on the pipeline parallel model directly."
+        )
+
+    refused._unsloth_pp_refuses_unload = True
+    return refused
 
 
 def _batch_kwargs(kwargs, bsz, device, what):
@@ -4047,6 +4082,9 @@ def apply_pipeline_parallel(
                 level.__dict__["generate"] = replica_generate(level, level.__dict__.get("generate"))
             else:
                 level.__dict__["generate"] = _refuse_generate
+        for name in ("merge_and_unload", "unload"):
+            if callable(getattr(level, name, None)):
+                level.__dict__[name] = _refuse_peft_unload(level, name)
     del inner
     if kept is not None:
         from .pp_env import offload_kept

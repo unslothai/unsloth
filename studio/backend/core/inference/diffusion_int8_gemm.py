@@ -4132,6 +4132,81 @@ def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
     return result.to(torch_result_dtype)
 
 
+CUDA_NATIVE_SHARED_ROTQ_ENV = "UNSLOTH_NATIVE_INT8_CUDA_SHARED_ROTQ"
+
+
+def cuda_native_shared_rotq_enabled() -> bool:
+    return (os.environ.get(CUDA_NATIVE_SHARED_ROTQ_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+# Measured: L4 (sm89) -3.1% per step; RTX 5090 (sm120) +2.6%.
+CUDA_NATIVE_SHARED_ROTQ_CAPS = frozenset({(8, 9)})
+_CUDA_SHARED_ROTQ_CAP: dict = {}
+
+
+def cuda_native_shared_rotq_on(device: Any = None) -> bool:
+    if not cuda_native_shared_rotq_enabled():
+        return False
+    import torch
+    try:
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        index = getattr(device, "index", None) if getattr(device, "type", None) == "cuda" else None
+        if index is None:
+            index = torch.cuda.current_device()
+        hit = _CUDA_SHARED_ROTQ_CAP.get(index)
+        if hit is None:
+            hit = tuple(torch.cuda.get_device_capability(index)) in CUDA_NATIVE_SHARED_ROTQ_CAPS
+            _CUDA_SHARED_ROTQ_CAP[index] = hit
+        return hit
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def cuda_native_rotated(module: Any) -> bool:
+    """Traced: plain attribute reads only."""
+    return (
+        type(module).__name__ == "NativeWeightOnlyLinear"
+        and bool(getattr(module, "act_int8", False))
+        and getattr(module, "rot_group", 0) == 256
+        and bool(getattr(module, "_cuda_eager_load", True))
+        and bool(getattr(module, "_cuda_rotq_load", True))
+        and not bool(getattr(module, "_rdna", False))
+        and not bool(getattr(module, "_rdna_rocm", False))
+    )
+
+
+def _cuda_native_shared(x: Any, linears: tuple) -> Optional[list]:
+    """``[m(x) for m in linears]`` via one shared rotation + act quant (bit-identical); None to fall back."""
+    if _thread_compiling() or not cuda_native_shared_rotq_on(x.device):
+        return None
+    if not all(cuda_native_rotated(m) and not _hooked(m) for m in linears):
+        return None
+    d0 = linears[0]
+    k = d0.in_features
+    if x.shape[-1] != k or any(m.in_features != k for m in linears):
+        return None
+    for m in linears:
+        d = m.__dict__
+        if "_diffusers_hook" in d or "_hf_hook" in d:
+            return None
+        if m.weight_q.device != x.device:
+            return None
+    if not all(m._cuda_eager_on(x) for m in linears):
+        return None
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+
+    x2 = x.reshape(-1, k)
+    xq, xs = cuda_rotq._launch(x2, d0.rot_group)
+    lead = x.shape[:-1]
+    return [m._forward_cuda_eager_from_q(x2, xq, xs, lead, x.dtype) for m in linears]
+
+
 def rdna_native_rotated(module: Any) -> bool:
     """Native int8 Linear on the RDNA W8A8 kernels with ConvRot group 256. Traced: plain attribute reads only."""
     return (
@@ -4287,6 +4362,8 @@ def shared_rotq_linears(
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
     if linears and rdna_native_rotated(linears[0]):
         return _rdna_shared(x, linears)
+    if linears and cuda_native_rotated(linears[0]):
+        return _cuda_native_shared(x, linears)
     # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):

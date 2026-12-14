@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { AssistantIcon } from "@/lib/hugeicons-derived";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -13,7 +15,16 @@ import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
 import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSquare01Icon,
+  MaskTheater02Icon,
+  PlusSignIcon,
+  Search01Icon,
+  Settings01Icon,
+  StarIcon,
+  Upload01Icon,
+  UserGroupIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -31,6 +42,7 @@ import {
 import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character } from "../types";
+import { AssistantTemplatesDialog } from "./assistant-templates-dialog";
 import { CharacterCard } from "./character-card";
 import { CharactersPageHeader } from "./characters-page-header";
 import { LoadFailed } from "./load-failed";
@@ -39,8 +51,10 @@ import { GroupSelectBar } from "./group-select-bar";
 const TAG_CHIPS = 10;
 const SORTS: SortKey[] = ["recent", "name", "newest"];
 
-export function CharactersLibrary() {
+export function CharactersLibrary({ kind }: { kind: "character" | "assistant" }) {
   const t = useT();
+  const assistants = kind === "assistant";
+  const [browsing, setBrowsing] = useState(false);
   const navigate = useNavigate();
   const status = useCharactersStore((s) => s.status);
   const characters = useCharactersStore((s) => s.characters);
@@ -51,7 +65,7 @@ export function CharactersLibrary() {
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
   useEffect(() => subscribeSort(setSort), []);
-  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
   const tagStrip = useDragScroll<HTMLDivElement>();
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -62,7 +76,10 @@ export function CharactersLibrary() {
     void refresh().catch(() => undefined);
   }, [refresh]);
 
-  const list = useMemo(() => order.map((id) => characters[id]).filter(Boolean), [order, characters]);
+  const list = useMemo(
+    () => order.map((id) => characters[id]).filter((c) => c && Boolean(c.assistant) === assistants),
+    [order, characters, assistants],
+  );
   const tagChips = useMemo(() => groupTags(list).slice(0, TAG_CHIPS), [list]);
   const shown = useMemo(
     () => sortCharacters(filterCharacters(list, { query, favoritesOnly, tag }), sort),
@@ -85,14 +102,19 @@ export function CharactersLibrary() {
 
   const { open: startChat, starting } = useOpenCharacterChat();
 
-  const newCharacter = () => void navigate({ to: "/characters/$characterId/edit", params: { characterId: "new" } });
+  const newCharacter = () =>
+    void navigate({
+      to: "/characters/$characterId/edit",
+      params: { characterId: "new" },
+      search: assistants ? { assistant: true } : {},
+    });
   const loading = status === "idle" || status === "loading";
 
   return (
     <div className="relative min-h-[60vh]" ref={drop.ref} {...drop.dragHandlers}>
       <CharactersPageHeader
-        tab="characters"
-        description={t("characters.description")}
+        tab={assistants ? "assistants" : "characters"}
+        description={assistants ? t("characters.assistants.description") : t("characters.description")}
         actions={
           <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
             <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-xs">
@@ -102,18 +124,25 @@ export function CharactersLibrary() {
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("characters.search")}
-                aria-label={t("characters.search")}
+                placeholder={assistants ? t("characters.assistants.search") : t("characters.search")}
+                aria-label={assistants ? t("characters.assistants.search") : t("characters.search")}
                 className="h-control w-full rounded-full border-none bg-muted pl-10 pr-4 shadow-none dark:bg-card"
               />
             </div>
-            <Button variant="outline" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
-              <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.import")}
-            </Button>
+            {assistants ? (
+              <Button variant="outline" onClick={() => setBrowsing(true)}>
+                <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("characters.assistants.templates")}
+              </Button>
+            ) : (
+              <Button variant="outline" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
+                <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("characters.import")}
+              </Button>
+            )}
             <Button variant="dark" onClick={newCharacter}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-              {t("characters.newCharacter")}
+              {assistants ? t("characters.assistants.new") : t("characters.newCharacter")}
             </Button>
           </div>
         }
@@ -180,7 +209,8 @@ export function CharactersLibrary() {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
+            {assistants ? null : (
+              <Button
               variant="ghost"
               size="icon-sm"
               className="rounded-full text-muted-foreground hover:text-foreground"
@@ -190,6 +220,7 @@ export function CharactersLibrary() {
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
+            )}
           </div>
         </div>
       ) : null}
@@ -203,7 +234,11 @@ export function CharactersLibrary() {
       ) : status === "error" && list.length === 0 ? (
         <LoadFailed onRetry={() => void refresh().catch(() => undefined)} />
       ) : list.length === 0 ? (
-        <EmptyLibrary onImport={() => pickCardFiles(t)} onCreate={newCharacter} />
+        assistants ? (
+          <EmptyAssistants onBrowse={() => setBrowsing(true)} onCreate={newCharacter} />
+        ) : (
+          <EmptyLibrary onImport={() => pickCardFiles(t)} onCreate={newCharacter} />
+        )
       ) : shown.length === 0 ? (
         <p className="mt-16 text-center text-ui-15 text-muted-foreground">{t("characters.noMatches")}</p>
       ) : (
@@ -266,6 +301,8 @@ export function CharactersLibrary() {
         }}
       />
 
+      {assistants ? <AssistantTemplatesDialog open={browsing} onClose={() => setBrowsing(false)} /> : null}
+
       {drop.dragging ? (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-primary/60 bg-popover px-14 py-10 text-center shadow-xl">
@@ -292,6 +329,31 @@ function FilterChip({ active, onClick, children }: { active: boolean; onClick: (
     >
       {children}
     </button>
+  );
+}
+
+function EmptyAssistants({ onBrowse, onCreate }: { onBrowse: () => void; onCreate: () => void }) {
+  const t = useT();
+  return (
+    <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
+      <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
+        <HugeiconsIcon icon={AssistantIcon} strokeWidth={1.5} className="size-8" />
+      </span>
+      <div className="flex flex-col gap-1.5">
+        <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.assistants.emptyTitle")}</h2>
+        <p className="max-w-md text-ui-15 text-muted-foreground">{t("characters.assistants.emptyBody")}</p>
+      </div>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button variant="outline" onClick={onBrowse}>
+          <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.75} className="size-icon" />
+          {t("characters.assistants.templates")}
+        </Button>
+        <Button variant="dark" onClick={onCreate}>
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
+          {t("characters.assistants.new")}
+        </Button>
+      </div>
+    </div>
   );
 }
 

@@ -337,16 +337,16 @@ def _pin_host_weights(
         for attr, t in inner:
             if t.device.type == "cpu" and _pinnable_layout(t) and not t.is_pinned():
                 params.append((name, p, attr, t))
-    buffers = [
-        (name, b)
+    # Sources live only in params, which _fill_exact_chunks clears per chunk; another list would hold them all.
+    params.extend(
+        ("\0" + name, b, None, b)
         for name, b in _named_buffers(module)
         if (buffer_host or {}).get(name) is b
         and b.device.type == "cpu"
         and _keepable_buffer(b)
         and b.is_contiguous()
         and not b.is_pinned()
-    ]
-    params = params + [("\0" + name, b, None, b) for name, b in buffers]
+    )
     sizes = [-(-t.nbytes // _PIN_ALIGN) * _PIN_ALIGN for _, _, _, t in params]
     if not sizes or sum(sizes) == 0:
         return 0
@@ -552,6 +552,8 @@ def _fill_exact_chunks(
             host[name] = view
         for name, p in wrapped.items():
             host[name] = p.data  # the kept host weight now reads the pinned inner tensors
+        # A chunk can be one large buffer: drop the loop's last references to it.
+        p = src = _src = None
         done.append((buf, entries))
         pinned += size
     if layout is not None:
@@ -5320,6 +5322,44 @@ _WHOLE_MODULE_DECLINED_REASON = (
     "and {tflops:.0f} bf16 TFLOPS price a {steps}-step {side}px render at {model:.2f} s whole vs {group:.2f} s streamed"
 )
 
+_WHOLE_MODULE_PAGEABLE_REASON = (
+    "streaming kept over whole-module offload of the {dit} MiB denoiser: {avail} MiB of host RAM cannot also hold "
+    "pinned copies of it and the {te} MiB text encoder ({reserve} MiB reserve), and on ROCm a whole-module upload "
+    "from pageable memory left hipBLASLt unable to load its kernels (RX 9060 XT, 15 GB host: every denoise step hung)"
+)
+# ``0`` turns the ROCm pageable-upload refusal off.
+WHOLE_MODULE_ROCM_PAGEABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_WHOLE_PAGEABLE_GUARD"
+_PIN_SLAB_OVERHEAD = 1.06  # pinned slabs round each weight up
+
+
+def _rocm_whole_upload_pageable(dit_mib: int, te_mib: int) -> Optional[dict]:
+    """ROCm only: reason fields when the auto pin gate (same available / reserve reading) would leave the
+    whole-module denoiser pageable, else None."""
+    if _env_off(WHOLE_MODULE_ROCM_PAGEABLE_ENV):
+        return None
+    try:
+        import torch
+        if not is_rocm_torch(torch):
+            return None
+    except Exception:  # noqa: BLE001 - no torch: nothing uploads
+        return None
+    if _pin_mode() == "on":
+        return None
+    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    if available is None or total is None:
+        return None
+    reserve = max(_PIN_RESERVE_MIN_BYTES >> 20, int(int(total) * _PIN_RESERVE_FRACTION))
+    pinned = int((max(0, int(dit_mib)) + max(0, int(te_mib))) * _PIN_SLAB_OVERHEAD)
+    if int(available) - pinned >= reserve:
+        return None
+    return {
+        "dit": int(dit_mib),
+        "te": int(te_mib),
+        "avail": int(available),
+        "reserve": int(reserve),
+    }
+
+
 # ``auto``: whole-module offload only where priced cheaper; ``1`` always (#15129); ``0`` never.
 WHOLE_MODULE_OFFLOAD_ENV = "UNSLOTH_DIFFUSION_WHOLE_MODULE_OFFLOAD"
 WHOLE_MODULE_PER_REQUEST_ENV = "UNSLOTH_DIFFUSION_WHOLE_MODULE_PER_REQUEST"
@@ -5471,6 +5511,20 @@ def prefer_whole_module_offload(
         dit = sum(m for m, r in sizes.values() if r == "dit") or transformer
         if not calibrated and int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
             return refined
+        pageable = (
+            None
+            if switch in ("1", "on", "true", "yes", "always")
+            else _rocm_whole_upload_pageable(dit, te)
+        )
+        if pageable is not None:
+            declined = _WHOLE_MODULE_PAGEABLE_REASON.format(**pageable)
+            if logger is not None:
+                logger.info("diffusion.memory: %s", declined)
+            return replace(
+                refined,
+                reasons = refined.reasons + (declined,),
+                estimates = {**refined.estimates, "whole_module_declined": "rocm_pageable_upload"},
+            )
         reason = _WHOLE_MODULE_KEPT_REASON.format(dit = transformer, floor = floor)
         priced: dict = {}
         if (
@@ -6491,7 +6545,6 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
 
 
 def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
-    """FLUX.3 Base conditioning blocks run once per render (diffusion_cond_blocks): pinned after the per-step blocks."""
     try:
         from .diffusion_cond_blocks import resident_last_test
         return resident_last_test(module, device)
@@ -7135,6 +7188,31 @@ def decode_need_mib(
     return int(math.ceil(float(decode_mib) * scale * _MEASURED_PEAK_MARGIN))
 
 
+def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
+    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus free
+    expandable blocks; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
+    try:
+        from .diffusion_cuda_graph import _allocator_segments
+
+        usable = 0
+        for seg in _allocator_segments():
+            if device is not None and seg.get("device", device) != device:
+                continue
+            if tuple(seg.get("segment_pool_id") or (0, 0)) != (0, 0):
+                continue
+            if seg.get("is_expandable"):
+                usable += sum(
+                    int(b.get("size", 0))
+                    for b in seg.get("blocks", ())
+                    if b.get("state") == "inactive"
+                )
+            elif int(seg.get("active_size", 1)) == 0:
+                usable += int(seg.get("total_size", 0))
+        return usable
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def release_for_decode(
     pipe: Any,
     *,
@@ -7162,13 +7240,20 @@ def release_for_decode(
         free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
         # keep the VRAM Budget reserve free, like every other decode-time check
         free -= user_budget_reserve_bytes(dev, total)
-        # only the cache an ordinary decode allocation can reuse: a CUDA graph pool's free blocks are not
-        cached = max(
-            0,
-            int(torch.cuda.memory_reserved(dev))
-            - int(torch.cuda.memory_allocated(dev))
-            - _graph_held_cache_bytes(dev.index),
-        )
+        cached = _decode_usable_cache_bytes(dev.index)
+        if cached is None:
+            stats = getattr(torch.cuda, "memory_stats", None)
+            split = int(
+                (stats(dev) if callable(stats) else {}).get("inactive_split_bytes.all.current", 0)
+                or 0
+            )
+            cached = max(
+                0,
+                int(torch.cuda.memory_reserved(dev))
+                - int(torch.cuda.memory_allocated(dev))
+                - _graph_held_cache_bytes(dev.index)
+                - split,
+            )
         short = need + _DECODE_SLACK_MIB - ((free + cached) >> 20)
     except Exception as exc:  # noqa: BLE001 - unreadable: the decode's OOM retry still frees the card
         if logger is not None:
@@ -7176,7 +7261,43 @@ def release_for_decode(
         return None
     if short <= 0:
         return None
-    return release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    short = max(short, _rocm_decode_lend_floor(pipe, lend, torch, dev))
+    restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    if restore is not None:
+        # hand the released segments back so the decode's largest allocation can map them
+        empty_cache = getattr(torch.cuda, "empty_cache", None)
+        if callable(empty_cache):
+            try:
+                empty_cache()
+            except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
+                pass
+    return restore
+
+
+ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
+
+
+def _rocm_decode_lend_floor(pipe: Any, lend: Any, torch: Any, device: Any) -> int:
+    """Encoder MiB a short ROCm decode streams: free VRAM overstates its room. Encoders only: a DiT lend would move every decode."""
+    try:
+        if _env_off(ROCM_DECODE_FULL_LEND_ENV) or not is_rocm_torch(torch):
+            return 0
+        from .diffusion_vae_oom import _same_card
+
+        encoders = 0
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if not str(name).startswith("text_encoder") or not getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                continue
+            if not _same_card(getattr(module, "_unsloth_resident_device", None) or device, device):
+                continue
+            for group in _offload_groups(module) or []:
+                if getattr(group, "_unsloth_resident", False):
+                    encoders += int(getattr(group, "_unsloth_resident_bytes", 0))
+        return max(0, min(int(lend[0]), encoders >> 20))
+    except Exception:  # noqa: BLE001 - unreadable keeps the shortfall
+        return 0
 
 
 def resident_group_mib(pipe: Any) -> int:
@@ -11129,6 +11250,82 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
         return False
 
 
+def _rocm_klein_stream_pins(pipe: Any, device: Any) -> bool:
+    import torch
+    from .diffusion_pinned_arena import pin_arena_enabled
+    from .rocm_bf16 import _device_gfx_arch
+
+    return (
+        sys.platform.startswith("linux")
+        and is_rocm_torch(torch)
+        and not _env_off("UNSLOTH_ROCM_KLEIN_STREAM_PINS")
+        and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        and not _env_off(PARTIAL_RESIDENT_ENV)
+        and pin_arena_enabled()
+        and _device_gfx_arch(torch, device.index) == "gfx1200"
+        and type(pipe.transformer).__name__ == "Flux2Transformer2DModel"
+        and getattr(pipe.transformer, "inner_dim", None) == 3072
+        and _denoiser_is_dense_bf16(pipe)
+        and type(getattr(pipe, "text_encoder", None)).__name__ == "Qwen3ForCausalLM"
+        and getattr(pipe.text_encoder, "dtype", None) == torch.bfloat16
+        and not _torchao_weight_classes(pipe.text_encoder)
+        and not _holds_fp8_stored(pipe.text_encoder)
+    )
+
+
+def _pin_rocm_klein_groups(
+    dit: list,
+    encoder: list,
+    cap: int,
+    logger: Any = None,
+) -> None:
+    """Streamed groups pin first; resident encoder groups follow in reverse, the order decode releases them."""
+    import torch
+    from .diffusion_pinned_arena import PinnedArena, arena_reserved_bytes, packable_bytes
+
+    try:
+        groups = [g for g in dit + encoder if not getattr(g, "_unsloth_resident", False)]
+        groups.extend(g for g in reversed(encoder) if getattr(g, "_unsloth_resident", False))
+        rows = [
+            (g.cpu_param_dict, t)
+            for g in groups
+            if getattr(g, "stream", None) is not None
+            for t, src in g.cpu_param_dict.items()
+            if type(src) is torch.Tensor
+            and src.device.type == "cpu"
+            and src.is_contiguous()
+            and src.numel()
+            and not src.dtype.is_complex
+            and not src.is_pinned()
+        ]
+        lo, hi = 0, len(rows)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if arena_reserved_bytes(cpu[t] for cpu, t in rows[:mid]) <= cap:
+                lo = mid
+            else:
+                hi = mid - 1
+        rows = rows[:lo]
+        arena = PinnedArena(expected_bytes = packable_bytes(cpu[t] for cpu, t in rows))
+        for cpu, t in rows:
+            src = cpu[t]
+            pinned = arena.pin_plain(src)
+            cpu[t] = pinned
+            if t.device.type == "cpu" and t.data_ptr() == src.data_ptr():
+                t.data = pinned
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: ROCm klein streamed weights first, %d MiB pinned in %d MiB of slabs",
+                arena.payload_bytes >> 20,
+                arena.reserved_bytes >> 20,
+            )
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning(
+                "diffusion.memory: ROCm klein pin stopped (%s), rest pins at upload", exc
+            )
+
+
 def _apply_group_offload(
     pipe: Any,
     device: str,
@@ -11279,6 +11476,20 @@ def _apply_group_offload(
         if small_host and "low_cpu_mem_usage" in _params:
             # pinning would copy the small-host route's memory-mapped bytes back into host RAM
             pin_streamed = (False, False)
+            gkwargs["low_cpu_mem_usage"] = True
+        klein_pins = (
+            pin_streamed == (True, False)
+            and use_stream
+            and not defer
+            and not encoders_defer
+            and parked is None
+            and resident_transformer_mib
+            and resident_text_encoder_mib
+            and list(streamed) == ["transformer"]
+            and list(streamed_encoders) == ["text_encoder"]
+            and _rocm_klein_stream_pins(pipe, onload)
+        )
+        if klein_pins:
             gkwargs["low_cpu_mem_usage"] = True
         encoder_cap_mib = 0
         late_prefix = (
@@ -11497,6 +11708,14 @@ def _apply_group_offload(
                 _remove_group_offload_hooks(module)
                 _drop_deferred_pinning(pipe, module)
                 module.to(onload)
+        if klein_pins:
+            cap_mib = min(dit_pin_mib - pinned_mib[0], _pin_budget_mib() or 0)
+            _pin_rocm_klein_groups(
+                _offload_groups(transformer),
+                _offload_groups(pipe.text_encoder),
+                max(0, cap_mib) << 20,
+                logger,
+            )
         for name, module in companions.items():
             if not companions_pinned:
                 # host RAM short: resident, as before (streaming them unpinned costs more than it frees here)

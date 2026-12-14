@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { errorMessage } from "@/lib/error-message";
 import { Button } from "@/components/ui/button";
 import {
@@ -188,13 +189,15 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         </button>
       </div>
 
-      <SavedTextarea
-        label={t("characters.panel.scene")}
-        hint={t("characters.panel.sceneHint")}
-        placeholder={t("characters.panel.scenePlaceholder")}
-        value={settings.scenario ?? ""}
-        onSave={(scenario) => setSettings({ scenario: scenario || null })}
-      />
+      {thread.soloAssistant ? null : (
+        <SavedTextarea
+          label={t("characters.panel.scene")}
+          hint={t("characters.panel.sceneHint")}
+          placeholder={t("characters.panel.scenePlaceholder")}
+          value={settings.scenario ?? ""}
+          onSave={(scenario) => setSettings({ scenario: scenario || null })}
+        />
+      )}
 
       <div className="flex flex-col gap-1.5">
         <SavedTextarea
@@ -392,17 +395,19 @@ function QuickEdit({ thread }: { thread: ThreadScene }) {
         ) : null}
         <SavedTextarea
           key={`${target.id}-description`}
-          label={t("characters.editor.description")}
+          label={target.assistant ? t("characters.assistants.instructions") : t("characters.editor.description")}
           value={target.description}
           rows={5}
           onSave={(value) => void save("description", value)}
         />
-        <SavedTextarea
-          key={`${target.id}-personality`}
-          label={t("characters.editor.personality")}
-          value={target.personality}
-          onSave={(value) => void save("personality", value)}
-        />
+        {target.assistant ? null : (
+          <SavedTextarea
+            key={`${target.id}-personality`}
+            label={t("characters.editor.personality")}
+            value={target.personality}
+            onSave={(value) => void save("personality", value)}
+          />
+        )}
       </div>
     </details>
   );

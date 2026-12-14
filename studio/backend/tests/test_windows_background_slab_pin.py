@@ -255,7 +255,9 @@ def _run_gguf_pin(monkeypatch, platform, env):
 
 @pytest.mark.parametrize("env", [None, "1"])
 def test_windows_gguf_background_pins_pack_bytes_and_keep_quant_metadata(monkeypatch, env):
-    from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
+    dequantize_gguf_tensor = pytest.importorskip(
+        "diffusers.quantizers.gguf.utils"
+    ).dequantize_gguf_tensor
 
     groups, weights, cls, before, pins, worker = _run_gguf_pin(monkeypatch, "win32", env)
     payload = sum(w.nbytes for w in weights)

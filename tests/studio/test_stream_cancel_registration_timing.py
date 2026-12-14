@@ -255,6 +255,8 @@ _WANTED = {
     "_CANCEL_LOCK",
     "_PENDING_CANCELS",
     "_PENDING_CANCEL_TTL_S",
+    "_RECENT_EXITS",
+    "_RECENT_EXIT_TTL_S",
     "_prune_pending",
     "_TrackedCancel",
     "_slot_lock",
@@ -309,7 +311,8 @@ def _load_registry_module():
     mod = {"active_generations": _load_active_generations()}
     exec(
         'import contextvars\nrouted_slot = contextvars.ContextVar("routed_slot", default = None)\n'
-        "import threading, time\n_account_cancel_key = lambda key: key\n" + _registry_source(),
+        "import collections, threading, time\n_account_cancel_key = lambda key: key\n"
+        + _registry_source(),
         mod,
     )
     return mod
