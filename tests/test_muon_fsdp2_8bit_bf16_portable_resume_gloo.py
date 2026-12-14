@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (2 gloo CPU ranks) resume of an 8-bit Unsloth Muon on bfloat16 weights from a portable
-optimizer.pt (the pipeline / expert parallel writer decodes the 8-bit momentum into a float32 momentum_buffer
-and keeps momentum_8bit_step).
-
-The loader used to cast that float32 momentum to the weights' bfloat16 before the first step packed it back
-into 8-bit codes, so the block scales and codes moved and the resumed weights left the uninterrupted run; it
-also dropped the saved momentum_8bit_step. Now the sharded momentum stays float32, the step is kept, and the
-next step matches the uninterrupted run bit for bit."""
+"""Portable float32 momentum must load as float32 and keep momentum_8bit_step, or resumed weights drift."""
 
 import multiprocessing
 import os
@@ -96,8 +89,6 @@ def _worker(rank, world, port, out, dtype_name):
                 for k, p in model.named_parameters()
             }
 
-        # One layout without sharding (every rank the same): 8-bit momentum, then the portable optimizer.pt the
-        # pipeline / expert parallel writer saves (name keyed, momentum decoded to float32, step kept).
         source, opt = setup(_initial(dtype), False)
         for i in range(SAVE_AT):
             step(source, opt, i)
@@ -186,7 +177,6 @@ def test_fsdp2_8bit_muon_resumes_portable_float32_momentum(dtype_name):
     for rank, r in enumerate(_launch(2, dtype_name)):
         print(rank, r)
         for k, row in r["loaded"].items():
-            # The decoded momentum stays float32 until the first step packs it into the saved codes.
             assert row["exact"], (rank, k, row)
             assert row["step"] == r["saved_steps"].get(k), (rank, k, row, r["saved_steps"])
         assert all("momentum_q" in v for v in r["kinds"].values()), (rank, r["kinds"])
