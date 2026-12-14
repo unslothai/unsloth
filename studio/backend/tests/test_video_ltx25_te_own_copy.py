@@ -131,20 +131,16 @@ def test_windows_commit_headroom_caps_host_fits(monkeypatch):
     need = _sized(10.26 * GIB)
     monkeypatch.setattr(worker.sys, "platform", "win32")
 
-    # Plenty of physical available RAM (40 GiB on 64 GiB host), but Windows commit headroom is only 12 GiB:
-    # 12 - 10.26 = 1.74 GiB < 4 GiB floor -> must decline to avoid native Windows commit exhaustion.
+    # 40 GiB physically available but 12 GiB commit headroom: 1.74 GiB left is under the 4 GiB floor.
     _host(monkeypatch, 40.0, 64, commit_gib = 12.0)
     assert not worker._host_fits(need, copies = 1, floor_only = True)
 
-    # Unreadable commit headroom on Windows fails closed.
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
     assert not worker._host_fits(need, copies = 1, floor_only = True)
 
-    # Sufficient commit headroom (20 GiB) passes the 4 GiB floor.
     _host(monkeypatch, 40.0, 64, commit_gib = 20.0)
     assert worker._host_fits(need, copies = 1, floor_only = True)
 
-    # Linux and macOS never read Windows commit headroom: same answer as before.
     monkeypatch.setattr(
         dm, "_windows_commit_headroom_mib", lambda: pytest.fail("commit read off Windows")
     )
