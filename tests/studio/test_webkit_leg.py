@@ -139,6 +139,30 @@ def test_a_recheck_only_lowers_readings():
     assert cell["open_ms"] == 400 and cell["open_frame"] == 300
 
 
+def test_a_shorter_recheck_scroll_never_lowers_a_full_scroll_reading():
+    def scroll(ms, px):
+        return {
+            ("webkit_mac", "default", wk.LONG): {
+                "cells": {"thread_scroll": {"status": "OK", "open_ms": ms, "scrolled": px}}
+            }
+        }
+
+    def got(merged):
+        return merged[("webkit_mac", "default", wk.LONG)]["cells"]["thread_scroll"]
+
+    assert got(wk.lower(scroll(900, 1200), scroll(100, 0))) == {
+        "status": "OK",
+        "open_ms": 900,
+        "scrolled": 1200,
+    }
+    assert got(wk.lower(scroll(100, 343), scroll(400, 1200))) == {
+        "status": "OK",
+        "open_ms": 400,
+        "scrolled": 1200,
+    }
+    assert got(wk.lower(scroll(900, 1200), scroll(400, 1200)))["open_ms"] == 400
+
+
 def test_every_surface_is_a_matrix_area_with_a_timing_predicate():
     for name in wk.SURFACES:
         spec = am.AREAS[name]

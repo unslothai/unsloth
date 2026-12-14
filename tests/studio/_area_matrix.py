@@ -1167,7 +1167,10 @@ class Page:
                 return False
             # A thread too short for the whole distance times idle frames, not scrolling: never a
             # reading (the WebKit leg compares the distances of its two arms instead).
-            return not (thread and self.full_scroll and moved < SCROLL_PX - 1)
+            if thread and self.full_scroll and moved < SCROLL_PX - 1:
+                self.last_error = f"scrolled only {moved} of {SCROLL_PX} px"
+                return False
+            return True
         if kind == "tabs":
             got = page.evaluate(TABS, TAB_READY_MS)
             expected = len(settings_tabs())

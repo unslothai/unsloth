@@ -557,6 +557,14 @@ def lower(first: dict, again: dict) -> dict:
             if old.get("status") != "OK":
                 cells[name] = cell
                 continue
+            if "scrolled" in old or "scrolled" in cell:
+                # A shorter scroll times less work, never a lower reading; a longer one replaces a short one.
+                od, nd = old.get("scrolled") or 0, cell.get("scrolled") or 0
+                if nd < od - DISTANCE_SLACK_PX:
+                    continue
+                if nd > od + DISTANCE_SLACK_PX:
+                    cells[name] = cell
+                    continue
             cells[name] = {
                 **old,
                 **{
