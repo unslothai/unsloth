@@ -11622,6 +11622,9 @@ def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
     assert seen == [("GET", f"{BASE}/api/inference/llama-flags?managed_only=true")]
     monkeypatch.setattr(start, "_http_json", lambda *a, **k: {})
     assert start._server_default_slots(BASE, "key") is None
+    clamped = {"default_parallel_slots": 1, "parallel_slots_clamped": True}
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: clamped)
+    assert start._server_default_slots(BASE, "key") is None
 
 
 def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):

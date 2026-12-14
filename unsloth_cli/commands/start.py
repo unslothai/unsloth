@@ -2224,6 +2224,9 @@ def _server_default_slots(base: str, key: str) -> Optional[int]:
     try:
         # managed_only skips the llama-server --help probe this route otherwise runs.
         catalog = _http_json("GET", f"{base}/api/inference/llama-flags?managed_only=true", key)
+        # A build without --kv-unified reports 1, while MLX and the engines still get the raw --parallel.
+        if catalog.get("parallel_slots_clamped"):
+            return None
         return int(catalog["default_parallel_slots"])
     except Exception:
         return None
