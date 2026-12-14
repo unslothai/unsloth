@@ -281,7 +281,12 @@ class WaylandBackend(LinuxBackend):
                 return display, stream
         return self._displays[0]
 
-    def _motion(self, x: float, y: float, held: bool = False) -> None:
+    def _motion(
+        self,
+        x: float,
+        y: float,
+        held: bool = False,
+    ) -> None:
         session = self._live()
         display, stream = self._display_at(x, y)
         x = min(max(x, stream.x), stream.x + stream.width - 1)

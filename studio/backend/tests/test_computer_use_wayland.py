@@ -360,7 +360,11 @@ _ABSOLUTE = [
 )
 def test_pointer_lands_on_the_point_on_a_scaled_monitor(bus, tmp_path, mutter, scale, sent):
     class Scaled(FakeGrabber):
-        def grab(self, node, timeout = 3.0):
+        def grab(
+            self,
+            node,
+            timeout = 3.0,
+        ):
             super().grab(node)
             width, height = self.sizes[node]
             factor = scale if node == 41 else 1.0
