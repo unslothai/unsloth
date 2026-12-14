@@ -5489,6 +5489,48 @@ def _regroup_positional_embeddings(trainer, inner, state, numels):
     return dict(state, param_groups = groups), (origin, len(saved))
 
 
+@contextlib.contextmanager
+def _keep_torchao_float32_moments(enabled):
+    """Keep float32 Adam moments uncast through set_optimizer_state_dict for torchao low-bit
+    optimizers: Optimizer.load_state_dict casts moments to param.dtype (fp16 underflows small
+    exp_avg_sq to zero and makes OptimStateFp8.copy_ NaN; bf16 truncates mantissa before packing)."""
+    if not enabled:
+        yield
+        return
+    from .portable_resume import _TORCHAO_MOMENTS
+
+    original = vars(torch.optim.Optimizer).get("_process_value_according_to_param_policy")
+    if not isinstance(original, staticmethod):
+        yield
+        return
+    policy = original.__func__
+
+    def _keep_fp32(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if (
+            key in _TORCHAO_MOMENTS
+            and isinstance(value, torch.Tensor)
+            and value.is_floating_point()
+            and param.is_floating_point()
+            and param.dtype in (torch.float16, torch.bfloat16)
+            and value.dtype == torch.float32
+        ):
+            stand_in = torch.empty(0, dtype = torch.float32, device = param.device)
+            return policy(stand_in, value, param_id, param_groups, key)
+        return policy(param, value, param_id, param_groups, key)
+
+    torch.optim.Optimizer._process_value_according_to_param_policy = staticmethod(_keep_fp32)
+    try:
+        yield
+    finally:
+        torch.optim.Optimizer._process_value_according_to_param_policy = original
+
+
 def native_load_optimizer(
     model,
     optimizer,
@@ -5610,12 +5652,13 @@ def native_load_optimizer(
         if isinstance(inner, _adamw_4bit().AdamW4bit):
             # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
             _match_saved_groups(inner, load, root, align_keys = True)
-        set_optimizer_state_dict(
-            root,
-            inner,
-            load,
-            options = StateDictOptions(full_state_dict = full),
-        )
+        with _keep_torchao_float32_moments(_torchao_low_bit(inner)):
+            set_optimizer_state_dict(
+                root,
+                inner,
+                load,
+                options = StateDictOptions(full_state_dict = full),
+            )
     finally:
         for param in unstepped:
             param.requires_grad_(True)
@@ -5632,8 +5675,14 @@ def native_load_optimizer(
                     continue
                 buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
                 if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
-                    buffer.copy_(value)
+                    buffer.copy_(value.float() if value.is_floating_point() else value)
                     entry[key] = buffer
+                elif (
+                    param.is_floating_point()
+                    and value.is_floating_point()
+                    and value.dtype != param.dtype
+                ):
+                    entry[key] = value.to(dtype = param.dtype)
     _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     if positional_origins is not None:
@@ -6297,19 +6346,29 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
 
 
 def _torchao_dcp_copy_mode(optimizer):
-    """torchao's cross-format copy_ expects an ordinary tensor as source, so dequantize it first; its
-    quantizing copy_ also indexes the destination's qmap with the source, so move a CPU-read source over."""
+    """torchao's cross-format copy_ expects a float32 ordinary tensor as source, so dequantize it first;
+    its quantizing copy_ also indexes the destination's qmap / scales with the source, so move a CPU-read
+    source over and upcast fp16 / bf16 sources to float32 (fp16 underflows and makes OptimStateFp8 NaN)."""
     from .portable_resume import _torchao_low_bit
 
     if not _torchao_low_bit(optimizer):
         return contextlib.nullcontext()
     from torch.utils._python_dispatch import TorchDispatchMode
 
-    try:
-        from torchao.optim.subclass_4bit import OptimState4bit
-        from torchao.optim.subclass_8bit import OptimState8bit
-    except ImportError:
+    states = []
+    for module_name, class_name in (
+        ("torchao.optim.subclass_4bit", "OptimState4bit"),
+        ("torchao.optim.subclass_8bit", "OptimState8bit"),
+        ("torchao.optim.subclass_fp8", "OptimStateFp8"),
+    ):
+        try:
+            cls = getattr(__import__(module_name, fromlist = [class_name]), class_name)
+        except (ImportError, AttributeError):
+            continue
+        states.append(cls)
+    if not states:
         return contextlib.nullcontext()
+    state_types = tuple(states)
 
     class _CopyMoments(TorchDispatchMode):
         def __torch_dispatch__(
@@ -6321,17 +6380,15 @@ def _torchao_dcp_copy_mode(optimizer):
         ):
             if func is torch.ops.aten.copy_.default:
                 dst, src = args[:2]
-                if (type(dst), type(src)) in (
-                    (OptimState4bit, OptimState8bit),
-                    (OptimState8bit, OptimState4bit),
-                ):
-                    args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
-                elif (
-                    type(dst) in (OptimState4bit, OptimState8bit)
-                    and type(src) is torch.Tensor
-                    and src.device != dst.device
-                ):
-                    args = (dst, src.to(dst.device), *args[2:])
+                if type(dst) in state_types:
+                    if type(src) in state_types and type(src) is not type(dst):
+                        args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
+                    elif type(src) is torch.Tensor and (
+                        src.device != dst.device
+                        or (src.is_floating_point() and src.dtype != torch.float32)
+                    ):
+                        dtype = torch.float32 if src.is_floating_point() else src.dtype
+                        args = (dst, src.to(device = dst.device, dtype = dtype), *args[2:])
             return func(*args, **(kwargs or {}))
 
     return _CopyMoments()

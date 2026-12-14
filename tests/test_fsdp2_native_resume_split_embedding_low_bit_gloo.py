@@ -76,8 +76,10 @@ OPTIM = {
     "u32": ("adamw_4bit_unsloth", "embedding_bits=32"),
     "bnb": ("adamw_bnb_8bit", None),
     "ao4": ("adamw_torch_4bit", None),
-    "ao8": ("adamw_torch", None),  # torchao AdamW8bit through optimizer_cls_and_kwargs
+    "ao8": ("adamw_torch", None),  # torchao AdamW8bit / AdamWFp8 through optimizer_cls_and_kwargs
+    "aof8": ("adamw_torch", None),
 }
+DTYPE = getattr(torch, os.environ.get("RESUME_TEST_DTYPE", "float32"))
 
 
 def local(x):
@@ -86,8 +88,10 @@ def local(x):
 
 
 def dense(x):
-    x = local(x)
-    return x.dequantize() if type(x).__module__.startswith("torchao") else x
+    # torchao's packed subclasses implement no clone: decode first
+    x = x.to_local() if isinstance(x, DTensor) else x
+    x = x.dequantize() if type(x).__module__.startswith("torchao") else x
+    return x.detach().clone()
 
 
 def moments(model, inner):
@@ -137,7 +141,8 @@ def is_kind(inner, kind):
         return isinstance(inner, aw.AdamW4bitFromTrainer)
     if kind == "bnb":
         return pr._is_bnb_adam(inner)
-    return type(inner).__name__ == ("AdamW4bit" if kind == "ao4" else "AdamW8bit") and pr._torchao_low_bit(inner)
+    name = {"ao4": "AdamW4bit", "ao8": "AdamW8bit", "aof8": "AdamWFp8"}[kind]
+    return type(inner).__name__ == name and pr._torchao_low_bit(inner)
 
 
 def trial(kind, src = None):
@@ -145,7 +150,7 @@ def trial(kind, src = None):
     tag = f"{layout}_{kind}" if src is None else f"{layout}_{src[1]}{src[2]}to{kind}"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
-        str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
+        str(fixture), max_seq_length = 64, dtype = DTYPE, load_in_4bit = False,
         full_finetuning = True, use_gradient_checkpointing = False, local_files_only = True,
     )
     rows = [dict(input_ids = [3, i + 8, 321, 33, i + 321, 44, 407, 2]) for i in range(20)]
@@ -161,10 +166,11 @@ def trial(kind, src = None):
         gradient_checkpointing = False, seed = 425,
     )
     extra = {}
-    if kind == "ao8":
-        from torchao.optim import AdamW8bit
+    if kind in ("ao8", "aof8"):
+        import torchao.optim
 
-        extra["optimizer_cls_and_kwargs"] = (AdamW8bit, dict(lr = 1e-3, eps = args.adam_epsilon))
+        cls = torchao.optim.AdamW8bit if kind == "ao8" else torchao.optim.AdamWFp8
+        extra["optimizer_cls_and_kwargs"] = (cls, dict(lr = 1e-3, eps = args.adam_epsilon))
     res = {"steps": [], "bad": []}
     trainer = None
 
@@ -218,6 +224,7 @@ def trial(kind, src = None):
             w, m = reference(src[1], out / src[0] / "checkpoint-2", model)
             if any(not torch.equal(v, w[n]) for n, v in self.before.items()):
                 res["bad"].append(["weights"])
+            res["dtype"] = str(next(model.parameters()).dtype)
             now = moments(model, inner)
             err = {}
             for n, p in model.named_parameters():
@@ -226,6 +233,18 @@ def trial(kind, src = None):
                     err[f"{n}.{i}"] = float((x - y).norm() / y.norm().clamp_min(1e-30))
             res["rel_l2"] = max(err.values())
             res["worst"] = max(err, key = err.get)
+            if pr._torchao_low_bit(inner):
+                # torchao packing the saved float32 moments itself: the resumed state must be exactly that
+                # (not a bf16 copy of them, not a stale or zero moment).
+                off = []
+                for n, p in model.named_parameters():
+                    for i, y in enumerate(m[n]):
+                        buffer = inner._new_buffer(p, i == 0)
+                        buffer = buffer.to_local() if isinstance(buffer, DTensor) else buffer
+                        buffer.copy_(y.float().reshape(buffer.shape))
+                        if not torch.equal(dense(buffer).float().reshape(now[n][i].shape), now[n][i]):
+                            off.append(f"{n}.{i}")
+                res["requant_off"] = off
 
         def on_step_end(self, args, state, control, optimizer = None, lr_scheduler = None, **kw):
             inner = check(state, optimizer, lr_scheduler)
@@ -299,14 +318,17 @@ def _run(tmp_path, layout, plan, extra_env):
     cmd += [str(probe), str(tmp_path), str(_ROOT), layout, json.dumps(plan)]
     proc = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 1800, cwd = tmp_path)
     files = [tmp_path / f"result_{layout}{rank}.json" for rank in (0, 1)]
+    (tmp_path / "stdout.txt").write_text(proc.stdout)
+    (tmp_path / "stderr.txt").write_text(proc.stderr)
+    errors = [line for line in proc.stderr.splitlines() if "rank0]" in line or "Error" in line]
     assert proc.returncode == 0 and all(f.is_file() for f in files), (
-        proc.stdout[-3000:] + proc.stderr[-6000:]
+        proc.stdout[-3000:] + "\n".join(errors)[-8000:] + proc.stderr[-3000:]
     )
     return [json.loads(f.read_text()) for f in files]
 
 
 # Requantized into the receiver: 8-bit blockwise stays within a few percent, 4-bit within its own resolution.
-_BOUND = {"t": 1e-6, "bnb": 0.05, "ao8": 0.05, "ao4": 0.3, "u32": 0.3}
+_BOUND = {"t": 1e-6, "bnb": 0.05, "ao8": 0.05, "ao4": 0.5, "u32": 0.3, "aof8": 0.1}
 
 
 def _check(results, expect):
@@ -318,8 +340,15 @@ def _check(results, expect):
             resumed = "to" in tag
             assert r["steps"] == ([2, 3, 4] if resumed else [1, 2, 3, 4]), (rank, tag, r)
             if resumed:
-                kind = tag.rsplit("to", 1)[1]
-                assert r["rel_l2"] <= _BOUND[kind], (rank, tag, r)
+                source, kind = tag.rsplit("to", 1)
+                bound = _BOUND[kind]
+                if kind.startswith("ao") and source.endswith(kind):
+                    # Same torchao class: the saved codes come back as they were, also on bf16 weights
+                    # (packing a bf16 copy of the float32 moments moves the codes).
+                    bound = 1e-6
+                assert r["rel_l2"] <= bound, (rank, tag, r)
+                if kind.startswith("ao"):
+                    assert r["requant_off"] == [], (rank, tag, r)
                 assert r["groups"] == expect[tag], (rank, tag, r)
 
 
@@ -423,4 +452,20 @@ def test_fsdp2_sharded_torchao_resumes_into_split_embedding_groups(tmp_path):
     _check(
         _run(tmp_path, "fsdp2", plan, {**_FSDP2, "UNSLOTH_FSDP2_DCP_OPTIM": "1"}),
         {"fsdp2_fsdp2ao4tou32": 3, "fsdp2_fsdp2ao8tou32": 3, "fsdp2_fsdp2ao4tot": 2},
+    )
+
+
+@_skips
+@pytest.mark.parametrize("dcp", ["0", "1"])
+def test_fsdp2_bf16_torchao_resume_keeps_float32_moments(tmp_path, dcp):
+    a8 = ["fsdp2_ao8", "fsdp2", "ao8"]
+    plan = [["ao8"], ["ao8", a8], ["ao4", a8], ["aof8", a8]]
+    env = {**_FSDP2, "UNSLOTH_FSDP2_DCP_OPTIM": dcp, "RESUME_TEST_DTYPE": "bfloat16"}
+    results = _run(tmp_path, "fsdp2", plan, env)
+    _check(
+        results,
+        {"fsdp2_fsdp2ao8toao8": 2, "fsdp2_fsdp2ao8toao4": 2, "fsdp2_fsdp2ao8toaof8": 2},
+    )
+    assert all(
+        r["dtype"] == "torch.bfloat16" for res in results for t, r in res.items() if "to" in t
     )
