@@ -319,7 +319,7 @@ def dequant_rows(
     if not step:
         if pitch > 0:
             out = _alloc_out(rows, cols, dtype, codes.device, pitch)
-            out.copy_((widen(codes) * scale[:, None]).to(dtype))
+            out.copy_(widen(codes) * scale[:, None])
             return out
         return (widen(codes) * scale[:, None]).to(dtype)
     out = _alloc_out(rows, cols, dtype, codes.device, pitch)

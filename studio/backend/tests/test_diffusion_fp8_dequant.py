@@ -588,6 +588,11 @@ def test_rocm_gfx11_dequant_writes_pitched_weight_and_honors_guards(monkeypatch)
     assert got_chunked.shape == (8, 1024) and got_chunked.stride() == (1088, 1)
     assert torch.equal(_bits(got_chunked.contiguous()), _bits(want))
 
+    monkeypatch.setattr(fd, "chunk_rows", lambda *a, **k: 0)
+    got_whole = fd.dequant_rows(codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = False)
+    assert got_whole.stride() == (1088, 1)
+    assert torch.equal(_bits(got_whole.contiguous()), _bits(want))
+
     got_one_pass = fd.int8_one_pass(codes, scale, torch.bfloat16, pitch = 64)
     assert got_one_pass.shape == (8, 1024) and got_one_pass.stride() == (1088, 1)
     assert torch.equal(_bits(got_one_pass.contiguous()), _bits(want))
@@ -653,7 +658,9 @@ def test_triton_kernel_pitched_out_stride_is_bitwise_under_interpreter():
     )
     line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
     if not line and "interpret" in proc.stderr.lower() and "not supported" in proc.stderr.lower():
-        pytest.skip(f"Triton interpreter cannot run here: {proc.stderr[-400:]}")
+        pytest.skip(
+            reason = f"this Triton build has no interpreter for the kernel: {proc.stderr[-400:]}"
+        )
     assert line, proc.stderr[-4000:]
     res = json.loads(line[0][len("RESULT ") :])
     for r in res:
