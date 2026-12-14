@@ -6746,6 +6746,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             if _has_ccm and _inner.training:
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
+    _unsloth_fp16_amp_init_scale(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6878,6 +6879,62 @@ def _parallel_forced_scaler(trainer, init_scale):
     # Keep the forced float32 start, not fp16's 2**16.
     accelerator.scaler._init_scale = init_scale
     return accelerator.scaler
+
+
+_TORCH_DEFAULT_INIT_SCALE = 2.0**16
+
+
+def _unsloth_fp16_amp_init_scale(trainer):
+    """Opt-in: UNSLOTH_FP16_INIT_SCALE=<positive> starts native fp16 AMP's GradScaler there instead of torch's
+    2**16 (large MoE GGUF LoRA on T4-class GPUs overflows at 2**16, e.g. 8192). Unset leaves it at 2**16."""
+    override = os.environ.get("UNSLOTH_FP16_INIT_SCALE", "").strip()
+    if not override:
+        return None
+    try:
+        value = float(override)
+    except ValueError:
+        return None
+    if not (value > 0 and math.isfinite(value)):
+        return None
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_init_checked", False):
+        return None
+    try:
+        scaler._unsloth_fp16_init_checked = True
+    except Exception:
+        return None
+    if getattr(accelerator, "mixed_precision", None) != "fp16":
+        return None
+    scaler_types = tuple(
+        t
+        for t in (
+            getattr(getattr(torch, "amp", None), "GradScaler", None),
+            getattr(getattr(getattr(torch, "cuda", None), "amp", None), "GradScaler", None),
+        )
+        if isinstance(t, type)
+    )
+    # Exact type only: subclasses (e.g. FSDP's ShardedGradScaler) manage their own scaling.
+    if type(scaler) not in scaler_types:
+        return None
+    if getattr(accelerator, "scaler_handler", None) is not None:
+        return None
+    if getattr(scaler, "_scale", None) is not None or not getattr(scaler, "_enabled", True):
+        return None
+    # Resumed: _load_scaler already restored the checkpoint's scale, which may itself be 2**16.
+    if int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0) > 0:
+        return None
+    if float(getattr(scaler, "_init_scale", 0.0)) != _TORCH_DEFAULT_INIT_SCALE:
+        return None
+    try:
+        from accelerate.utils import DistributedType
+        if accelerator.distributed_type not in (DistributedType.NO, DistributedType.MULTI_GPU):
+            return None
+    except Exception:
+        return None
+    # The value is used as given on every rank, DDP included.
+    scaler._init_scale = value
+    return value
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
