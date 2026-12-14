@@ -34,7 +34,9 @@ def _tiny_mistral():
 
 def test_mistral_inputs_embeds_matches_input_ids_across_sliding_window():
     model = _tiny_mistral()
-    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]])
+    ids = torch.tensor(
+        [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+    )
     mask = torch.tensor([[1] * 12, [0, 0] + [1] * 10], dtype = torch.long)
     embeds = model.model.embed_tokens(ids)
 
@@ -51,7 +53,13 @@ def test_mistral_inputs_embeds_matches_input_ids_across_sliding_window():
 
 
 def test_mistral_inputs_embeds_training_loss_and_grads(monkeypatch):
-    def _torch_ce(logits, labels, n_items = None, logit_softcapping = 0, logit_scaling = 0):
+    def _torch_ce(
+        logits,
+        labels,
+        n_items = None,
+        logit_softcapping = 0,
+        logit_scaling = 0,
+    ):
         shift_logits = logits[..., :-1, :].contiguous()
         shift_labels = labels[..., 1:].contiguous()
         return F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
