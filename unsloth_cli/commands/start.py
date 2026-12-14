@@ -2662,7 +2662,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
                 and (
                     status.get("spec_drafter_kind") in ("mtp", "dspark", "dflash")
                     or status.get("spec_fallback_reason")
-                    in ("runtime_error", "mtp_partial_offload")
+                    in ("runtime_error", "mtp_partial_offload", "drafter_moe_spill")
                 )
             )
             if drafts and status.get(name) != load.spec_draft_n_max:

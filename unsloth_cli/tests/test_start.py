@@ -6427,6 +6427,11 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ),
         ({"spec_drafter_kind": "mtp", "spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
         ({"spec_drafter_kind": "mtp", "spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
+        (
+            {"spec_fallback_reason": "drafter_moe_spill", "spec_draft_n_max": 2},
+            dict(spec_draft_n_max = 1),
+            True,
+        ),
         ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
         ({"engram_precision": None}, dict(engram = "Q8_0"), True),
         (_VLLM_FP8, dict(engine = "vllm", engine_precision = "fp8"), False),
