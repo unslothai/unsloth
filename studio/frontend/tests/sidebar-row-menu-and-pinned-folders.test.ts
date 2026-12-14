@@ -301,9 +301,9 @@ test("the project page edits through the same dialog the sidebar opens", async (
   assert.match(page, /await deleteChatProject\(projectId, \{ deleteFiles \}\);/);
   assert.match(
     page,
-    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*"The project workspace folder will be removed from disk\."/,
+    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*t\("projectsPage\.deleteProjectFiles"\)/,
   );
-  assert.match(page, /\{deleteFilesOnDelete \? "Delete all" : "Delete"\}/);
+  assert.match(page, /\{deleteFilesOnDelete \? t\("projectsPage\.deleteAll"\) : t\("common\.delete"\)\}/);
   assert.equal(
     (page.match(/setDeletingProject\((?!false\))/g) ?? []).length,
     1,

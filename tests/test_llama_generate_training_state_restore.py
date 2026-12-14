@@ -61,7 +61,7 @@ class _FastLlamaModel:
 def _graphs():
     g = types.SimpleNamespace(EAGER_REDOS = 0)
     g.generate_scope = g.eager_scope = lambda: contextlib.nullcontext()
-    g.plan_scope = lambda plan: contextlib.nullcontext()
+    g.plan_scope = lambda plan, **_kw: contextlib.nullcontext()
     g.enabled = lambda: False
     g.generate_with_fallback = lambda self, gen, graphs, args, kwargs, fold: gen(*args, **kwargs)
     return g

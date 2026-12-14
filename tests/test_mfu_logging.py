@@ -873,3 +873,19 @@ def test_every_table_name_resolves_to_its_own_entry(monkeypatch):
     for key, value in mfu._PEAK_TFLOPS_16BIT:
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = key: "NVIDIA " + n)
         assert mfu.get_peak_tflops(dtype = torch.float16) == value, key
+
+
+def test_collective_device_on_torch_26_accelerator_spelling(monkeypatch):
+    import types
+
+    import torch.distributed as dist
+
+    fake = types.SimpleNamespace(
+        is_available = lambda: True,
+        current_accelerator = lambda: torch.device("xpu"),
+        current_device_idx = lambda: 3,
+    )
+    monkeypatch.setattr(dist, "get_backend", lambda *a, **k: "xccl")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch, "accelerator", fake, raising = False)
+    assert mfu._collective_device() == torch.device("xpu", 3)

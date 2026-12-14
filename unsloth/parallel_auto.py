@@ -2016,6 +2016,27 @@ def _adamw_4bit_embedding_bytes(
     return {n: per for n in numels} if per else {}
 
 
+def _adamw_4bit_row_bytes(
+    training_args,
+    model,
+    optim,
+    optimizer = None,
+):
+    """{id: state bytes per element} of the PEFT token rows adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    if optim != "adamw_4bit_unsloth" or optimizer is not None or model is None:
+        return {}
+    from .optimizers.state_size import _4BIT_BLOCK, _adamw_4bit_options, _adamw_4bit_token_rows
+
+    min_numel, _, bits = _adamw_4bit_options(training_args, model, None)
+    per = {8: 2 + 8 / 256, 32: 8.0}.get(bits)
+    rows = _adamw_4bit_token_rows(model, None, False, bits) if per else ()
+    return {
+        id(p): per
+        for p in model.parameters()
+        if id(p) in rows and p.numel() >= min_numel and p.numel() % _4BIT_BLOCK == 0
+    }
+
+
 def _check_load_offload_credit(
     training_args,
     optimizer = None,
@@ -2031,11 +2052,15 @@ def _check_load_offload_credit(
     moments, largest = credit["trainable"] * per, credit["largest"] * per
     if model is not None:
         emb = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        rows = _adamw_4bit_row_bytes(training_args, model, optim, optimizer)
         for p in {
-            id(p): p for p in model.parameters() if p.requires_grad and p.numel() in emb
+            id(p): p
+            for p in model.parameters()
+            if p.requires_grad and (p.numel() in emb or id(p) in rows)
         }.values():
-            moments += p.numel() * (emb[p.numel()] - per)
-            largest = max(largest, p.numel() * emb[p.numel()])
+            p_per = rows.get(id(p)) or emb[p.numel()]
+            moments += p.numel() * (p_per - per)
+            largest = max(largest, p.numel() * p_per)
     actual = _offloaded_state_bytes(moments, optim, largest)
     if actual - credit["charged"] <= credit["headroom"]:
         return
@@ -2071,6 +2096,7 @@ def resolve_for_trainer(
         optim = _trainer_optim(training_args, optimizer)
         per_param = _trainer_state_bytes(training_args, optimizer)
         per_embedding = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        per_row = _adamw_4bit_row_bytes(training_args, model, optim, optimizer)
         moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
@@ -2081,7 +2107,7 @@ def resolve_for_trainer(
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
-                per = per_embedding.get(p.numel(), per_param)
+                per = per_row.get(id(p)) or per_embedding.get(p.numel(), per_param)
                 trainable += (
                     training_state_bytes(
                         p.numel(),

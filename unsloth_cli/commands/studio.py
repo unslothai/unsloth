@@ -18,6 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import urllib.error
@@ -3599,29 +3600,38 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        # A file, not a pipe: on Windows run() waits for pipe EOF without a timeout once it kills the
+        # child, so a process the profile started that holds the pipe hung the update forever.
         try:
-            probe = subprocess.run(
-                [
-                    host,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    _PS_PROXY_PROBE,
-                ],
-                env = _profile_probe_env(host),
-                capture_output = True,
-                text = True,
-                # text=True decodes with the locale codec and STRICT errors, and that UnicodeDecodeError is neither OSError nor SubprocessError.
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = remaining,
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            with tempfile.TemporaryFile() as sink:
+                probe = subprocess.run(
+                    [
+                        host,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        _PS_PROXY_PROBE,
+                    ],
+                    env = _profile_probe_env(host),
+                    stdout = sink,
+                    stderr = subprocess.DEVNULL,
+                    # Applied below to the file's bytes; a strict locale decode raised before the framing was read.
+                    encoding = "utf-8",
+                    errors = "replace",
+                    timeout = remaining,
+                    **_windows_hidden_subprocess_kwargs(),
+                )
+                stdout = probe.stdout
+                if stdout is None:
+                    sink.seek(0)
+                    stdout = sink.read()
         except (OSError, subprocess.SubprocessError):
             continue
-        payload = _framed_probe_record(probe.stdout or "")
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors = "replace")
+        payload = _framed_probe_record(stdout or "")
         if not payload:
             continue
         try:
@@ -4011,6 +4021,52 @@ def _with_studio_uv(env: Optional[dict]) -> Optional[dict]:
     return out
 
 
+_SETUP_OUTPUT_DRAIN_GRACE_SECONDS = 10.0
+
+
+def _relay_output(source, target) -> None:
+    sink = getattr(target, "buffer", target)
+    while True:
+        try:
+            chunk = source.read1(65536)
+        except (OSError, ValueError):
+            return
+        if not chunk:
+            return
+        try:
+            sink.write(chunk)
+            sink.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+def _start_output_relays(process) -> list:
+    threads = []
+    for source, target in ((process.stdout, sys.stdout), (process.stderr, sys.stderr)):
+        if source is None:
+            continue
+        thread = threading.Thread(target = _relay_output, args = (source, target), daemon = True)
+        thread.start()
+        threads.append(thread)
+    return threads
+
+
+def _join_output_relays(threads: list, grace: float) -> bool:
+    """Join after the child exited, giving up after ``grace``; a stuck relay stays detached."""
+    deadline = time.monotonic() + grace
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return not any(thread.is_alive() for thread in threads)
+
+
+def _finish_output_relays(threads: list) -> None:
+    if not _join_output_relays(threads, _SETUP_OUTPUT_DRAIN_GRACE_SECONDS):
+        typer.echo(
+            "Setup output stayed open after setup exited (a leftover process holds it); continuing",
+            err = True,
+        )
+
+
 def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None) -> None:
     script = _find_setup_script(repo_root)
     if not script:
@@ -4034,6 +4090,9 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
     # containment itself, so presence of this name is never proof setup runs from the venv.
     env = {**(env or os.environ), "UNSLOTH_SETUP_HOST_PYTHON": sys.executable}
 
+    # The desktop waits for EOF on our pipes, and setup's children inherit them: relay, so a process
+    # setup leaves behind holds our pipe, not the desktop's (#23086).
+    relay = os.environ.get("UNSLOTH_TAURI_UPDATE") == "1"
     if platform.system() == "Windows":
         # Resolved, not bare: PATH is not trusted here (#9440) and the Popen below has no OSError handler.
         powershell = _studio_runtime_gate.resolve_windows_powershell()
@@ -4063,11 +4122,25 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
             powershell_args,
             env = env,
             stdin = _stream_for_subprocess(sys.stdin),
-            stdout = _stream_for_subprocess(sys.stdout),
-            stderr = _stream_for_subprocess(sys.stderr),
+            stdout = subprocess.PIPE if relay else _stream_for_subprocess(sys.stdout),
+            stderr = subprocess.PIPE if relay else _stream_for_subprocess(sys.stderr),
             **_windows_hidden_subprocess_kwargs(),
         )
+        relays = _start_output_relays(process) if relay else []
         returncode = _wait_for_windows_setup_process(process)
+        _finish_output_relays(relays)
+    elif relay:
+        process = subprocess.Popen(
+            ["bash", str(script)], env = env, stdout = subprocess.PIPE, stderr = subprocess.PIPE
+        )
+        relays = _start_output_relays(process)
+        try:
+            returncode = process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        _finish_output_relays(relays)
     else:
         result = subprocess.run(["bash", str(script)], env = env)
         returncode = result.returncode

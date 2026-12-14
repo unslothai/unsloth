@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
@@ -49,8 +52,12 @@ export async function startCharacterChat(
       ),
     ]),
   );
+  // The selected model's levels: the server only knows what it has loaded, not a connection.
+  const runtime = useChatRuntimeStore.getState();
+  const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
   const created = await charactersApi.createCharacterChat({
     characterIds,
+    reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
     personaId: persona.id,
     userName: persona.name,
     projectId: options.projectId ?? null,
@@ -234,6 +241,30 @@ export async function deleteCharacter(character: Character, t: T): Promise<boole
     toast.error(t("characters.deleteFailed"), { description: errorMessage(error) });
     return false;
   }
+}
+
+export async function deleteCharacters(characters: readonly Character[], t: T): Promise<string[]> {
+  const deleted: string[] = [];
+  let failure: unknown = null;
+  for (const character of characters) {
+    try {
+      await charactersApi.deleteCharacter(character.id);
+      useCharactersStore.getState().remove(character.id);
+      deleted.push(character.id);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (deleted.length > 0) {
+    toast.success(
+      deleted.length === 1
+        ? t("characters.deleted", { name: characters.find((c) => c.id === deleted[0])?.name ?? "" })
+        : t("characters.deletedMany", { count: deleted.length }),
+    );
+    notifyChatHistoryUpdated();
+  }
+  if (failure) toast.error(t("characters.deleteFailed"), { description: errorMessage(failure) });
+  return deleted;
 }
 
 export async function toggleFavorite(character: Character): Promise<void> {

@@ -689,7 +689,7 @@ def test_desktop_titlebar_separates_navigation_from_sidebar_brand():
 
 
 def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
-    label = chat_page.index('aria-label="New chat"')
+    label = chat_page.index('aria-label={t("chatPage.newChat")}')
     start = chat_page.rindex("<Button", 0, label)
     # First `>` outside braces and quotes: arrow functions in props hold `>`.
     depth, quote, end = 0, "", start
@@ -705,7 +705,7 @@ def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
             depth -= 1
         elif ch == ">" and depth == 0:
             break
-    assert label < end, 'aria-label="New chat" is not on the <Button> opening tag'
+    assert label < end, "the New chat aria-label is not on the <Button> opening tag"
     match = re.search(r'className="([^"]*)"', chat_page[start:end])
     assert match, "the New chat button has no static className"
     return match.group(1).split()
@@ -761,7 +761,7 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     }
     assert insets, "no style block sets both the traffic-light and collapsed-controls insets"
     assert set(insets.values()) == {188}, insets
-    assert 'aria-label="New chat"' in chat_page
+    assert 'aria-label={t("chatPage.newChat")}' in chat_page
     new_chat_tokens = _new_chat_button_class_tokens(chat_page)
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
     assert "rounded-[10px]" in new_chat_tokens, new_chat_tokens

@@ -540,7 +540,7 @@ test("library card columns widen with the interface zoom and text size", () => {
   assert.match(hooks, /const scale = baseGap && gap > 0 \? gap \/ baseGap : 1;/);
   assert.match(hooks, /\(width \* scale \+ gap\)/);
   assert.match(hooks, /Math\.max\(2, Math\.min\(maxColumns, fits\(minColumnWidth\)\), wide\)/);
-  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 170, max: 5, wideMinWidth: 225 \}/);
+  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 150, max: 5, wideMinWidth: 225 \}/);
   assert.match(hooks, /subscribeLayoutScale\(measure\)/);
 });
 

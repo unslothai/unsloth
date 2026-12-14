@@ -637,6 +637,7 @@ class TestOpenaiNonStreamingRoute:
             assert choice["finish_reason"] == "tool_calls"
             (call,) = choice["message"]["tool_calls"]
             assert call["function"]["name"] == "lookup"
+            assert call["id"] != "call_0"
             assert json.loads(call["function"]["arguments"]) == {"q": "x"}
             assert choice["message"]["content"] is None
             assert data["usage"]["total_tokens"] == 3

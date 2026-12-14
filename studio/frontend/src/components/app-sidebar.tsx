@@ -150,7 +150,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
 import {
   Tooltip,
   TooltipContent,
@@ -3771,7 +3771,6 @@ export function AppSidebar() {
     characters: {
       icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
-      badge: t("shell.navigation.newBadge"),
       active: pathname === "/characters" || pathname.startsWith("/characters/"),
       onClick: () => {
         navigateFromRow({ to: "/characters" });
@@ -3799,6 +3798,44 @@ export function AppSidebar() {
             closeMobileIfOpen();
           }}
           className="sidebar-row-action group-hover/characters-item:opacity-100 group-hover/characters-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
+        >
+          <span className="sidebar-row-action-glyph">
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
+          </span>
+        </button>
+      ),
+    },
+    assistants: {
+      icon: AssistantIcon,
+      label: t("shell.navigation.assistants"),
+      badge: t("shell.navigation.newBadge"),
+      active: pathname === "/assistants",
+      onClick: () => {
+        navigateFromRow({ to: "/assistants" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/assistants" }));
+      },
+      className: "group/assistants-item relative",
+      newAction: {
+        label: t("characters.assistants.new"),
+        run: () => {
+          setMoreOpen(false);
+          navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" }, search: { assistant: true } });
+          closeMobileIfOpen();
+        },
+      },
+      children: (
+        <button
+          type="button"
+          aria-label={t("characters.assistants.new")}
+          onClick={(e) => {
+            e.stopPropagation();
+            navigateFromRow({ to: "/characters/$characterId/edit", params: { characterId: "new" }, search: { assistant: true } });
+            closeMobileIfOpen();
+          }}
+          className="sidebar-row-action group-hover/assistants-item:opacity-100 group-hover/assistants-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
         >
           <span className="sidebar-row-action-glyph">
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
@@ -7604,9 +7641,15 @@ export function AppSidebar() {
         if (!open) setProjectCreateMoveTarget(null);
       }}
       title={
-        projectCreateMoveTarget ? "Move to new project" : "Create project"
+        projectCreateMoveTarget
+          ? t("projectDialog.create.moveTitle")
+          : t("projectDialog.create.title")
       }
-      submitLabel={projectCreateMoveTarget ? "Create and move" : "Create project"}
+      submitLabel={
+        projectCreateMoveTarget
+          ? t("projectDialog.create.createAndMove")
+          : t("projectDialog.create.title")
+      }
       onCreated={afterCreateProject}
     />
     <SectionNameDialog

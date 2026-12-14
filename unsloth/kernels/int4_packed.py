@@ -489,9 +489,9 @@ def _repack_words(layout, packed, N, K):
         else:
             words = ops.gptq_marlin_repack(gptq, K, N, 4)
     else:
-        # Nibble i of word w is column 8w + i; tinygemm wants bytes (q[2j] << 4) | q[2j + 1].
-        b = packed.unsqueeze(-1) >> torch.arange(0, 32, 8, device = packed.device, dtype = torch.int32)
-        pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
+        # tinygemm wants bytes (q[2j] << 4) | q[2j + 1]; little-endian byte j of a word holds q[2j] low, q[2j + 1] high.
+        b = packed.contiguous().view(torch.uint8).reshape(N, K // 2)
+        pairs = (b << 4).bitwise_or_(b >> 4)
         words = torch._convert_weight_to_int4pack(pairs, 8)
     return words.reshape(N, K // 8)
 
@@ -578,16 +578,50 @@ def int4_repack_(packed, qs):
     N, K = qs.shape
     with torch.no_grad(), _on_device(packed.device):
         words = _repack_words(layout, packed, N, K)
-        before = int4_dequantize(packed, qs, qs.dtype)
-        qs.layout = layout
-        same = torch.equal(_dequant_repacked(words, qs, qs.dtype), before)
-        del before
-        if not same:
-            qs.layout = None
+        if not _repack_matches(packed, words, qs, layout):
             return None
         packed.copy_(words)
+    qs.layout = layout
     qs._launch = qs._launchers = qs._fast = None
     return layout
+
+
+# Dense bytes per side of a check chunk: whole-weight decodes would add two dense copies to the load peak.
+_REPACK_CHECK_BYTES = 16 << 20
+
+
+def _repack_matches(packed, words, qs, layout):
+    N, K = qs.shape
+    TN, TK, nfast, _ = _LAYOUTS[layout]
+    item = torch.empty((), dtype = qs.dtype).element_size()
+    # Multiple of 8, so packed zero-point words stay whole.
+    rows = max(1, _REPACK_CHECK_BYTES // (item * K * TN)) * TN
+    zp = qs.zero_point
+    for start in range(0, N, rows):
+        end = min(start + rows, N)
+        part = Int4QuantState(
+            qs.scale[start:end],
+            None if zp is None else zp[start // 8 : end // 8],
+            None,
+            (end - start, K),
+            qs.bits,
+            qs.group_size,
+            qs.dtype,
+        )
+        if nfast:
+            chunk = words.view(K // TK, N // TN, 128)[:, start // TN : end // TN].contiguous()
+        else:
+            chunk = words[start:end]
+        before = int4_dequantize(packed[start:end], part, qs.dtype)
+        part.layout = layout
+        if not torch.equal(_dequant_repacked(chunk, part, qs.dtype), before):
+            return False
+    return True
+
+
+@triton.jit
+def _or(a, b):
+    return a | b
 
 
 @triton.jit
@@ -607,7 +641,7 @@ def _dequant_repacked_kernel(
     R: tl.constexpr,  # tiles along K per program
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
-    RAW: tl.constexpr,  # store raw int codes
+    WORDS: tl.constexpr,  # emit packed int32 checkpoint words instead of dequantized weights
     IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     # One program: tile row tn, R tiles along K, written as [TN, R * TK] contiguous rows.
@@ -634,10 +668,12 @@ def _dequant_repacked_kernel(
         n64 = n.to(tl.int64)
     else:
         n64 = n
-    offs = n64[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
-    if RAW:
-        tl.store(Out + offs, q.to(tl.int8))
+    if WORDS:
+        codes = tl.reshape(q, (TN, R * TK // 8, 8)) << (tl.arange(0, 8) * 4)[None, None, :]
+        cols = tk0 * (TK // 8) + tl.arange(0, R * TK // 8)
+        tl.store(Out + n64[:, None] * stride_on + cols[None, :], tl.reduce(codes, 2, _or))
     else:
+        offs = n64[:, None] * stride_on + tk0 * TK + tl.arange(0, R * TK)[None, :]
         NG: tl.constexpr = (R * TK) // GROUP
         g = (tk0 * TK) // GROUP + tl.arange(0, NG)
         s = tl.load(S + n64[:, None] * stride_sn + g[None, :]).to(tl.float32)
@@ -658,7 +694,7 @@ def _dequant_repacked(
     qs,
     dtype,
     out = None,
-    raw = False,
+    words_out = False,
 ):
     N, K = qs.shape
     TN, TK, _, _ = _LAYOUTS[qs.layout]
@@ -668,14 +704,15 @@ def _dequant_repacked(
     while NT_K % R:
         R //= 2
     if out is None:
-        out = torch.empty((N, K), dtype = torch.int8 if raw else dtype, device = words.device)
+        shape = (N, K // 8) if words_out else (N, K)
+        out = torch.empty(shape, dtype = torch.int32 if words_out else dtype, device = words.device)
     zp = qs.zero_point
     Z = qs.scale if zp is None else zp
     with _on_device(words.device):
         _dequant_repacked_kernel[(NT_N * (NT_K // R),)](
             words, qs.scale, Z, out, NT_N, NT_K, qs.scale.stride(0),
             0 if zp is None else zp.stride(0), out.stride(0), MARLIN = qs.layout == "marlin", TN = TN, TK = TK,
-            R = R, GROUP = group, HAS_Z = zp is not None, RAW = raw,
+            R = R, GROUP = group, HAS_Z = zp is not None, WORDS = words_out,
             IDX64 = _needs_i64(words, qs.scale, Z, out), num_warps = 4, enable_fp_fusion = True,
         )  # fmt: skip
     return out
@@ -685,12 +722,7 @@ def int4_unpack(packed, qs):
     """The checkpoint-layout ``[N, K / 8]`` words of a repacked weight (what gets saved)."""
     if qs.layout is None:
         return packed
-    N, K = qs.shape
-    q = _dequant_repacked(packed, qs, None, raw = True).to(torch.int32).view(N, K // 8, 8)
-    out = torch.zeros((N, K // 8), dtype = torch.int32, device = packed.device)
-    for i in range(8):
-        out |= q[:, :, i] << (4 * i)
-    return out
+    return _dequant_repacked(packed, qs, None, words_out = True)
 
 
 def _fast_args(packed, qs):

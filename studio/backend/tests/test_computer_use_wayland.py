@@ -53,6 +53,10 @@ class FakePortal:
         self.devices = 3
         self.restore = "token-1"
         self.cursor_modes = 1 | 2
+        self.interfaces = {
+            "org.freedesktop.portal.RemoteDesktop",
+            "org.freedesktop.portal.ScreenCast",
+        }
         self.streams = [
             (node, {"position": ("(ii)", position), "size": ("(ii)", size)})
             for node, position, size in LAYOUT
@@ -130,6 +134,8 @@ class FakePortal:
 
     def _handle(self, interface, member, body, sender):
         if member == "Get":
+            if body[0] not in self.interfaces:
+                return f"No such interface '{body[0]}'"
             name = body[1]
             values = {
                 "version": ("u", self.version),
@@ -409,6 +415,19 @@ def test_no_portal_is_a_reason(tmp_path, monkeypatch):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path}/missing")
     reason = _backend(tmp_path).unavailable_reason()
     assert "Wayland" in reason and "portal" in reason
+
+
+def test_a_portal_without_remote_desktop_names_the_missing_interface(bus, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "Hyprland")
+    bus.interfaces.discard("org.freedesktop.portal.RemoteDesktop")
+    reason = _backend(tmp_path).unavailable_reason()
+    assert "org.freedesktop.portal.RemoteDesktop" in reason and "Hyprland" in reason
+    assert "no remote desktop portal answered" not in reason
+
+
+def test_no_portal_answering_keeps_the_install_hint(bus, tmp_path):
+    bus.interfaces.clear()
+    assert "Install xdg-desktop-portal" in _backend(tmp_path).unavailable_reason()
 
 
 def test_missing_jeepney_is_a_reason(tmp_path, monkeypatch):

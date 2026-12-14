@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { usePlusNestedSubClass } from "@/components/assistant-ui/plus-menu-parts";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
-import { McpServerIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import { Cancel01Icon, McpServerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import {
@@ -44,11 +52,11 @@ import {
   listMcpServers,
   updateMcpServer,
 } from "./api/mcp-servers-api";
+import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
+import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
-import type { EditorMcpId } from "./api/mcp-servers-api";
-import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
@@ -91,11 +99,26 @@ const MCP_PRESETS: readonly McpPreset[] = [
   },
 ] as const;
 
-export function McpComposerButton({
-  side = "bottom",
-}: {
-  side?: "top" | "bottom";
-} = {}) {
+// One toast per refusal, not one per reply or per composer.
+const warnedRefusals = new Map<string, string>();
+
+/** `watch` is off for the + panel's copy: one instance refreshing after each reply is enough. */
+function McpMoreSubContent({ children }: { children: ReactNode }) {
+  const nested = usePlusNestedSubClass();
+  return (
+    <DropdownMenuSubContent
+      className={cn("unsloth-plus-menu mcp-menu", nested)}
+    >
+      {children}
+    </DropdownMenuSubContent>
+  );
+}
+
+export function useMcpMenu({
+  watch = true,
+  openDialog = (open) => open(),
+}: { watch?: boolean; openDialog?: (open: () => void) => void } = {}) {
+  const closeRef = useRef<() => void>(() => {});
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -109,7 +132,6 @@ export function McpComposerButton({
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const dialogOpen = useMcpServersDialogStore((s) => s.open);
   const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [blenderOpen, setBlenderOpen] = useState(false);
   const [blenderBusy, setBlenderBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
@@ -157,6 +179,7 @@ export function McpComposerButton({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
+        return rows;
       } catch {
         if (
           listRefreshGenerationRef.current === generation &&
@@ -201,10 +224,37 @@ export function McpComposerButton({
     };
   }, [refresh]);
 
+  const replying = useChatRuntimeStore((s) =>
+    Object.values(s.runningByThreadId).some(Boolean),
+  );
+  const repliedRef = useRef(false);
+  useEffect(() => {
+    if (!watch) return;
+    if (replying) {
+      repliedRef.current = true;
+      return;
+    }
+    if (!repliedRef.current) return;
+    repliedRef.current = false;
+    void refresh().then((rows) => {
+      for (const server of rows ?? []) {
+        const refusal = server.is_enabled ? server.probe_error : null;
+        if (!refusal) {
+          warnedRefusals.delete(server.id);
+        } else if (warnedRefusals.get(server.id) !== refusal) {
+          warnedRefusals.set(server.id, refusal);
+          toast.warning(`"${server.display_name}" tools are not available`, {
+            description: refusal,
+          });
+        }
+      }
+    });
+  }, [replying, refresh, watch]);
+
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
   // chord as well as from this menu.
   useEffect(() => {
-    if (dialogOpen) return;
+    if (!watch || dialogOpen) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) void refresh();
@@ -212,7 +262,7 @@ export function McpComposerButton({
     return () => {
       cancelled = true;
     };
-  }, [refresh, dialogOpen]);
+  }, [refresh, dialogOpen, watch]);
 
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
@@ -245,20 +295,28 @@ export function McpComposerButton({
   const active = usable && mcpEnabledForChat && enabledCount > 0;
 
   function renderEditorRow(id: EditorMcpId) {
-    const enabled = servers.some((server) => server.builtin_id === id && server.is_enabled);
+    const enabled = servers.some(
+      (server) => server.builtin_id === id && server.is_enabled,
+    );
     return (
       <DropdownMenuItem
         key={id}
         onSelect={() => {
-          setMenuOpen(false);
-          setEditorShown(id);
-          setEditorOpen(id);
+          closeRef.current();
+          openDialog(() => {
+            setEditorShown(id);
+            setEditorOpen(id);
+          });
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
-          <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+          <HugeiconsIcon
+            icon={MenuTickIcon}
+            strokeWidth={2}
+            className="ml-auto"
+          />
         ) : null}
       </DropdownMenuItem>
     );
@@ -344,10 +402,19 @@ export function McpComposerButton({
     >
       <span className="truncate">{opts.label}</span>
       {opts.enabled ? (
-        <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
+        <HugeiconsIcon
+          icon={MenuTickIcon}
+          strokeWidth={2}
+          className="ml-auto"
+        />
       ) : null}
       {opts.hint ? (
-        <Tooltip open={hintKey === opts.key}>
+        <Tooltip
+          open={hintKey === opts.key}
+          onOpenChange={(open) => {
+            if (!open) setHintKey(null);
+          }}
+        >
           <TooltipTrigger asChild={true}>
             <span
               aria-hidden={true}
@@ -360,126 +427,84 @@ export function McpComposerButton({
     </DropdownMenuItem>
   );
 
-  return (
-    <>
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(open) => {
-          setMenuOpen(open);
-          if (open) void refresh();
-        }}
-      >
-        <DropdownMenuTrigger asChild={true}>
-          <button
-            type="button"
-            className={`composer-pill-btn ${usable ? "" : "opacity-40"}`}
-            data-pill-label="MCP"
-            data-active={active ? "true" : "false"}
-            aria-label={
-              usable
-                ? "MCP servers"
-                : "MCP servers, unavailable for the loaded model"
-            }
-          >
-            <span
-              role="button"
-              aria-label="Turn off MCP"
-              tabIndex={-1}
-              onPointerDown={(e) => {
-                if (e.currentTarget.closest('[data-pill-compact="true"]'))
-                  return;
-                e.stopPropagation();
-              }}
-              onClick={(e) => {
-                if (e.currentTarget.closest('[data-pill-compact="true"]'))
-                  return;
-                e.stopPropagation();
-                setMcpEnabledForChat(false);
-              }}
-              className="composer-pill-glyph cursor-pointer"
-            >
-              <HugeiconsIcon
-                icon={McpServerIcon}
-                className="size-[calc(15px*var(--ui-space-scale,1))]"
-                strokeWidth={2}
-              />
-              <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
-            </span>
-            <span>MCP</span>
-            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.5} className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          side={side}
-          align="start"
-          sideOffset={0}
-          avoidCollisions={true}
-          className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
+  const renderBody = (onClose: () => void) => {
+    closeRef.current = onClose;
+    return (
+      <>
+        <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
+        {usable ? null : (
+          <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+            The loaded model cannot use MCP tools
+          </DropdownMenuLabel>
+        )}
+        {presets.map((preset) => {
+          const norm = normalizeMcpUrl(preset.url);
+          return renderRow({
+            key: preset.id,
+            label: preset.label ?? preset.displayName,
+            url: preset.url,
+            displayName: preset.displayName,
+            enabled: enabledUrls.has(norm),
+            existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
+            hint: preset.hint,
+            disablesWebSearch: preset.disablesWebSearch,
+          });
+        })}
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            openDialog(() => setBlenderOpen(true));
+          }}
+          className={
+            blenderEnabled ? "relative text-primary font-medium" : "relative"
+          }
         >
-          <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
-          {usable ? null : (
-            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              The loaded model cannot use MCP tools
-            </DropdownMenuLabel>
-          )}
-          {presets.map((preset) => {
-            const norm = normalizeMcpUrl(preset.url);
-            return renderRow({
-              key: preset.id,
-              label: preset.label ?? preset.displayName,
-              url: preset.url,
-              displayName: preset.displayName,
-              enabled: enabledUrls.has(norm),
-              existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
-              hint: preset.hint,
-              disablesWebSearch: preset.disablesWebSearch,
-            });
-          })}
-          <DropdownMenuItem
-            onSelect={() => {
-              setMenuOpen(false);
-              setBlenderOpen(true);
-            }}
-            className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
-          >
-            <span className="truncate">Blender</span>
-            {blenderEnabled ? (
-              <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
-            ) : null}
-          </DropdownMenuItem>
-          {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-            .filter((id) => !EDITOR_MCP[id].more)
-            .map(renderEditorRow)}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="unsloth-plus-menu mcp-menu">
-              {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-                .filter((id) => EDITOR_MCP[id].more)
-                .map(renderEditorRow)}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
-          {customServers.map((server) =>
-            renderRow({
-              key: server.id,
-              label: server.display_name,
-              url: server.url,
-              displayName: server.display_name,
-              enabled: server.is_enabled,
-              existing: server,
-            }),
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() => {
-              setMenuOpen(false);
-              setDialogOpen(true);
-            }}
-          >
-            Manage MCP servers
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          <span className="truncate">Blender</span>
+          {blenderEnabled ? (
+            <HugeiconsIcon
+              icon={MenuTickIcon}
+              strokeWidth={2}
+              className="ml-auto"
+            />
+          ) : null}
+        </DropdownMenuItem>
+        {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+          .filter((id) => !EDITOR_MCP[id].more)
+          .map(renderEditorRow)}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+          <McpMoreSubContent>
+            {(Object.keys(EDITOR_MCP) as EditorMcpId[])
+              .filter((id) => EDITOR_MCP[id].more)
+              .map(renderEditorRow)}
+          </McpMoreSubContent>
+        </DropdownMenuSub>
+        {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
+        {customServers.map((server) =>
+          renderRow({
+            key: server.id,
+            label: server.display_name,
+            url: server.url,
+            displayName: server.display_name,
+            enabled: server.is_enabled,
+            existing: server,
+            hint: server.probe_error ?? undefined,
+          }),
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            openDialog(() => setDialogOpen(true));
+          }}
+        >
+          Manage MCP servers
+        </DropdownMenuItem>
+      </>
+    );
+  };
+  const dialogs = (
+    <>
       <Dialog
         open={blenderOpen}
         onOpenChange={(open) => {
@@ -535,6 +560,83 @@ export function McpComposerButton({
           )}
         </DialogContent>
       </Dialog>
+    </>
+  );
+  return { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs };
+}
+
+export function McpComposerButton({
+  side = "bottom",
+}: {
+  side?: "top" | "bottom";
+} = {}) {
+  const { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs } =
+    useMcpMenu();
+  const [menuOpen, setMenuOpen] = useState(false);
+  return (
+    <>
+      <DropdownMenu
+        open={menuOpen}
+        onOpenChange={(open) => {
+          setMenuOpen(open);
+          if (open) void refresh();
+        }}
+      >
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            className={`composer-pill-btn ${usable ? "" : "opacity-40"}`}
+            data-pill-label="MCP"
+            data-active={active ? "true" : "false"}
+            aria-label={
+              usable
+                ? "MCP servers"
+                : "MCP servers, unavailable for the loaded model"
+            }
+          >
+            <span
+              role="button"
+              aria-label="Turn off MCP"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                if (e.currentTarget.closest('[data-pill-compact="true"]'))
+                  return;
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                if (e.currentTarget.closest('[data-pill-compact="true"]'))
+                  return;
+                e.stopPropagation();
+                setMcpEnabledForChat(false);
+              }}
+              className="composer-pill-glyph cursor-pointer"
+            >
+              <HugeiconsIcon
+                icon={McpServerIcon}
+                className="size-[calc(15px*var(--ui-space-scale,1))]"
+                strokeWidth={2}
+              />
+              <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
+            </span>
+            <span>MCP</span>
+            <HugeiconsIcon
+              icon={ChevronDownStandardIcon}
+              strokeWidth={1.5}
+              className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side={side}
+          align="start"
+          sideOffset={0}
+          avoidCollisions={true}
+          className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
+        >
+          {renderBody(() => setMenuOpen(false))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {dialogs}
     </>
   );
 }

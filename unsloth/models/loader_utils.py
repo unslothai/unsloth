@@ -223,8 +223,12 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
-def _complete_in_cache(repo_id, cache_dir = None):
-    """config.json and every safetensors shard of `repo_id` (default revision) are in the local Hub cache."""
+def _complete_in_cache(
+    repo_id,
+    cache_dir = None,
+    revision = None,
+):
+    """config.json and every safetensors shard of `repo_id` at `revision` (None: the default) are in the local Hub cache."""
     import json
     try:
         from huggingface_hub import try_to_load_from_cache
@@ -234,7 +238,7 @@ def _complete_in_cache(repo_id, cache_dir = None):
             cache_dir = getattr(_tf_hub, "TRANSFORMERS_CACHE", None)
 
         def cached(filename):
-            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir)
+            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir, revision = revision)
             return path if isinstance(path, str) else None
 
         if cached("config.json") is None:
@@ -1205,7 +1209,7 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 
 
 # What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
-_LAST_AUTO_PLAN = {"expert_lora_note": None, "plan": None}
+_LAST_AUTO_PLAN = {"expert_lora_note": None, "expert_lora_rank": None, "plan": None}
 
 
 def expert_lora_shortfall_note(plan):
@@ -1222,6 +1226,15 @@ def expert_lora_shortfall_note(plan):
 def auto_plan_expert_lora_note():
     """The expert-stack note of the last resolve_auto_block_swap, or None."""
     return _LAST_AUTO_PLAN["expert_lora_note"]
+
+
+def expert_lora_rank_cap(plan):
+    rank = getattr(plan, "expert_lora_rank", None)
+    return rank if isinstance(rank, int) and not isinstance(rank, bool) and rank > 0 else None
+
+
+def auto_plan_expert_lora_rank():
+    return _LAST_AUTO_PLAN["expert_lora_rank"]
 
 
 def auto_block_swap_last_plan():
@@ -1251,6 +1264,7 @@ def resolve_auto_block_swap(
         return 0, device_map, None
 
     _LAST_AUTO_PLAN["expert_lora_note"] = None
+    _LAST_AUTO_PLAN["expert_lora_rank"] = None
     _LAST_AUTO_PLAN["plan"] = None
 
     if skip_reason is not None:
@@ -1348,6 +1362,17 @@ def resolve_auto_block_swap(
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
         print(f"Unsloth: offload_layers = 'auto': {note}")
+    rank = expert_lora_rank_cap(plan)
+    if rank is not None:
+        _LAST_AUTO_PLAN["expert_lora_rank"] = rank
+        reason = next(
+            (n for n in getattr(plan, "notes", None) or () if "every expert stack would need" in n),
+            None,
+        )
+        print(
+            f"Unsloth: offload_layers = 'auto': {reason or 'LoRA on the expert stacks fits this card only at a lower rank.'}"
+            f" get_peft_model trains the expert stacks at rank {rank} at most (the other adapters keep their rank)."
+        )
     embedding = bool(getattr(plan, "offload_embedding", False))
     if distributed:
         # No collective: a loader only some ranks run would hang. Plans may differ per rank.
@@ -5183,6 +5208,20 @@ def refuse_fast_inference_load_in_8bit(
         "not run in 8-bit. Use load_in_4bit = True or 16-bit "
         "(load_in_4bit = False, load_in_8bit = False) with fast_inference, or set "
         "fast_inference = False to keep load_in_8bit."
+    )
+
+
+def refuse_fast_inference_use_async(use_async):
+    if not use_async:
+        return
+    raise NotImplementedError(
+        "Unsloth: use_async = True is not supported with fast_inference = True. Unsloth's "
+        "fast_inference vLLM engine shares its weights with the training model in this process, "
+        "but vLLM's async engine runs its engine core in a separate process, so the weights "
+        "cannot be shared. Remove use_async (the synchronous engine is used). For asynchronous "
+        "RL, keep fast_inference = True and use TRL's AsyncGRPOTrainer, which Unsloth serves from "
+        "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
+        "separate vLLM server."
     )
 
 
