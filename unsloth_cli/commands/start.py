@@ -356,7 +356,7 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
 
 
 def _check_gpus(value: Optional[str]) -> Optional[str]:
-    # Local import: unsloth_cli.commands.studio imports this module at package init.
+    # Avoid circular import.
     from unsloth_cli.commands.studio import _parse_gpu_ids
 
     if value is None:
@@ -365,7 +365,6 @@ def _check_gpus(value: Optional[str]) -> Optional[str]:
         ids = _parse_gpu_ids(value)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
-    # "" is the typed reset to automatic selection, kept so --continue replays it.
     return ",".join(map(str, ids)) if ids else ""
 
 
@@ -407,7 +406,6 @@ _ENGRAM_OPTION = typer.Option(
     help = "Engram table precision (e.g. Q8_0) for a GGUF quant of a repo that publishes "
     "standalone tables. Needs --gguf-variant or --model repo:QUANT.",
 )
-# Claude Code and Codex take only GGUF or MLX models, so these three are left off their commands.
 _EngineChoice = Literal["auto", "vllm", "sglang"]
 _EnginePrecision = Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]
 _EngineParallelism = Literal["tensor", "pipeline", "data"]
@@ -883,7 +881,6 @@ class LoadOptions(NamedTuple):
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = None
     # Names the user actually typed: --context-length 0 equals the declared default yet is a reset the server must hear. Appended last to keep positional callers working.
     supplied: frozenset = frozenset()
-    # `unsloth run`'s other load options. None leaves the server's default, or the running model's value on a reload.
     gpus: Optional[str] = None
     parallel: Optional[int] = None
     speculative_type: Optional[str] = None
@@ -911,7 +908,6 @@ class LoadOptions(NamedTuple):
         return frozenset(differing) | frozenset(self.supplied)
 
 
-# Named like the `unsloth run` options they become when this command starts the server.
 _RUN_LOAD_PARAMS = (
     "gpus",
     "parallel",
@@ -950,7 +946,6 @@ def _supplied_load_params(ctx) -> frozenset:
 
 
 def _load_options(ctx) -> LoadOptions:
-    """Build LoadOptions from an agent command's parsed options, recording what was typed."""
     values = {
         name: ctx.params[name] for name in _LOAD_OPTION_PARAMS if ctx.params.get(name) is not None
     }
@@ -1439,7 +1434,6 @@ class _ModelDownloadProgress:
                 "variant": self._variant,
                 "expected_bytes": self._expected_bytes,
             }
-            # An alternate Engram table replaces the quant's own download.
             if self._engram:
                 query["engram_precision"] = self._engram
             params = urlencode(query)
@@ -2235,11 +2229,8 @@ def _inference_status(
 
 
 def _server_default_slots(base: str, key: str) -> Optional[int]:
-    """The slots a load gets when it names none (the server-wide --parallel), or None when the server cannot say."""
     try:
-        # managed_only skips the llama-server --help probe this route otherwise runs.
         catalog = _http_json("GET", f"{base}/api/inference/llama-flags?managed_only=true", key)
-        # A build without --kv-unified reports 1, while MLX and the engines still get the raw --parallel.
         if catalog.get("parallel_slots_clamped"):
             return None
         return int(catalog["default_parallel_slots"])
@@ -2373,18 +2364,14 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         if load_field not in payload and requested is not None:
             carried[load_field] = requested
     engine = status.get("engine")
-    # Without the engine a reload lands on the default backend; with another one named, none of these apply.
     if engine not in (None, "auto") and payload.get("engine", engine) == engine:
         for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
             if field not in payload and status.get(field) is not None:
                 carried[field] = status[field]
     elif engine not in (None, "auto"):
-        # A managed engine forces load_in_4bit off and status echoes it; the server inherits it only on the same engine.
         carried.pop("load_in_4bit", None)
-    # A positional ratio fits only the ordered GPUs it was written for (reconcileTensorSplit).
     if "gpu_ids" in payload and payload["gpu_ids"] != status.get("requested_gpu_ids"):
         carried.pop("tensor_split", None)
-    # Pipeline or data on one GPU is a no-op, so a switch into them leaves a carried one-GPU pick (often Automatic's [0]) to the server, which gives them every GPU.
     if (
         "gpu_ids" in carried
         and len(carried["gpu_ids"]) < 2
@@ -2457,7 +2444,6 @@ def _fields_extras_override(extras, carried: dict) -> set:
 
 
 def _without_spec_flags(extras: list, payload: dict) -> list:
-    """``extras`` without the speculative flags that would beat the mode or draft cap ``payload`` names, as the server strips them from inherited extras."""
     if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
         return extras
     try:
@@ -2472,7 +2458,6 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
 
 
 def _mlx_spec_mode(mode: Optional[str]) -> Optional[str]:
-    """``mode`` in the canonical form an MLX resident records (mlx_spec_mode), so an alias is no change."""
     try:
         ensure_studio_backend_path(seed_cache_env = False)
         from core.inference.mlx_speculative import mlx_spec_mode
@@ -2524,12 +2509,11 @@ def _without_planner_choices(
     *,
     mlx: bool = False,
 ) -> dict:
-    """``carried`` without the values Auto may have chosen, which a sent copy would pin and so force a reload."""
+    """Drop values Auto may have chosen; resending would pin them and force a reload."""
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # Only a count other than the server's default was surely chosen; a sent count stops Auto cutting slots to keep a drafter or fit memory (n_parallel_from_default).
-    # MLX has no such cut, so its resident count always carries.
+    # Only a non-default count was surely chosen; MLX never cuts it.
     if not mlx and (default_slots is None or carried.get("n_parallel") == default_slots):
         carried.pop("n_parallel", None)
     return carried
@@ -2540,7 +2524,6 @@ def _gpu_id_list(gpus: Optional[str]) -> Optional[list]:
 
 
 def _engine_request(load: LoadOptions) -> dict:
-    """The engine fields a load asks for, as `unsloth run` sends them: precision and parallelism only beside an engine."""
     engine = load.engine or "auto"
     if engine == "auto":
         return {"engine": "auto"}
@@ -2552,7 +2535,6 @@ def _engine_request(load: LoadOptions) -> dict:
 
 
 def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
-    """/api/inference/load fields for `unsloth run`'s other load options, Membership decides: `--gpus ""` asks for automatic selection back."""
     payload = {}
     if "gpus" in overrides:
         payload["gpu_ids"] = _gpu_id_list(load.gpus)
@@ -2561,23 +2543,21 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
     for name in ("speculative_type", "spec_draft_n_max"):
         if name in overrides and getattr(load, name) is not None:
             payload[name] = getattr(load, name)
-    # Sent even blank: `--engram ""` asks for the quant's own table back.
+    # Blank resets to the quant's own table.
     if "engram" in overrides:
         payload["engram_precision"] = load.engram or ""
     if "engine" in overrides:
-        # Sent even as auto: saved settings or the resident would otherwise supply the engine.
         payload.update(_engine_request(load))
     return payload
 
 
 def _dedupe_keeps_old_gpus(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
-    """Whether the server would answer already_loaded to a GPU pick it cannot see: its non-GGUF dedupe compares gpu_ids only for vLLM and SGLang, so a model on the default backend would stay where it is."""
+    """True when the server dedupe (GPU-aware only for vLLM/SGLang) would ignore a GPU change."""
     if "gpus" not in overrides or not status or status.get("is_gguf") or status.get("is_mlx"):
         return False
     if status.get("engine") not in (None, "auto"):
         return False
     pick = _gpu_id_list(load.gpus)
-    # Either pool, as Studio's own match accepts: the resident's pick, or where Automatic placed it.
     placed = status.get("gpu_ids")
     return pick != status.get("requested_gpu_ids") and not (placed and pick == placed)
 
@@ -2653,9 +2633,8 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get(name) != wanted:
                 return True
         elif name == "spec_draft_n_max":
-            # As the server checks: the cap counts only beside an MTP, DSpark or DFlash drafter, and the mode decides first because the drafter kind outlives a switch.
+            # Server rule: the cap counts only with an MTP/DSpark/DFlash drafter; mode decides first.
             mode = load.speculative_type or status.get("speculative_type")
-            # MLX's own match compares the cap whatever the mode.
             drafts = (
                 status.get("is_mlx")
                 or mode not in ("ngram", "ngram-simple", "off")
@@ -2672,7 +2651,6 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if str(resident).casefold() != str(load.engram or "").casefold():
                 return True
         elif name == "engine":
-            # Status reports "auto" for the default backend; precision and parallelism without an engine are ignored, as in `unsloth run`.
             if any(status.get(field) != value for field, value in _engine_request(load).items()):
                 return True
     return False
@@ -2744,14 +2722,12 @@ def _resolve_model(
     status_snapshot = None
     # Whether the inferred settings can restart the resident. Computed once: the preload gate, the warning, the consent refusal and force_reload must all agree, and asking twice against a snapshot taken at different times is how they drift apart.
     inferred_differs = False
-    # The narrower question force_reload asks of the same snapshot: a difference the server's own dedupe would miss.
     inferred_forces = False
     same_checkpoint = True
     if requested is None and load_has_overrides and infer_resident:
         status_snapshot = _inference_status(base, key)
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
-        # The five original knobs keep their rule; for `unsloth run`'s options the server compares the rest itself.
         original = overrides - frozenset(_RUN_LOAD_PARAMS)
         inferred_forces = (
             bool(original) and _load_settings_differ(status_snapshot, load, original)
@@ -3001,16 +2977,15 @@ def _resolve_model(
                     default_slots,
                     mlx = status_snapshot.get("is_mlx"),
                 )
-                # Sent extras are not shadow-stripped like inherited ones, so a carried --spec-type would beat the mode this load names.
+                # Sent extras are not shadow-stripped, so a carried --spec-type would override the mode.
                 if carried.get("llama_extra_args"):
                     carried["llama_extra_args"] = _without_spec_flags(
                         carried["llama_extra_args"], payload
                     )
             payload.update(carried)
-            # As `unsloth run --parallel N` loads it: a count equal to the server's default stays that default, which Auto may cut.
             if "parallel" in overrides and payload.get("n_parallel") == default_slots:
                 payload.pop("n_parallel", None)
-            # The server reads context 0 as "no preference" and cannot see a GPU pick on the default non-GGUF backend (_dedupe_keeps_old_gpus), so force only a difference status PROVED: an older server cannot tell, and forcing there would evict on every attach. A named model has only the GPU gap.
+            # Force only differences status proved; older servers can't tell, so forcing would evict on every attach.
             if status_snapshot and (
                 inferred_forces
                 if attach_public_id is not None
@@ -3020,7 +2995,6 @@ def _resolve_model(
         if not same_checkpoint or (attach_public_id is None and loaded_match is None):
             # Nothing of this checkpoint is resident to carry from; named fields still win.
             payload["use_saved_settings"] = True
-            # Saved settings of a managed engine fill load_in_4bit=False; `--engine auto` loads like `unsloth run`, which always sends it.
             if payload.get("engine") == "auto":
                 payload.setdefault("load_in_4bit", load.load_in_4bit)
         # Both picker flows can outlive the server state they observed before prompting.
@@ -6104,7 +6078,6 @@ def _connect(
                     f":{variant} in --model.",
                     err = True,
                 )
-    # `unsloth run`'s own rules, checked before either path: a server this command starts would only report them in its log.
     from unsloth_cli.commands.studio import _load_option_conflict
 
     conflict = _load_option_conflict(

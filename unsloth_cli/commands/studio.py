@@ -1706,7 +1706,6 @@ def _load_option_conflict(
     llama_args: bool = False,
     npu: bool = False,
 ) -> Optional[str]:
-    """The load-option combinations `unsloth run` and `unsloth start` refuse, or None."""
     if engine != "auto" and (gguf_variant or llama_args):
         return (
             f"--engine {engine} serves safetensors checkpoints; GGUF variants and "

@@ -4176,7 +4176,6 @@ def _load_payloads(calls):
 @pytest.mark.parametrize(
     "agent, options, sent",
     [
-        # --engram needs a quant of a repo that publishes standalone Engram tables.
         (
             "claude",
             "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S --gpus 1,0 --parallel 2 "
@@ -6417,9 +6416,7 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"speculative_type": "ngram"}, dict(speculative_type = "ngram"), False),
         ({"speculative_type": "auto"}, dict(speculative_type = "ngram"), True),
         ({"spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
-        # ngram has no draft cap, so status reports none and the server ignores the request's.
         ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), False),
-        # A repo with an MTP sidecar keeps reporting the drafter kind while ngram runs.
         (
             {"speculative_type": "ngram", "spec_drafter_kind": "mtp"},
             dict(speculative_type = "ngram", spec_draft_n_max = 8),
@@ -6439,7 +6436,6 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"engine": "auto", "is_gguf": True}, dict(engine = "auto"), False),
         ({"engine": "vllm"}, dict(engine = "auto"), True),
         ({"engine": "auto"}, dict(engine = "sglang"), True),
-        # Without --engine, `unsloth run` ignores the precision, and so does the load.
         ({"engine": "vllm", "engine_precision": "auto"}, dict(engine_precision = "fp8"), False),
         (
             {"is_mlx": True, "spec_drafter_kind": "eagle3", "spec_draft_n_max": 2},
@@ -11511,7 +11507,6 @@ def _reload(
     named = True,
     model = "unsloth/Qwen3-0.6B",
 ):
-    """The payloads `start` sends to reload `model`, named with --model or inferred from the server."""
     status = {"active_model": model, "model_identifier": model, **status}
     payloads = []
     monkeypatch.setattr(start, "_loaded_models", lambda *a: [{"id": model, "loaded": True}])
@@ -11531,11 +11526,9 @@ def _reload(
 @pytest.mark.parametrize(
     "status, load, forced",
     [
-        # The server's non-GGUF dedupe ignores the GPU pick on the default backend.
         ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [0]}, dict(gpus = "1"), True),
         ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [1]}, dict(gpus = "1"), False),
         ({"is_gguf": False, "requested_gpu_ids": None, "gpu_ids": [1]}, dict(gpus = "1"), False),
-        # The server compares the rest itself.
         ({"is_gguf": False, **_VLLM_FP8}, dict(engine = "vllm", engine_precision = "fp8"), False),
         (
             {"is_gguf": True, "spec_drafter_kind": "mtp", "spec_fallback_reason": "no_sidecar"},
@@ -11580,7 +11573,6 @@ def test_named_vllm_resident_keeps_its_engine_when_only_the_gpus_are_named(monke
     "requested, default, kept",
     [
         (2, 4, True),
-        # A count equal to the server's default may be that default, which Auto may still lower.
         (4, 4, False),
         (2, None, False),
     ],
@@ -11592,7 +11584,6 @@ def test_reload_keeps_only_a_chosen_slot_count(monkeypatch, requested, default, 
         "gpu_memory_mode": "auto",
         "requested_gpu_ids": [1],
         "requested_parallel_slots": requested,
-        # Auto planned this split, so sending it back would pin it.
         "tensor_split": [0.6, 0.4],
     }
     monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
@@ -11723,7 +11714,6 @@ _VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
             {**_VLLM_ON, "engine_parallelism": "tensor"},
             {"gpu_ids": [0]},
         ),
-        # A resident already in pipeline keeps its own pick.
         (
             {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]},
             {"max_seq_length": 8192},
